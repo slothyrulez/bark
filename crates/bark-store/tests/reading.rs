@@ -40,6 +40,7 @@ fn message(text: &str) -> Verified {
         in_reply_to: None,
         depth: 0,
         broadcast: None,
+        no_hurry: false,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from(text),
@@ -55,6 +56,7 @@ fn reply(from: &str, to: MessageId, text: &str) -> Draft {
         in_reply_to: Some(to),
         depth: 0,
         broadcast: None,
+        no_hurry: false,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from(text),
@@ -505,7 +507,11 @@ async fn a_message_that_is_too_deep_is_unread_but_not_announced() {
 /// A quiet one waits until something else wakes the session. `inbox` then lists both, so both count.
 #[tokio::test]
 async fn what_wakes_nobody_is_counted_when_another_message_wakes() {
-    for (depth, broadcast) in [(0, Some(Broadcast::Quiet)), (DEPTH_MAX + 1, None)] {
+    for (depth, broadcast, no_hurry) in [
+        (0, Some(Broadcast::Quiet), false),
+        (DEPTH_MAX + 1, None, false),
+        (0, None, true),
+    ] {
         let (mut mailbox, _) = Mailbox::with(&[]).await;
         let quiet = [(); 2].map(|()| {
             SigningKey::from_bytes(&[2; 32]).sign(Draft {
@@ -513,6 +519,7 @@ async fn what_wakes_nobody_is_counted_when_another_message_wakes() {
                 to_machine: key(1),
                 depth,
                 broadcast,
+                no_hurry,
                 ..reply("api", MessageId::random(), "quiet")
             })
         });

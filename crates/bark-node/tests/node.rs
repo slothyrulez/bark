@@ -127,6 +127,7 @@ async fn send(client: &mut Client, to: &str, text: &str, answers: Option<Message
         content_type: None,
         in_reply_to: answers,
         forward: None,
+        no_hurry: false,
     };
     match client.ask(&request).await.unwrap() {
         Reply::Sent {
@@ -239,6 +240,7 @@ async fn a_connection_speaks_only_for_its_own_mailbox() {
             content_type: None,
             in_reply_to: None,
             forward: None,
+            no_hurry: false,
         },
     ] {
         let reply = client.ask(&request).await.unwrap();
@@ -413,6 +415,7 @@ async fn a_request_that_is_too_long_is_refused_and_the_session_goes_on() {
             content_type: None,
             in_reply_to: None,
             forward: None,
+            no_hurry: false,
         };
         let reply = api.ask(&request).await.unwrap();
         assert!(
@@ -540,6 +543,7 @@ async fn a_request_to_send_that_comes_twice_sends_once() {
         content_type: None,
         in_reply_to: Some(question),
         forward: None,
+        no_hurry: false,
     };
     for expected in [Acked::Now, Acked::Before] {
         match api.ask(&request).await.unwrap() {
@@ -591,6 +595,7 @@ async fn a_message_goes_to_all_its_recipients_or_to_none() {
             content_type: None,
             in_reply_to: None,
             forward: None,
+            no_hurry: false,
         };
         api.ask(&request).await.unwrap()
     };
@@ -762,6 +767,7 @@ async fn an_answer_that_cannot_be_sent_ends_nothing() {
         content_type: None,
         in_reply_to: Some(answers),
         forward: None,
+        no_hurry: false,
     };
     let not_listed = web.ask(&answer("api", "this", question)).await.unwrap();
     assert!(matches!(not_listed, Reply::Rejected(_)), "{not_listed:?}");
@@ -795,6 +801,7 @@ async fn two_names_of_one_mailbox_get_one_copy() {
         content_type: None,
         in_reply_to: None,
         forward: None,
+        no_hurry: false,
     };
     for _ in 0..2 {
         match api.ask(&request).await.unwrap() {
@@ -1112,6 +1119,7 @@ async fn after_20_replies_in_a_row_a_message_arrives_but_wakes_nobody() {
         content_type: None,
         in_reply_to: Some(last),
         forward: None,
+        no_hurry: false,
     };
     // The second time the client did not hear the answer, and the first has ended what it answers.
     for expected in [Acked::Now, Acked::Before] {
@@ -1399,6 +1407,7 @@ fn forward(to: &str, held: MessageId, comment: &str) -> Request {
         content_type: None,
         in_reply_to: None,
         forward: Some(held),
+        no_hurry: false,
     }
 }
 
@@ -1498,6 +1507,7 @@ async fn a_forward_answers_nothing() {
         content_type: None,
         in_reply_to: Some(sent.id),
         forward: held,
+        no_hurry: false,
     };
     let why = rejected(&mut web, &both).await;
     assert!(

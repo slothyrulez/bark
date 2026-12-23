@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
-    MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page, PairingNews,
-    Presence, Reason, Refusal, Renamed, Reply, Request, Sent, SessionAddress, SessionName, Text,
+    MachineKey, MachineName, Message, MessageId, Missed, NOT_KNOWN, Notices, Outcome, Page,
+    PairingNews, Presence, Reason, Refusal, Renamed, Reply, Request, Sent, SessionAddress,
+    SessionName, Text,
 };
 use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
@@ -87,6 +88,10 @@ struct ToSend {
     /// The id of a message from your inbox, to pass on as its author wrote it, with its signature.
     /// The text is then your comment on it. It answers nothing, so not with `in_reply_to`.
     forward: Option<String>,
+    /// Nobody waits for it, such as a thank-you or a report. It wakes no session: they see it at
+    /// their user's next prompt, or with the next message that wakes them.
+    #[serde(default)]
+    no_hurry: bool,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -196,6 +201,16 @@ impl Server {
         let asked = session.call(request, || context.ct.is_cancelled()).await;
         match asked.map_err(|failure| failure.to_string())? {
             Reply::Rejected(reason) => Err(format!("Nothing was done: {reason}.")),
+            Reply::Failed(reason)
+                if reason.starts_with(NOT_KNOWN)
+                    && matches!(request, Request::Send { no_hurry: true, .. }) =>
+            {
+                Err(
+                    "Nothing was sent: the node is older than this session, and every message to a name \
+                     wakes there. Send it again without `no_hurry`, if it may do that."
+                        .into(),
+                )
+            }
             // A part of it may have been done before.
             Reply::Failed(reason) => {
                 Err(Failure::Uncertain(ClientError::Refused(reason)).to_string())
@@ -287,6 +302,7 @@ impl Server {
             content_type,
             in_reply_to: send.in_reply_to.as_deref().map(id).transpose()?,
             forward: send.forward.as_deref().map(id).transpose()?,
+            no_hurry: send.no_hurry,
         };
         match self.ask(&request, context).await {
             Ok(Reply::Sent {
@@ -295,7 +311,7 @@ impl Server {
                 too_deep,
             }) => {
                 let away = self.settled(&to, &mut outcomes, context).await;
-                sent(&to, &outcomes, &away, answered, too_deep)
+                sent(&to, &outcomes, &away, answered, too_deep, send.no_hurry)
             }
             other => Err(unexpected(other)),
         }
@@ -410,6 +426,7 @@ fn sent(
     away: &HashSet<MachineName>,
     answered: Option<Acked>,
     too_deep: bool,
+    no_hurry: bool,
 ) -> Answer {
     let mut lines = each_became(to, outcomes, away);
     match answered {
@@ -422,10 +439,16 @@ fn sent(
         }
     }
     let all_bad = outcomes.iter().all(is_bad);
-    if too_deep && !all_bad {
+    if (too_deep || no_hurry) && !all_bad {
+        let why = match no_hurry {
+            true => String::new(),
+            false => format!(
+                ", because it comes after {DEPTH_MAX} replies in a row, and two agents could go on for ever"
+            ),
+        };
         lines.push(format!(
-            "It wakes nobody, because it comes after {DEPTH_MAX} replies in a row, and two agents could go \
-             on for ever. The other side hears of it at its user's next prompt, or when it calls `inbox`."
+            "It wakes nobody{why}. The other side hears of it at its user's next prompt, or when it calls \
+             `inbox`."
         ));
     }
     let text = lines.join("\n");

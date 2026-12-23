@@ -28,6 +28,7 @@ fn message() -> Verified {
         in_reply_to: None,
         depth: 0,
         broadcast: None,
+        no_hurry: false,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from("x".repeat(600)),

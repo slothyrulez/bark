@@ -37,6 +37,7 @@ fn message(from: (u8, &str), to: (u8, &str)) -> Verified {
         in_reply_to: None,
         depth: 0,
         broadcast: None,
+        no_hurry: false,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from("hello"),
@@ -44,8 +45,8 @@ fn message(from: (u8, &str), to: (u8, &str)) -> Verified {
 }
 
 /// All between the same two mailboxes as the messages below. Written as SQL: the store itself would
-/// take minutes. Of those that were sent, a third was refused, a third are copies of broadcasts that
-/// expired, and a third was read.
+/// take minutes. Of those that were sent, a third was refused, a third expired, and a third was read. Half
+/// of those that nobody read are copies of broadcasts, and of the others the sender knows.
 fn fill() -> String {
     let other = key(2);
     let numbers = format!(
@@ -57,7 +58,8 @@ fn fill() -> String {
             broadcast, notice, expires_at, ended_at, queued_at, bytes, turn)
         {numbers} SELECT CAST(n AS TEXT), 'web', 1, '{other}', 'db',
             CASE n % 3 WHEN 0 THEN 'refused' WHEN 1 THEN 'expired' ELSE 'acked' END,
-            CASE n % 3 WHEN 1 THEN 'all' END, CASE n % 3 WHEN 0 THEN 2 ELSE 0 END,
+            CASE WHEN n % 3 <> 2 AND n % 2 = 0 THEN 'all' END,
+            CASE WHEN n % 3 <> 2 AND n % 2 = 1 THEN 2 ELSE 0 END,
             1, 1, 1, 5, n FROM numbers;
         INSERT INTO inbox (id, from_session, mailbox, from_machine, to_session, state, announced,
             seen, confirmed, expires_at, ended_at, arrived_at, bytes)

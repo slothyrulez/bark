@@ -192,6 +192,7 @@ struct Sending {
     content_type: Option<ContentType>,
     in_reply_to: Option<MessageId>,
     forward: Option<MessageId>,
+    no_hurry: bool,
 }
 
 impl Node {
@@ -888,12 +889,14 @@ impl Node {
                 content_type,
                 in_reply_to,
                 forward,
+                no_hurry,
             } => {
                 let what = Sending {
                     text,
                     content_type,
                     in_reply_to,
                     forward,
+                    no_hurry,
                 };
                 self.send(&name, to, what).await
             }
@@ -926,6 +929,7 @@ impl Node {
             content_type,
             in_reply_to,
             forward,
+            no_hurry,
         } = what;
         // Asked again: the client did not hear the answer.
         let known = match to.first() {
@@ -992,6 +996,7 @@ impl Node {
                     in_reply_to,
                     depth,
                     broadcast: None,
+                    no_hurry,
                     sent_at_ms,
                     content_type: content_type.clone(),
                     text: text.clone(),
@@ -1181,6 +1186,7 @@ impl Node {
                     in_reply_to: None,
                     depth: 0,
                     broadcast: Some(Broadcast::Quiet),
+                    no_hurry: false,
                     sent_at_ms,
                     content_type: content_type.clone(),
                     text: text.clone(),
