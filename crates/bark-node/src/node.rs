@@ -667,9 +667,13 @@ impl Node {
             };
             let known: Vec<_> = before.iter().chain(&its).collect();
             let process = peer.pid.and_then(Process::parent);
-            let is_back = match (&before, process) {
-                (Some(before), Some(process)) => self.last_in(before).await? == Some(process),
-                _ => false,
+            // An older bark did not say which process it was.
+            let is_back = match &before {
+                Some(before) => match self.last_in(before).await? {
+                    Some(last) => Some(last) == process,
+                    None => true,
+                },
+                None => false,
             };
             let name = self.store.enter_one_of(folder, &known).await?;
             let is_back = match &before {
@@ -769,7 +773,8 @@ impl Node {
                 let mut renamed = self.store.rename(&name, &to).await?;
                 if renamed == Renamed::Taken
                     && let Some(last) = self.last_in(&to).await?
-                    && !last.runs()
+                    && (Some(last) == self.sessions.get(&number).and_then(|its| its.process)
+                        || !last.runs())
                 {
                     renamed = self.store.take_over(&name, &to).await?;
                 }

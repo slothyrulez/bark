@@ -10,7 +10,7 @@ wait.
 
 - **A mailbox with a chosen name waits for its own session.** A new session in the same folder could take the mailbox of a closed
   one, with its name and its mail. Now it does so only if the name is the default one, such as `web-2`, or if it takes the same
-  name with `rename`
+  name with `rename`. A mailbox that was closed before this update cannot be taken over like that
 - **A message that wakes a session no longer looks like an error there.** Run `bark setup --write` once after the update, and
   start your sessions again
 - **`send` says what happened to a message for another machine.** It waits up to a second for that machine, so it normally says

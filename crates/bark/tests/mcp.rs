@@ -1442,3 +1442,30 @@ fn a_session_that_comes_back_makes_the_mailbox_its_own_again() {
     assert_ne!(start("other").name(), "front");
     assert_eq!(start("own").name(), "front");
 }
+
+/// Its Claude Code started the MCP server again, and that does not know what it was called.
+#[test]
+fn a_session_takes_its_own_mailbox_back() {
+    let place = Place::new();
+    let mut before = Server::ready(&place, "/src/web");
+    before.works("rename", json!({"name": "front"}));
+    end(before);
+    let mut after = Server::ready(&place, "/src/web");
+    assert_eq!(after.name(), "web-2");
+    let said = after.works("rename", json!({"name": "front"}));
+    assert_eq!(said, "You are front.");
+}
+
+/// It has ended, and only its parent has not looked yet.
+#[test]
+fn a_process_that_nobody_has_waited_for_does_not_run_any_more() {
+    let place = Place::new();
+    let mut old = apart(&place, "/src/web", "sdk-ts");
+    old.works("rename", json!({"name": "front"}));
+    drop(old.input.take());
+    let mut new = apart(&place, "/src/web", "sdk-ts");
+    poll_until("the name is free", || {
+        new.call("rename", json!({"name": "front"})).0 == "You are front."
+    });
+    old.child.wait().unwrap();
+}
