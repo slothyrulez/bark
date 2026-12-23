@@ -42,7 +42,9 @@ fn folders(root: &TempDir) -> Folders {
 
 /// Everybody who may come back to it is there already.
 fn start(folders: &Folders) -> Running {
-    start_with(folders, |node| node.settled_after(Duration::ZERO))
+    start_with(folders, |node| {
+        node.settled_after(Duration::ZERO, Duration::ZERO)
+    })
 }
 
 fn start_with(folders: &Folders, change: fn(Node) -> Node) -> Running {

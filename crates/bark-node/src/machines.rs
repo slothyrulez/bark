@@ -372,6 +372,12 @@ impl Machines {
         self.lines.values().map(|line| line.machine).collect()
     }
 
+    /// Since when there is a connection to it.
+    pub fn since(&self, machine: &MachineKey) -> Option<Instant> {
+        let line = self.lines.values().find(|line| line.machine == *machine);
+        line.map(|line| line.since)
+    }
+
     /// Closes the connection if the machine does not take what it is sent.
     pub fn send(&mut self, machine: &MachineKey, frame: Frame) {
         let Some((peer, line)) = self.lines.iter().find(|(_, line)| line.machine == *machine)

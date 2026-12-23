@@ -66,7 +66,7 @@ impl Computer {
     }
 
     async fn start(&mut self) {
-        self.start_with(|node| node.settled_after(Duration::ZERO))
+        self.start_with(|node| node.settled_after(Duration::ZERO, Duration::ZERO))
             .await;
     }
 
@@ -2220,11 +2220,11 @@ async fn a_broadcast_names_the_machines_that_it_does_not_reach_and_waits_for_non
     let (one, mut other) = paired().await;
     one.until_connected(true).await;
     let mut api = one.session("/src/api").await;
-    let why = why(ask(&mut api, to_all("hello?")).await);
-    assert!(why.contains("no other session"), "{why}");
+    let laptop = |why| vec![("laptop".to_owned(), why)];
+    let nobody = reached(&mut api, &to_all("hello?")).await;
+    assert_eq!(nobody, (vec![], laptop(Missed::NoSession)));
 
     let mut web = one.session("/src/web").await;
-    let laptop = |why| vec![("laptop".to_owned(), why)];
     let request = to_all("1");
     let (copies, missed) = reached(&mut api, &request).await;
     assert_eq!(addresses(&copies), ["web"]);
@@ -2243,15 +2243,24 @@ async fn a_broadcast_names_the_machines_that_it_does_not_reach_and_waits_for_non
     assert_eq!(addresses(&copies), ["web"]);
     assert_eq!(missed, laptop(Missed::NotConnected));
     assert_eq!(arrived(&mut web).await.len(), 2);
+    drop(web);
+    let alone = async {
+        while reached(&mut api, &to_all("3")).await != (vec![], laptop(Missed::NotConnected)) {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(DEADLINE, alone)
+        .await
+        .expect("it said something else");
 
     // What a session sends to a name later does arrive, so the broadcast would have by then.
     other.start().await;
     one.until_connected(true).await;
     let mut db_again = other.session("/src/db").await;
-    ask(&mut api, send_to("db@laptop", MessageId::random(), "3")).await;
+    ask(&mut api, send_to("db@laptop", MessageId::random(), "4")).await;
     let texts = arrived(&mut db_again).await;
     let texts: Vec<_> = texts.iter().map(|it| it.text.as_str()).collect();
-    assert_eq!(texts, ["3"]);
+    assert_eq!(texts, ["4"]);
     assert!(db.ask(&Request::Who).await.is_err());
 }
 
@@ -2345,6 +2354,64 @@ async fn a_machine_with_too_many_sessions_is_left_out_and_stops_no_other() {
         assert_eq!(missed, left_out[usize::from(fits)..]);
         assert_eq!(arrived(&mut web).await.len(), number + 1);
     }
+}
+
+#[tokio::test]
+async fn a_machine_with_too_many_sessions_is_named_also_when_nobody_else_is_there() {
+    let one = Computer::new().await;
+    let mut peer = Peer::of(&one).await;
+    let mut api = one.session("/src/api").await;
+    let asks = tokio::spawn(async move { reached(&mut api, &to_all("hello")).await });
+    assert_eq!(peer.hear().await, Frame::Who {});
+    let names = (0..BROADCAST_MAX).map(|it| (format!("s{it}").parse().unwrap(), Presence::Running));
+    peer.say(Frame::Sessions {
+        sessions: names.collect(),
+        more: 5,
+    })
+    .await;
+    let missed = vec![("raw".to_owned(), Missed::TooMany)];
+    assert_eq!(asks.await.unwrap(), (vec![], missed));
+    peer.hears_nothing().await;
+}
+
+/// Its node may have been started again, and then its sessions are not all back yet.
+#[tokio::test]
+async fn a_broadcast_says_that_a_machine_which_just_connected_may_have_more_sessions() {
+    let (mut one, other) = paired().await;
+    one.stop().await;
+    one.start_with(|node| node.settled_after(Duration::ZERO, 10 * DEADLINE))
+        .await;
+    one.until_connected(true).await;
+    let mut api = one.session("/src/api").await;
+    let just_connected = vec![("laptop".to_owned(), Missed::JustConnected)];
+    let nobody = reached(&mut api, &to_all("1")).await;
+    assert_eq!(nobody, (vec![], just_connected.clone()));
+
+    let mut db = other.session("/src/db").await;
+    let (copies, missed) = reached(&mut api, &to_all("2")).await;
+    assert_eq!(addresses(&copies), ["db@laptop"]);
+    assert_eq!(missed, just_connected);
+    assert_eq!(arrived(&mut db).await.len(), 1);
+}
+
+/// It did reach somebody, so it must not say that nothing was done.
+#[tokio::test]
+async fn a_broadcast_asked_again_after_its_only_machine_was_unpaired_is_uncertain() {
+    let (one, other) = paired().await;
+    one.until_connected(true).await;
+    let mut api = one.session("/src/api").await;
+    let _db = other.session("/src/db").await;
+    let request = to_all("hello");
+    assert_eq!(
+        addresses(&reached(&mut api, &request).await.0),
+        ["db@laptop"]
+    );
+    one.ask(Request::Unpair("laptop".parse().unwrap())).await;
+    let again = ask(&mut api, request).await;
+    assert!(
+        matches!(&again, Reply::Failed(why) if why.contains("not paired any more")),
+        "{again:?}"
+    );
 }
 
 /// It does not know that anything was sent, so it asks again.

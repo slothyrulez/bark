@@ -692,6 +692,7 @@ fn a_broadcast_says_who_gets_it_and_that_it_wakes_nobody() {
         ("nano", Missed::NoSession),
         ("farm", Missed::TooMany),
         ("tower", Missed::Unknown),
+        ("laptop", Missed::JustConnected),
     ];
     line.say(&Reply::ToAll {
         copies: vec![
@@ -713,11 +714,32 @@ fn a_broadcast_says_who_gets_it_and_that_it_wakes_nobody() {
          Nobody on the machine nano gets it: no session runs there now.\n\
          Nobody on the machine farm gets it: with its sessions, it would go to more than are allowed.\n\
          Nobody on the machine tower gets it: nobody there got it when it was sent.\n\
+         The machine laptop has only just connected, so sessions there that are not named here may have \
+         missed it.\n\
          A broadcast wakes nobody. The others hear of it at their user's next prompt, or when they \
          call `inbox`. It ends after 24 hours at the latest, and you will not hear who read it.",
         ids[0], ids[1], ids[2]
     );
     assert_eq!(answer(&mut web), expected);
+}
+
+#[test]
+fn a_broadcast_that_reaches_nobody_says_so_and_names_the_machines() {
+    let place = Place::new();
+    let call = json!({"name": "send", "arguments": {"to": "*", "text": "hello"}});
+    let (stub, mut web, first) = cut_short_in(&place, &call);
+    let (mut line, _) = stub.enter("web");
+    assert_eq!(line.hear(), first);
+    line.say(&Reply::ToAll {
+        copies: vec![],
+        missed: vec![("nook".parse().unwrap(), Missed::NotConnected)],
+    });
+    assert_eq!(
+        answer(&mut web),
+        "Nobody got it: no other session runs on this machine.\n\
+         Nobody on the machine nook gets it: it is not connected now, and a broadcast does not wait \
+         for it."
+    );
 }
 
 /// The program was updated, and the old node still runs.

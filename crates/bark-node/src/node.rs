@@ -26,7 +26,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until};
 
 use crate::address::has_address;
-use crate::asking::{Asked, Asking, ToAll, What};
+use crate::asking::{Asked, Asking, Other, ToAll, What};
 use crate::line::AT_ONCE;
 use crate::local::{NOT_KNOWN, check, line};
 use crate::log::{self, log};
@@ -66,6 +66,9 @@ const BROADCAST_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// After its start. Sessions notice that the node was gone and come back after about a second.
 const SETTLING: Duration = Duration::from_secs(5);
+
+/// Why a broadcast was not sent. Then there are no paired machines, or an older session asked.
+const NOBODY: &str = "no other session runs now that it could reach";
 
 /// Between two times that a session is woken. Measured with Claude Code 2.1.353: at 2 seconds the
 /// tenth hook in a row started no turn, and at 2.5 all did.
@@ -127,6 +130,8 @@ pub struct Node {
     wake_at: Option<Instant>,
     /// When all sessions that had the node before are back.
     settled: Instant,
+    /// The same for another machine, counted from when it connected: it cannot have started later.
+    others_settle_in: Duration,
     /// When the history of steps was last checked, and where it was broken then.
     checked: Option<(i64, Option<Break>)>,
     /// To be said once there is a log.
@@ -238,6 +243,7 @@ impl Node {
             tests: HashMap::new(),
             wake_at: None,
             settled: Instant::now() + SETTLING,
+            others_settle_in: SETTLING,
             checked: None,
             exposed,
             clocks: Box::new(|| Clocks::read().map(Clocks::apart)),
@@ -272,10 +278,12 @@ impl Node {
         self
     }
 
-    /// How long it waits from now for sessions to come back, before it sends a broadcast. For tests.
+    /// How long it waits from now for sessions to come back, before it sends a broadcast, and how long
+    /// it takes other machines to be waiting for theirs. For tests.
     #[doc(hidden)]
-    pub fn settled_after(mut self, time: Duration) -> Self {
+    pub fn settled_after(mut self, time: Duration, others: Duration) -> Self {
         self.settled = Instant::now() + time;
+        self.others_settle_in = others;
         self
     }
 
@@ -896,6 +904,7 @@ impl Node {
             } => {
                 let copies = self.hand_out(&name, id, text, content_type, Vec::new());
                 Ok(match copies.await? {
+                    Ok(copies) if copies.is_empty() => Reply::Rejected(NOBODY.into()),
                     Ok(copies) => {
                         let copies = copies.into_iter();
                         Reply::Broadcast(copies.map(|(_, to, copy)| (to, copy)).collect())
@@ -1033,7 +1042,7 @@ impl Node {
                 None => self.ask_machines(What::ToAll(all)).await,
             },
             // Asked again: the client did not hear the answer.
-            Ok(_) => self.reach(all, Vec::new()).await,
+            Ok(_) => self.reach(all, &[]).await,
             Err(error) => {
                 log(&error.to_string());
                 let _ = all.reply.send(Reply::Failed(error.to_string()));
@@ -1041,7 +1050,7 @@ impl Node {
         }
     }
 
-    async fn reach(&mut self, all: ToAll, said: Vec<(MachineKey, MachineName, Elsewhere)>) {
+    async fn reach(&mut self, all: ToAll, others: &[Other]) {
         // Whoever left did not hear that anything was sent, and asks again.
         if all.reply.is_closed() {
             return;
@@ -1057,7 +1066,7 @@ impl Node {
             reply,
             ..
         } = all;
-        let reached = self.try_reach(&name, id, text, content_type, said).await;
+        let reached = self.try_reach(&name, id, text, content_type, others).await;
         let reached = reached.unwrap_or_else(|error| {
             log(&error.to_string());
             Reply::Failed(error.to_string())
@@ -1071,12 +1080,12 @@ impl Node {
         id: MessageId,
         text: Text,
         content_type: Option<ContentType>,
-        said: Vec<(MachineKey, MachineName, Elsewhere)>,
+        others: &[Other],
     ) -> Result<Reply, StoreError> {
         let own = self.key.machine_key();
         let paired = self.store.machines().await?;
         let mut there = Vec::new();
-        for (machine, _, said) in &said {
+        for Other { machine, said, .. } in others {
             // It may have been unpaired meanwhile.
             let is_paired = paired.iter().any(|it| it.partner.machine == *machine);
             if let (true, Elsewhere::Sessions { sessions, more }) = (is_paired, said) {
@@ -1090,32 +1099,25 @@ impl Node {
                 there.push((live.len().saturating_add(more), *machine, live));
             }
         }
-        // The small ones first: a machine may say what it likes, and then only itself is left out.
+        // The small ones first, so one with very many leaves the room to the others. One that lies can
+        // take room from a bigger one, but the sender hears who was left out.
         there.sort_by_key(|(count, ..)| *count);
         let copies = self.hand_out(name, id, text, content_type, there).await?;
         let copies = match copies {
             Ok(copies) => copies,
             Err(why) => return Ok(Reply::Rejected(why)),
         };
-        let without = paired
-            .iter()
-            .filter(|it| copies.iter().all(|(to, ..)| *to != it.partner.machine));
-        let missed = without.map(|it| {
-            let its = said.iter().find(|(key, ..)| *key == it.partner.machine);
-            let why = match its.map(|(.., said)| said) {
-                Some(Elsewhere::NotConnected) => Missed::NotConnected,
-                Some(Elsewhere::Silent) => Missed::Silent,
-                Some(Elsewhere::Sessions { sessions, .. }) => {
-                    match sessions.iter().any(|(_, is)| *is != Presence::Away) {
-                        true => Missed::TooMany,
-                        false => Missed::NoSession,
-                    }
-                }
-                None => Missed::Unknown,
-            };
-            (it.label.clone(), why)
+        if copies.is_empty() && paired.is_empty() {
+            return Ok(Reply::Rejected(NOBODY.into()));
+        }
+        let missed = paired.iter().filter_map(|it| {
+            let machine = it.partner.machine;
+            let gets_it = copies.iter().any(|(to, ..)| *to == machine);
+            let its = others.iter().find(|it| it.machine == machine);
+            Some((it.label.clone(), missed_by(its, gets_it)?))
         });
         let missed = missed.collect();
+        let is_sent = !copies.is_empty();
         let address = |(to, session, outcome)| {
             let machine = match to == own {
                 true => None,
@@ -1125,14 +1127,17 @@ impl Node {
             let machine = machine.map(|it| it.label.clone());
             Some((SessionAddress { session, machine }, outcome))
         };
-        Ok(Reply::ToAll {
-            copies: copies.into_iter().filter_map(address).collect(),
-            missed,
-        })
+        let copies: Vec<_> = copies.into_iter().filter_map(address).collect();
+        if is_sent && copies.is_empty() {
+            let why = "it went only to machines that are not paired any more";
+            return Ok(Reply::Failed(why.into()));
+        }
+        Ok(Reply::ToAll { copies, missed })
     }
 
     /// One copy for each session that runs here, and for those `there`, as long as a whole machine fits:
-    /// with how many it counts, and which it names. Who gets one is fixed the first time, whoever is there when it is asked again.
+    /// with how many it counts, and which it names. Who gets one is fixed the first time, whoever is there
+    /// when it is asked again.
     async fn hand_out(
         &mut self,
         name: &SessionName,
@@ -1152,8 +1157,11 @@ impl Node {
                     all.extend(sessions.into_iter().map(|session| (machine, session)));
                 }
             }
-            if let Some(wrong) = self.not_now(&text).or(wrong_number(all.len())) {
+            if let Some(wrong) = self.not_now(&text).or(too_many(all.len())) {
                 return Ok(Err(wrong));
+            }
+            if all.is_empty() {
+                return Ok(Ok(Vec::new()));
             }
             let sign = |(to_machine, to)| {
                 self.key.sign(Draft {
@@ -1667,15 +1675,21 @@ impl Node {
         };
         let connected = self.machines.as_ref().map(Machines::connected);
         let connected = connected.unwrap_or_default();
+        let other = |machine, label, said| Other {
+            machine,
+            label,
+            said,
+            is_new: false,
+        };
         let machines = paired.into_iter().map(|Paired { label, partner, .. }| {
             let machine = partner.machine;
             if !connected.contains(&machine) {
-                return (machine, label, Elsewhere::NotConnected);
+                return other(machine, label, Elsewhere::NotConnected);
             }
             if !self.asking.waits_for(&machine) {
                 self.tell(&machine, Frame::Who {});
             }
-            (machine, label, Elsewhere::Silent)
+            other(machine, label, Elsewhere::Silent)
         });
         let machines = machines.collect();
         let done = self.asking.add(Asked { what, machines });
@@ -1688,11 +1702,11 @@ impl Node {
             match what {
                 What::Who(reply) => {
                     let machines = machines.into_iter();
-                    let machines = machines.map(|(_, label, said)| (label, said));
+                    let machines = machines.map(|it| (it.label, it.said));
                     // Nobody may be there any more.
                     let _ = reply.send(Reply::Elsewhere(machines.collect()));
                 }
-                What::ToAll(all) => self.reach(all, machines).await,
+                What::ToAll(all) => self.reach(all, &machines).await,
             }
         }
     }
@@ -1778,7 +1792,9 @@ impl Node {
                 sessions.truncate(SESSIONS_MAX);
                 let more = more.saturating_add(u32::try_from(cut).unwrap_or(u32::MAX));
                 let sessions = Elsewhere::Sessions { sessions, more };
-                let done = self.asking.heard(&machine, &sessions);
+                let since = self.machines.as_ref().and_then(|it| it.since(&machine));
+                let is_new = since.is_some_and(|it| it.elapsed() < self.others_settle_in);
+                let done = self.asking.heard(&machine, &sessions, is_new);
                 self.have_heard(done).await;
             }
         }
@@ -1863,16 +1879,32 @@ impl Node {
     }
 }
 
+/// Why a broadcast does not reach a machine, or maybe not all of it. `other` is what it said, unless
+/// the broadcast was sent before.
+fn missed_by(other: Option<&Other>, gets_it: bool) -> Option<Missed> {
+    let runs = |sessions: &[(_, Presence)]| sessions.iter().any(|(_, is)| *is != Presence::Away);
+    let is_new = other.is_some_and(|it| it.is_new);
+    match other.map(|it| &it.said) {
+        Some(Elsewhere::Sessions { sessions, .. }) if !gets_it && runs(sessions) => {
+            Some(Missed::TooMany)
+        }
+        _ if is_new => Some(Missed::JustConnected),
+        _ if gets_it => None,
+        Some(Elsewhere::Sessions { .. }) => Some(Missed::NoSession),
+        Some(Elsewhere::NotConnected) => Some(Missed::NotConnected),
+        Some(Elsewhere::Silent) => Some(Missed::Silent),
+        None => Some(Missed::Unknown),
+    }
+}
+
 /// Why a broadcast does not go to this many sessions.
-fn wrong_number(count: usize) -> Option<String> {
-    match count {
-        0 => Some("no other session runs now that it could reach".into()),
-        1..=BROADCAST_MAX => None,
-        _ => Some(format!(
+fn too_many(count: usize) -> Option<String> {
+    (count > BROADCAST_MAX).then(|| {
+        format!(
             "that would reach {count} sessions, and at most {BROADCAST_MAX} are allowed. You can name \
              some of them instead, but a message to names wakes them"
-        )),
-    }
+        )
+    })
 }
 
 /// Where the copies of a message go. Two names may lead to one mailbox here.

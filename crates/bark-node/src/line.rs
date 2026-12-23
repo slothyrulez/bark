@@ -7,6 +7,7 @@ use bark_link::{Connection, LinkError, LinkKey};
 use bark_proto::{Frame, MachineKey, MessageId};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
+use tokio::time::Instant;
 
 /// How many messages, and how many receipts, are on their way to one machine without an answer.
 pub const AT_ONCE: usize = 16;
@@ -25,6 +26,7 @@ pub struct Heard {
 pub struct Line {
     pub number: u64,
     pub machine: MachineKey,
+    pub since: Instant,
     out: mpsc::Sender<Frame>,
     /// Sent over this connection, and not answered yet.
     pub messages: HashSet<MessageId>,
@@ -83,6 +85,7 @@ impl Line {
         Self {
             number,
             machine,
+            since: Instant::now(),
             out,
             messages: HashSet::new(),
             receipts: HashSet::new(),

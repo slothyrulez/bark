@@ -58,8 +58,7 @@ pub enum Request {
         text: Text,
         content_type: Option<ContentType>,
     },
-    /// The same on this machine alone, from a session that is older than `ToAll`. All of it is done, or nothing. Asked again with
-    /// the same id, it sends nothing again, and tells about the same copies.
+    /// The same on this machine alone, from a session that is older than `ToAll`.
     Broadcast {
         id: MessageId,
         text: Text,
@@ -186,7 +185,7 @@ pub enum Elsewhere {
     },
 }
 
-/// Why no session on a paired machine gets a broadcast.
+/// Why no session on a paired machine gets a broadcast, or maybe not all of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Missed {
@@ -196,6 +195,8 @@ pub enum Missed {
     NoSession,
     /// With its sessions, the broadcast would go to more than are allowed.
     TooMany,
+    /// Those that it named get it. Others may run there that were not back yet after its start.
+    JustConnected,
     /// It was sent before, and only the copies are kept.
     Unknown,
 }
@@ -246,7 +247,7 @@ pub enum Reply {
     ToAll {
         /// Who gets a copy, and what became of it so far.
         copies: Vec<(SessionAddress, Outcome)>,
-        /// The paired machines on which nobody gets one.
+        /// The paired machines on which nobody gets one, or maybe not everybody.
         missed: Vec<(MachineName, Missed)>,
     },
     /// Who got a copy, and what became of it.

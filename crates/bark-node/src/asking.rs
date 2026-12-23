@@ -1,4 +1,4 @@
-//! What needs to know which sessions the paired machines have, and waits until the paired machines have said it.
+//! What needs to know which sessions the paired machines have, and waits until they have said it.
 
 use std::time::Duration;
 
@@ -29,19 +29,28 @@ pub struct ToAll {
 
 pub struct Asked {
     pub what: What,
+    pub machines: Vec<Other>,
+}
+
+/// A paired machine, and what it said.
+pub struct Other {
+    pub machine: MachineKey,
+    pub label: MachineName,
     /// One that is asked counts as silent until it answers.
-    pub machines: Vec<(MachineKey, MachineName, Elsewhere)>,
+    pub said: Elsewhere,
+    /// It had only just connected when it answered.
+    pub is_new: bool,
 }
 
 impl Asked {
     fn waits_for(&self, machine: &MachineKey) -> bool {
         let mut machines = self.machines.iter();
-        machines.any(|(key, _, said)| key == machine && *said == Elsewhere::Silent)
+        machines.any(|it| it.machine == *machine && it.said == Elsewhere::Silent)
     }
 
     fn is_done(&self) -> bool {
         let mut machines = self.machines.iter();
-        machines.all(|(_, _, said)| *said != Elsewhere::Silent)
+        machines.all(|it| it.said != Elsewhere::Silent)
     }
 }
 
@@ -63,11 +72,17 @@ impl Asking {
 
     /// Changes nothing if nobody asked.
     #[must_use]
-    pub fn heard(&mut self, machine: &MachineKey, sessions: &Elsewhere) -> Vec<Asked> {
+    pub fn heard(
+        &mut self,
+        machine: &MachineKey,
+        sessions: &Elsewhere,
+        is_new: bool,
+    ) -> Vec<Asked> {
         for (_, asked) in &mut self.0 {
-            for (key, _, said) in &mut asked.machines {
-                if key == machine && *said == Elsewhere::Silent {
-                    *said = sessions.clone();
+            for it in &mut asked.machines {
+                if it.machine == *machine && it.said == Elsewhere::Silent {
+                    it.said = sessions.clone();
+                    it.is_new = is_new;
                 }
             }
         }

@@ -459,6 +459,9 @@ fn sent_to_all(
     missed: &[(MachineName, Missed)],
 ) -> Answer {
     let mut lines = each_became(to, outcomes, away);
+    if to.is_empty() {
+        lines.push("Nobody got it: no other session runs on this machine.".into());
+    }
     lines.extend(missed.iter().map(|(machine, why)| {
         let why = match why {
             Missed::NotConnected => "it is not connected now, and a broadcast does not wait for it",
@@ -466,6 +469,12 @@ fn sent_to_all(
             Missed::NoSession => "no session runs there now",
             Missed::TooMany => "with its sessions, it would go to more than are allowed",
             Missed::Unknown => "nobody there got it when it was sent",
+            Missed::JustConnected => {
+                return format!(
+                    "The machine {machine} has only just connected, so sessions there that are not named \
+                     here may have missed it."
+                );
+            }
         };
         format!("Nobody on the machine {machine} gets it: {why}.")
     }));
