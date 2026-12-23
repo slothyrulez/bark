@@ -142,6 +142,8 @@ pub struct Node {
 struct Session {
     mailbox: SessionName,
     process: Option<Process>,
+    /// Whether it had this mailbox before it entered.
+    is_back: bool,
 }
 
 /// Claude Code's are UUIDs. In bytes.
@@ -488,6 +490,59 @@ impl Node {
         }
     }
 
+    /// For the session of this process, which is in the mailbox `from`.
+    async fn rename(
+        &mut self,
+        from: &SessionName,
+        to: SessionName,
+        process: Option<Process>,
+    ) -> Result<Renamed, StoreError> {
+        let mut renamed = self.store.rename(from, &to).await?;
+        if renamed == Renamed::Taken
+            && let Some(last) = self.last_in(&to).await?
+            && (Some(last) == process || !last.runs())
+        {
+            renamed = self.store.take_over(from, &to).await?;
+        }
+        if renamed == Renamed::Done {
+            self.moved(from, &to).await;
+        }
+        Ok(renamed)
+    }
+
+    async fn moved(&mut self, from: &SessionName, to: &SessionName) {
+        let sessions = self.sessions.values_mut();
+        for session in sessions.filter(|session| session.mailbox == *from) {
+            session.mailbox = to.clone();
+        }
+        // Mail may wait there that a closed session left.
+        self.wake().await;
+    }
+
+    /// Names the mailbox of that session after its title. The new name, if there is one.
+    async fn titled(
+        &mut self,
+        process: Process,
+        title: &str,
+    ) -> Result<Option<SessionName>, StoreError> {
+        let Some(own) = self.mailbox(process).cloned() else {
+            return Ok(None);
+        };
+        let named = self.store.entitle(&own, title).await?;
+        if let Some(name) = &named {
+            self.moved(&own, name).await;
+        }
+        Ok(named)
+    }
+
+    /// The one mailbox among these that has no session now, if there is just one.
+    fn only_free(&self, mailboxes: Vec<(SessionName, Process)>) -> Option<SessionName> {
+        let names = mailboxes.into_iter().map(|(name, _)| name);
+        let is_free = |name: &SessionName| self.sessions.values().all(|its| its.mailbox != *name);
+        let mut free = names.filter(is_free);
+        free.next().filter(|_| free.next().is_none())
+    }
+
     /// The process that last had this mailbox. After a start of the node it may run without being back.
     async fn last_in(&self, mailbox: &SessionName) -> Result<Option<Process>, StoreError> {
         let process = self.store.process_of(mailbox).await?;
@@ -592,6 +647,19 @@ impl Node {
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
             }));
         }
+        if let Request::Titled { session, title } = request {
+            let process = peer.pid.and_then(|pid| Process::above(session, pid));
+            let Some(process) = process else {
+                return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
+            };
+            return Ok(Reply::Titled(self.titled(process, &title).await?));
+        }
+        if let Request::IsBack = request {
+            let session = self.sessions.get(&peer.number);
+            return Ok(Reply::IsBack(
+                session.is_some_and(|session| session.is_back),
+            ));
+        }
         let own = self.key.machine_key();
         if let Request::Log { id, at_most } = request {
             let tracks = self.store.tracks(&own, id, at_most.min(LOGGED)).await?;
@@ -665,23 +733,36 @@ impl Node {
                 Some(conversation) => self.store.mailbox_of(folder, conversation).await?,
                 None => None,
             };
-            let known: Vec<_> = before.iter().chain(&its).collect();
             let process = peer.pid.and_then(Process::parent);
-            // An older bark did not say which process it was.
-            let is_back = match &before {
-                Some(before) => match self.last_in(before).await? {
-                    Some(last) => Some(last) == process,
-                    None => true,
-                },
-                None => false,
-            };
-            let name = self.store.enter_one_of(folder, &known).await?;
-            let is_back = match &before {
-                Some(before) if is_back => {
-                    self.store.leads_to(before).await? == self.store.leads_to(&name).await?
+            let all = self.store.processes().await?.into_iter();
+            let all = all.filter_map(|(name, its)| Some((name, serde_json::from_str(&its).ok()?)));
+            let (own, others): (Vec<(_, Process)>, Vec<_>) =
+                all.partition(|(_, its)| Some(*its) == process);
+            // After a start of the node, sessions come back one by one. Until then nobody gets theirs.
+            let held = others.into_iter().filter(|(_, its)| its.runs());
+            let held: Vec<_> = held.map(|(name, _)| name).collect();
+            // Its name from before may be nobody's or another's by now, if a hook renamed the mailbox. Then
+            // it is the one of its process, if there is only one: a program may run several agents. An
+            // older bark did not say which process it was.
+            let had = match before {
+                Some(before) if self.store.leads_to(&before).await?.is_some() => {
+                    let last = self.last_in(&before).await?;
+                    match last.is_none() || last == process {
+                        true => Some(before),
+                        false => self.only_free(own),
+                    }
                 }
-                _ => false,
+                Some(_) => self.only_free(own),
+                None => None,
             };
+            let its_own = match &had {
+                Some(had) => self.store.leads_to(had).await?,
+                None => None,
+            };
+            let known: Vec<_> = had.iter().chain(&its).collect();
+            let name = self.store.enter_one_of(folder, &known, &held).await?;
+            let mailbox = self.store.leads_to(&name).await?;
+            let is_back = its_own.is_some() && its_own == mailbox;
             let written = process.and_then(|process| serde_json::to_string(&process).ok());
             self.store.set_process(&name, written).await?;
             // It says what it was started with. Its hooks may have told a newer one since.
@@ -691,6 +772,7 @@ impl Node {
             let session = Session {
                 mailbox: name.clone(),
                 process,
+                is_back,
             };
             self.sessions.insert(number, session);
             self.wake().await;
@@ -700,6 +782,8 @@ impl Node {
             Request::Enter { .. }
             | Request::Wait { .. }
             | Request::Unread { .. }
+            | Request::Titled { .. }
+            | Request::IsBack
             | Request::Status
             | Request::Processes
             | Request::Version
@@ -770,22 +854,8 @@ impl Node {
                     let reason = format!("a session named {to} could pass for somebody else");
                     return Ok(Reply::Rejected(reason));
                 }
-                let mut renamed = self.store.rename(&name, &to).await?;
-                if renamed == Renamed::Taken
-                    && let Some(last) = self.last_in(&to).await?
-                    && (Some(last) == self.sessions.get(&number).and_then(|its| its.process)
-                        || !last.runs())
-                {
-                    renamed = self.store.take_over(&name, &to).await?;
-                }
-                if renamed == Renamed::Done
-                    && let Some(session) = self.sessions.get_mut(&number)
-                {
-                    session.mailbox = to;
-                    // Mail may wait there that a closed session left.
-                    self.wake().await;
-                }
-                Ok(Reply::Renamed(renamed))
+                let process = self.sessions.get(&number).and_then(|its| its.process);
+                Ok(Reply::Renamed(self.rename(&name, to, process).await?))
             }
             Request::Send {
                 to,

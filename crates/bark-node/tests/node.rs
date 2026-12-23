@@ -1654,12 +1654,20 @@ async fn what_is_no_conversation_is_not_kept() {
         let (mut one, mut two) = (node.client().await, node.client().await);
         resume(&mut one, "/src/web", "1").await;
         assert_eq!(resume(&mut two, "/src/web", &what).await.as_str(), "web-2");
-        drop((one, two));
-        node.stop();
-        let node = start(&folders);
-        let back = resume(&mut node.client().await, "/src/web", &what).await;
-        let expected = if is_kept { "web-2" } else { "web" };
-        assert_eq!(back.as_str(), expected, "{} bytes", what.len());
+        let Reply::Status(status) = one.ask(&Request::Status).await.unwrap() else {
+            panic!("no status");
+        };
+        let mut mailboxes = status.mailboxes.iter();
+        let (its, _) = mailboxes
+            .find(|(its, _)| its.name.as_str() == "web-2")
+            .unwrap();
+        let expected = is_kept.then_some(what.as_str());
+        assert_eq!(
+            its.conversation.as_deref(),
+            expected,
+            "{} bytes",
+            what.len()
+        );
     }
 }
 

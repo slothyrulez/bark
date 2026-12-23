@@ -157,6 +157,9 @@ CREATE INDEX history_pairings ON history (position) WHERE kind IN ('paired', 'un
 ALTER TABLE inbox ADD COLUMN in_reply_to TEXT",
     // Its last session. Without it nobody can tell whether that has ended.
     "ALTER TABLE mailboxes ADD COLUMN process TEXT",
+    // Where its name comes from. NULL: from its folder, or an older bark did not say. Empty: somebody
+    // chose it. Otherwise from the title of its session, which makes this name.
+    "ALTER TABLE mailboxes ADD COLUMN titled TEXT",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.

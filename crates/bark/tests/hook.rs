@@ -5,6 +5,7 @@ mod place;
 mod server;
 
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::net::UnixListener;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -399,17 +400,16 @@ fn before_a_prompt_it_says_what_ended_without_an_acknowledgement() {
     });
 }
 
-/// It would hold up the prompt.
+/// It would hold up the prompt. Nor does it say that something failed: often the computer is only busy,
+/// and the mail is there at the next prompt.
 #[test]
 fn a_node_that_does_not_answer_holds_up_no_prompt() {
     let place = Place::new();
     place.folders.prepare().unwrap();
     let _silent = UnixListener::bind(place.folders.socket()).unwrap();
     let started = Instant::now();
-    assert_eq!(
-        process::run(&mut hook(&place, "unread")).status.code(),
-        Some(1)
-    );
+    let nothing = (Some(0), String::new(), String::new());
+    assert_eq!(said(process::run(&mut hook(&place, "unread"))), nothing);
     assert!(started.elapsed() < Duration::from_secs(4));
 }
 
@@ -529,4 +529,67 @@ fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
     assert_eq!(two.name(), "web-2");
     let mut one = resumed(&place, "one");
     assert_eq!(one.name(), "web");
+}
+
+/// The hook before a prompt, as Claude Code runs it in a session with this name.
+fn prompt(place: &Place, title: &str) -> String {
+    let input = json!({"session_id": "1", "session_title": title, "prompt": "SECRET"});
+    let mut command = hook(place, "unread");
+    let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let (code, out, error) = said(child.wait_with_output().unwrap());
+    assert_eq!((code, error.as_str()), (Some(0), ""));
+    out
+}
+
+#[test]
+fn a_session_gets_the_name_that_it_has_in_claude_code() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let expected = "bark: you are fix-the-login now, after the name of your session.\n";
+    assert_eq!(prompt(&place, "Fix the login!"), expected);
+    assert_eq!(prompt(&place, "Fix the login!"), "", "only once");
+    assert_eq!(web.name(), "fix-the-login");
+    for nothing in ["", "日本", "Claude", "user"] {
+        assert_eq!(prompt(&place, nothing), "", "{nothing}");
+    }
+    assert!(prompt(&place, "front").contains("you are front now"));
+    // The node forgets who is there, and the MCP server knows only the first name.
+    place.kill();
+    assert_eq!(web.name(), "front");
+    web.works("rename", json!({"name": "mine"}));
+    assert_eq!(prompt(&place, "front"), "", "it chose another");
+    assert_eq!(web.name(), "mine");
+}
+
+/// Choosing the name that it has keeps it too.
+#[test]
+fn a_chosen_name_does_not_follow_the_title() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    prompt(&place, "front");
+    web.works("rename", json!({"name": "front"}));
+    assert_eq!(prompt(&place, "other"), "");
+    assert_eq!(web.name(), "front");
+}
+
+/// The hook must not wait for an input that never ends.
+#[test]
+fn an_input_that_stays_open_does_not_hide_what_is_unread() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    web.name();
+    Other::new(&place).send("SECRET");
+    let mut child = hook(&place, "unread")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let open = child.stdin.take();
+    let (code, out, _) = said(child.wait_with_output().unwrap());
+    drop(open);
+    assert_eq!(code, Some(0));
+    assert!(out.starts_with("bark: 1 unread"), "{out}");
 }

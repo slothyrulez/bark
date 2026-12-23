@@ -8,9 +8,17 @@ wait.
 
 ## Not released yet
 
+- **bark starts in agents that hide `XDG_RUNTIME_DIR` from it**, such as Codex. It did not start there, and Codex did not say so
+- **A session is called what you call it in Claude Code**, with `/rename` or `claude --name`. Other sessions see that name at the
+  next prompt, also on paired machines. A name that it chose with bark's `rename` stays, and names that Claude Code makes up
+  itself are not used
 - **A mailbox with a chosen name waits for its own session.** A new session in the same folder could take the mailbox of a closed
   one, with its name and its mail. Now it does so only if the name is the default one, such as `web-2`, or if it takes the same
   name with `rename`. A mailbox that was closed before this update cannot be taken over like that
+- **Sessions that run keep their mailboxes when the node starts again.** Before, two sessions of one folder with default names could
+  come back in each other's
+- **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on
+  and the next one shows the mail
 - **A message that wakes a session no longer looks like an error there.** Run `bark setup --write` once after the update, and
   start your sessions again
 - **`send` says what happened to a message for another machine.** It waits up to a second for that machine, so it normally says
