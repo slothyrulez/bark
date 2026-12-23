@@ -114,6 +114,20 @@ async fn process_of(place: &Place, name: &str) -> Process {
     its.unwrap().1
 }
 
+/// By itself, so that mail can wake it.
+async fn comes_back(other: &mut Server, name: &str) {
+    let until = std::time::Instant::now() + process::LIMIT;
+    loop {
+        let who = other.works("who", json!({}));
+        let mut running = who.lines().filter(|line| line.contains("Running, "));
+        if running.any(|line| line.contains(name)) {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "it stays away: {who}");
+        tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
+    }
+}
+
 /// What the agent in the background hears before a prompt.
 fn prompt(place: &Place) -> String {
     let mut child = Command::new(BARK)
@@ -259,15 +273,21 @@ async fn a_window_that_is_used_again_comes_back_after_a_start_of_the_node() {
     assert_eq!(old.name(), "web-2");
     place.kill();
     assert_eq!(new.name(), "front");
-    let until = std::time::Instant::now() + process::LIMIT;
-    let runs = |who: String| {
-        let mut running = who.lines().filter(|line| line.contains("Running, "));
-        running.any(|line| line.contains("web-2"))
-    };
-    while !runs(new.works("who", json!({}))) {
-        assert!(std::time::Instant::now() < until, "it stays away");
-        tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
-    }
+    comes_back(&mut new, "web-2").await;
+}
+
+/// Nothing moved, and somebody works in it as before.
+#[tokio::test]
+async fn a_window_that_kept_its_mailbox_comes_back_after_a_start_of_the_node() {
+    let (place, claude) = (Place::new(), Claude::new());
+    let mut old = terminal(&place, &claude, "/src/web");
+    assert_eq!(old.name(), "web");
+    let mut api = terminal(&place, &claude, "/src/api");
+    claude.write(process_of(&place, "web").await, json!({}));
+    assert_eq!(old.name(), "web");
+    place.kill();
+    assert_eq!(api.name(), "api");
+    comes_back(&mut api, "web").await;
 }
 
 /// The same terminal may start another session and move that too. Then nobody is there again.

@@ -583,15 +583,6 @@ impl Node {
         Ok(process.and_then(|process| serde_json::from_str(&process).ok()))
     }
 
-    /// Its connection has no mailbox any more.
-    async fn end_window(&mut self, mailbox: &SessionName) -> Result<(), StoreError> {
-        let its = self
-            .sessions
-            .extract_if(|_, session| session.mailbox == *mailbox);
-        self.ended.extend(its.map(|(number, _)| number));
-        self.store.leave(mailbox).await
-    }
-
     /// Whether the session of this process has to hear it. It hears it once.
     fn hears_that_it_went_on(&mut self, process: Process) -> bool {
         let mut sessions = self.sessions.values_mut();
@@ -780,10 +771,11 @@ impl Node {
                 return Ok(Reply::Failed("enter a mailbox first".into()));
             };
             let folder = Path::new(&folder);
-            let (its, is_first) = match conversation.as_deref().filter(|it| is_conversation(it)) {
+            let conversation = conversation.filter(|it| is_conversation(it));
+            let (its, is_first) = match &conversation {
                 Some(conversation) => (
                     self.store.mailbox_of(folder, conversation).await?,
-                    self.store.is_first(conversation).await?,
+                    !self.store.has_come(conversation).await?,
                 ),
                 None => (None, false),
             };
@@ -822,8 +814,15 @@ impl Node {
                 }
                 _ => None,
             };
+            if let Some(conversation) = &conversation {
+                self.store.comes(conversation, left).await?;
+            }
             if let Some(left) = left {
-                self.end_window(left).await?;
+                // Its connection has no mailbox any more.
+                let ended = self
+                    .sessions
+                    .extract_if(|_, session| session.mailbox == *left);
+                self.ended.extend(ended.map(|(number, _)| number));
                 held.retain(|name| name != left);
             }
             let known: Vec<_> = had.iter().chain(&its).chain(left).collect();

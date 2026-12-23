@@ -122,10 +122,37 @@ impl Store {
         }
     }
 
-    /// Whether no session with this conversation has asked before. From now on one has.
-    pub async fn is_first(&mut self, conversation: &str) -> Result<bool, StoreError> {
-        let sql = "INSERT OR IGNORE INTO conversations (id) VALUES (?1)";
-        Ok(self.connection.execute(sql, (conversation,)).await? == 1)
+    /// Whether a session with this conversation came before.
+    pub async fn has_come(&self, conversation: &str) -> Result<bool, StoreError> {
+        let sql = "SELECT 1 FROM conversations WHERE id = ?1";
+        let mut rows = self.connection.query(sql, (conversation,)).await?;
+        Ok(rows.next().await?.is_some())
+    }
+
+    /// A session with this conversation is here, and gets the mailbox that it left behind in another
+    /// process, if there is one. Both or neither: it would not get it at a second time.
+    pub async fn comes(
+        &mut self,
+        conversation: &str,
+        left: Option<&SessionName>,
+    ) -> Result<(), StoreError> {
+        let now = self.now();
+        whole(&mut self.connection, async |step| {
+            let sql = "INSERT OR IGNORE INTO conversations (id) VALUES (?1)";
+            step.execute(sql, (conversation,)).await?;
+            if let Some(left) = left {
+                let sql = "UPDATE mailboxes SET process = NULL, conversation = ?2, used_at = ?3
+                    WHERE name = ?1";
+                step.execute(sql, (left.to_string(), conversation, now))
+                    .await?;
+            }
+            Ok(())
+        })
+        .await?;
+        if let Some(left) = left {
+            self.live.remove(left);
+        }
+        Ok(())
     }
 
     pub async fn is_in(&self, folder: &Path, name: &SessionName) -> Result<bool, StoreError> {

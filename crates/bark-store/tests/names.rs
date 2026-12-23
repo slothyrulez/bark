@@ -644,11 +644,35 @@ async fn a_mailbox_in_use_is_not_given_away_and_stays_that_of_its_conversation()
 #[tokio::test]
 async fn a_conversation_comes_for_the_first_time_only_once() {
     let mut node = Node::new().await;
-    assert!(node.store.is_first("one").await.unwrap());
-    assert!(!node.store.is_first("one").await.unwrap());
+    assert!(!node.store.has_come("one").await.unwrap());
+    node.store.comes("one", None).await.unwrap();
+    node.store.comes("one", None).await.unwrap();
     node = node.reopen().await;
-    assert!(!node.store.is_first("one").await.unwrap());
-    assert!(node.store.is_first("two").await.unwrap());
+    assert!(node.store.has_come("one").await.unwrap());
+    assert!(!node.store.has_come("two").await.unwrap());
+}
+
+/// The node may die right after it. Then the session asks again, but it does not come for the first time.
+#[tokio::test]
+async fn a_conversation_comes_together_with_the_mailbox_that_it_left_behind() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    node.enter("/src/web").await;
+    let window = "the window".to_owned();
+    for mailbox in ["web", "web-2"] {
+        let mailbox = name(mailbox);
+        let written = node.store.set_process(&mailbox, Some(window.clone())).await;
+        written.unwrap();
+    }
+    let left = name("web");
+    node.store.comes("one", Some(&left)).await.unwrap();
+    let live = node.store.mailboxes().await.unwrap();
+    assert_eq!(live, [(left, false), (name("web-2"), true)]);
+    node = node.reopen().await;
+    assert!(node.store.has_come("one").await.unwrap());
+    let others = node.store.processes().await.unwrap();
+    assert_eq!(others, [(name("web-2"), window)], "nobody holds it");
+    assert_eq!(node.resume("/src/web", "one").await, "web");
 }
 
 /// Its mailbox may be somebody else's by the time that it comes back.
@@ -668,9 +692,9 @@ async fn a_conversation_of_an_older_bark_does_not_come_for_the_first_time() {
     }
     store.remember(&name("web"), "one").await.unwrap();
     store.close().await.unwrap();
-    let mut store = Store::open(&path, &key).await.unwrap();
-    assert!(!store.is_first("one").await.unwrap());
-    assert!(store.is_first("two").await.unwrap());
+    let store = Store::open(&path, &key).await.unwrap();
+    assert!(store.has_come("one").await.unwrap());
+    assert!(!store.has_come("two").await.unwrap());
 }
 
 /// As after `/clear`, or when somebody resumes another conversation inside a session.

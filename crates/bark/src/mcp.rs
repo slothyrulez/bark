@@ -110,7 +110,7 @@ struct Session {
     /// It moved to the background, and the agent does not know yet. Shared, because `Session` is locked while
     /// the node is asked, and an answer that is ready must not wait for the next one.
     went_on: Arc<AtomicBool>,
-    /// The job to which its session had moved when it last got a mailbox. So somebody uses it again.
+    /// The job to which its session had moved at the last call of a tool. So somebody works here still.
     used_after: Option<String>,
     client: Option<Client>,
 }
@@ -125,6 +125,7 @@ impl Session {
         if cancelled() {
             return Err(Failure::Cancelled);
         }
+        self.used_after = moved_to().await;
         if let Some(to) = self.moved.take() {
             return Err(Failure::Moved { to, asked: false });
         }
@@ -205,7 +206,6 @@ impl Session {
             }
             other => return Err(unexpected(other)),
         };
-        self.used_after = moved_to().await;
         self.name = Some(name.clone());
         Ok((client, name))
     }

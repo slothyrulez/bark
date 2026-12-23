@@ -45,7 +45,7 @@ The mailbox stays when the session ends, so messages wait for the next one. A ma
 session. A new session there gets it only if it takes the same name.
 
 If you move a session to the background with the left arrow, its mailbox goes along, and bark tells the agent. The old terminal
-only shows it from then on. If you start to work there again, that session gets a mailbox of its own, and the two never mix.
+only shows it from then on. If an agent uses bark from there again, it counts as another session of that folder.
 
 `/background` ends the old process, and bark cannot see which session it was: the agent has to take its old name again with
 `rename`.
