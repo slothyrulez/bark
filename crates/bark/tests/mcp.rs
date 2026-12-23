@@ -714,6 +714,23 @@ fn a_send_in_no_hurry_is_not_sent_through_an_older_node() {
     assert!(said.contains("without `no_hurry`"), "{said}");
 }
 
+/// Only for what an older node does not know. Whatever else went wrong, it may have been sent.
+#[test]
+fn a_send_that_failed_does_not_blame_the_age_of_the_node() {
+    for (no_hurry, why) in [(true, "the disk is full"), (false, NOT_KNOWN)] {
+        let place = Place::new();
+        let (_stub, mut web, mut line) = entered(&place);
+        let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "send",
+            "arguments": {"to": "api", "text": "thank you", "no_hurry": no_hurry}}});
+        web.write(&call.to_string());
+        line.hear();
+        line.say(&Reply::Failed(why.into()));
+        let said = answer(&mut web);
+        assert!(said.starts_with("It is not certain"), "{said}");
+        assert!(said.contains(why), "{said}");
+    }
+}
+
 /// Also when the first answer was lost: then it asks for the same broadcast again.
 #[test]
 fn a_broadcast_says_who_gets_it_and_that_it_wakes_nobody() {
