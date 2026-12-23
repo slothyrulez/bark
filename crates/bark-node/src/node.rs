@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, TryLockError};
 use std::future::Future;
 use std::io::{self, ErrorKind};
@@ -894,7 +894,7 @@ impl Node {
                 text,
                 content_type,
             } => {
-                let copies = self.hand_out(&name, id, text, content_type, Vec::new(), 0);
+                let copies = self.hand_out(&name, id, text, content_type, Vec::new());
                 Ok(match copies.await? {
                     Ok(copies) => {
                         let copies = copies.into_iter();
@@ -1075,28 +1075,24 @@ impl Node {
     ) -> Result<Reply, StoreError> {
         let own = self.key.machine_key();
         let paired = self.store.machines().await?;
-        let (mut there, mut hidden) = (Vec::new(), 0);
+        let mut there = Vec::new();
         for (machine, _, said) in &said {
             // It may have been unpaired meanwhile.
             let is_paired = paired.iter().any(|it| it.partner.machine == *machine);
-            let (true, Elsewhere::Sessions { sessions, more }) = (is_paired, said) else {
-                continue;
-            };
-            let live = sessions.iter().filter(|(_, is)| *is != Presence::Away);
-            // It names those that run first, so more of them run only if all of these do.
-            if live.clone().count() == sessions.len() {
-                hidden += usize::try_from(*more).unwrap_or(usize::MAX);
-            }
-            for (session, _) in live {
-                let one = (*machine, session.clone());
-                if !there.contains(&one) {
-                    there.push(one);
-                }
+            if let (true, Elsewhere::Sessions { sessions, more }) = (is_paired, said) {
+                let live = sessions.iter().filter(|(_, is)| *is != Presence::Away);
+                // It names those that run first, so more of them run only if all of these do.
+                let more = match live.clone().count() == sessions.len() {
+                    true => usize::try_from(*more).unwrap_or(usize::MAX),
+                    false => 0,
+                };
+                let live: BTreeSet<_> = live.map(|(name, _)| name.clone()).collect();
+                there.push((live.len().saturating_add(more), *machine, live));
             }
         }
-        let copies = self
-            .hand_out(name, id, text, content_type, there, hidden)
-            .await?;
+        // The small ones first: a machine may say what it likes, and then only itself is left out.
+        there.sort_by_key(|(count, ..)| *count);
+        let copies = self.hand_out(name, id, text, content_type, there).await?;
         let copies = match copies {
             Ok(copies) => copies,
             Err(why) => return Ok(Reply::Rejected(why)),
@@ -1109,7 +1105,12 @@ impl Node {
             let why = match its.map(|(.., said)| said) {
                 Some(Elsewhere::NotConnected) => Missed::NotConnected,
                 Some(Elsewhere::Silent) => Missed::Silent,
-                Some(Elsewhere::Sessions { .. }) => Missed::NoSession,
+                Some(Elsewhere::Sessions { sessions, .. }) => {
+                    match sessions.iter().any(|(_, is)| *is != Presence::Away) {
+                        true => Missed::TooMany,
+                        false => Missed::NoSession,
+                    }
+                }
                 None => Missed::Unknown,
             };
             (it.label.clone(), why)
@@ -1130,16 +1131,15 @@ impl Node {
         })
     }
 
-    /// One copy for each session that runs here, and for those `there`. `hidden` is how many more there
-    /// may be. Who gets one is fixed the first time, whoever is there when it is asked again.
+    /// One copy for each session that runs here, and for those `there`, as long as a whole machine fits:
+    /// with how many it counts, and which it names. Who gets one is fixed the first time, whoever is there when it is asked again.
     async fn hand_out(
         &mut self,
         name: &SessionName,
         id: MessageId,
         text: Text,
         content_type: Option<ContentType>,
-        there: Vec<(MachineKey, SessionName)>,
-        hidden: usize,
+        there: Vec<(usize, MachineKey, BTreeSet<SessionName>)>,
     ) -> Result<Result<Vec<(MachineKey, SessionName, Outcome)>, String>, StoreError> {
         let mut copies = self.store.copies(name, id).await?;
         if copies.is_empty() {
@@ -1147,9 +1147,12 @@ impl Node {
             let live = self.store.mailboxes().await?.into_iter();
             let others = live.filter(|(other, is_live)| *is_live && other != name);
             let mut all: Vec<_> = others.map(|(other, _)| (own, other)).collect();
-            all.extend(there);
-            let wrong = self.not_now(&text);
-            if let Some(wrong) = wrong.or(wrong_number(all.len().saturating_add(hidden))) {
+            for (count, machine, sessions) in there {
+                if all.len().saturating_add(count) <= BROADCAST_MAX {
+                    all.extend(sessions.into_iter().map(|session| (machine, session)));
+                }
+            }
+            if let Some(wrong) = self.not_now(&text).or(wrong_number(all.len())) {
                 return Ok(Err(wrong));
             }
             let sign = |(to_machine, to)| {

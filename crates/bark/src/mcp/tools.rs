@@ -464,7 +464,8 @@ fn sent_to_all(
             Missed::NotConnected => "it is not connected now, and a broadcast does not wait for it",
             Missed::Silent => "it did not say in time which sessions it has",
             Missed::NoSession => "no session runs there now",
-            Missed::Unknown => "it was not connected, or no session ran there",
+            Missed::TooMany => "with its sessions, it would go to more than are allowed",
+            Missed::Unknown => "nobody there got it when it was sent",
         };
         format!("Nobody on the machine {machine} gets it: {why}.")
     }));

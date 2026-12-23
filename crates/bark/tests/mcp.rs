@@ -690,6 +690,7 @@ fn a_broadcast_says_who_gets_it_and_that_it_wakes_nobody() {
         ("nook", Missed::NotConnected),
         ("desk", Missed::Silent),
         ("nano", Missed::NoSession),
+        ("farm", Missed::TooMany),
         ("tower", Missed::Unknown),
     ];
     line.say(&Reply::ToAll {
@@ -710,7 +711,8 @@ fn a_broadcast_says_who_gets_it_and_that_it_wakes_nobody() {
          for it.\n\
          Nobody on the machine desk gets it: it did not say in time which sessions it has.\n\
          Nobody on the machine nano gets it: no session runs there now.\n\
-         Nobody on the machine tower gets it: it was not connected, or no session ran there.\n\
+         Nobody on the machine farm gets it: with its sessions, it would go to more than are allowed.\n\
+         Nobody on the machine tower gets it: nobody there got it when it was sent.\n\
          A broadcast wakes nobody. The others hear of it at their user's next prompt, or when they \
          call `inbox`. It ends after 24 hours at the latest, and you will not hear who read it.",
         ids[0], ids[1], ids[2]

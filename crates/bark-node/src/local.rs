@@ -194,6 +194,8 @@ pub enum Missed {
     /// It is connected, but did not say in time which sessions it has.
     Silent,
     NoSession,
+    /// With its sessions, the broadcast would go to more than are allowed.
+    TooMany,
     /// It was sent before, and only the copies are kept.
     Unknown,
 }

@@ -2298,35 +2298,52 @@ async fn a_machine_gets_a_message_for_each_session_that_it_named_in_time() {
     peer.hears_nothing().await;
 }
 
+/// Otherwise one machine could stop every broadcast, by what it says.
 #[tokio::test]
-async fn the_sessions_of_all_machines_together_count_for_the_limit() {
+async fn a_machine_with_too_many_sessions_is_left_out_and_stops_no_other() {
     let one = Computer::new().await;
-    let mut peer = Peer::of(&one).await;
+    let mut big = Peer::named(&one, "big").await;
+    let mut small = Peer::named(&one, "small").await;
     let mut web = one.session("/src/web").await;
     let mut api = one.session("/src/api").await;
-    for (there, more, count) in [
-        (BROADCAST_MAX, 0, Some(BROADCAST_MAX + 1)),
-        (BROADCAST_MAX, 7, Some(BROADCAST_MAX + 8)),
-        (BROADCAST_MAX - 1, 0, None),
-    ] {
-        let asks = tokio::spawn(async move {
-            let said = ask(&mut api, to_all("hello")).await;
-            (said, api)
-        });
-        assert_eq!(peer.hear().await, Frame::Who {});
-        let sessions = (0..there).map(|it| (format!("s{it}").parse().unwrap(), Presence::Running));
-        let sessions = sessions.collect();
-        peer.say(Frame::Sessions { sessions, more }).await;
-        let (said, client) = asks.await.unwrap();
-        api = client;
-        match (said, count) {
-            (Reply::Rejected(why), Some(count)) => {
-                assert!(why.contains(&format!("{count} sessions")), "{why}");
-                assert_eq!(arrived_now(&mut web).await, []);
-            }
-            (Reply::ToAll { copies, .. }, None) => assert_eq!(copies.len(), BROADCAST_MAX),
-            other => panic!("{other:?}"),
+    let sessions = |count: usize, more| {
+        let names = (0..count).map(|it| (format!("s{it}").parse().unwrap(), Presence::Running));
+        Frame::Sessions {
+            sessions: names.collect(),
+            more,
         }
+    };
+    // One is here, and two are on the small one.
+    let room = BROADCAST_MAX - 3;
+    for (number, (count, more, fits)) in [
+        (room, 0, true),
+        (room + 1, 0, false),
+        (room, 1, false),
+        (BROADCAST_MAX, u32::MAX, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let asks = tokio::spawn(async move { (reached(&mut api, &to_all("hello")).await, api) });
+        for (peer, says) in [
+            (&mut big, sessions(count, more)),
+            (&mut small, sessions(2, 0)),
+        ] {
+            while peer.hear().await != (Frame::Who {}) {}
+            peer.say(says).await;
+        }
+        let ((copies, missed), client) = asks.await.unwrap();
+        api = client;
+        let to = addresses(&copies);
+        assert_eq!(
+            to[..3],
+            ["web", "s0@small", "s1@small"],
+            "{count} and {more}"
+        );
+        assert_eq!(to.len(), if fits { BROADCAST_MAX } else { 3 });
+        let left_out = [("big".to_owned(), Missed::TooMany)];
+        assert_eq!(missed, left_out[usize::from(fits)..]);
+        assert_eq!(arrived(&mut web).await.len(), number + 1);
     }
 }
 
