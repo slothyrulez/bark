@@ -155,6 +155,8 @@ CREATE INDEX history_pairings ON history (position) WHERE kind IN ('paired', 'un
     // Of the message, whose text is deleted long before the row is. Only this id stays.
     "ALTER TABLE outbox ADD COLUMN in_reply_to TEXT;
 ALTER TABLE inbox ADD COLUMN in_reply_to TEXT",
+    // Its last session. Without it nobody can tell whether that has ended.
+    "ALTER TABLE mailboxes ADD COLUMN process TEXT",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.

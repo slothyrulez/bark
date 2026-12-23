@@ -488,6 +488,12 @@ impl Node {
         }
     }
 
+    /// The process that last had this mailbox. After a start of the node it may run without being back.
+    async fn last_in(&self, mailbox: &SessionName) -> Result<Option<Process>, StoreError> {
+        let process = self.store.process_of(mailbox).await?;
+        Ok(process.and_then(|process| serde_json::from_str(&process).ok()))
+    }
+
     /// Of the newest connection, because an MCP server may be started again.
     fn mailbox(&self, of: Process) -> Option<&SessionName> {
         let sessions = self.sessions.iter();
@@ -660,20 +666,27 @@ impl Node {
                 None => None,
             };
             let known: Vec<_> = before.iter().chain(&its).collect();
+            let process = peer.pid.and_then(Process::parent);
+            let is_back = match (&before, process) {
+                (Some(before), Some(process)) => self.last_in(before).await? == Some(process),
+                _ => false,
+            };
             let name = self.store.enter_one_of(folder, &known).await?;
             let is_back = match &before {
-                Some(before) => {
+                Some(before) if is_back => {
                     self.store.leads_to(before).await? == self.store.leads_to(&name).await?
                 }
-                None => false,
+                _ => false,
             };
+            let written = process.and_then(|process| serde_json::to_string(&process).ok());
+            self.store.set_process(&name, written).await?;
             // It says what it was started with. Its hooks may have told a newer one since.
             if !is_back {
                 self.remember(&name, conversation).await;
             }
             let session = Session {
                 mailbox: name.clone(),
-                process: peer.pid.and_then(Process::parent),
+                process,
             };
             self.sessions.insert(number, session);
             self.wake().await;
@@ -753,7 +766,13 @@ impl Node {
                     let reason = format!("a session named {to} could pass for somebody else");
                     return Ok(Reply::Rejected(reason));
                 }
-                let renamed = self.store.rename(&name, &to).await?;
+                let mut renamed = self.store.rename(&name, &to).await?;
+                if renamed == Renamed::Taken
+                    && let Some(last) = self.last_in(&to).await?
+                    && !last.runs()
+                {
+                    renamed = self.store.take_over(&name, &to).await?;
+                }
                 if renamed == Renamed::Done
                     && let Some(session) = self.sessions.get_mut(&number)
                 {

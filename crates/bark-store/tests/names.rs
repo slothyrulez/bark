@@ -105,6 +105,17 @@ impl Node {
         self.store.rename(&name(from), &name(to)).await.unwrap()
     }
 
+    async fn leads_to(&self, one: &str, other: &str) -> bool {
+        let [one, other] = [one, other].map(name);
+        let one = self.store.leads_to(&one).await.unwrap();
+        one.is_some() && one == self.store.leads_to(&other).await.unwrap()
+    }
+
+    async fn take_over(&mut self, from: &str, to: &str) -> Renamed {
+        let taken = self.store.take_over(&name(from), &name(to)).await;
+        taken.unwrap()
+    }
+
     async fn handed(&mut self, to: &str) -> (Received, MessageId) {
         let message = message(to);
         let received = self.store.handed(&message, DAY * 30, &LIMITS);
@@ -708,10 +719,14 @@ async fn a_new_session_takes_over_the_name_and_the_mail_of_a_closed_one() {
     node.leave("front").await;
     let (_, waits) = node.handed("front").await;
     assert_eq!(node.resume("/src/web", "two").await, "web-2");
-    assert_eq!(node.rename("web-2", "front").await, Renamed::Done);
-    assert_eq!(node.waiting("front").await, [waits]);
-    let (_, late) = node.handed("web-2").await;
-    assert_eq!(node.waiting("front").await, [waits, late], "its old name");
+    let (_, own) = node.handed("web-2").await;
+    let sent = message_from("web-2", "far");
+    node.store.queue(from_ref(&sent), DAY).await.unwrap();
+    assert_eq!(node.take_over("web-2", "front").await, Renamed::Done);
+    assert_eq!(node.waiting("front").await, [waits, own]);
+    assert!(node.leads_to("web-2", "front").await, "its old name");
+    node.wait(DAY).await;
+    assert_eq!(node.notices("front").await, 1, "of what it sent before");
     assert_ne!(node.enter("/src/web").await, "front", "it is in use");
     node.leave("front").await;
     assert_ne!(node.resume("/src/web", "one").await, "front");
@@ -719,32 +734,40 @@ async fn a_new_session_takes_over_the_name_and_the_mail_of_a_closed_one() {
 }
 
 #[tokio::test]
-async fn no_name_is_taken_over_that_is_in_use_or_would_leave_something_behind() {
-    for case in ["in use", "another folder", "has mail", "has sent", "chosen"] {
-        let mut node = Node::new().await;
-        node.enter("/src/web").await;
-        assert_eq!(node.rename("web", "front").await, Renamed::Done);
-        if case != "in use" {
-            node.leave("front").await;
-        }
-        let folder = if case == "another folder" {
-            "/src/db"
-        } else {
-            "/src/web"
-        };
-        let mut own = node.enter(folder).await;
-        match case {
-            "has mail" => drop(node.handed(&own).await),
-            "has sent" => {
-                let sent = message_from(&own, "far");
-                node.store.queue(from_ref(&sent), DAY).await.unwrap();
-            }
-            "chosen" => {
-                assert_eq!(node.rename(&own, "back").await, Renamed::Done);
-                own = "back".into();
-            }
-            _ => {}
-        }
-        assert_eq!(node.rename(&own, "front").await, Renamed::Taken, "{case}");
+async fn a_name_that_is_in_use_or_of_another_folder_is_not_taken_over() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    node.enter("/src/web").await;
+    node.enter("/src/db").await;
+    assert_eq!(node.take_over("web-2", "web").await, Renamed::Taken);
+    assert_eq!(node.take_over("web-2", "nobody").await, Renamed::Taken);
+    node.leave("web").await;
+    assert_eq!(node.take_over("db", "web").await, Renamed::Taken);
+    assert_eq!(node.take_over("web-2", "web-2").await, Renamed::Taken);
+    assert_eq!(node.take_over("web-2", "web").await, Renamed::Done);
+    assert_eq!(node.take_over("web", "web").await, Renamed::Taken);
+}
+
+#[tokio::test]
+async fn the_process_of_a_mailbox_is_that_of_its_last_session() {
+    let mut node = Node::new().await;
+    let web = name("web");
+    assert_eq!(node.store.process_of(&web).await.unwrap(), None);
+    node.enter("/src/web").await;
+    node.store
+        .set_process(&web, Some("1".into()))
+        .await
+        .unwrap();
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    node = node.reopen().await;
+    for its in ["web", "front"] {
+        let process = node.store.process_of(&name(its)).await.unwrap();
+        assert_eq!(process.as_deref(), Some("1"), "{its}");
     }
+    node.come_back("/src/web", "front").await;
+    assert_eq!(
+        node.store.process_of(&web).await.unwrap(),
+        None,
+        "not said yet"
+    );
 }
