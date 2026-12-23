@@ -640,6 +640,39 @@ async fn a_mailbox_in_use_is_not_given_away_and_stays_that_of_its_conversation()
     );
 }
 
+/// It gets the mailbox of its window only then, so this has to outlive the node and the mailbox.
+#[tokio::test]
+async fn a_conversation_comes_for_the_first_time_only_once() {
+    let mut node = Node::new().await;
+    assert!(node.store.is_first("one").await.unwrap());
+    assert!(!node.store.is_first("one").await.unwrap());
+    node = node.reopen().await;
+    assert!(!node.store.is_first("one").await.unwrap());
+    assert!(node.store.is_first("two").await.unwrap());
+}
+
+/// Its mailbox may be somebody else's by the time that it comes back.
+#[tokio::test]
+async fn a_conversation_of_an_older_bark_does_not_come_for_the_first_time() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("bark.db");
+    let key = StoreKey::from_bytes(&[7; 32]);
+    let all = Store::migrations();
+    let made = all
+        .iter()
+        .position(|step| step.contains("CREATE TABLE conversations"));
+    let older = &all[..made.unwrap()];
+    let mut store = Store::open_with(&path, &key, older).await.unwrap();
+    for folder in ["/src/web", "/src/api"] {
+        store.enter(Path::new(folder), None).await.unwrap();
+    }
+    store.remember(&name("web"), "one").await.unwrap();
+    store.close().await.unwrap();
+    let mut store = Store::open(&path, &key).await.unwrap();
+    assert!(!store.is_first("one").await.unwrap());
+    assert!(store.is_first("two").await.unwrap());
+}
+
 /// As after `/clear`, or when somebody resumes another conversation inside a session.
 #[tokio::test]
 async fn a_mailbox_follows_its_session_to_another_conversation() {

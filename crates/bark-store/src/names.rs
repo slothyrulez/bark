@@ -122,6 +122,12 @@ impl Store {
         }
     }
 
+    /// Whether no session with this conversation has asked before. From now on one has.
+    pub async fn is_first(&mut self, conversation: &str) -> Result<bool, StoreError> {
+        let sql = "INSERT OR IGNORE INTO conversations (id) VALUES (?1)";
+        Ok(self.connection.execute(sql, (conversation,)).await? == 1)
+    }
+
     pub async fn is_in(&self, folder: &Path, name: &SessionName) -> Result<bool, StoreError> {
         let folder = folder.as_os_str().as_bytes().to_vec();
         let sql = "SELECT 1 FROM mailboxes WHERE name = ?1 AND folder = ?2";

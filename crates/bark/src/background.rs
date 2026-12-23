@@ -45,10 +45,10 @@ pub fn window() -> Option<Process> {
     })
 }
 
-/// Whether the session has moved away from this process, which only shows it now.
-pub fn is_window() -> bool {
+/// The job in which the session of this process goes on, if it has moved away and is only shown here now.
+pub fn moved_to() -> Option<String> {
     let file = format!("sessions/{}.json", std::os::unix::process::parent_id());
-    claude_folder().is_some_and(|folder| read(&folder.join(file)).is_some())
+    Some(read(&claude_folder()?.join(file))?.parked_job_id)
 }
 
 /// `None` also for a session that is no window.

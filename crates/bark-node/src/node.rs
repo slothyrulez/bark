@@ -694,7 +694,7 @@ impl Node {
                 notices: unread.notices,
                 listed: unread.listed,
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
-                went_on: self.hears_that_it_went_on(process).then_some(mailbox),
+                went_on: self.hears_that_it_went_on(process),
             }));
         }
         if let Request::Titled { session, title } = request {
@@ -780,9 +780,12 @@ impl Node {
                 return Ok(Reply::Failed("enter a mailbox first".into()));
             };
             let folder = Path::new(&folder);
-            let its = match conversation.as_deref().filter(|it| is_conversation(it)) {
-                Some(conversation) => self.store.mailbox_of(folder, conversation).await?,
-                None => None,
+            let (its, is_first) = match conversation.as_deref().filter(|it| is_conversation(it)) {
+                Some(conversation) => (
+                    self.store.mailbox_of(folder, conversation).await?,
+                    self.store.is_first(conversation).await?,
+                ),
+                None => (None, false),
             };
             let process = peer.pid.and_then(Process::parent);
             let all = self.store.processes().await?.into_iter();
@@ -810,11 +813,11 @@ impl Node {
                 Some(had) => self.store.leads_to(had).await?,
                 None => None,
             };
-            // A session that moved to the background left its mailbox in its window. It gets that before it
-            // has another one, and never later: somebody may work in the window again, with a new one.
+            // A session that moved to the background left its mailbox in its window. It gets that when it
+            // comes for the first time, and never later: what the window has then may be somebody else's.
             let mut its_window = others.iter().filter(|(_, its)| Some(*its) == window);
             let left = match (its_window.next(), its_window.next()) {
-                (Some((left, _)), None) if had.is_none() && its.is_none() => {
+                (Some((left, _)), None) if is_first && had.is_none() && its.is_none() => {
                     self.store.is_in(folder, left).await?.then_some(left)
                 }
                 _ => None,

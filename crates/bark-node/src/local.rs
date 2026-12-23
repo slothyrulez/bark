@@ -385,9 +385,9 @@ pub struct Unread {
     /// What became of pairings that the session has not listed yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairings: Vec<(Change, MachineName)>,
-    /// Its mailbox, if the session moved to the background and has not heard yet that this came along.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub went_on: Option<SessionName>,
+    /// The session moved to the background with its mailbox, and has not heard it yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went_on: bool,
 }
 
 fn is_zero(number: &usize) -> bool {

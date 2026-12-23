@@ -18,8 +18,8 @@ use tempfile::TempDir;
 
 const JOB: &str = "4f6147ba";
 
-const MOVED: &str = "bark: your session moved to the background, and you are front there too, with the mail of \
-    that name.";
+const MOVED: &str =
+    "bark: your session moved to the background, and its mailbox went along, with all its mail.";
 
 /// What Claude Code writes about its sessions.
 struct Claude(TempDir);
@@ -65,6 +65,20 @@ fn background(place: &Place, claude: &Claude, folder: &str) -> Server {
         folder,
         "4f6147ba-6f13-414e-a419-1c06737b3e29",
     )
+}
+
+/// In a process that ends with it, so that others may get its mailbox.
+fn background_apart(place: &Place, claude: &Claude, folder: &str) -> Server {
+    let mut command = Command::new("sh");
+    command.args(["-c", "\"$0\" mcp; exit", BARK]);
+    session(command, place, claude, folder, |command| {
+        command
+            .env(
+                "CLAUDE_CODE_SESSION_ID",
+                "4f6147ba-6f13-414e-a419-1c06737b3e29",
+            )
+            .env("CLAUDE_JOB_DIR", claude.job())
+    })
 }
 
 fn background_as(place: &Place, claude: &Claude, folder: &str, conversation: &str) -> Server {
@@ -172,6 +186,132 @@ async fn a_window_that_is_used_again_takes_nothing_back() {
     let mut new = background(&place, &claude, "/src/web");
     assert_eq!(new.name(), "front");
     assert_eq!(old.name(), "web");
+}
+
+/// A default name is free for others as soon as its session ends. So the one in the background may come back
+/// without a mailbox, and what is in the window by then belongs to somebody else.
+#[tokio::test]
+async fn a_session_that_lost_its_mailbox_does_not_get_a_later_one_of_its_window() {
+    for name in [None, Some("review")] {
+        let (place, claude) = (Place::new(), Claude::new());
+        let mut old = terminal(&place, &claude, "/src/web");
+        assert_eq!(old.name(), "web");
+        claude.write(process_of(&place, "web").await, json!({}));
+        let mut new = background_apart(&place, &claude, "/src/web");
+        assert_eq!(new.name(), "web");
+        old.fails("who", json!({}));
+        assert_eq!(old.name(), "web-2");
+        if let Some(name) = name {
+            old.works("rename", json!({"name": name}));
+        }
+        new.end();
+        let mut other = terminal(&place, &claude, "/src/web");
+        assert_eq!(other.name(), "web");
+        let mut new = background_apart(&place, &claude, "/src/web");
+        assert_eq!(new.name(), "web-3", "{name:?}");
+        assert_eq!(old.name(), name.unwrap_or("web-2"));
+    }
+}
+
+/// Here the window itself takes the free name.
+#[tokio::test]
+async fn a_session_does_not_take_its_old_name_back_from_its_window() {
+    let (place, claude) = (Place::new(), Claude::new());
+    let mut old = terminal(&place, &claude, "/src/web");
+    assert_eq!(old.name(), "web");
+    claude.write(process_of(&place, "web").await, json!({}));
+    let mut new = background_apart(&place, &claude, "/src/web");
+    assert_eq!(new.name(), "web");
+    new.end();
+    assert_eq!(old.name(), "web");
+    let mut new = background_apart(&place, &claude, "/src/web");
+    assert_eq!(new.name(), "web-2");
+    assert_eq!(old.name(), "web");
+}
+
+/// Claude Code may write its file too late for the first time. Then nothing moves at the second time either.
+#[tokio::test]
+async fn a_session_that_bark_knows_already_gets_nothing_of_its_window() {
+    let (place, claude) = (Place::new(), Claude::new());
+    let mut old = terminal(&place, &claude, "/src/web");
+    assert_eq!(old.name(), "web");
+    let mut new = background_apart(&place, &claude, "/src/web");
+    assert_eq!(new.name(), "web-2");
+    new.end();
+    let mut other = terminal(&place, &claude, "/src/web");
+    assert_eq!(other.name(), "web-2");
+    claude.write(process_of(&place, "web").await, json!({}));
+    let mut new = background_apart(&place, &claude, "/src/web");
+    assert_eq!(new.name(), "web-3");
+    assert_eq!(old.name(), "web");
+}
+
+/// Somebody works in it, so mail has to wake it.
+#[tokio::test]
+async fn a_window_that_is_used_again_comes_back_after_a_start_of_the_node() {
+    let (place, claude) = (Place::new(), Claude::new());
+    let mut old = terminal(&place, &claude, "/src/web");
+    old.works("rename", json!({"name": "front"}));
+    claude.write(process_of(&place, "front").await, json!({}));
+    let mut new = background(&place, &claude, "/src/web");
+    assert_eq!(new.name(), "front");
+    old.fails("who", json!({}));
+    assert_eq!(old.name(), "web-2");
+    place.kill();
+    assert_eq!(new.name(), "front");
+    let until = std::time::Instant::now() + process::LIMIT;
+    let runs = |who: String| {
+        let mut running = who.lines().filter(|line| line.contains("Running, "));
+        running.any(|line| line.contains("web-2"))
+    };
+    while !runs(new.works("who", json!({}))) {
+        assert!(std::time::Instant::now() < until, "it stays away");
+        tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
+    }
+}
+
+/// The same terminal may start another session and move that too. Then nobody is there again.
+#[tokio::test]
+async fn a_window_from_which_a_second_session_moves_stays_away_too() {
+    let (place, claude) = (Place::new(), Claude::new());
+    let mut old = terminal(&place, &claude, "/src/web");
+    old.works("rename", json!({"name": "front"}));
+    let window = process_of(&place, "front").await;
+    claude.write(window, json!({}));
+    let mut new = background(&place, &claude, "/src/web");
+    assert_eq!(new.name(), "front");
+    old.fails("who", json!({}));
+    old.works("rename", json!({"name": "second"}));
+    let job = "5f6147ba";
+    claude.write(window, json!({"parkedJobId": job}));
+    let mut command = Command::new(BARK);
+    command.arg("mcp");
+    let mut second = session(command, &place, &claude, "/src/web", |command| {
+        command
+            .env("CLAUDE_CODE_SESSION_ID", format!("{job}-6f13"))
+            .env("CLAUDE_JOB_DIR", claude.0.path().join("jobs").join(job))
+    });
+    assert_eq!(second.name(), "second");
+    new.end();
+    place.kill();
+    assert_eq!(second.name(), "second");
+    // Those that come back by themselves do so after a second.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let who = second.works("who", json!({}));
+    assert!(!who.contains("web"), "{who}");
+}
+
+/// Its name may be another one by then.
+#[tokio::test]
+async fn what_it_hears_about_the_move_is_right_after_a_rename_too() {
+    let (place, claude) = (Place::new(), Claude::new());
+    let mut old = terminal(&place, &claude, "/src/web");
+    assert_eq!(old.name(), "web");
+    claude.write(process_of(&place, "web").await, json!({}));
+    let mut new = background(&place, &claude, "/src/web");
+    let rename = json!({"name": "rename", "arguments": {"name": "back"}});
+    let said = new.ask("tools/call", rename)["result"]["content"].clone();
+    assert_eq!(said[1]["text"], format!("\n{MOVED}"), "{said}");
 }
 
 /// A message may wake it before its user writes anything.

@@ -1,14 +1,15 @@
 //! The MCP server of one session. It keeps nothing but a connection to the node.
 
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bark_node::{Client, ClientError, Folders, Renamed, Reply, Request, SessionName};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
-use crate::background::{is_window, window};
+use crate::background::{self, window};
 use crate::hook::{conversation, is_interactive};
 use crate::words::unexpected;
 
@@ -25,7 +26,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         Some(folder) => folder.into(),
         None => std::env::current_dir()?,
     };
-    let went_on = WentOn::default();
+    let went_on = Arc::new(AtomicBool::new(false));
     let session = Arc::new(Mutex::new(Session {
         folders: Folders::locate(|name| std::env::var_os(name))?,
         program: std::env::current_exe()?,
@@ -33,6 +34,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         name: None,
         moved: None,
         went_on: Arc::clone(&went_on),
+        used_after: None,
         client: None,
     }));
     // `claude -p` gets a mailbox when it calls a tool. Before, it could take the one of a session that
@@ -48,8 +50,8 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 async fn stay(session: Arc<Mutex<Session>>) {
     loop {
         // Nobody works here any more, and other sessions would write to nobody.
-        let gone = tokio::task::spawn_blocking(is_window).await;
-        if gone.unwrap_or(false) {
+        let moved_to = moved_to().await;
+        if moved_to.is_some() && moved_to != session.lock().await.used_after {
             sleep(Duration::from_secs(30)).await;
             continue;
         }
@@ -96,15 +98,6 @@ enum Failure {
     Moved { to: SessionName, asked: bool },
 }
 
-/// The mailbox of a session that moved to the background with it, as long as the agent does not know.
-/// Apart from the session, which is locked while the node is asked: an answer that is ready must not
-/// wait for the next one.
-type WentOn = Arc<std::sync::Mutex<Option<SessionName>>>;
-
-fn lock(went_on: &WentOn) -> std::sync::MutexGuard<'_, Option<SessionName>> {
-    went_on.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 struct Session {
     folders: Folders,
     program: PathBuf,
@@ -114,7 +107,11 @@ struct Session {
     name: Option<SessionName>,
     /// It came back to another mailbox, and the agent does not know yet.
     moved: Option<SessionName>,
-    went_on: WentOn,
+    /// It moved to the background, and the agent does not know yet. Shared, because `Session` is locked while
+    /// the node is asked, and an answer that is ready must not wait for the next one.
+    went_on: Arc<AtomicBool>,
+    /// The job to which its session had moved when it last got a mailbox. So somebody uses it again.
+    used_after: Option<String>,
     client: Option<Client>,
 }
 
@@ -203,14 +200,20 @@ impl Session {
         let name = match client.ask(&enter).await? {
             Reply::Entered(name) => name,
             Reply::WentOn(name) => {
-                *lock(&self.went_on) = Some(name.clone());
+                self.went_on.store(true, Ordering::Relaxed);
                 name
             }
             other => return Err(unexpected(other)),
         };
+        self.used_after = moved_to().await;
         self.name = Some(name.clone());
         Ok((client, name))
     }
+}
+
+async fn moved_to() -> Option<String> {
+    let moved_to = tokio::task::spawn_blocking(background::moved_to).await;
+    moved_to.ok().flatten()
 }
 
 /// Whether it is in a mailbox of its own, which a hook has renamed meanwhile.

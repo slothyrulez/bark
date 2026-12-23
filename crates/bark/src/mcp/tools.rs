@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
@@ -25,8 +26,8 @@ use tokio::sync::Mutex;
 
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
-use super::{Failure, Session, WentOn, lock};
-use crate::words::{self, ago, went_on};
+use super::{Failure, Session};
+use crate::words::{self, WENT_ON, ago};
 
 /// Claude Code cuts this at 4096 characters.
 const INSTRUCTIONS: &str = "\
@@ -57,7 +58,7 @@ const NEWEST: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 
 pub async fn serve(
     session: Arc<Mutex<Session>>,
-    went_on: WentOn,
+    went_on: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = Server { session, went_on };
     let server = server.serve(rmcp::transport::stdio()).await?;
@@ -67,7 +68,7 @@ pub async fn serve(
 
 struct Server {
     session: Arc<Mutex<Session>>,
-    went_on: WentOn,
+    went_on: Arc<AtomicBool>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -229,9 +230,9 @@ impl Server {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
         };
-        if let Some(name) = lock(&self.went_on).take() {
+        if self.went_on.swap(false, Ordering::Relaxed) {
             // The agent sees both parts in one line otherwise.
-            let news = format!("\n{}", went_on(&name));
+            let news = format!("\n{WENT_ON}");
             result.content.push(ContentBlock::text(news));
         }
         result
