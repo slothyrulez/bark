@@ -1721,6 +1721,74 @@ async fn a_hook_tells_which_conversation_its_session_has_now() {
 }
 
 /// It refuses a request with a field that it does not know, and it may run on after an update.
+/// The node was started again after a `/clear`. The MCP server still says what it was started with.
+#[tokio::test]
+async fn a_session_that_comes_back_by_name_keeps_the_newer_conversation() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let (mut other, mut web) = (node.client().await, node.client().await);
+    resume(&mut other, "/src/web", "1").await;
+    assert_eq!(resume(&mut web, "/src/web", "2").await.as_str(), "web-2");
+    let mut hook = node.client().await;
+    let wait = Request::Wait {
+        session: session(),
+        conversation: Some("cleared".into()),
+        says_heard: false,
+    };
+    let nothing = tokio::time::timeout(Duration::from_millis(200), hook.ask(&wait)).await;
+    assert!(nothing.is_err(), "{nothing:?}");
+    drop((other, web, hook));
+    node.stop();
+
+    let node = start(&folders);
+    let mut web = node.client().await;
+    let back = Request::Enter {
+        folder: "/src/web".into(),
+        before: Some("web-2".parse().unwrap()),
+        conversation: Some("2".into()),
+    };
+    let entered = web.ask(&back).await.unwrap();
+    assert_eq!(entered, Reply::Entered("web-2".parse().unwrap()));
+    drop(web);
+    node.stop();
+
+    let node = start(&folders);
+    let mut web = node.client().await;
+    let back = resume(&mut web, "/src/web", "cleared").await;
+    assert_eq!(back.as_str(), "web-2");
+}
+
+#[tokio::test]
+async fn mail_that_waits_under_a_name_wakes_the_session_that_takes_it_over() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let rename = Request::Rename("front".parse().unwrap());
+    let mut old = node.client().await;
+    resume(&mut old, "/src/web", "1").await;
+    let done = Reply::Renamed(Renamed::Done);
+    assert_eq!(old.ask(&rename).await.unwrap(), done);
+    drop(old);
+    send(&mut api, "front", "hello", None).await;
+
+    let mut new = node.client().await;
+    assert_eq!(resume(&mut new, "/src/web", "2").await.as_str(), "web-2");
+    let mut hook = node.client().await;
+    let wait = Request::Wait {
+        session: session(),
+        conversation: None,
+        says_heard: false,
+    };
+    let (told, renamed) = tokio::join!(hook.ask(&wait), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        new.ask(&rename).await
+    });
+    assert_eq!(renamed.unwrap(), done);
+    assert!(matches!(told.unwrap(), Reply::Unread(_)));
+    assert_eq!(texts(&inbox(&mut new).await), ["hello"]);
+}
+
 #[tokio::test]
 async fn an_older_node_is_asked_again_without_the_conversation() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

@@ -659,9 +659,18 @@ impl Node {
                 Some(conversation) => self.store.mailbox_of(folder, conversation).await?,
                 None => None,
             };
-            let before: Vec<_> = before.iter().chain(&its).collect();
-            let name = self.store.enter_one_of(folder, &before).await?;
-            self.remember(&name, conversation).await;
+            let known: Vec<_> = before.iter().chain(&its).collect();
+            let name = self.store.enter_one_of(folder, &known).await?;
+            let is_back = match &before {
+                Some(before) => {
+                    self.store.leads_to(before).await? == self.store.leads_to(&name).await?
+                }
+                None => false,
+            };
+            // It says what it was started with. Its hooks may have told a newer one since.
+            if !is_back {
+                self.remember(&name, conversation).await;
+            }
             let session = Session {
                 mailbox: name.clone(),
                 process: peer.pid.and_then(Process::parent),
@@ -749,6 +758,8 @@ impl Node {
                     && let Some(session) = self.sessions.get_mut(&number)
                 {
                     session.mailbox = to;
+                    // Mail may wait there that a closed session left.
+                    self.wake().await;
                 }
                 Ok(Reply::Renamed(renamed))
             }

@@ -38,8 +38,8 @@ flowchart TB
 ```
 
 Each session has a **mailbox**, named after its project folder: `web`, and `web-2` for a second session there. If a session takes
-a name of its own with `rename`, its mailbox waits for it when it is closed. No other session gets it. The mailbox
-stays when the session ends, so messages wait for the next one.
+a name of its own with `rename`, its mailbox waits for it when it is closed. A new session there gets it only if it takes the
+same name. The mailbox stays when the session ends, so messages wait for the next one.
 
 | Tool | What the agent does with it |
 |---|---|

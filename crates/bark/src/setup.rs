@@ -173,6 +173,9 @@ fn hooks(program: &str) -> Vec<(&'static str, Value)> {
         "type": "command",
         "command": format!("{program} hook wait"),
         "asyncRewake": true,
+        // Without these it says "blocking error" to the agent and "Stop hook feedback" to the user.
+        "rewakeMessage": "Nothing failed. This is news from bark:",
+        "rewakeSummary": "bark: news",
         "timeout": WAIT,
     });
     let unread = json!({"type": "command", "command": format!("{program} hook unread")});

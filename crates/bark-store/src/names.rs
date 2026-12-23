@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -8,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use turso::Connection;
 
 use crate::history::{self, Subject};
+use crate::outbox::NOTICES;
 use crate::store::whole;
-use crate::values::{first, milliseconds, parsed, unreadable};
+use crate::values::{count, first, milliseconds, parsed, unreadable};
 use crate::{Store, StoreError};
 
 /// How long an old name leads to the new one.
@@ -67,6 +69,13 @@ impl Store {
                 .iter()
                 .find_map(|had| free.iter().find(|(position, _)| position == had));
             let unnamed = || free.iter().find(|(_, name)| is_default(folder, name));
+            if own.is_none()
+                && let Some((position, _)) = unnamed()
+            {
+                // It is no longer that of whoever had it.
+                let sql = "UPDATE mailboxes SET conversation = NULL WHERE position = ?1";
+                step.execute(sql, (*position,)).await?;
+            }
             if let Some((_, name)) = own.or_else(unnamed) {
                 touch(step, name, now).await?;
                 return Ok(name.clone());
@@ -109,8 +118,8 @@ impl Store {
     }
 
     /// The session in this mailbox has this conversation now. Only what sessions say, so it never
-    /// takes one from a mailbox in use. Nor from another folder: whatever a session starts there
-    /// says the same.
+    /// takes one from a mailbox in use, nor from one with a chosen name: nobody would get that back.
+    /// Nor from another folder: whatever a session starts there says the same.
     pub async fn remember(
         &mut self,
         name: &SessionName,
@@ -118,12 +127,14 @@ impl Store {
     ) -> Result<(), StoreError> {
         let (live, name) = (&self.live, name.to_string());
         whole(&mut self.connection, async |step| {
-            let sql = "SELECT name FROM mailboxes WHERE conversation = ?1
+            let sql = "SELECT name, folder FROM mailboxes WHERE conversation = ?1
                 AND folder = (SELECT folder FROM mailboxes WHERE name = ?2)";
             let mut rows = step.query(sql, (conversation, name.clone())).await?;
             if let Some(row) = rows.next().await? {
                 let before: SessionName = parsed(row.get(0)?)?;
-                if before.as_str() == name || live.contains(&before) {
+                let folder: Vec<u8> = row.get(1)?;
+                let is_chosen = !is_default(Path::new(OsStr::from_bytes(&folder)), &before);
+                if before.as_str() == name || live.contains(&before) || is_chosen {
                     return Ok(());
                 }
             }
@@ -164,18 +175,25 @@ impl Store {
         Ok(mailboxes)
     }
 
-    /// Mail to the old name arrives here for 7 more days.
+    /// Mail to the old name arrives here for 7 more days. If a closed session of the same folder has the
+    /// name, this one goes on in that mailbox, unless something of its own would stay behind.
     pub async fn rename(
         &mut self,
         from: &SessionName,
         to: &SessionName,
     ) -> Result<Renamed, StoreError> {
-        let now = self.now();
+        let (now, live) = (self.now(), &self.live);
         let renamed = whole(&mut self.connection, async |step| {
             let Some(mailbox) = named(step, from).await? else {
                 return Ok(Renamed::Unknown);
             };
             if from == to {
+                return Ok(Renamed::Done);
+            }
+            if live.contains(from)
+                && !live.contains(to)
+                && take_over(step, now, (mailbox, from), to).await?
+            {
                 return Ok(Renamed::Done);
             }
             // It may take back a name that it had.
@@ -188,13 +206,9 @@ impl Store {
             }
             let sql = "UPDATE mailboxes SET name = ?2 WHERE position = ?1";
             step.execute(sql, (mailbox, to.to_string())).await?;
-            let sql = "DELETE FROM forwards WHERE name IN (?1, ?2)";
-            step.execute(sql, (from.to_string(), to.to_string()))
-                .await?;
-            let sql = "INSERT INTO forwards (name, mailbox, until) VALUES (?1, ?2, ?3)";
-            let until = now + milliseconds(FORWARDED);
-            step.execute(sql, (from.to_string(), mailbox, until))
-                .await?;
+            let sql = "DELETE FROM forwards WHERE name = ?1";
+            step.execute(sql, (to.to_string(),)).await?;
+            forward(step, now, from, mailbox).await?;
             let names = Subject {
                 from: from.to_string(),
                 to: to.to_string(),
@@ -209,6 +223,67 @@ impl Store {
         }
         Ok(renamed)
     }
+}
+
+/// Whether the session of `own` goes on in the mailbox `to`, which nobody uses. Its own one is new and
+/// empty, and ends. Its name leads to the other one.
+async fn take_over(
+    step: &Connection,
+    now: i64,
+    (own, name): (i64, &SessionName),
+    to: &SessionName,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT other.position, own.folder FROM mailboxes AS other, mailboxes AS own
+        WHERE other.name = ?1 AND own.position = ?2 AND other.folder = own.folder
+        AND other.position <> own.position";
+    let mut rows = step.query(sql, (to.to_string(), own)).await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(false);
+    };
+    let (other, folder): (i64, Vec<u8>) = (row.get(0)?, row.get(1)?);
+    drop(rows);
+    if !is_default(Path::new(OsStr::from_bytes(&folder)), name) {
+        return Ok(false);
+    }
+    let sql = format!(
+        "SELECT (SELECT count(*) FROM inbox WHERE mailbox = ?1 AND ended_at IS NULL)
+        + (SELECT count(*) FROM outbox WHERE from_mailbox = ?1 AND (ended_at IS NULL OR {NOTICES}))"
+    );
+    if count(step, &sql, (own,)).await? > 0 {
+        return Ok(false);
+    }
+    let sql = "UPDATE mailboxes SET used_at = ?3,
+        conversation = (SELECT conversation FROM mailboxes WHERE position = ?1) WHERE position = ?2";
+    step.execute(sql, (own, other, now)).await?;
+    step.execute("DELETE FROM mailboxes WHERE position = ?1", (own,))
+        .await?;
+    let sql = "UPDATE forwards SET mailbox = ?2 WHERE mailbox = ?1";
+    step.execute(sql, (own, other)).await?;
+    forward(step, now, name, other).await?;
+    let names = Subject {
+        from: name.to_string(),
+        to: to.to_string(),
+        ..Subject::default()
+    };
+    history::add(step, now, "renamed", "", vec![names]).await?;
+    Ok(true)
+}
+
+/// Mail to this name goes to that mailbox for some days.
+async fn forward(
+    step: &Connection,
+    now: i64,
+    name: &SessionName,
+    mailbox: i64,
+) -> Result<(), StoreError> {
+    // An old one may have run out, and is not swept yet.
+    step.execute("DELETE FROM forwards WHERE name = ?1", (name.to_string(),))
+        .await?;
+    let sql = "INSERT INTO forwards (name, mailbox, until) VALUES (?1, ?2, ?3)";
+    let until = now + milliseconds(FORWARDED);
+    step.execute(sql, (name.to_string(), mailbox, until))
+        .await?;
+    Ok(())
 }
 
 /// The mailbox that has this name now.
