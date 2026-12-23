@@ -1,0 +1,117 @@
+#!/bin/sh
+# Installs bark for this user, or updates it: sh install.sh [--from FOLDER|https://…] [--to FOLDER]
+# Without --from it takes the archive that lies next to this script. Without --to it goes where bark is
+# already, or to ~/.local/bin.
+set -eu
+unset CDPATH
+
+fail() {
+    echo "install.sh: $*" >&2
+    exit 1
+}
+
+# Other programs have that name too.
+version_of() {
+    said=$("$1" --version 2>/dev/null </dev/null) || return 1
+    case $said in
+    "bark "[0-9]*) echo "$said" ;;
+    *) return 1 ;;
+    esac
+}
+
+from=$(dirname "$0")
+to=
+while [ $# -gt 0 ]; do
+    case $1 in
+    --from | --to)
+        [ $# -ge 2 ] || fail "$1 needs a folder"
+        [ "$1" = --from ] && from=$2 || to=$2
+        shift 2
+        ;;
+    *) fail "unknown option $1. Usage: sh install.sh [--from FOLDER|https://…] [--to FOLDER]" ;;
+    esac
+done
+
+case $(uname -m) in
+x86_64 | amd64) cpu=x86_64 ;;
+aarch64 | arm64) cpu=aarch64 ;;
+*) cpu=$(uname -m) ;;
+esac
+case $(uname -s) in
+Linux) target=$cpu-unknown-linux-musl ;;
+Darwin) target=$cpu-apple-darwin ;;
+*) fail "bark does not run on $(uname -s)" ;;
+esac
+archive=bark-$target.tar.gz
+
+work=$(mktemp -d)
+new=
+trap 'rm -rf "$work"; [ -z "$new" ] || rm -f "$new"' EXIT
+trap 'exit 1' HUP INT TERM
+
+for file in SHA256SUMS "$archive"; do
+    case $from in
+    https://*)
+        curl --proto '=https' --tlsv1.2 -fsSL -o "$work/$file" "$from/$file" ||
+            fail "cannot load $file from $from"
+        ;;
+    *://*) fail "it loads only from https:// or a folder" ;;
+    *) cp "$from/$file" "$work/$file" 2>/dev/null || fail "there is no $file in $from" ;;
+    esac
+done
+
+expected=$(awk -v name="$archive" '$2 == name || $2 == "*" name { print $1 }' "$work/SHA256SUMS")
+if command -v sha256sum >/dev/null 2>&1; then
+    found=$(sha256sum <"$work/$archive")
+else
+    found=$(shasum -a 256 <"$work/$archive")
+fi
+found=${found%% *}
+[ -n "$expected" ] && [ "$expected" = "$found" ] ||
+    fail "the checksum of $archive is not the one in SHA256SUMS. Nothing was installed"
+
+tar -xzf "$work/$archive" -C "$work" bark
+version=$("$work/bark" --version) || fail "this bark does not run on this computer. Nothing was installed"
+
+before=$(command -v bark || true)
+if [ -z "$to" ]; then
+    case $before in
+    /*) to=$(dirname "$before") ;;
+    *) to=$HOME/.local/bin ;;
+    esac
+fi
+old=
+if [ -d "$to/bark" ]; then
+    fail "$to/bark is a folder. Nothing was installed"
+elif [ -e "$to/bark" ]; then
+    old=$(version_of "$to/bark") ||
+        fail "$to/bark is another program, or does not run. Nothing was installed. Remove it, or use --to FOLDER"
+fi
+
+mkdir -p "$to" || fail "cannot make $to. Nothing was installed"
+to=$(cd -- "$to" && pwd) || fail "cannot open $to. Nothing was installed"
+# In one step, so there is always a whole bark, and a running one keeps its file.
+new=$to/.bark-new-$$
+cp "$work/bark" "$new" || fail "cannot write to $to. Nothing was installed"
+chmod 755 "$new"
+mv -f "$new" "$to/bark"
+new=
+
+if [ -n "$old" ]; then
+    echo "Updated $to/bark from $old to $version."
+    echo "The old one runs on until its node stops: \`bark status\` says so."
+else
+    echo "Installed $version as $to/bark."
+    echo "Next: \`bark setup\` shows what it adds to Claude Code, \`bark setup --write\` adds it."
+fi
+runs=$(command -v bark || true)
+if [ "$runs" -ef "$to/bark" ]; then
+    exit 0
+fi
+case :$PATH: in
+*":$to:"*) ;;
+*) echo "$to is not in your PATH. Add it, or write $to/bark in place of bark." ;;
+esac
+case $runs in
+/*) echo "\`bark\` still runs $runs, which comes first in your PATH." ;;
+esac

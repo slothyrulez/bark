@@ -1,0 +1,66 @@
+#!/bin/sh
+# A search for secrets and the PR gates, enforced locally before every push.
+# Installed by `make hooks`. Skipping it (`git push --no-verify`) is for emergencies only.
+#
+# It checks the commits being pushed, not whatever is on disk: when the
+# pushed commit is the checked-out one and the tree is clean, in place;
+# otherwise (uncommitted changes, another branch) in the gate worktree
+# (target/gate-worktree), checked out at that exact commit and built into its
+# own target dir (target/gate) — never this checkout's build.
+set -e
+top="$(git rev-parse --show-toplevel)"
+head="$(git rev-parse HEAD)"
+# Git hands a hook GIT_DIR & co. (from a linked worktree, always); the tests
+# run `git init`/`git commit` in temp dirs, and inherited they would write into
+# this repo instead.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+gate_dir="$top/target/gate-worktree"
+failed="$top/target/pre-push-failed.log"
+checked=""
+
+# What a failed run said stays in $failed, because a rare failure may not come again.
+kept() {
+    mkdir -p "$top/target"
+    rm -f "$failed.ok"
+    { "$@" </dev/null 2>&1 && : > "$failed.ok"; } | tee "$failed.new"
+    if [ -e "$failed.ok" ]; then
+        rm -f "$failed.ok" "$failed.new"
+    else
+        mv "$failed.new" "$failed"
+        echo "pre-push: all of that is in $failed" >&2
+        return 1
+    fi
+}
+
+gate_at() {
+    sha="$1"
+    if [ "$sha" = "$head" ] && [ -z "$(git -C "$top" status --porcelain)" ]; then
+        (cd "$top" && kept make gates)
+        return
+    fi
+    echo "pre-push: checking ${sha} in ${gate_dir} (uncommitted changes or another branch)"
+    git -C "$top" worktree prune
+    if [ -e "$gate_dir/.git" ]; then
+        # Only files that differ get new mtimes: the build stays incremental.
+        git -C "$gate_dir" checkout --quiet --force --detach "$sha"
+        git -C "$gate_dir" clean --quiet -fdx
+    else
+        git -C "$top" worktree add --quiet --detach "$gate_dir" "$sha"
+    fi
+    (cd "$gate_dir" && CARGO_TARGET_DIR="$top/target/gate" kept make gates)
+}
+
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+    case "$local_sha" in
+        *[!0]*) ;;           # something to push
+        *) continue ;;       # a deletion: nothing to check
+    esac
+    # First, and for each name: it is quick, and what is out stays out.
+    (cd "$top" && scripts/secrets.sh "$local_sha" "$2" "$remote_ref" </dev/null)
+    # A tag is checked as the commit it names; one naming no commit has no code.
+    commit="$(git -C "$top" rev-parse --quiet --verify "${local_sha}^{commit}")" || continue
+    case " $checked " in *" $commit "*) continue ;; esac
+    gate_at "$commit"
+    checked="$checked $commit"
+done

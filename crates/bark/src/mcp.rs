@@ -1,0 +1,181 @@
+//! The MCP server of one session. It keeps nothing but a connection to the node.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bark_node::{Client, ClientError, Folders, Renamed, Reply, Request, SessionName};
+use tokio::sync::Mutex;
+use tokio::time::sleep;
+
+use crate::hook::{conversation, is_interactive};
+use crate::words::unexpected;
+
+mod shown;
+mod tools;
+
+/// How long the node may take to start.
+pub const PATIENCE: Duration = Duration::from_secs(10);
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = match std::env::var_os("CLAUDE_PROJECT_DIR") {
+        Some(folder) => folder.into(),
+        None => std::env::current_dir()?,
+    };
+    let session = Arc::new(Mutex::new(Session {
+        folders: Folders::locate(|name| std::env::var_os(name))?,
+        program: std::env::current_exe()?,
+        folder,
+        name: None,
+        moved: None,
+        client: None,
+    }));
+    // `claude -p` gets a mailbox when it calls a tool. Before, it could take the one of a session that
+    // is closed now.
+    if is_interactive() {
+        tokio::spawn(stay(Arc::clone(&session)));
+    }
+    tools::serve(session).await
+}
+
+/// Keeps the session in its mailbox, before it calls a tool and after the node was started again.
+/// Otherwise nothing could wake it. If this fails, the next call tells why.
+async fn stay(session: Arc<Mutex<Session>>) {
+    loop {
+        let node = {
+            let mut session = session.lock().await;
+            let entered = match session.ask(&Request::Who, || false).await {
+                Ok(_) => true,
+                Err(Failure::Moved { to, .. }) => {
+                    session.moved = Some(to);
+                    true
+                }
+                Err(_) => false,
+            };
+            // A connection of its own, because the other one is in use during calls.
+            match entered {
+                true => Client::connect(&session.folders).await.ok(),
+                false => None,
+            }
+        };
+        match node {
+            Some(node) => node.closed().await,
+            None => sleep(Duration::from_secs(30)).await,
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+const HELP: &str = "You can call it again. If it keeps failing, ask your user to run `bark status`. \
+It names the log of the node. If none runs, `bark node` in a terminal shows why.";
+
+/// Why a request has no answer.
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    #[error("Nothing was done: {0}. {HELP}")]
+    Undone(ClientError),
+    #[error("It is not certain whether this was done: {0}. {HELP}")]
+    Uncertain(ClientError),
+    #[error("The call was cancelled, and nothing was done.")]
+    Cancelled,
+    #[error("Another session has your mailbox now, and you are {to}. {}", match asked {
+        true => "It is not certain whether this was done.",
+        false => "Nothing was done.",
+    })]
+    Moved { to: SessionName, asked: bool },
+}
+
+struct Session {
+    folders: Folders,
+    program: PathBuf,
+    /// Where the session works.
+    folder: PathBuf,
+    /// The mailbox it had last, to get the same one back.
+    name: Option<SessionName>,
+    /// It came back to another mailbox, and the agent does not know yet.
+    moved: Option<SessionName>,
+    client: Option<Client>,
+}
+
+impl Session {
+    /// For the agent.
+    async fn call(
+        &mut self,
+        request: &Request,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Reply, Failure> {
+        if cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        if let Some(to) = self.moved.take() {
+            return Err(Failure::Moved { to, asked: false });
+        }
+        self.ask(request, cancelled).await
+    }
+
+    /// If the node is gone, it is started again and asked again. No request does more when it is
+    /// carried out twice. A cancelled call stops before it asks.
+    async fn ask(
+        &mut self,
+        request: &Request,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Reply, Failure> {
+        let mut asked = false;
+        // Not in `self` meanwhile, so that after a failure or a cancelled call it is closed.
+        if let Some(mut client) = self.client.take() {
+            if cancelled() {
+                self.client = Some(client);
+                return Err(Failure::Cancelled);
+            }
+            if let Ok(reply) = client.ask(request).await {
+                return Ok(self.answered(client, request, reply));
+            }
+            asked = true;
+        }
+        let failed = |error| match asked {
+            true => Failure::Uncertain(error),
+            false => Failure::Undone(error),
+        };
+        let before = self.name.clone();
+        let (mut client, name) = self.enter().await.map_err(failed)?;
+        if cancelled() {
+            self.client = Some(client);
+            return Err(Failure::Cancelled);
+        }
+        // What was asked was meant for the other mailbox. Unless it was renamed just before the node
+        // stopped.
+        let renamed = matches!(request, Request::Rename(to) if *to == name);
+        if before.is_some_and(|before| before != name) && !renamed {
+            self.client = Some(client);
+            return Err(Failure::Moved { to: name, asked });
+        }
+        let reply = client.ask(request).await.map_err(Failure::Uncertain)?;
+        Ok(self.answered(client, request, reply))
+    }
+
+    fn answered(&mut self, client: Client, request: &Request, reply: Reply) -> Reply {
+        self.client = Some(client);
+        // The old name would find the mailbox too, but only for some days.
+        if let (Request::Rename(name), Reply::Renamed(Renamed::Done)) = (request, &reply) {
+            self.name = Some(name.clone());
+        }
+        reply
+    }
+
+    async fn enter(&mut self) -> Result<(Client, SessionName), ClientError> {
+        let mut client = Client::connect_or_start(&self.folders, &self.program, PATIENCE).await?;
+        let enter = Request::Enter {
+            folder: self.folder.clone().into(),
+            before: self.name.clone(),
+            conversation: conversation(),
+        };
+        match client.ask(&enter).await? {
+            Reply::Entered(name) => {
+                self.name = Some(name.clone());
+                Ok((client, name))
+            }
+            other => Err(unexpected(other)),
+        }
+    }
+}

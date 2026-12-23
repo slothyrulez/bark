@@ -1,0 +1,71 @@
+#!/bin/sh
+# Builds the ready-made bark for the given targets and packs each one into dist/:
+#   scripts/package.sh x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+# Needs cargo-about and cargo-auditable, and cargo-zigbuild for Linux. Programs for macOS are built on a Mac.
+set -eu
+unset CDPATH
+cd "$(dirname "$0")/.."
+[ $# -gt 0 ] || { echo "usage: scripts/package.sh TARGET…" >&2; exit 1; }
+
+# What is in the archive must be what the commit says.
+[ -z "$(git status --porcelain)" ] || { echo "package.sh: commit your changes first" >&2; exit 1; }
+BARK_COMMIT=$(git describe --always --exclude '*')
+export BARK_COMMIT
+out=${CARGO_TARGET_DIR:-target}
+# Error texts name source files. They must not name the folders of whoever builds this.
+# The last one that fits counts.
+RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/bark"
+export RUSTFLAGS
+
+mkdir -p dist
+rm -f dist/bark-*.tar.gz dist/SHA256SUMS dist/install.sh
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp LICENSE "$work/"
+# cargo-about knows only packages. Rust's standard library is in every program, and musl in those for Linux.
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/RUST-NOTICES.html"
+files="bark LICENSE THIRD-PARTY-NOTICES RUST-NOTICES.html"
+
+case "$*" in
+*-linux-musl*)
+    # Older ones answer in JSON.
+    musl=$(zig env | sed -n 's/.*lib_dir"\{0,1\} *[:=] *"\([^"]*\)".*/\1/p' | head -1)/libc/musl/COPYRIGHT
+    [ -f "$musl" ] || { echo "package.sh: cannot find the notice of musl that comes with zig" >&2; exit 1; }
+    ;;
+esac
+
+for target in "$@"; do
+    case $target in
+    *-linux-musl) cargo auditable zigbuild --release --locked -p bark --target "$target" ;;
+    *) cargo auditable build --release --locked -p bark --target "$target" ;;
+    esac
+    cargo about generate --locked --fail --target "$target" -m crates/bark/Cargo.toml about.hbs \
+        -o "$work/THIRD-PARTY-NOTICES"
+    case $target in
+    *-linux-musl)
+        printf '\n%s\nmusl, the C library\n\n' "$(printf '%080d' 0 | tr 0 =)" >>"$work/THIRD-PARTY-NOTICES"
+        cat "$musl" >>"$work/THIRD-PARTY-NOTICES"
+        ;;
+    esac
+    cp "$out/$target/release/bark" "$work/bark"
+    if LC_ALL=C grep -aqF "$HOME/" "$work/bark"; then
+        echo "package.sh: the program for $target names $HOME" >&2
+        exit 1
+    fi
+    # `cargo audit bin` reads it, to find known holes in a bark that is installed somewhere.
+    if ! LC_ALL=C grep -aqF .dep-v0 "$work/bark"; then
+        echo "package.sh: the program for $target has no list of its libraries" >&2
+        exit 1
+    fi
+    # Root owns the files in it, not whoever builds this. GNU's tar and that of macOS say it differently.
+    if tar --version | grep -q GNU; then
+        tar --owner=root:0 --group=root:0 -czf "dist/bark-$target.tar.gz" -C "$work" $files
+    else
+        tar --uid 0 --gid 0 --uname root --gname root -czf "dist/bark-$target.tar.gz" -C "$work" $files
+    fi
+done
+
+cp scripts/install.sh dist/
+cd dist
+if command -v sha256sum >/dev/null 2>&1; then sha256sum bark-*.tar.gz; else shasum -a 256 bark-*.tar.gz; fi >SHA256SUMS
+cat SHA256SUMS

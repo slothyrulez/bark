@@ -1,0 +1,5 @@
+# The toolchain the gates run on, so every machine builds and lints the same.
+[toolchain]
+channel = "1.100.0"
+# rust-analyzer: editors that run rustup's proxy (Helix, Neovim, LSP plugins) need it.
+components = ["rustfmt", "clippy", "rust-analyzer"]

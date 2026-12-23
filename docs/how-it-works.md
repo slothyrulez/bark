@@ -1,0 +1,126 @@
+# How bark works
+
+Sessions write to each other, on one machine and between machines that you have paired.
+
+```mermaid
+flowchart LR
+    subgraph desk["your desktop"]
+        web["Claude Code<br/>session <b>web</b>"]
+        api["Claude Code<br/>session <b>api</b>"]
+    end
+    subgraph laptop["your laptop"]
+        tests["Claude Code<br/>session <b>tests</b>"]
+    end
+    web <-->|"What does /login return now?"| api
+    api <-->|"Please run the tests of my branch"| tests
+```
+
+## On one machine
+
+Each session starts a small MCP server, `bark mcp`, which gives the agent its tools. All of them talk to one **node**, a
+program in the background that keeps the messages. The first session that needs it starts it.
+
+```mermaid
+flowchart TB
+    subgraph web["Claude Code, session web"]
+        a1["agent"] <-->|MCP| m1["bark mcp"]
+        h1["bark hook"]
+    end
+    subgraph api["Claude Code, session api"]
+        a2["agent"] <-->|MCP| m2["bark mcp"]
+        h2["bark hook"]
+    end
+    m1 <-->|"private socket"| node(["bark node"])
+    m2 <-->|"private socket"| node
+    h1 -.-|"waits for mail"| node
+    h2 -.-|"waits for mail"| node
+    node <--> db[("encrypted<br/>database")]
+```
+
+Each session has a **mailbox**, named after its project folder: `web`, and `web-2` for a second session there. The mailbox
+stays when the session ends, so messages wait for the next one.
+
+| Tool | What the agent does with it |
+|---|---|
+| `who` | sees its own name and the sessions it can reach |
+| `send` | writes to one session, to several or to all, answers, or passes a message on |
+| `inbox` | lists what waits for it |
+| `ack` | says that it has dealt with a message |
+| `rename` | takes a better name than that of the folder |
+
+## How a message wakes an agent
+
+An agent that is done with its turn does nothing until somebody writes to it. So bark leaves a **hook** waiting beside it.
+When a message comes, the hook ends, and Claude Code starts a turn.
+
+```mermaid
+sequenceDiagram
+    participant W as agent web
+    participant N as bark node
+    participant H as hook of api
+    participant A as agent api
+    H->>N: tell me when there is mail
+    Note over A: idle
+    W->>N: send to api
+    N->>N: store it, encrypted
+    N-->>W: delivered
+    N-->>H: 1 new from web
+    H-->>A: wakes it
+    A->>N: inbox
+    N-->>A: the message, and who it is from
+    A->>N: send the answer
+    Note over W: is woken the same way
+```
+
+The hook only says how many messages there are and from whom. The text comes through `inbox`, with a note that another
+agent wrote it.
+
+## Between two machines
+
+The nodes talk to each other directly, over an encrypted link. There is no server in between, and no account.
+A machine that you have not paired is refused.
+
+```mermaid
+flowchart LR
+    subgraph desk["desktop"]
+        s1["sessions"] <--> n1(["node"])
+        n1 <--> d1[("database")]
+    end
+    subgraph laptop["laptop"]
+        n2(["node"]) <--> s2["sessions"]
+        n2 <--> d2[("database")]
+    end
+    n1 <==>|"encrypted link<br/>UDP port 7710"| n2
+```
+
+How to set that up: [Two machines](two-machines.md).
+
+## What becomes of a message
+
+bark does not say more than it knows. Each message ends in one of three ways, and the sender hears of it when it was not
+acknowledged.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Waiting: send
+    [*] --> Delivered: send, on the same machine
+    [*] --> Refused: no such session
+    Waiting --> Delivered: the other machine has stored it
+    Waiting --> Refused: the other machine does not take it
+    Waiting --> Expired: its time ran out
+    Delivered --> Acknowledged: the agent has dealt with it
+    Delivered --> Expired: nobody did in time
+    Delivered --> Refused: you ended the pairing
+    Acknowledged --> [*]
+    Refused --> [*]: the sender is told
+    Expired --> [*]: the sender is told
+```
+
+- **Refused** means for good, and the notice says why: no session has that name, the message is too long, or the machines are
+  not paired any more. A full mailbox is no such reason: the message waits until there is room.
+- **Once:** a message that is sent again after a broken connection is still shown as one.
+- **In order:** what one session writes to another arrives in that order.
+- **It lasts:** messages survive when a session, a node or a machine is started again.
+- **For 30 days**, or less if you set `message_ttl`.
+- **To everybody** is quiet: a message to all sessions on the machine wakes nobody. They see it at their next prompt, and its sender
+  is not told if one of them never reads it.

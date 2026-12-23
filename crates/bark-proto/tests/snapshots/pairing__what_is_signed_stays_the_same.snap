@@ -1,0 +1,5 @@
+---
+source: crates/bark-proto/tests/pairing.rs
+expression: introduction().signature
+---
+2c4d6022ede1a639e390009cbad8d91a76784ad2b741250e24f8841dee800dfca24e99383f27c262b1419fbca0543d5297bc91ccd0470a8e7207527ceae58f0f

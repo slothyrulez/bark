@@ -1,0 +1,37 @@
+# Its own workspace: fuzzing needs a nightly compiler, and the gates do not build this.
+[workspace]
+
+[package]
+name = "bark-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bark-proto = { path = "../crates/bark-proto" }
+libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "frame"
+path = "fuzz_targets/frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream"
+path = "fuzz_targets/stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pairing"
+path = "fuzz_targets/pairing.rs"
+test = false
+doc = false
+bench = false

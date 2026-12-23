@@ -1,0 +1,28 @@
+[package]
+name = "bark"
+description = "A secure transport for agents: node, MCP server, hooks and CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bark-node.workspace = true
+clap.workspace = true
+jiff.workspace = true
+rmcp.workspace = true
+rustix.workspace = true
+serde.workspace = true
+# In order, because `bark setup` writes the settings of Claude Code back.
+serde_json = { workspace = true, features = ["preserve_order"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "signal", "sync", "time"] }
+
+[dev-dependencies]
+bark-proto.workspace = true
+bark-store.workspace = true
+bark-testkit.workspace = true
+tempfile.workspace = true

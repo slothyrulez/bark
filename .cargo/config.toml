@@ -1,0 +1,13 @@
+# Builds go through kache (https://github.com/kunobi-ninja/kache), a local
+# compiler cache shared by every checkout and worktree of this repo.
+# Install it once: `cargo install kache --version 2.5.1 --locked`.
+# Build without it: `RUSTC_WRAPPER= cargo …`.
+[build]
+rustc-wrapper = "kache"
+
+# Dependency cooldown (Cargo 1.100): when Cargo.lock is resolved, a version
+# published less than a week ago isn't picked. `cargo install` ignores it: the
+# tools are pinned by version instead (`make doctor`). A fix needed sooner:
+#   CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <version>
+[registry]
+global-min-publish-age = "7 days"

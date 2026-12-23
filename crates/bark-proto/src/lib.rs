@@ -1,0 +1,52 @@
+//! What both ends of a message agree on: names, ids, frames and limits. No I/O.
+
+mod address;
+mod content_type;
+mod frame;
+mod keys;
+mod message;
+mod message_id;
+mod name;
+mod pairing;
+mod text;
+
+pub use address::{Address, AddressError, SessionAddress, Wildcard};
+pub use content_type::{ContentType, ContentTypeError};
+pub use frame::{
+    ALPN, EXPIRY_MAX, End, FRAME_MAX, Frame, FrameError, FrameReader, Presence, Refusal,
+    SESSIONS_MAX,
+};
+pub use keys::{BadSignature, MachineKey, MachineKeyError, Signature, SigningKey};
+pub use message::{Broadcast, DEPTH_MAX, Draft, HOPS_MAX, Message, Unverified, Verified};
+pub use message_id::{MessageId, MessageIdError};
+pub use name::{MachineName, NAME_MAX, NameError, SessionName};
+pub use pairing::{
+    Introduction, PAIRING_ALPN, PAIRING_MAX, PairingError, PairingRequest, PairingSecret,
+};
+pub use text::{TEXT_MAX, Text};
+
+/// Puts a type in a frame as the text that `Display` writes and `FromStr` checks.
+macro_rules! travels_as_text {
+    ($type:ty) => {
+        impl serde::Serialize for $type {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $type {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+                text.parse().map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
+
+travels_as_text!(ContentType);
+travels_as_text!(MachineKey);
+travels_as_text!(MachineName);
+travels_as_text!(MessageId);
+travels_as_text!(SessionName);
+travels_as_text!(SessionAddress);
+travels_as_text!(Signature);

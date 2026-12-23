@@ -1,0 +1,185 @@
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::process::{Child, Command};
+use tokio::time::{Instant, sleep};
+
+use crate::local::{ALREADY_RUNNING, NOT_KNOWN, check, line};
+use crate::{Folders, Reply, Request};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("the node is not running")]
+    NotRunning,
+    #[error("the node cannot start: {0}")]
+    Broken(String),
+    #[error("the node did not start in time")]
+    Silent,
+    #[error("refused to use {}: {reason}", path.display())]
+    Stranger { path: PathBuf, reason: String },
+    /// It may or may not have done what it was asked.
+    #[error("lost the connection to the node: {0}")]
+    Lost(#[from] io::Error),
+    #[error("the node refused: {0}")]
+    Refused(String),
+    #[error("the node is another version of bark: restart it")]
+    OtherVersion,
+}
+
+/// A connection to the node.
+#[derive(Debug)]
+pub struct Client {
+    stream: BufReader<UnixStream>,
+    /// A reply is still to come. If nobody waits for it any more, it must not be taken for the next.
+    waiting: bool,
+}
+
+impl Client {
+    /// To a node that runs.
+    pub async fn connect(folders: &Folders) -> Result<Self, ClientError> {
+        let path = folders.socket();
+        let stream = match UnixStream::connect(&path).await {
+            Ok(stream) => stream,
+            // No socket, or one left by a node that was killed.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return Err(ClientError::NotRunning);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        check(&stream).map_err(|reason| ClientError::Stranger { path, reason })?;
+        Ok(Self {
+            stream: BufReader::new(stream),
+            waiting: false,
+        })
+    }
+
+    /// Starts the node first if none runs, with `program`, which is bark itself. Others may do the
+    /// same at the same time: one of the nodes stays. Gives up after `patience`.
+    pub async fn connect_or_start(
+        folders: &Folders,
+        program: &Path,
+        patience: Duration,
+    ) -> Result<Self, ClientError> {
+        let until = Instant::now() + patience;
+        let mut node: Option<Child> = None;
+        let mut other_runs = None;
+        loop {
+            match Self::connect(folders).await {
+                Err(ClientError::NotRunning) => {}
+                result => return result,
+            }
+            if Instant::now() >= until {
+                return Err(other_runs.map_or(ClientError::Silent, ClientError::Broken));
+            }
+            match &mut node {
+                None => node = Some(start(folders, program)?),
+                Some(child) => match child.try_wait()? {
+                    None => {}
+                    // That one is still starting, or is about to stop. If not, its socket is gone.
+                    Some(status) if status.code() == Some(ALREADY_RUNNING.into()) => {
+                        other_runs = Some(last_words(child, status).await?);
+                        node = None;
+                        sleep(Duration::from_millis(100)).await;
+                    }
+                    // It did run. If it is gone again, start another.
+                    Some(status) if status.success() => node = None,
+                    Some(status) => {
+                        return Err(ClientError::Broken(last_words(child, status).await?));
+                    }
+                },
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// After an error, or when this was dropped before it was ready, connect again.
+    pub async fn ask(&mut self, request: &Request) -> Result<Reply, ClientError> {
+        let mut reply = self.ask_once(request).await?;
+        let mut older = request.for_older();
+        // After an update an older node may run on. It refuses what it does not know.
+        while let (Reply::Failed(why), Some(request)) = (&reply, &older)
+            && why.starts_with(NOT_KNOWN)
+        {
+            reply = self.ask_once(request).await?;
+            older = request.for_older();
+        }
+        Ok(reply)
+    }
+
+    async fn ask_once(&mut self, request: &Request) -> Result<Reply, ClientError> {
+        if std::mem::replace(&mut self.waiting, true) {
+            return Err(io::Error::other("an earlier request was cut short").into());
+        }
+        self.stream.write_all(&line(request)).await?;
+        let mut reply = Vec::new();
+        self.stream.read_until(b'\n', &mut reply).await?;
+        if reply.last() != Some(&b'\n') {
+            return Err(io::Error::from(ErrorKind::UnexpectedEof).into());
+        }
+        let reply = serde_json::from_slice(&reply).map_err(|_| ClientError::OtherVersion)?;
+        self.waiting = false;
+        Ok(reply)
+    }
+
+    /// Ready when the node is gone.
+    pub async fn closed(mut self) {
+        let mut rest = Vec::new();
+        let _ = self.stream.read_to_end(&mut rest).await;
+    }
+}
+
+/// Why a node stopped.
+async fn last_words(node: &mut Child, status: ExitStatus) -> io::Result<String> {
+    let mut said = String::new();
+    if let Some(stderr) = &mut node.stderr {
+        stderr.read_to_string(&mut said).await?;
+    }
+    Ok(match said.trim() {
+        "" => status.to_string(),
+        said => said.into(),
+    })
+}
+
+/// Starts a node and waits until it runs, for a program that does only this and then ends. So the
+/// node is no child of whoever wanted it: Claude Code ends its hooks with all their children. Nor does
+/// it keep their pipes: ssh and scripts wait until those are closed.
+pub async fn launch(folders: &Folders, program: &Path) -> io::Result<ExitStatus> {
+    let mut node = Command::new(program)
+        .args(["node", "--background"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()?;
+    loop {
+        if let Some(status) = node.try_wait()? {
+            return Ok(status);
+        }
+        if Client::connect(folders).await.is_ok() {
+            return Ok(ExitStatus::default());
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// It outlives this process, and is in no folder that someone may want to remove.
+fn start(folders: &Folders, program: &Path) -> Result<Child, ClientError> {
+    let node = Command::new(program)
+        .arg("start-node")
+        .env("BARK_CONFIG_DIR", &folders.config)
+        .env("BARK_DATA_DIR", &folders.data)
+        .env("BARK_RUNTIME_DIR", &folders.runtime)
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn();
+    node.map_err(|error| ClientError::Broken(format!("{}: {error}", program.display())))
+}

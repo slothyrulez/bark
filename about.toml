@@ -1,0 +1,24 @@
+# The notices that come with a ready-made bark: `scripts/package.sh` collects them with cargo-about.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "aarch64-apple-darwin"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+private = { ignore = true }
+
+# It has a license file, which names its license in words that the tool does not know.
+[cfg_block.clarify]
+license = "Apache-2.0"
+[[cfg_block.clarify.files]]
+path = "LICENSE"
+checksum = "408bbc4d10bdf74d8c9b74b64ea4910603257e24133da18edc4d16198e3b4010"

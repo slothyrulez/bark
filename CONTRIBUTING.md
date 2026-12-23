@@ -1,0 +1,24 @@
+# Develop
+
+```
+make doctor   # check the tools
+make hooks    # look for secrets and run the gates on every push (once per clone)
+make watch    # tests on every save
+make gates    # formatting, advisories, licenses, clippy, tests
+make mutants  # break the changed code and see whether a test notices
+make fuzz     # feed damaged input to what reads another machine's bytes (needs nightly Rust)
+make boxes    # machines in Docker send messages while some are killed and cut off (BOXES=5 BOXES_SECONDS=60)
+```
+
+To run `cargo` itself, install `kache`, which keeps what was built, or set `RUSTC_WRAPPER=` to go without it. `make` finds out.
+
+Tests named `d01_…` to `d21_…` hold a promise about messages, such as that a message is stored once even if it arrives twice. The
+number is the same for all tests of one promise.
+
+**A new decoder gets a fuzz target:**
+
+1. Add `fuzz/fuzz_targets/<name>.rs` and its `[[bin]]` in `fuzz/Cargo.toml`. Assert what must hold, not only that nothing
+   panics.
+2. Put real input in `fuzz/seeds/<name>/`, and have `crates/bark-proto/tests/fuzz_seeds.rs` read it.
+3. Run it for an hour: `make fuzz ARGS=<name> FUZZ_SECONDS=3600`. A failing input is saved in `.scratch/fuzz/failed/`; keep
+   it as a normal test with the fix.

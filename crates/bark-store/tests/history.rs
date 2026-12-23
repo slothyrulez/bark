@@ -1,0 +1,836 @@
+//! The history that only grows: each step of a message once, and a chain that shows every change.
+
+mod common;
+
+use common::Handed;
+use std::path::{Path, PathBuf};
+use std::slice::from_ref;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
+
+use bark_proto::{
+    Draft, EXPIRY_MAX, End, MachineKey, MessageId, Refusal, SessionName, SigningKey, Text, Verified,
+};
+use bark_store::{
+    Acked, Break, Checked, Entry, Limits, Part, Receipt, Received, Renamed, Store, StoreKey, Why,
+};
+use tempfile::TempDir;
+
+const LIMITS: Limits = Limits {
+    message_bytes: 100,
+    mailbox_messages: 1000,
+};
+const SOON: Duration = Duration::from_millis(1000);
+const DAY: u64 = 24 * 60 * 60 * 1000;
+/// Any day that is not the first one.
+const START: u64 = 1000 * DAY;
+
+fn name(name: &str) -> SessionName {
+    name.parse().unwrap()
+}
+
+fn key(machine: u8) -> MachineKey {
+    SigningKey::from_bytes(&[machine; 32]).machine_key()
+}
+
+fn message_with(id: MessageId, from: (u8, &str), to: (u8, &str)) -> Verified {
+    SigningKey::from_bytes(&[from.0; 32]).sign(Draft {
+        id,
+        from: name(from.1),
+        to: name(to.1),
+        to_machine: key(to.0),
+        in_reply_to: None,
+        depth: 0,
+        broadcast: None,
+        sent_at_ms: 0,
+        content_type: None,
+        text: Text::from("SECRET"),
+    })
+}
+
+fn message(from: (u8, &str), to: (u8, &str)) -> Verified {
+    message_with(MessageId::random(), from, to)
+}
+
+/// Machine 1 with the mailboxes `web` and `api`, and a clock that stands still, in milliseconds.
+struct Here {
+    store: Store,
+    clock: Arc<AtomicU64>,
+    path: PathBuf,
+    _folder: TempDir,
+}
+
+async fn open(path: &Path, clock: &Arc<AtomicU64>, migrations: &[&str]) -> Store {
+    let reads = Arc::clone(clock);
+    let store = Store::open_with(path, &StoreKey::from_bytes(&[7; 32]), migrations).await;
+    store.unwrap().with_clock(move || {
+        SystemTime::UNIX_EPOCH + Duration::from_millis(reads.load(Ordering::Relaxed))
+    })
+}
+
+impl Here {
+    async fn new() -> Self {
+        Self::with(Store::migrations()).await
+    }
+
+    async fn with(migrations: &[&str]) -> Self {
+        let mut here = Self::empty(migrations).await;
+        here.enter().await;
+        here
+    }
+
+    async fn empty(migrations: &[&str]) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("bark.db");
+        let clock = Arc::new(AtomicU64::new(10));
+        let store = open(&path, &clock, migrations).await;
+        Self {
+            store,
+            clock,
+            path,
+            _folder: folder,
+        }
+    }
+
+    async fn enter(&mut self) {
+        for folder in ["/web", "/api"] {
+            self.store.enter(Path::new(folder), None).await.unwrap();
+        }
+    }
+
+    /// Somebody who has the key changes the database.
+    async fn edited(self, sql: &str) -> Self {
+        let Self {
+            store,
+            clock,
+            path,
+            _folder,
+        } = self;
+        drop(store);
+        let mut migrations = Store::migrations().to_vec();
+        migrations.push(sql);
+        Self {
+            store: open(&path, &clock, &migrations).await,
+            clock,
+            path,
+            _folder,
+        }
+    }
+
+    fn at(&mut self, time: u64) -> &mut Store {
+        self.clock.store(time, Ordering::Relaxed);
+        &mut self.store
+    }
+
+    async fn queue(&mut self, at: u64, message: &Verified, expires_in: Duration) -> MessageId {
+        let queued = self.at(at).queue(from_ref(message), expires_in).await;
+        queued.unwrap();
+        message.message().id
+    }
+
+    async fn handed(&mut self, at: u64, message: &Verified, expires_in: Duration) -> MessageId {
+        let received = self.at(at).handed(message, expires_in, &LIMITS).await;
+        assert_eq!(received.unwrap(), Received::Accepted);
+        message.message().id
+    }
+
+    async fn list(&mut self, at: u64, of: &str) {
+        self.at(at).mailbox(&name(of), Part::ALL).await.unwrap();
+    }
+
+    /// Some that wait for another machine, one after the other.
+    async fn fill(&mut self, times: impl IntoIterator<Item = u64>) {
+        for time in times {
+            self.queue(time, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+                .await;
+        }
+    }
+
+    async fn entries(&self) -> Vec<Entry> {
+        self.store.history().await.unwrap()
+    }
+
+    /// When, what and why.
+    async fn steps(&self) -> Vec<(i64, String, String)> {
+        let steps = self.entries().await.into_iter();
+        steps.map(|it| (it.at, it.kind, it.reason)).collect()
+    }
+
+    async fn kinds(&self) -> Vec<String> {
+        let entries = self.entries().await.into_iter();
+        entries.map(|it| it.kind).collect()
+    }
+
+    async fn times(&self) -> Vec<i64> {
+        self.entries().await.into_iter().map(|it| it.at).collect()
+    }
+
+    async fn check(&self) -> Checked {
+        self.store.check().await.unwrap()
+    }
+
+    async fn is_whole(&self) {
+        let checked = self.check().await;
+        assert_eq!(checked.broken, None);
+        let entries = self.entries().await;
+        let since = entries.first().map(|first| first.at);
+        assert_eq!((checked.steps, checked.since), (entries.len(), since));
+        let size = self.store.history_size().await.unwrap();
+        assert_eq!(size, (entries.len(), since));
+    }
+
+    async fn breaks_at(&self, position: i64, why: Why) {
+        assert_eq!(self.check().await.broken, Some(Break { position, why }));
+    }
+}
+
+fn step(at: i64, kind: &str) -> (i64, String, String) {
+    (at, kind.into(), String::new())
+}
+
+#[tokio::test]
+async fn each_step_of_a_message_between_two_sessions_here_is_there_once() {
+    let mut here = Here::new().await;
+    here.is_whole().await;
+    let message = message((1, "web"), (1, "api"));
+    let id = here.queue(100, &message, EXPIRY_MAX).await;
+    let full = Refusal::MailboxFull;
+    for at in [200, 300] {
+        here.at(at).refused(&key(1), id, full).await.unwrap();
+    }
+    for at in [400, 405] {
+        here.handed(at, &message, EXPIRY_MAX).await;
+    }
+    for at in [410, 420] {
+        here.at(at).accepted(&key(1), id).await.unwrap();
+    }
+    // Too late: it was taken.
+    here.at(430).refused(&key(1), id, full).await.unwrap();
+    let large = Refusal::TooLarge;
+    here.at(440).refused(&key(1), id, large).await.unwrap();
+    for at in [500, 550] {
+        here.list(at, "api").await;
+    }
+    for at in [600, 650] {
+        here.at(at).ack(&name("api"), &key(1), id).await.unwrap();
+    }
+    let end = End::Acked;
+    for at in [700, 750] {
+        let receipt = Receipt { id, end };
+        here.at(at).ended(&key(1), receipt).await.unwrap();
+        here.at(at).confirmed(&key(1), id).await.unwrap();
+    }
+    let held = (200, "held_back".into(), "mailbox_full".into());
+    let expected = [
+        step(100, "queued"),
+        held,
+        step(410, "delivered"),
+        step(500, "listed"),
+        step(600, "acked"),
+    ];
+    assert_eq!(here.steps().await, expected);
+    let entries = here.entries().await;
+    for (entry, position) in entries.iter().zip(1..) {
+        assert_eq!(entry.position, position);
+        assert_eq!(entry.id, id.to_string());
+        assert_eq!(entry.machine, key(1).to_string());
+        let names = (entry.from.as_str(), entry.to.as_str());
+        assert_eq!(names, ("web", "api"));
+        let way = match entry.position {
+            1..=3 => "sent",
+            _ => "received",
+        };
+        assert_eq!(entry.way, way, "{position}");
+    }
+    here.is_whole().await;
+}
+
+#[tokio::test]
+async fn each_step_of_a_message_between_two_machines_is_there_once() {
+    let mut here = Here::new().await;
+    let to_them = || message((1, "web"), (2, "db"));
+    let read = here.queue(100, &to_them(), EXPIRY_MAX).await;
+    for at in [200, 210] {
+        here.at(at).accepted(&key(2), read).await.unwrap();
+    }
+    let end = End::Acked;
+    for at in [300, 310] {
+        let receipt = Receipt { id: read, end };
+        here.at(at).ended(&key(2), receipt).await.unwrap();
+    }
+    let unknown = Refusal::UnknownRecipient;
+    let refused = here.queue(400, &to_them(), EXPIRY_MAX).await;
+    for at in [500, 510] {
+        // Only the machine it is for can refuse it.
+        here.at(at)
+            .refused(&key(3), refused, unknown)
+            .await
+            .unwrap();
+        here.at(at)
+            .refused(&key(2), refused, unknown)
+            .await
+            .unwrap();
+    }
+    let theirs = here
+        .handed(600, &message((2, "db"), (1, "api")), EXPIRY_MAX)
+        .await;
+    here.list(700, "api").await;
+    here.at(800)
+        .ack(&name("api"), &key(2), theirs)
+        .await
+        .unwrap();
+    let why = (500, "refused".into(), "unknown_recipient".into());
+    let expected = [
+        step(100, "queued"),
+        step(200, "delivered"),
+        step(300, "acked"),
+        step(400, "queued"),
+        why,
+        step(600, "arrived"),
+        step(700, "listed"),
+        step(800, "acked"),
+    ];
+    assert_eq!(here.steps().await, expected);
+    let last = here.entries().await.pop().unwrap();
+    assert_eq!(last.way, "received");
+    assert_eq!(last.machine, key(2).to_string());
+    here.is_whole().await;
+}
+
+#[tokio::test]
+async fn a_reply_writes_the_end_of_what_it_answers() {
+    let mut here = Here::new().await;
+    let theirs = here
+        .handed(100, &message((2, "db"), (1, "api")), EXPIRY_MAX)
+        .await;
+    // A session answers only what it has listed.
+    here.at(150).mailbox(&name("api"), Part::ALL).await.unwrap();
+    let reply = SigningKey::from_bytes(&[1; 32]).sign(Draft {
+        id: MessageId::random(),
+        from: name("api"),
+        to: name("db"),
+        to_machine: key(2),
+        in_reply_to: Some(theirs),
+        depth: 1,
+        broadcast: None,
+        sent_at_ms: 0,
+        content_type: None,
+        text: Text::from("SECRET"),
+    });
+    let answered = here.at(200).queue(from_ref(&reply), EXPIRY_MAX).await;
+    assert_eq!(answered.unwrap(), Some(Acked::Now));
+    let expected = [
+        step(100, "arrived"),
+        step(150, "listed"),
+        step(200, "acked"),
+        step(200, "queued"),
+    ];
+    assert_eq!(here.steps().await, expected);
+}
+
+#[tokio::test]
+async fn what_runs_out_together_gets_one_row_each_in_order() {
+    let mut here = Here::new().await;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        ids.push(here.queue(100, &message((1, "web"), (2, "db")), SOON).await);
+        ids.push(
+            here.handed(100, &message((2, "db"), (1, "api")), SOON)
+                .await,
+        );
+    }
+    here.list(200, "api").await;
+    for at in [5000, 6000] {
+        here.at(at).sweep().await.unwrap();
+    }
+    let entries = here.entries().await;
+    let of = |kind: &str| {
+        let of_kind = entries.iter().filter(|entry| entry.kind == kind);
+        of_kind.map(|it| it.id.clone()).collect::<Vec<_>>()
+    };
+    let every_second = |first: usize| {
+        let ids = ids.iter().skip(first).step_by(2);
+        ids.map(ToString::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(of("listed"), every_second(1));
+    assert_eq!(of("expired"), [every_second(0), every_second(1)].concat());
+    here.is_whole().await;
+}
+
+#[tokio::test]
+async fn a_mailbox_that_is_given_up_ends_its_messages_in_the_history_too() {
+    let mut here = Here::new().await;
+    here.store.leave(&name("api")).await.unwrap();
+    here.handed(29 * DAY, &message((2, "db"), (1, "api")), EXPIRY_MAX)
+        .await;
+    here.at(31 * DAY).sweep().await.unwrap();
+    assert_eq!(here.kinds().await, ["arrived", "expired"]);
+    here.is_whole().await;
+}
+
+/// The node stopped before its own outbox knew that the message is in the mailbox.
+#[tokio::test]
+async fn a_message_between_two_sessions_here_ends_once() {
+    let mut here = Here::new().await;
+    let sent = message((1, "web"), (1, "api"));
+    here.queue(100, &sent, SOON).await;
+    here.handed(200, &sent, SOON).await;
+    here.at(5000).sweep().await.unwrap();
+    let expected = [step(100, "queued"), step(5000, "expired")];
+    assert_eq!(here.steps().await, expected);
+    assert_eq!(here.entries().await[1].way, "received");
+
+    // One that never came that far ends in the outbox.
+    here.queue(6000, &sent_again(), SOON).await;
+    here.at(9000).sweep().await.unwrap();
+    assert_eq!(here.kinds().await[2..], ["queued", "expired"]);
+    assert_eq!(here.entries().await[3].way, "sent");
+}
+
+fn sent_again() -> Verified {
+    message((1, "web"), (1, "api"))
+}
+
+/// Ids are unique only per machine, and a machine can choose them.
+#[tokio::test]
+async fn another_machine_cannot_hide_a_step_with_a_message_of_the_same_id() {
+    let mut here = Here::new().await;
+    let id = here
+        .queue(100, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+        .await;
+    here.handed(200, &message_with(id, (2, "db"), (1, "api")), EXPIRY_MAX)
+        .await;
+    let end = End::Acked;
+    let receipt = Receipt { id, end };
+    here.at(300).ended(&key(2), receipt).await.unwrap();
+    assert_eq!(here.kinds().await, ["queued", "arrived", "acked"]);
+}
+
+#[tokio::test]
+async fn a_new_name_of_a_mailbox_is_a_step() {
+    let mut here = Here::new().await;
+    let (web, api, site) = (name("web"), name("api"), name("site"));
+    let store = here.at(100);
+    // None of these changes a name.
+    assert_eq!(store.rename(&web, &web).await.unwrap(), Renamed::Done);
+    assert_eq!(store.rename(&web, &api).await.unwrap(), Renamed::Taken);
+    assert_eq!(store.rename(&site, &api).await.unwrap(), Renamed::Unknown);
+    assert_eq!(store.rename(&web, &site).await.unwrap(), Renamed::Done);
+    let entries = here.entries().await;
+    assert_eq!(entries.len(), 1);
+    let entry = &entries[0];
+    assert_eq!((entry.at, entry.kind.as_str()), (100, "renamed"));
+    let names = (entry.from.as_str(), entry.to.as_str());
+    assert_eq!(names, ("web", "site"));
+    let rest = [&entry.reason, &entry.id, &entry.way, &entry.machine];
+    assert_eq!(rest, [""; 4]);
+    here.is_whole().await;
+}
+
+/// With another form, no row that was written before would fit any more.
+#[tokio::test]
+async fn a_digest_and_a_hash_have_one_fixed_form() {
+    let mut here = Here::new().await;
+    let id = "67e55044-10b1-426f-9247-bb680e5fe0c8".parse().unwrap();
+    let sent = message_with(id, (1, "web"), (2, "db"));
+    here.queue(1_700_000_000_000, &sent, EXPIRY_MAX).await;
+    let full = Refusal::MailboxFull;
+    here.at(1_700_000_000_001)
+        .refused(&key(2), id, full)
+        .await
+        .unwrap();
+    let (web, site) = (name("web"), name("site"));
+    here.at(1_700_000_000_002)
+        .rename(&web, &site)
+        .await
+        .unwrap();
+
+    let machine = key(2).to_string();
+    let id = "67e55044-10b1-426f-9247-bb680e5fe0c8";
+    let expected = [
+        ["queued", "", id, "sent", &machine, "web", "db"],
+        [
+            "held_back",
+            "mailbox_full",
+            id,
+            "sent",
+            &machine,
+            "web",
+            "db",
+        ],
+        ["renamed", "", "", "", "", "web", "site"],
+    ];
+    let mut before = [0; 32];
+    let entries = here.entries().await;
+    assert_eq!(entries.len(), 3);
+    for ((entry, texts), number) in entries.iter().zip(expected).zip(1_i64..) {
+        let numbers = [number, 1_699_999_999_999 + number].map(i64::to_be_bytes);
+        let fields = numbers.iter().map(<[u8; 8]>::as_slice);
+        let mut bytes = b"bark history 1\0".to_vec();
+        for field in fields.chain(texts.map(str::as_bytes)) {
+            bytes.extend((field.len() as u64).to_be_bytes());
+            bytes.extend(field);
+        }
+        let digest = *blake3::hash(&bytes).as_bytes();
+        assert_eq!(entry.digest, digest, "{number}");
+        before = *blake3::hash(&[before, digest].concat()).as_bytes();
+        assert_eq!(entry.hash, before, "{number}");
+    }
+    let shown = blake3::Hash::from_bytes(entries[1].digest).to_hex();
+    assert_eq!(
+        shown.as_str(),
+        "1b5065fc8d060cb9ffda46a6e59c34b29394d8265e3acf648c762bea2d980ce0"
+    );
+    let shown = blake3::Hash::from_bytes(entries[2].hash).to_hex();
+    assert_eq!(
+        shown.as_str(),
+        "17e0f2f1aeda0c55e0501b7577c875d81a067fc6090020de1a828d0d48c7b48c"
+    );
+}
+
+#[tokio::test]
+async fn a_changed_row_breaks_the_chain_whatever_was_changed() {
+    for change in [
+        "at = at + 1",
+        "at = 'soon'",
+        "kind = 'acked'",
+        "reason = 'too_large'",
+        "way = 'received'",
+        "way = ''",
+        "id = '67e55044-10b1-426f-9247-bb680e5fe0c8'",
+        "machine = ''",
+        "from_session = 'api'",
+        "to_session = 'web'",
+        // The same letters, but on the other side of the border.
+        "from_session = 'we', to_session = 'bdb'",
+        "digest = hash",
+        "digest = 1",
+        "hash = digest",
+        "hash = x'00'",
+    ] {
+        let mut here = Here::new().await;
+        here.fill(100..105).await;
+        here.is_whole().await;
+        let sql = format!("UPDATE history SET {change} WHERE position = 3");
+        let here = here.edited(&sql).await;
+        let checked = here.check().await;
+        let broken = Break {
+            position: 3,
+            why: Why::Changed,
+        };
+        assert_eq!(checked.broken, Some(broken), "{change}");
+    }
+}
+
+#[tokio::test]
+async fn a_removed_row_breaks_the_chain() {
+    // The first, one in the middle and the last.
+    for position in [1, 3, 5] {
+        let mut here = Here::new().await;
+        here.fill(100..105).await;
+        let sql = format!("DELETE FROM history WHERE position = {position}");
+        let here = here.edited(&sql).await;
+        here.breaks_at(position, Why::Missing).await;
+    }
+    let mut here = Here::new().await;
+    here.fill(100..105).await;
+    let here = here.edited("DELETE FROM history").await;
+    here.breaks_at(1, Why::Missing).await;
+    // And the numbers put right afterwards.
+    let mut here = Here::new().await;
+    here.fill(100..105).await;
+    let here = here
+        .edited(
+            "DELETE FROM history WHERE position = 3;
+            UPDATE history SET position = 3 WHERE position = 4;
+            UPDATE history SET position = 4 WHERE position = 5",
+        )
+        .await;
+    here.breaks_at(3, Why::Changed).await;
+    let broken = here.check().await.broken.unwrap();
+    let said = "step 3 was changed, or does not follow from the one before";
+    assert_eq!(broken.to_string(), said);
+}
+
+/// All columns of a row, but for its position.
+const COPY: &str =
+    "at, kind, reason, id, way, machine, from_session, to_session, digest, hash FROM history";
+
+#[tokio::test]
+async fn a_row_put_in_breaks_the_chain() {
+    let mut here = Here::new().await;
+    here.fill(100..105).await;
+    let between = format!(
+        "UPDATE history SET position = 6 WHERE position = 5;
+        UPDATE history SET position = 5 WHERE position = 4;
+        UPDATE history SET position = 4 WHERE position = 3;
+        INSERT INTO history SELECT 3, {COPY} WHERE position = 2"
+    );
+    let here = here.edited(&between).await;
+    here.breaks_at(3, Why::Changed).await;
+
+    let mut here = Here::new().await;
+    here.fill(100..105).await;
+    let before = format!("INSERT INTO history SELECT 0, {COPY} WHERE position = 1");
+    let here = here.edited(&before).await;
+    here.breaks_at(0, Why::Extra).await;
+}
+
+/// It fits the chain, but the node did not write it.
+#[tokio::test]
+async fn a_row_after_the_last_one_breaks_the_chain() {
+    let mut here = Here::new().await;
+    here.fill(100..105).await;
+    let ends = "UPDATE history_ends SET last = 4,
+        last_hash = (SELECT hash FROM history WHERE position = 4)";
+    let here = here.edited(ends).await;
+    here.breaks_at(5, Why::Extra).await;
+    let broken = here.check().await.broken.unwrap();
+    assert_eq!(broken.to_string(), "step 5 is not from bark");
+}
+
+#[tokio::test]
+async fn a_last_row_that_is_not_the_one_the_node_wrote_breaks_the_chain() {
+    let mut here = Here::new().await;
+    here.fill(100..105).await;
+    let here = here
+        .edited("UPDATE history_ends SET last_hash = cut_hash")
+        .await;
+    here.breaks_at(5, Why::Last).await;
+    let broken = here.check().await.broken.unwrap();
+    assert_eq!(
+        broken.to_string(),
+        "step 5 is not the one that bark wrote last"
+    );
+}
+
+/// Messages come first.
+#[tokio::test]
+async fn a_broken_history_goes_on_and_stays_broken() {
+    let after = format!("INSERT INTO history SELECT 9, {COPY} WHERE position = 5");
+    for (sql, position, why) in [
+        (
+            "UPDATE history SET at = 1 WHERE position = 2",
+            2,
+            Why::Changed,
+        ),
+        ("DELETE FROM history WHERE position = 5", 5, Why::Missing),
+        ("DELETE FROM history", 1, Why::Missing),
+        (
+            "UPDATE history_ends SET last_hash = cut_hash",
+            6,
+            Why::Changed,
+        ),
+        // With a hash of no row.
+        (
+            "UPDATE history_ends SET last = 2, last_hash = x'07'",
+            6,
+            Why::Changed,
+        ),
+        (after.as_str(), 6, Why::Missing),
+        ("DELETE FROM history_ends", 6, Why::Changed),
+    ] {
+        let mut here = Here::new().await;
+        here.fill(100..105).await;
+        let mut here = here.edited(sql).await;
+        assert_ne!(here.check().await.broken, None, "{sql}");
+        here.fill(200..203).await;
+        let broken = Break { position, why };
+        assert_eq!(here.check().await.broken, Some(broken), "{sql}");
+    }
+}
+
+/// What is said about both ends may be anything. Messages go on, and all is well again once the rows
+/// from that time are dropped.
+#[tokio::test]
+async fn a_history_that_was_broken_is_whole_again_after_30_days() {
+    for sql in [
+        "UPDATE history SET kind = 'acked' WHERE position = 2",
+        "DELETE FROM history WHERE position = 2",
+        "DELETE FROM history",
+        "DELETE FROM history_ends",
+        "UPDATE history_ends SET last = 9223372036854775807",
+        "UPDATE history_ends SET last = 9223372036854775806",
+        "UPDATE history_ends SET last = -5",
+        "UPDATE history_ends SET last = 'many'",
+        "UPDATE history_ends SET cut = 9223372036854775807",
+        "UPDATE history_ends SET cut_at = 9223372036854775807",
+        "UPDATE history_ends SET last_hash = 1, cut_hash = 'none'",
+        "UPDATE history SET position = 9223372036854775807 WHERE position = 5",
+    ] {
+        let mut here = Here::new().await;
+        here.fill((0..5).map(|hour| START + hour)).await;
+        let mut here = here.edited(sql).await;
+        here.fill([START + DAY, START + 2 * DAY]).await;
+        for day in [40, 50, 80, 120] {
+            here.at(START + day * DAY).sweep().await.unwrap();
+            here.fill([START + day * DAY]).await;
+        }
+        let checked = here.check().await;
+        assert_eq!(checked.broken, None, "{sql}");
+        assert!(checked.steps > 0, "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn rows_are_dropped_after_30_days_and_the_rest_still_checks() {
+    let mut here = Here::new().await;
+    assert_eq!(here.check().await.since, None);
+    here.fill((0..5).map(|day| START + day * DAY)).await;
+    // The first one is not old yet, and then it is.
+    here.at(START + 30 * DAY - 1).sweep().await.unwrap();
+    assert_eq!(here.entries().await[0].position, 1);
+    here.at(START + 30 * DAY).sweep().await.unwrap();
+    assert_eq!(here.entries().await[0].position, 2);
+    here.is_whole().await;
+
+    here.at(START + 32 * DAY).sweep().await.unwrap();
+    let entries = here.entries().await;
+    assert_eq!(entries[0].position, 4);
+    here.is_whole().await;
+    let since = Some((START + 3 * DAY) as i64);
+    assert_eq!(here.check().await.since, since);
+
+    // Nothing is left of it but where to go on.
+    here.at(START + 90 * DAY).sweep().await.unwrap();
+    here.at(START + 180 * DAY).sweep().await.unwrap();
+    assert_eq!(here.entries().await, []);
+    here.is_whole().await;
+    here.fill([START + 181 * DAY]).await;
+    assert!(here.entries().await[0].position > entries[1].position);
+    here.is_whole().await;
+    let here = here.edited("DELETE FROM history").await;
+    assert_eq!(here.check().await.broken.unwrap().why, Why::Missing);
+}
+
+/// A row that was cut is not looked for. One that comes back is.
+#[tokio::test]
+async fn a_row_from_before_the_cut_breaks_the_chain() {
+    let mut here = Here::new().await;
+    here.fill([START, START + 5 * DAY]).await;
+    here.at(START + 31 * DAY).sweep().await.unwrap();
+    let back = format!("INSERT INTO history SELECT 1, {COPY} WHERE position = 2");
+    let here = here.edited(&back).await;
+    here.breaks_at(1, Why::Extra).await;
+}
+
+#[tokio::test]
+async fn a_clock_that_was_a_year_ahead_neither_blocks_the_cut_nor_drops_too_early() {
+    let mut here = Here::new().await;
+    let day = |day: u64| START + day * DAY;
+    here.fill([day(0), day(1)]).await;
+    here.fill([day(367), day(368)]).await;
+    here.fill([day(4), day(5)]).await;
+    let ahead = [day(367), day(368)].map(|time| time as i64);
+
+    // Correcting the other tables leaves the history alone.
+    here.at(day(5)).sweep().await.unwrap();
+    assert_eq!(here.times().await[2..4], ahead);
+    here.is_whole().await;
+    // They stay as long as the ones after them.
+    here.at(day(33)).sweep().await.unwrap();
+    assert_eq!(here.entries().await[0].position, 3);
+    here.is_whole().await;
+    here.at(day(34)).sweep().await.unwrap();
+    assert_eq!(here.entries().await[0].position, 6);
+    here.is_whole().await;
+}
+
+/// It dropped rows while it was ahead, and noted the time of the last one.
+#[tokio::test]
+async fn a_cut_by_a_clock_that_was_ahead_does_not_block_the_next_one() {
+    let mut here = Here::new().await;
+    let day = |day: u64| START + day * DAY;
+    here.fill([day(400)]).await;
+    here.at(day(430)).sweep().await.unwrap();
+    assert_eq!(here.entries().await[0].position, 2);
+    // It was set right.
+    here.fill([day(1)]).await;
+    let first = here.entries().await.len() as i64;
+    here.at(day(31)).sweep().await.unwrap();
+    assert!(here.entries().await[0].position > first);
+    here.is_whole().await;
+}
+
+#[tokio::test]
+async fn rows_of_the_same_moment_are_dropped_together() {
+    let mut here = Here::new().await;
+    here.fill([START; 3]).await;
+    here.at(START + 30 * DAY).sweep().await.unwrap();
+    assert_eq!(here.entries().await[0].position, 4);
+    here.is_whole().await;
+    // One from right now is not old, whatever comes after it.
+    let mut here = Here::new().await;
+    here.fill([START + 30 * DAY, START]).await;
+    here.at(START + 30 * DAY).sweep().await.unwrap();
+    assert_eq!(here.entries().await[0].position, 1);
+}
+
+#[tokio::test]
+async fn a_clock_that_jumped_back_neither_blocks_the_cut_nor_drops_too_early() {
+    let mut here = Here::new().await;
+    let day = |day: u64| START + day * DAY;
+    here.fill([day(0)]).await;
+    // It started in 1970, on the 20th day, and was set right on the 21st.
+    here.fill([5, 6]).await;
+    here.fill([day(21), day(22)]).await;
+    here.at(day(22)).sweep().await.unwrap();
+    assert_eq!(here.entries().await[0].position, 1);
+    // Nobody knows how old those two are. They go with the next one.
+    here.at(day(30)).sweep().await.unwrap();
+    assert_eq!(here.entries().await[0].position, 2);
+    here.at(day(50)).sweep().await.unwrap();
+    assert_eq!(here.entries().await[0].position, 2);
+    here.is_whole().await;
+    here.at(day(51)).sweep().await.unwrap();
+    assert_eq!(here.entries().await[0].position, 5);
+    here.is_whole().await;
+}
+
+#[tokio::test]
+async fn messages_from_before_the_history_get_rows_from_now_on() {
+    let all = Store::migrations();
+    let before = all.iter().position(|sql| sql.contains("history")).unwrap();
+    // As the bark of that time wrote it, which knew no history.
+    let sql = format!(
+        "{}; INSERT INTO outbox (id, from_session, to_machine, to_session, state, message,
+            expires_at, queued_at, bytes, turn)
+        VALUES ('67e55044-10b1-426f-9247-bb680e5fe0c8', 'web', '{}', 'db', 'queued', '{{}}',
+            {}, 50, 5, 1)",
+        all[before - 1],
+        key(2),
+        i64::MAX
+    );
+    let old = [&all[..before - 1], &[sql.as_str()]].concat();
+    let mut here = Here::empty(&old).await;
+    here.store = open(&here.path, &here.clock, all).await;
+    here.enter().await;
+
+    assert_eq!(here.entries().await, []);
+    here.is_whole().await;
+    let id = "67e55044-10b1-426f-9247-bb680e5fe0c8".parse().unwrap();
+    here.at(100).accepted(&key(2), id).await.unwrap();
+    assert_eq!(here.steps().await, [step(100, "delivered")]);
+    here.is_whole().await;
+}
+
+#[tokio::test]
+async fn the_history_never_holds_a_text() {
+    let mut here = Here::new().await;
+    let sent = message((1, "web"), (1, "api"));
+    let id = here.queue(100, &sent, EXPIRY_MAX).await;
+    let full = Refusal::MailboxFull;
+    here.at(110).refused(&key(1), id, full).await.unwrap();
+    here.handed(200, &sent, EXPIRY_MAX).await;
+    here.at(210).accepted(&key(1), id).await.unwrap();
+    here.list(300, "api").await;
+    here.at(400).ack(&name("api"), &key(1), id).await.unwrap();
+    here.handed(500, &message((2, "db"), (1, "api")), SOON)
+        .await;
+    here.at(9000).sweep().await.unwrap();
+    let entries = here.entries().await;
+    assert_eq!(entries.len(), 7);
+    let shown = format!("{entries:?}");
+    assert!(!shown.contains("SECRET"), "{shown}");
+}

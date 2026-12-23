@@ -1,0 +1,21 @@
+# bacon — the TDD watch loop. `bacon` runs the default job (test) and re-runs on save.
+default_job = "test"
+
+[jobs.test]
+command = ["cargo", "nextest", "run", "--color", "always", "--hide-progress-bar", "--failure-output", "final"]
+need_stdout = true
+analyzer = "nextest"
+
+[jobs.check]
+command = ["cargo", "check", "--all-targets", "--color", "always"]
+need_stdout = false
+
+[jobs.clippy]
+# As `make clippy` and the gates: warnings are errors.
+command = ["cargo", "clippy", "--workspace", "--all-targets", "--color", "always", "--", "-D", "warnings"]
+need_stdout = false
+
+[keybindings]
+t = "job:test"
+c = "job:check"
+l = "job:clippy"

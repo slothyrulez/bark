@@ -1,0 +1,356 @@
+//! What the node and its clients on this machine say to each other: one JSON value per line, and
+//! one reply for each request. Both sides are the same user's.
+
+use std::ffi::OsString;
+use std::net::SocketAddr;
+use std::{fmt, io};
+
+use bark_proto::{
+    ContentType, MachineKey, MachineName, MessageId, Presence, SessionAddress, SessionName, Text,
+};
+use bark_store::{
+    Acked, Break, Change, Checked, Load, Notices, Page, PairingNews, Queue, Reason, Renamed, Sent,
+    Track,
+};
+use serde::{Deserialize, Serialize};
+use tokio::net::UnixStream;
+
+use crate::Process;
+
+/// The exit code of a node that stopped because another one runs.
+pub const ALREADY_RUNNING: u8 = 3;
+
+/// How the answer to an unknown request begins. Older nodes say it too, so it must stay the same.
+pub const NOT_KNOWN: &str = "not a request that this version of bark knows";
+
+/// A connection is a session. It has no mailbox before `Enter`, and leaves it when it closes. So no
+/// other request names the session it speaks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    Enter {
+        /// An `OsString`, because a path need not be UTF-8.
+        folder: OsString,
+        /// The mailbox it had, if the node was started again meanwhile.
+        before: Option<SessionName>,
+        /// What it goes on with, if it knows. It gets the mailbox back that this one had.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
+    },
+    /// All of it is done, or nothing. Asked again with the same ids, it sends nothing again.
+    Send {
+        /// Each one gets a message of its own, with this id. A name without a machine is on this one.
+        to: Vec<(SessionAddress, MessageId)>,
+        text: Text,
+        content_type: Option<ContentType>,
+        /// Also acknowledges that message.
+        in_reply_to: Option<MessageId>,
+        /// Passes on that message from the sender's mailbox, as its author wrote it. The text is a
+        /// comment on it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        forward: Option<MessageId>,
+    },
+    /// To every other session that is connected now. All of it is done, or nothing. Asked again with
+    /// the same id, it sends nothing again, and tells about the same copies.
+    Broadcast {
+        id: MessageId,
+        text: Text,
+        content_type: Option<ContentType>,
+    },
+    Who,
+    /// What the paired machines say about their sessions. The reply may take a second. Apart from
+    /// `Who`, which every session asks when it starts, also one that is older than this.
+    Elsewhere,
+    Inbox {
+        /// The position of the last message that it has. 0 is the start.
+        after: i64,
+    },
+    /// Ends messages that `Inbox` has listed, and notices that were shown.
+    Ack(Vec<MessageId>),
+    Rename(SessionName),
+    /// From a hook, which has no mailbox. The reply comes when there is mail for the session that it
+    /// has not been told about, or when another hook takes over.
+    Wait {
+        /// The process of the session. It must have started the hook.
+        session: i32,
+        /// Which one the session has now. It changes while the session runs, and only hooks hear of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
+        /// It says `Heard` once it has the answer. If it goes without that, the next hook gets the
+        /// answer. Otherwise only an answer that was not read counts as unheard, which a Mac does not
+        /// tell.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        says_heard: bool,
+    },
+    Heard,
+    /// From a hook too. This changes nothing.
+    Unread {
+        session: i32,
+    },
+    /// For the user, as `Log` is. Neither needs a mailbox, changes anything or holds a text.
+    Status,
+    /// Not a part of `Status`, because an older `bark status` refuses a field that it does not know.
+    Processes,
+    /// Which bark the node is. Not in `Status`, which an older command could not read any more then.
+    Version,
+    Log {
+        /// Only the messages with this id.
+        id: Option<MessageId>,
+        /// The newest ones.
+        at_most: usize,
+    },
+    /// Checks the whole history of steps now.
+    Check,
+    /// Wakes that idle session, without a message. The reply comes when its hook has said `Heard`.
+    Test(SessionName),
+    /// The other machine gets this name here. The reply is the code for it. The invite ends with this
+    /// connection, and when there is another one.
+    Invite(MachineName),
+    /// Whether the machine that this connection invited has joined. The reply comes when there is
+    /// something to say.
+    Invited,
+    /// Pairs with the machine that made the code, which gets this name here.
+    Join {
+        code: PairingCode,
+        label: MachineName,
+    },
+    Unpair(MachineName),
+}
+
+impl Request {
+    /// The same for a node from before there was a `conversation`, if this has one.
+    pub(crate) fn for_older(&self) -> Option<Self> {
+        let mut older = self.clone();
+        // The newest part goes first.
+        if let Self::Wait { says_heard, .. } = &mut older
+            && std::mem::take(says_heard)
+        {
+            return Some(older);
+        }
+        let (Self::Enter { conversation, .. } | Self::Wait { conversation, .. }) = &mut older
+        else {
+            return None;
+        };
+        conversation.take().map(|_| older)
+    }
+
+    /// Whether it is about which machines are paired.
+    pub(crate) fn pairs(&self) -> bool {
+        matches!(
+            self,
+            Self::Invite(_) | Self::Invited | Self::Join { .. } | Self::Unpair(_)
+        )
+    }
+}
+
+/// What a paired machine says about its sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Elsewhere {
+    NotConnected,
+    /// It is connected, but did not say it in time.
+    Silent,
+    Sessions {
+        sessions: Vec<(SessionName, Presence)>,
+        /// How many it has besides these.
+        more: u32,
+    },
+}
+
+/// What `bark invite` shows and `bark join` takes. Whoever has it can pair, so `Debug` hides it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PairingCode(String);
+
+impl PairingCode {
+    pub fn new(code: String) -> Self {
+        Self(code)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PairingCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PairingCode(hidden)")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Reply {
+    Entered(SessionName),
+    Who {
+        name: SessionName,
+        /// Every other mailbox.
+        others: Vec<(SessionName, Presence)>,
+    },
+    /// The paired machines, by label.
+    Elsewhere(Vec<(MachineName, Elsewhere)>),
+    Sent {
+        /// One for each recipient, in the same order.
+        outcomes: Vec<Outcome>,
+        /// What the acknowledgement did, for a reply.
+        answered: Option<Acked>,
+        /// It comes after too many replies in a row, so it wakes nobody. Left out when it does not: a
+        /// session's MCP server may be older than the node.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        too_deep: bool,
+    },
+    /// Who got a copy, and what became of it.
+    Broadcast(Vec<(SessionName, Outcome)>),
+    Inbox {
+        /// This one, to tell its messages from those of others.
+        machine: MachineKey,
+        page: Page,
+        /// Only with the start of the mailbox.
+        notices: Notices,
+        /// Only with the start of the mailbox, and only once: they count as seen now.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pairings: Vec<PairingNews>,
+        /// What the user calls the paired machines that the messages and notices name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        labels: Vec<(MachineKey, MachineName)>,
+    },
+    /// One for each id, in the same order.
+    Acked(Vec<Acked>),
+    Renamed(Renamed),
+    Unread(Unread),
+    /// Another hook waits for the session now.
+    Replaced,
+    /// The answer to `Heard`, and to a test that was heard.
+    Noted,
+    /// To a hook: somebody wants to see whether it wakes its session.
+    Test,
+    Status(Status),
+    /// The Claude Code session in each mailbox that has one, where it is known.
+    Processes(Vec<(SessionName, Process)>),
+    Version(String),
+    /// The oldest first.
+    Log(Vec<Track>),
+    Checked(Checked),
+    Invited(PairingCode),
+    /// Something that the user should know, but it is not over. Ask again.
+    NotYet(String),
+    Paired {
+        label: MachineName,
+        key: MachineKey,
+        /// Whether the other machine has said that it stored the pairing too.
+        is_confirmed: bool,
+    },
+    Unpaired,
+    /// Something in the request is wrong. Nothing was done, and asking again does not help.
+    Rejected(String),
+    /// Why it failed. Only an `Ack` may have done a part of it.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Status {
+    pub machine: MachineKey,
+    pub mailboxes: Vec<(Load, Presence)>,
+    pub queues: Vec<Queue>,
+    /// The file that a node in the background writes its log to, or why it has none.
+    pub log: Option<Result<String, String>>,
+    /// `None` from an older node.
+    pub history: Option<History>,
+    /// The paired ones, by name.
+    #[serde(default)]
+    pub machines: Vec<Machine>,
+    /// `None` from an older node.
+    pub link: Option<LinkState>,
+}
+
+/// A paired machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Machine {
+    pub label: MachineName,
+    pub key: MachineKey,
+    pub address: SocketAddr,
+    pub is_connected: bool,
+    /// Why the last dial failed, while it is not connected. Left out by an older node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// In milliseconds since 1970. Left out by an older node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+}
+
+/// The link to other machines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkState {
+    /// The configuration names no address to listen on.
+    Off,
+    Open(SocketAddr),
+    /// Why not. The node tries again.
+    Closed(String),
+}
+
+/// The history of steps, which only grows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct History {
+    pub steps: usize,
+    /// When the oldest one was, in milliseconds since 1970.
+    pub since: Option<i64>,
+    /// When it was last checked, and where it was broken then. `None` if that failed.
+    pub checked: Option<(i64, Option<Break>)>,
+}
+
+/// Never what a message says: a hook shows this to the agent as if bark said it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unread {
+    /// Who wrote, and how many messages: `api` here, `api@laptop` on a paired machine.
+    pub from: Vec<(String, usize)>,
+    /// How many messages of the session ended unread, without a notice being shown.
+    pub notices: usize,
+    /// How many messages and notices the session has listed, but not acknowledged. Left out when there
+    /// are none: a hook that waits may be older than the node, and must understand its answer.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub listed: usize,
+    /// What became of pairings that the session has not listed yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairings: Vec<(Change, MachineName)>,
+}
+
+fn is_zero(number: &usize) -> bool {
+    *number == 0
+}
+
+/// What has become of a message by the time the node answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outcome {
+    /// If two names lead to one mailbox, it gets one copy.
+    pub id: MessageId,
+    pub state: Sent,
+    /// Why, if it was refused or has to wait.
+    pub reason: Option<Reason>,
+}
+
+/// Whether the other side of a connection may talk to us: only the same user, not even root, and
+/// nobody whom the system cannot name.
+pub fn admit(other: io::Result<u32>, own: u32) -> Result<(), String> {
+    match other {
+        Ok(uid) if uid == own => Ok(()),
+        Ok(uid) => Err(format!("user {uid} is on the other side of the socket")),
+        Err(error) => Err(format!("cannot tell who is on the socket: {error}")),
+    }
+}
+
+pub fn check(stream: &UnixStream) -> Result<(), String> {
+    let other = stream.peer_cred().map(|other| other.uid());
+    admit(other, rustix::process::geteuid().as_raw())
+}
+
+pub fn line(value: &impl Serialize) -> Vec<u8> {
+    let mut line = serde_json::to_vec(value).expect("it holds only what JSON can");
+    line.push(b'\n');
+    line
+}

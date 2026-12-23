@@ -1,0 +1,10 @@
+# The default profile (`make test`, `make gates`, the pre-push hook): a test
+# that hangs is reported after 30 s and killed after 2 min.
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+# `make test-ci`: run everything and never retry, so a flaky test fails.
+# Loop it to hunt flakes: `for i in $(seq 20); do make test-ci || break; done`.
+[profile.ci]
+fail-fast = false
+retries = 0

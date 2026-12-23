@@ -1,0 +1,19 @@
+//! The encrypted link between paired machines, and pairing. The only crate that knows iroh.
+
+mod code;
+mod connection;
+mod keeper;
+mod key;
+mod link;
+mod pairing;
+mod transport;
+mod upkeep;
+
+pub use code::{Code, CodeError};
+pub use connection::{Connection, Receiver, Sender};
+pub use keeper::{Event, Keeper};
+pub use key::{LinkKey, LinkSecret};
+pub use link::{Link, LinkError};
+pub use pairing::{Ask, JoinError, Joined, PairingPort, Partner, join};
+pub use transport::holds_everywhere;
+pub use upkeep::Upkeep;

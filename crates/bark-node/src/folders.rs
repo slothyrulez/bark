@@ -1,0 +1,202 @@
+use std::ffi::OsString;
+use std::fmt;
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use rustix::fs::OFlags;
+
+/// Where the node keeps its things.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folders {
+    pub config: PathBuf,
+    pub data: PathBuf,
+    /// For the socket.
+    pub runtime: PathBuf,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FolderError {
+    #[error("BARK_CONFIG_DIR, BARK_DATA_DIR and BARK_RUNTIME_DIR must be different folders")]
+    Shared,
+    #[error("{0} must be an absolute path")]
+    NotAbsolute(&'static str),
+    #[error("{0} is not set, and neither is the variable it normally comes from ({1})")]
+    Unknown(&'static str, &'static str),
+    #[error("{} belongs to another user", .0.display())]
+    NotOurs(PathBuf),
+    #[error("other users can write to {}", .0.display())]
+    Writable(PathBuf),
+    #[error("cannot use {}: {source}", path.display())]
+    Io { path: PathBuf, source: io::Error },
+}
+
+/// A folder or file that other users of this machine can open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exposed {
+    pub path: PathBuf,
+    pub mode: u32,
+}
+
+impl fmt::Display for Exposed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Quoted and escaped: someone else may have chosen the name.
+        write!(
+            f,
+            "other users can open {:?} (mode {:o})",
+            self.path, self.mode
+        )
+    }
+}
+
+impl Folders {
+    /// From environment variables: bark's own, otherwise the XDG ones.
+    pub fn locate(env: impl Fn(&str) -> Option<OsString>) -> Result<Self, FolderError> {
+        // XDG says that a relative path is ignored. That includes an empty one.
+        let absolute = |name| {
+            env(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        let home = |rest| absolute("HOME").map(|home| home.join(rest));
+        let folder = |own, xdg, usual: Option<PathBuf>, source| match env(own).map(PathBuf::from) {
+            Some(path) if path.is_absolute() => Ok(path),
+            Some(_) => Err(FolderError::NotAbsolute(own)),
+            None => match absolute(xdg).or(usual) {
+                Some(path) => Ok(path.join("bark")),
+                None => Err(FolderError::Unknown(own, source)),
+            },
+        };
+        let folders = Self {
+            config: folder(
+                "BARK_CONFIG_DIR",
+                "XDG_CONFIG_HOME",
+                home(".config"),
+                "HOME",
+            )?,
+            data: folder(
+                "BARK_DATA_DIR",
+                "XDG_DATA_HOME",
+                home(".local/share"),
+                "HOME",
+            )?,
+            runtime: folder(
+                "BARK_RUNTIME_DIR",
+                "XDG_RUNTIME_DIR",
+                // A Mac has none. Not its temporary folder: hooks and sessions may be given others.
+                cfg!(target_os = "macos")
+                    .then(|| home(".local/state"))
+                    .flatten(),
+                "XDG_RUNTIME_DIR",
+            )?,
+        };
+        if folders.config == folders.data {
+            return Err(FolderError::Shared);
+        }
+        Ok(folders)
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.data.join("bark.db")
+    }
+
+    /// Of a node in the background.
+    pub fn log(&self) -> PathBuf {
+        self.data.join("node.log")
+    }
+
+    /// A log that was full when the node started.
+    pub fn old_log(&self) -> PathBuf {
+        self.data.join("node.log.old")
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        self.runtime.join("node.sock")
+    }
+
+    /// Makes the folders that are missing, and reports the folders and files in them that other users
+    /// can open. It changes nothing that exists. A folder they can write to is an error.
+    pub fn prepare(&self) -> Result<Vec<Exposed>, FolderError> {
+        let mut found = Vec::new();
+        let mut known = Vec::new();
+        for folder in [&self.config, &self.data, &self.runtime] {
+            let failed = |source| FolderError::Io {
+                path: folder.clone(),
+                source,
+            };
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(folder)
+                .map_err(failed)?;
+            let metadata = fs::metadata(folder).map_err(failed)?;
+            // Not by their paths, because one may be a link to another.
+            let which = (metadata.dev(), metadata.ino());
+            if known.contains(&which) {
+                return Err(FolderError::Shared);
+            }
+            known.push(which);
+            if !ours(&metadata) {
+                return Err(FolderError::NotOurs(folder.clone()));
+            }
+            if metadata.mode() & 0o022 != 0 {
+                return Err(FolderError::Writable(folder.clone()));
+            }
+            found.extend(exposed(folder, &metadata));
+            found.extend(exposed_files(folder).map_err(failed)?);
+        }
+        Ok(found)
+    }
+}
+
+fn exposed_files(folder: &Path) -> io::Result<Vec<Exposed>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        // Of the file behind a link. It may lead nowhere, or be deleted meanwhile.
+        let metadata = match fs::metadata(entry.path()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            metadata => metadata?,
+        };
+        if metadata.is_file() {
+            found.extend(exposed(&entry.path(), &metadata));
+        }
+    }
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(found)
+}
+
+fn exposed(path: &Path, metadata: &Metadata) -> Option<Exposed> {
+    let mode = metadata.mode() & 0o777;
+    (mode & 0o077 != 0).then(|| Exposed {
+        path: path.into(),
+        mode,
+    })
+}
+
+/// Opens a file to read and write, and makes it if it is missing, for this user only. A link is
+/// refused, and so is a file that other users can open or that belongs to one of them.
+pub fn open_private(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("this is not a file"));
+    }
+    if !ours(&metadata) || metadata.mode() & 0o077 != 0 {
+        let reason = "other users can open this file, or it belongs to one of them";
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+    }
+    Ok(file)
+}
+
+fn ours(metadata: &Metadata) -> bool {
+    metadata.uid() == rustix::process::geteuid().as_raw()
+}

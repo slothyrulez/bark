@@ -1,0 +1,4 @@
+# cargo-audit's settings (`make audit`).
+[advisories]
+# Nothing ignored: every advisory fails the gates.
+ignore = []

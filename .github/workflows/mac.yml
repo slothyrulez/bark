@@ -1,0 +1,43 @@
+# The gates run on our own machines before each push. This is for what they cannot do: run on a Mac.
+# It runs only on demand, or for a branch whose name starts with try-mac/.
+name: Mac
+on:
+  workflow_dispatch:
+  push:
+    branches: ["try-mac/**"]
+permissions:
+  contents: read
+concurrency:
+  group: mac
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      # Neither kache nor its settings are there.
+      RUSTC_WRAPPER: ""
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: mac-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Install Rust and nextest
+        run: |
+          mkdir -p ~/.cargo/bin
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v rustup || curl -LsSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          # The one in rust-toolchain.toml.
+          rustup toolchain install
+          curl -LsSf https://get.nexte.st/0.9.154/mac | tar zxf - -C ~/.cargo/bin
+      - name: Give it the addresses that the tests use
+        run: for n in 2 3 9 10 77; do sudo ifconfig lo0 alias 127.0.0.$n up; done
+      - run: cargo nextest run --workspace --locked --no-fail-fast

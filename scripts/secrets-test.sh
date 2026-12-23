@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Tests for secrets.sh and its place in the push hook, in small repositories of their own. The gates
+# are a stub there. The keys are made up when it runs, so that none is in this file.
+#   scripts/secrets-test.sh
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$root/.scratch"
+work=$(mktemp -d "$root/.scratch/secrets-test.XXXXXX")
+fails=0
+trap 'rm -rf "$work"' EXIT
+
+mkdir "$work/bin"
+printf '#!/bin/sh\necho "the gates run"\n' > "$work/bin/make"
+chmod +x "$work/bin/make"
+export PATH="$work/bin:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@localhost GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@localhost
+
+a_key() { printf 'gh%s_%s' p "$(head -c 400 /dev/urandom | LC_ALL=C tr -dc A-Za-z0-9 | head -c 36)"; }
+
+new() { # a repository that was pushed once, with the hook
+  repo=$(mktemp -d "$work/repo.XXXXXX")
+  git init -q --bare "$repo/remote"
+  git init -q -b main "$repo/here"
+  cd "$repo/here" || exit 1
+  mkdir scripts .githooks
+  cp "$root/scripts/secrets.sh" scripts/ 2>/dev/null
+  cp "$root/.githooks/pre-push" .githooks/
+  echo one > a.txt
+  git add . && git commit -q -m base
+  git remote add origin "$repo/remote"
+  git push -q origin main 2>/dev/null
+  git config core.hooksPath .githooks
+}
+add() { echo "$2" >> "$1"; git add "$1"; git commit -q -m "${3:-a change}"; }
+words() { printf '%s\n' "# private" "" "Zebra" "me@zebra.example" > "$repo/words"; git config bark.privateWords "$repo/words"; }
+
+pushes() { # name, what is pushed
+  local out
+  if out=$(git push origin "${2:-main}" 2>&1 | tr -d "\0") && [[ $out == *"the gates run"* ]]; then echo "ok   $1"
+  else echo "FAIL $1"; echo "$out" | sed 's/^/     /'; fails=$((fails + 1)); fi
+}
+refused() { # name, what it says, what is pushed
+  local out
+  if ! out=$(git push origin "${3:-main}" 2>&1 | tr -d "\0") && [[ $out == *"$2"* && $out != *"the gates run"* ]]; then echo "ok   $1"
+  else echo "FAIL $1"; echo "$out" | sed 's/^/     /'; fails=$((fails + 1)); fi
+}
+
+new; add a.txt two
+pushes "nothing private"
+
+new; key=$(a_key); add a.txt "$key"
+refused "a key in a file" "a secret"
+out=$(git push origin main 2>&1)
+if [[ $out == *"$key"* ]]; then echo "FAIL ...is not shown"; fails=$((fails + 1)); else echo "ok   ...is not shown"; fi
+
+new; add a.txt "$(a_key)"; sed -i '$d' a.txt; git commit -qam "take it out"
+refused "a key that a later commit takes out" "a secret"
+
+new; add a.txt two "see $(a_key)"
+refused "a key in a commit message" "a secret"
+
+new; git tag -a v1 -m "see $(a_key)"
+refused "a key in the text of a tag" "a secret" v1
+
+new; git tag -a inner -m "see $(a_key)"; git tag -a outer -m outer inner 2>/dev/null; git tag -d inner >/dev/null
+refused "a key in a tag that another tag names" "a secret" outer
+
+new; git tag -a tree -m tree "main^{tree}"
+refused "a tag of a folder, which no commit brings" "no commit" tree
+
+new; git tag file main:a.txt
+refused "a tag of a file" "no commit" file
+
+new; add a.txt "$(a_key)"; git -c core.hooksPath=/dev/null push -q origin main 2>/dev/null
+git init -q --bare "$repo/public"; git remote set-url origin "$repo/public"
+refused "the remote leads to another place now" "a secret"
+
+new; add a.txt "$(a_key)"; git -c core.hooksPath=/dev/null push -q origin main 2>/dev/null
+git init -q --bare "$repo/public"; git config remote.origin.pushurl "$repo/public"
+refused "a push goes to another place than a fetch" "a secret"
+
+for word in zebra_laptop zebra2 my_zebra; do
+  new; words; add a.txt "on $word"
+  refused "a private word in $word" "a private word"
+done
+
+new; words; printf '# private\r\n  zebra \r\n' > "$repo/words"; add a.txt "a zebra"
+refused "a list with other ends of lines and spaces around a word" "a private word"
+
+new; words; echo "josé" >> "$repo/words"; add josé.txt two
+refused "a private word with an accent in the name of a file" "a private word"
+
+new; words; echo "a.b*c" >> "$repo/words"; add a.txt "a.b*c"
+refused "a private word with signs" "a private word"
+
+new; words; printf 'z\0e\0b\0r\0a\0' > w.txt; git add w.txt; git commit -q -m wide
+refused "a private word in UTF-16" "a private word"
+
+for grep in 'exit 2' 'exit 127'; do
+  new; words; add a.txt two; mkdir "$repo/broken"; printf '#!/bin/sh\n%s\n' "$grep" > "$repo/broken/grep"; chmod +x "$repo/broken/grep"
+  PATH="$repo/broken:$PATH" refused "grep fails with $grep" "cannot look"
+done
+
+new; words; add a.txt "the ZEBRA runs"
+refused "a private word in a file" "a private word"
+
+new; words; printf 'x\0zebra \n' > b.bin; git add b.bin; git commit -q -m binary
+refused "a private word in a binary file" "a private word"
+
+new; words; add a.txt two "from zebra"
+refused "a private word in a commit message" "a private word"
+
+new; words; mkdir zebra; add zebra/x two
+refused "a private word in the name of a file" "a private word"
+
+new; words; GIT_COMMITTER_EMAIL=me@zebra.example add a.txt two
+refused "a private address of who commits" "a private word"
+
+new; words; git switch -q -c zebra/new; add a.txt two
+refused "a private word in the name of a branch" "a private word" zebra/new
+
+new; words; git switch -q -c other; add a.txt left; git switch -q main; add a.txt right
+git merge -q other >/dev/null 2>&1; echo zebra > a.txt; git add a.txt; git commit -q -m merge
+refused "a private word that only a merge brings" "a private word"
+
+new; words; add a.txt zebras
+pushes "a part of another word is none"
+
+new; add a.txt zebra; git -c core.hooksPath=/dev/null push -q origin main 2>/dev/null
+words; sed -i '$d' a.txt; git commit -qam "take it out"
+pushes "what was pushed before may be taken out"
+
+new; add a.txt zebra; git init -q --bare "$repo/public"; words
+git -c core.hooksPath=/dev/null push -q origin main 2>/dev/null; git remote add public "$repo/public"
+if out=$(git push public main 2>&1); then echo "FAIL what another remote has is new to this one"; fails=$((fails + 1))
+else echo "ok   what another remote has is new to this one"; fi
+
+new; git config bark.privateWords "$repo/gone"; add a.txt two
+refused "the list of words is gone" "cannot read"
+
+new; add a.txt two; mkdir "$repo/few"; for t in git sh bash env sed grep cat mktemp rm tr dirname mkdir mv tee; do ln -s "$(command -v $t)" "$repo/few/$t"; done
+ln -s "$work/bin/make" "$repo/few/make"
+PATH="$repo/few" refused "gitleaks is not installed" "gitleaks"
+
+[ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }

@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8b2398dda77958c5c2e72327c31d398a4622bd7efec13e93941fbdd72aa9db2a # shrinks to steps = [Leave { at: 0, session: 0 }, Wait { hours: 720 }, Leave { at: 0, session: 1 }, Enter { at: 0, session: 0, knows: false }], late = false
+cc b7d0c7d92ec7d818d4a09e6658a68336da589f7390442bee3c5083086dbff8e1 # shrinks to steps = [Send { at: 0, session: 0, to: 3, hours: 1, reply: false }, Deliver { at: 0, lost: Nothing, twice: false }, Send { at: 1, session: 0, to: 0, hours: 1, reply: true }, Unpair { at: 1 }, Wait { hours: 720 }, Sweep { at: 1 }], late = false
+cc 0726109205d51be8f7bc147b8e86a037fb49ab575ac6cdd439ccc4921b6d4280 # shrinks to steps = [Send { at: 1, session: 0, to: 3, hours: 1, reply: false }, Deliver { at: 1, lost: Nothing, twice: false }, Send { at: 0, session: 0, to: 0, hours: 1, reply: true }, Unpair { at: 0 }, Wait { hours: 720 }, Sweep { at: 0 }], late = false

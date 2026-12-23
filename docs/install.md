@@ -1,0 +1,63 @@
+# Install bark
+
+## A ready-made bark
+
+You need the archive for your computer, `SHA256SUMS` and `install.sh` from one
+[release](https://github.com/slothyrulez/bark/releases), in one folder:
+
+| Your computer | Archive |
+|---|---|
+| Linux, Intel or AMD | `bark-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, ARM | `bark-aarch64-unknown-linux-musl.tar.gz` (built, but nobody has run it yet) |
+| Mac with an Apple chip | `bark-aarch64-apple-darwin.tar.gz` |
+
+```
+sh install.sh
+```
+
+It checks that the archive is whole, tries the program, and puts it where you have a bark already, or in `~/.local/bin`.
+`--to FOLDER` puts it somewhere else. It does not replace another program that is also called `bark`.
+Then [set it up](../README.md#start).
+
+**It does not prove who made the archive.** The checksum lies next to it, so it only shows that nothing broke on the way. Take
+all three files from a place that you trust.
+
+**The program carries the list of its libraries.** With [cargo-audit](https://crates.io/crates/cargo-audit) you can look for known
+security holes in it at any time: `cargo audit bin ~/.local/bin/bark`.
+
+**On a Mac**, the program is not signed with an Apple developer account. If you loaded the files with a browser, macOS may refuse to
+run it. Then allow it yourself, before you run the script: `xattr -d com.apple.quarantine bark-aarch64-apple-darwin.tar.gz`.
+
+## From the source
+
+```
+make install
+```
+
+You need [Rust](https://rustup.rs) and a C compiler. The tools that `make doctor` names are only for working on bark.
+
+## Update
+
+Run the same script or `make install` again.
+
+The old one runs on until its node stops. `bark status` says so. Stop it with this, with the place of your bark, and the next
+session starts the new one. No message is lost:
+
+```
+pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
+```
+
+Update all paired machines together if the release says that the link has changed.
+
+## Remove
+
+With the place of your bark, if it is another one:
+
+```
+bark setup --remove          # out of Claude Code
+pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
+rm ~/.local/bin/bark         # the program
+```
+
+Your messages and keys stay in `~/.local/share/bark` and `~/.config/bark`. Remove those folders too if you want them gone. The
+pairings are gone with them.

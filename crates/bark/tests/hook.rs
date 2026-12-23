@@ -1,0 +1,532 @@
+//! `bark hook` as Claude Code runs it. Here this test stands for Claude Code: it starts the MCP
+//! server and the hooks.
+
+mod place;
+mod server;
+
+use std::fs;
+use std::os::unix::net::UnixListener;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use bark_testkit::process;
+use bark_testkit::wait::{poll_until, poll_until_for};
+use place::{BARK, Place};
+use rustix::process::{Signal, kill_process};
+use serde_json::{Value, json};
+use server::Server;
+
+fn hook(place: &Place, what: &str) -> Command {
+    let mut command = Command::new(BARK);
+    command
+        .args(["hook", what])
+        .envs(place.environment())
+        .env("CLAUDE_CODE_ENTRYPOINT", "cli")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env("CLAUDE_PID", std::process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+/// Its exit code, and what it wrote to stdout and to stderr.
+fn said(output: Output) -> (Option<i32>, String, String) {
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+fn end(hook: Child) -> (Option<i32>, String, String) {
+    said(process::output(hook))
+}
+
+/// From a session that this test did not start, so that it has another process.
+struct Other(Server);
+
+impl Other {
+    fn new(place: &Place) -> Self {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "\"$0\" mcp; exit $?", BARK])
+            .envs(place.environment())
+            .env("CLAUDE_CODE_ENTRYPOINT", "cli")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env("CLAUDE_PROJECT_DIR", "/src/api");
+        let mut server = Server::run(command);
+        server.initialize("2025-11-25");
+        assert_eq!(server.name(), "api");
+        Self(server)
+    }
+
+    fn send(&mut self, text: &str) {
+        self.0.works("send", json!({"to": "web", "text": text}));
+    }
+
+    fn until_web_listens(&mut self) {
+        // After a kill its hook asks again after 1, 2 and 4 seconds, and a busy computer needs them all.
+        poll_until_for("web has a hook", process::LIMIT, || {
+            self.0
+                .works("who", json!({}))
+                .contains("A message wakes: web.")
+        });
+    }
+}
+
+impl Drop for Other {
+    /// The shell would go before its child.
+    fn drop(&mut self) {
+        drop(self.0.input.take());
+        if std::thread::panicking() {
+            let _ = self.0.child.kill();
+        }
+        process::ended(&mut self.0.child);
+    }
+}
+
+#[test]
+fn d21_a_message_ends_the_hook_which_starts_a_turn() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let mut api = Other::new(&place);
+    let waits = hook(&place, "wait").spawn().unwrap();
+    api.until_web_listens();
+    api.send("SECRET");
+    let expected = "bark: 1 new from session api. The tool `inbox` lists them.\n";
+    assert_eq!(end(waits), (Some(2), String::new(), expected.into()));
+}
+
+fn test_of(place: &Place, name: &str) -> Command {
+    let mut command = Command::new(BARK);
+    command.args(["test", name]).envs(place.environment());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+}
+
+#[test]
+fn a_test_wakes_an_idle_session_and_leaves_nothing() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let mut api = Other::new(&place);
+    let waits = hook(&place, "wait").spawn().unwrap();
+    api.until_web_listens();
+    let expected = "web heard the test. It should say so in its own terminal now.\n";
+    let tested = said(process::run(&mut test_of(&place, "web")));
+    assert_eq!(tested, (Some(0), expected.into(), String::new()));
+    let expected = "bark: a test. Somebody ran `bark test` on this machine to see whether bark can wake \
+        you, and it can. Tell your user in one sentence. There is nothing else to do.\n";
+    assert_eq!(end(waits), (Some(2), String::new(), expected.into()));
+    let log = process::run(Command::new(BARK).arg("log").envs(place.environment()));
+    assert_eq!(said(log).1, "There are no messages.\n");
+}
+
+#[test]
+fn a_test_says_why_a_session_cannot_be_woken() {
+    let place = Place::new();
+    let test = |name| said(process::run(&mut test_of(&place, name)));
+    let why = |name| {
+        let (code, stdout, stderr) = test(name);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+        stderr
+    };
+    assert!(why("web").contains("the node is not running"));
+    assert!(place.nodes().is_empty(), "it starts none");
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let api = Other::new(&place);
+    assert!(why("web").contains("web runs, but nothing waits to wake it"));
+    assert!(why("wep").contains("no session has the name wep"));
+    drop(api);
+    poll_until("api is gone", || why("api").contains("api is not running"));
+}
+
+/// Such as one of an older bark, which does not know what a test is.
+#[test]
+fn a_test_counts_only_when_the_hook_has_heard_it() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let mut api = Other::new(&place);
+    for is_killed in [false, true] {
+        let mut deaf = hook(&place, "wait").spawn().unwrap();
+        api.until_web_listens();
+        let pid = rustix::process::Pid::from_child(&deaf);
+        kill_process(pid, Signal::STOP).unwrap();
+        let began = Instant::now();
+        let test = test_of(&place, "web").spawn().unwrap();
+        if is_killed {
+            std::thread::sleep(Duration::from_millis(300));
+            deaf.kill().unwrap();
+        }
+        let (code, _, stderr) = said(process::output(test));
+        assert_eq!(code, Some(1));
+        assert!(
+            stderr.contains("did not say in time that it heard the test"),
+            "{stderr}"
+        );
+        assert_eq!(began.elapsed() < Duration::from_secs(3), is_killed);
+        deaf.kill().unwrap();
+        deaf.wait().unwrap();
+    }
+}
+
+#[test]
+fn a_test_says_that_the_node_is_too_old_for_it() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let listener = UnixListener::bind(place.folders.socket()).unwrap();
+    let node = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        let (mut client, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(client.try_clone().unwrap());
+        lines.read_line(&mut String::new()).unwrap();
+        let unknown = "not a request that this version of bark knows (column 9)";
+        writeln!(client, "{}", json!({"failed": unknown})).unwrap();
+    });
+    let (code, _, stderr) = said(process::run(&mut test_of(&place, "web")));
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("the node is an older bark"), "{stderr}");
+    node.join().unwrap();
+}
+
+/// The message and the end of the hook wait for the node together. The message must not count as
+/// announced, because nobody heard it.
+#[test]
+fn d21_a_hook_that_goes_just_then_leaves_it_for_the_next_one() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let mut api = Other::new(&place);
+    let mut gone = hook(&place, "wait").spawn().unwrap();
+    api.until_web_listens();
+    let node = place.the_node();
+    kill_process(node, Signal::STOP).unwrap();
+    api.0.write(
+        r#"{"jsonrpc":"2.0","id":901,"method":"tools/call",
+            "params":{"name":"send","arguments":{"to":"web","text":"hello"}}}"#
+            .replace('\n', "")
+            .as_str(),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    gone.kill().unwrap();
+    gone.wait().unwrap();
+    kill_process(node, Signal::CONT).unwrap();
+    let sent = api.0.line();
+    assert!(sent.contains("web: delivered"), "{sent}");
+    let next = hook(&place, "wait").spawn().unwrap();
+    assert_eq!(end(next).0, Some(2));
+}
+
+/// Claude Code stops starting turns when they come too fast, and then says nothing until its user
+/// writes. What comes in between is not lost.
+#[test]
+fn it_wakes_a_session_only_every_few_seconds() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let mut api = Other::new(&place);
+    let first = hook(&place, "wait").spawn().unwrap();
+    api.until_web_listens();
+    api.send("1");
+    assert_eq!(end(first).0, Some(2));
+    let woken = Instant::now();
+    let second = hook(&place, "wait").spawn().unwrap();
+    api.until_web_listens();
+    api.send("2");
+    api.send("3");
+    let expected = "bark: 2 new from session api (2). The tool `inbox` lists them.\n";
+    assert_eq!(end(second), (Some(2), String::new(), expected.into()));
+    assert!(woken.elapsed() > Duration::from_millis(2900));
+}
+
+/// Its session would stay deaf when the reason is gone.
+#[test]
+fn a_node_that_cannot_start_does_not_end_the_hook() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let config = place.folders.config.join("config.toml");
+    fs::write(&config, "no_such_key = 1\n").unwrap();
+    let mut web = Server::ready(&place, "/src/web");
+    let said = web.fails("who", json!({}));
+    assert!(said.contains("no_such_key"), "{said}");
+    let mut waits = hook(&place, "wait").spawn().unwrap();
+    // Time for its first try.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(waits.try_wait().unwrap(), None);
+    fs::remove_file(&config).unwrap();
+    assert_eq!(web.name(), "web");
+    let mut api = Other::new(&place);
+    api.until_web_listens();
+    api.send("hello");
+    assert_eq!(end(waits).0, Some(2));
+}
+
+/// The MCP server and the hook both come back to the node by themselves. The agent does nothing.
+#[test]
+fn an_idle_session_is_woken_after_the_node_was_killed_too() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let mut api = Other::new(&place);
+    let waits = hook(&place, "wait").spawn().unwrap();
+    api.until_web_listens();
+    place.kill();
+    api.until_web_listens();
+    api.send("hello");
+    assert_eq!(end(waits).0, Some(2));
+    place.the_node();
+}
+
+#[test]
+fn a_newer_hook_ends_the_older_one_without_a_turn() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let mut api = Other::new(&place);
+    let old = hook(&place, "wait").spawn().unwrap();
+    api.until_web_listens();
+    let new = hook(&place, "wait").spawn().unwrap();
+    assert_eq!(end(old), (Some(0), String::new(), String::new()));
+    api.send("hello");
+    assert_eq!(end(new).0, Some(2));
+}
+
+/// `claude -p` waits for its hooks before it ends.
+#[test]
+fn it_waits_only_in_a_session_that_somebody_uses() {
+    let place = Place::new();
+    for entry in [Some("sdk-cli"), Some("claude-vscode"), None] {
+        let mut hook = hook(&place, "wait");
+        match entry {
+            Some(entry) => hook.env("CLAUDE_CODE_ENTRYPOINT", entry),
+            None => hook.env_remove("CLAUDE_CODE_ENTRYPOINT"),
+        };
+        let output = process::run(&mut hook);
+        assert_eq!(said(output), (Some(0), String::new(), String::new()));
+    }
+    assert!(place.nodes().is_empty(), "nor does it start anything");
+}
+
+#[test]
+fn before_a_prompt_it_says_how_much_is_unread() {
+    let place = Place::new();
+    let unread = || said(process::run(&mut hook(&place, "unread")));
+    let nothing = (Some(0), String::new(), String::new());
+    assert_eq!(unread(), nothing);
+    assert!(place.nodes().is_empty(), "it starts nothing");
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    assert_eq!(unread(), nothing);
+    let mut api = Other::new(&place);
+    api.send("SECRET");
+    api.send("SECRET");
+    web.fails("send", json!({"to": "nobody", "text": "1"}));
+    let expected = "bark: 2 unread from session api (2). The tool `inbox` lists them.\n";
+    for _ in 0..2 {
+        assert_eq!(unread(), (Some(0), expected.into(), String::new()));
+    }
+    let ids: Vec<_> = {
+        let read = web.inbox();
+        let messages = read["messages"].as_array().unwrap().iter();
+        messages.map(|message| message["id"].clone()).collect()
+    };
+    let expected = "bark: 2 listed before, not acknowledged. The tool `inbox` lists them.\n";
+    assert_eq!(unread(), (Some(0), expected.into(), String::new()));
+    // The next session of this folder gets the same mailbox, and knows nothing of all this.
+    drop(web);
+    poll_until("web is gone", || {
+        api.0.works("who", json!({})).contains("Not running")
+    });
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    assert_eq!(unread(), (Some(0), expected.into(), String::new()));
+    api.send("SECRET");
+    let expected = "bark: 1 unread from session api, 2 listed before, not acknowledged. \
+        The tool `inbox` lists them.\n";
+    assert_eq!(unread(), (Some(0), expected.into(), String::new()));
+    let last = web.inbox()["messages"][2]["id"].clone();
+    web.works("ack", json!({"ids": [ids[0], ids[1], last]}));
+    assert_eq!(unread(), nothing);
+}
+
+/// The node lists the message, but the agent never sees that list.
+#[test]
+fn d07_a_cancelled_inbox_is_mentioned_at_the_next_prompt() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    Other::new(&place).send("hello");
+    let node = place.the_node();
+    kill_process(node, Signal::STOP).unwrap();
+    web.write(r#"{"jsonrpc":"2.0","id":901,"method":"tools/call","params":{"name":"inbox"}}"#);
+    web.ask("ping", json!({}));
+    // It has read the call, and now passes it on. It is with the node when it is cancelled.
+    std::thread::sleep(Duration::from_millis(300));
+    web.write(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":901}}"#);
+    web.ask("ping", json!({}));
+    kill_process(node, Signal::CONT).unwrap();
+    assert_eq!(web.name(), "web");
+    let expected = "bark: 1 listed before, not acknowledged. The tool `inbox` lists them.\n";
+    let said = said(process::run(&mut hook(&place, "unread")));
+    assert_eq!(said, (Some(0), expected.into(), String::new()));
+    assert_eq!(web.inbox()["messages"][0]["text"], "hello");
+}
+
+/// They may have been read, so it must not say that they were not delivered.
+#[test]
+fn before_a_prompt_it_says_what_ended_without_an_acknowledgement() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let config = place.folders.config.join("config.toml");
+    fs::write(config, "message_ttl = \"1s\"\n").unwrap();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let mut api = Other::new(&place);
+    web.works("send", json!({"to": "api", "text": "hello"}));
+    let expected = "bark: 1 of yours ended without an acknowledgement. \
+        The tool `inbox` lists them.\n";
+    poll_until("the message has expired", || {
+        // The first makes the node look at the mailbox, and the second tell the sender.
+        api.0.inbox();
+        let id = "00000000-0000-4000-8000-000000000000";
+        api.0.call("ack", json!({"ids": [id]}));
+        said(process::run(&mut hook(&place, "unread"))).1 == expected
+    });
+}
+
+/// It would hold up the prompt.
+#[test]
+fn a_node_that_does_not_answer_holds_up_no_prompt() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let _silent = UnixListener::bind(place.folders.socket()).unwrap();
+    let started = Instant::now();
+    assert_eq!(
+        process::run(&mut hook(&place, "unread")).status.code(),
+        Some(1)
+    );
+    assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+/// From the hook of a prompt, 2 means that the prompt is rejected.
+#[test]
+fn whatever_is_wrong_it_never_rejects_a_prompt() {
+    let place = Place::new();
+    let run = |mut command: Command| said(process::run(&mut command)).0;
+    assert_eq!(run(hook(&place, "no-such-hook")), Some(1));
+    let mut unread = hook(&place, "unread");
+    unread.env_remove("CLAUDE_PID");
+    assert_eq!(run(unread), Some(1));
+    let mut web = Server::ready(&place, "/src/web");
+    web.name();
+    // Not the session that started it.
+    for what in ["unread", "wait"] {
+        let mut foreign = hook(&place, what);
+        foreign.env("CLAUDE_PID", web.child.id().to_string());
+        assert_eq!(run(foreign), Some(1), "{what}");
+    }
+}
+
+/// As if the user, or an agent through its shell, had paired this machine while the node was off.
+#[tokio::test]
+async fn before_a_prompt_it_says_that_a_machine_was_paired() {
+    use bark_proto::SigningKey;
+    use bark_store::{Partner, Store};
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let key = bark_node::store_key(&place.folders, None).unwrap();
+    let own = bark_node::signing_key(&place.folders, None).unwrap();
+    let mut store = Store::open(&place.folders.database(), &key).await.unwrap();
+    store
+        .enter(std::path::Path::new("/src/web"), None)
+        .await
+        .unwrap();
+    let partner = |machine: u8| Partner {
+        machine: SigningKey::from_bytes(&[machine; 32]).machine_key(),
+        link: [machine; 32],
+        address: "192.0.2.7:7710".parse().unwrap(),
+    };
+    let own = own.machine_key();
+    for (label, machine) in [("nook", 2), ("nano", 3)] {
+        store
+            .pair(&own, &label.parse().unwrap(), &partner(machine))
+            .await
+            .unwrap();
+    }
+    store.unpair(&"nano".parse().unwrap()).await.unwrap();
+    store.close().await.unwrap();
+
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let unread = || said(process::run(&mut hook(&place, "unread")));
+    let expected = "bark: 2 new pairings (nook, nano), 1 ended pairing (nano). \
+        The tool `inbox` lists them.\n";
+    assert_eq!(unread(), (Some(0), expected.into(), String::new()));
+    assert_eq!(web.inbox()["pairings"].as_array().unwrap().len(), 3);
+    assert_eq!(unread(), (Some(0), String::new(), String::new()));
+}
+
+/// A session of `/src/web` that goes on with that conversation, as after `claude --resume`.
+fn resumed(place: &Place, conversation: &str) -> Server {
+    let mut command = Command::new(BARK);
+    command
+        .arg("mcp")
+        .envs(place.environment())
+        .env("CLAUDE_CODE_ENTRYPOINT", "cli")
+        .env("CLAUDE_CODE_SESSION_ID", conversation)
+        .env("CLAUDE_PROJECT_DIR", "/src/web");
+    let mut server = Server::run(command);
+    server.initialize("2025-11-25");
+    server
+}
+
+#[test]
+fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
+    let place = Place::new();
+    let mut one = resumed(&place, "one");
+    assert_eq!(one.name(), "web");
+    let mut two = resumed(&place, "two");
+    assert_eq!(two.name(), "web-2");
+    let mut api = Other::new(&place);
+    let mut waits = hook(&place, "wait")
+        .env("CLAUDE_CODE_SESSION_ID", "cleared")
+        .spawn()
+        .unwrap();
+    poll_until("web-2 has a hook", || {
+        let who = api.0.works("who", json!({}));
+        who.contains("A message wakes: web-2.")
+    });
+    waits.kill().unwrap();
+    waits.wait().unwrap();
+    for mut server in [one, two] {
+        drop(server.input.take());
+        process::ended(&mut server.child);
+    }
+    // Other programs can tell whose mailbox it is while nobody is there.
+    let mut status = Command::new(BARK);
+    status.args(["status", "--json"]).envs(place.environment());
+    let status: Value = serde_json::from_slice(&process::run(&mut status).stdout).unwrap();
+    let mailboxes = status["mailboxes"].as_array().unwrap().iter();
+    let had: Vec<_> = mailboxes
+        .map(|it| (&it["name"], it.get("session")))
+        .collect();
+    let (one, two) = (json!("one"), json!("cleared"));
+    let expected = [
+        (json!("api"), None),
+        (json!("web"), Some(&one)),
+        (json!("web-2"), Some(&two)),
+    ];
+    assert_eq!(
+        had,
+        expected.each_ref().map(|(name, session)| (name, *session))
+    );
+    let mut two = resumed(&place, "cleared");
+    assert_eq!(two.name(), "web-2");
+    let mut one = resumed(&place, "one");
+    assert_eq!(one.name(), "web");
+}

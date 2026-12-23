@@ -1,0 +1,149 @@
+//! `bark mcp` as Claude Code uses it: a process that reads and writes one JSON message per line.
+#![allow(dead_code, reason = "each test file uses a part of it")]
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+
+use bark_testkit::process::LIMIT;
+use serde_json::{Value, json};
+
+use crate::place::{BARK, Place};
+
+pub struct Server {
+    pub child: Child,
+    pub input: Option<ChildStdin>,
+    lines: Receiver<String>,
+    asked: u64,
+}
+
+impl Server {
+    pub fn start(place: &Place, folder: &str) -> Self {
+        Self::start_as("cli", place, folder)
+    }
+
+    /// `entry` is how Claude Code itself was started.
+    pub fn start_as(entry: &str, place: &Place, folder: &str) -> Self {
+        let mut command = Command::new(BARK);
+        command
+            .arg("mcp")
+            .envs(place.environment())
+            .env("CLAUDE_CODE_ENTRYPOINT", entry)
+            // Of the session that runs the tests, if one does.
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env("CLAUDE_PROJECT_DIR", folder);
+        Self::run(command)
+    }
+
+    pub fn run(mut command: Command) -> Self {
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let input = child.stdin.take();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        // On a thread of its own, so that `line` can give up.
+        let (sender, lines) = channel();
+        std::thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            input,
+            lines,
+            asked: 0,
+        }
+    }
+
+    /// As far as a session is before its first tool call.
+    pub fn ready(place: &Place, folder: &str) -> Self {
+        let mut server = Self::start(place, folder);
+        let agreed = server.initialize("2025-11-25");
+        assert_eq!(
+            agreed["result"]["protocolVersion"], "2025-11-25",
+            "{agreed}"
+        );
+        server
+    }
+
+    pub fn write(&mut self, message: &str) {
+        writeln!(self.input.as_mut().unwrap(), "{message}").unwrap();
+    }
+
+    /// The next one it writes.
+    pub fn line(&mut self) -> String {
+        match self.lines.recv_timeout(LIMIT) {
+            Ok(line) => line,
+            Err(RecvTimeoutError::Timeout) => panic!("`bark mcp` wrote nothing for {LIMIT:?}"),
+            Err(RecvTimeoutError::Disconnected) => panic!("`bark mcp` writes nothing any more"),
+        }
+    }
+
+    pub fn replay(&mut self, request: &str) -> Value {
+        self.write(request);
+        let line = self.line();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+    }
+
+    pub fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.asked += 1;
+        let id = self.asked;
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let reply = self.replay(&request.to_string());
+        assert_eq!(reply["id"], id, "{reply}");
+        reply
+    }
+
+    pub fn initialize(&mut self, version: &str) -> Value {
+        let params = json!({
+            "protocolVersion": version,
+            "capabilities": {"roots": {}, "elicitation": {}},
+            "clientInfo": {"name": "claude-code", "version": "2.1.353"},
+        });
+        let agreed = self.ask("initialize", params);
+        self.write(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        agreed
+    }
+
+    /// What a tool says, and whether it is an error.
+    pub fn call(&mut self, tool: &str, arguments: Value) -> (String, bool) {
+        let reply = self.ask("tools/call", json!({"name": tool, "arguments": arguments}));
+        let result = &reply["result"];
+        let text = result["content"][0]["text"].as_str();
+        let text = text.unwrap_or_else(|| panic!("{reply}"));
+        (text.into(), result["isError"] == true)
+    }
+
+    pub fn works(&mut self, tool: &str, arguments: Value) -> String {
+        let (text, failed) = self.call(tool, arguments);
+        assert!(!failed, "{text}");
+        text
+    }
+
+    pub fn fails(&mut self, tool: &str, arguments: Value) -> String {
+        let (text, failed) = self.call(tool, arguments);
+        assert!(failed, "{text}");
+        text
+    }
+
+    pub fn inbox(&mut self) -> Value {
+        let text = self.works("inbox", json!({}));
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    pub fn name(&mut self) -> String {
+        let text = self.works("who", json!({}));
+        let name = text.lines().next().unwrap().strip_prefix("You are ");
+        let name = name.and_then(|name| name.strip_suffix('.'));
+        name.unwrap_or_else(|| panic!("{text}")).into()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

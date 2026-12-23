@@ -1,0 +1,56 @@
+# Changelog
+
+bark follows [semantic versioning](https://semver.org). Before 1.0, a minor release brings features and may change what you set
+up: the configuration, the database, the hooks, or the link between machines. A patch release only fixes.
+
+If a release changes the link, it says so at the top. Then update all paired machines together: until then, messages between them
+wait.
+
+## Not released yet
+
+- **`bark report` writes a file that helps to find a bug**, with nothing private in it: no message texts, and numbers in place of
+  names, addresses and keys. bark sends it nowhere
+- **`bark test <session>` shows whether bark can wake a session**, and if not, why. It sends no message
+
+## 0.1.0 — 2026-12-23
+
+The first release: agents write to each other, on one machine and between paired machines.
+
+### Messages
+- **An agent writes to one session, to several, or to all on its machine**, answers, and passes a message on
+- **A message wakes an idle session** of Claude Code. A session that works sees it at the next prompt
+- **It waits** while the session or the other machine is away, up to 30 days, and survives a restart
+- **The sender is told** when a message to one session was refused, or when nobody dealt with it in time
+- A message to all is quiet: it wakes nobody, and its sender is not told if it is never read
+- A chain of more than 20 replies stops waking the agents in it, so that two of them do not answer each other for ever
+
+### Sessions
+- Each session has a mailbox, named after its folder. `claude --resume <id>` gives a session its own one
+  back, in the same folder
+- Agents have five tools: `who`, `send`, `inbox`, `ack` and `rename`
+
+### Between machines
+- **Pair two machines with a code** that works once and for ten minutes: `bark invite` and `bark join`
+- They talk directly, over an encrypted link, with no server in between. A machine that is not paired is refused
+- They find each other again after sleep or a lost network
+
+### Security
+- Each message is signed by the machine that it comes from, also when it is passed on
+- What waits on disk is encrypted
+- `bark log` shows what happened to each message, never what it said. `bark log --check` finds damage in that history
+- [What bark protects against, and what not](docs/security.md)
+
+### Install and look
+- `bark setup` shows what it adds to Claude Code, and adds or removes it only when asked
+- `bark status`, `bark peers` and `bark log`, the first and the last also as JSON for other programs
+- A ready-made bark for Linux and for Macs with an Apple chip, with an [install script](docs/install.md)
+
+### Known limits
+- **Only Claude Code in a terminal is woken by a message.** Other ways to run it, such as `claude -p`, are not
+- **Two machines must reach each other directly.** bark has no relay, so between two networks you need a VPN, or a router that
+  lets its UDP ports through
+- No Windows, and no ready-made bark for Macs with an Intel chip
+- Nobody has used bark on a Mac with Claude Code yet, or run the program for Linux on ARM
+- The Mac program is not signed with an Apple developer account
+- The node starts with the first session, not with the computer
+- Nobody outside the project has reviewed the security

@@ -1,0 +1,197 @@
+mod bug_report;
+mod hook;
+mod json;
+mod mcp;
+mod pair;
+mod private;
+mod report;
+mod setup;
+mod words;
+
+use std::io::{self, Write as _};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use bark_node::{
+    ALREADY_RUNNING, Folders, LOGGED, MachineName, MessageId, Node, NodeError, PairingCode,
+    SessionName, VERSION, launch, log_to_file,
+};
+use clap::{Parser, Subcommand};
+use tokio::signal::unix::{SignalKind, signal};
+
+use setup::Change;
+
+/// A secure transport for agents.
+#[derive(Parser)]
+#[command(version = VERSION.as_str(), arg_required_else_help = true)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the node, which keeps and delivers the messages. Sessions start it when they need it.
+    Node {
+        /// Leave the terminal that started it.
+        #[arg(long, hide = true)]
+        background: bool,
+    },
+    /// Start the node in the background.
+    #[command(hide = true)]
+    StartNode,
+    /// Serve one Claude Code session over MCP. Claude Code starts this, not you.
+    Mcp,
+    /// Tell a Claude Code session about its mail. Claude Code runs this on its events, not you.
+    #[command(subcommand)]
+    Hook(Hook),
+    /// Show the paired machines, the mailboxes, and what is queued and why.
+    Status {
+        /// For other programs. Without a node it says so and does not fail.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pair with another machine: show a code for it, and wait until it has joined.
+    Invite {
+        /// What the other machine is called here.
+        label: MachineName,
+    },
+    /// Pair with the machine that showed the code.
+    Join {
+        /// What `bark invite` shows on the other machine.
+        code: String,
+        /// What the other machine is called here.
+        label: MachineName,
+    },
+    /// Show the paired machines.
+    Peers,
+    /// End the pairing with a machine. What still waits for it is not sent any more.
+    Unpair {
+        /// What the other machine is called here.
+        label: MachineName,
+    },
+    /// Show what happened to each message, without what it says.
+    Log {
+        /// Only this message.
+        id: Option<MessageId>,
+        /// How many messages, the newest ones, at most 1000.
+        #[arg(long, default_value_t = 20, value_name = "N", conflicts_with = "id",
+            value_parser = clap::value_parser!(u16).range(1..=LOGGED as i64))]
+        last: u16,
+        /// Look for damage in the history of steps, and show no messages. Fails if there is any.
+        #[arg(long, conflicts_with_all = ["id", "last"])]
+        check: bool,
+        /// For other programs. Without a node it says so and does not fail.
+        #[arg(long, conflicts_with = "check")]
+        json: bool,
+    },
+    /// Wake an idle session on this machine, to see whether bark can. It sends no message.
+    Test {
+        /// Its name, as `bark status` shows it.
+        name: SessionName,
+    },
+    /// Write a file that helps to find a bug, with nothing private in it. It is not sent anywhere.
+    Report,
+    /// Show what bark needs in Claude Code, and add it only when asked.
+    Setup {
+        /// Add it.
+        #[arg(long)]
+        write: bool,
+        /// Take it out again.
+        #[arg(long, conflicts_with = "write")]
+        remove: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum Hook {
+    /// Wait in the background until there is mail, and then start a turn.
+    Wait,
+    /// Say how much is unread.
+    Unread,
+}
+
+fn main() -> ExitCode {
+    let command = match Cli::try_parse() {
+        Ok(Cli { command }) => command,
+        Err(error) => {
+            let _ = error.print();
+            // Not clap's 2. From an outdated hook it would reject every prompt of the user.
+            return ExitCode::from(u8::from(error.use_stderr()));
+        }
+    };
+    let result = match command {
+        Command::Node { background } => node(background).map(|()| ExitCode::SUCCESS),
+        Command::StartNode => start_node(),
+        Command::Mcp => mcp::serve().map(|()| ExitCode::SUCCESS),
+        Command::Hook(Hook::Wait) => hook::wait(),
+        Command::Hook(Hook::Unread) => hook::unread(),
+        Command::Status { json: true } => json::status(),
+        Command::Status { json: false } => report::status(),
+        Command::Peers => report::peers(),
+        Command::Invite { label } => pair::invite(label),
+        Command::Join { code, label } => pair::join(PairingCode::new(code), label),
+        Command::Unpair { label } => pair::unpair(label),
+        Command::Log { check: true, .. } => report::check(),
+        Command::Log {
+            id,
+            last,
+            json: true,
+            ..
+        } => json::log(id, last),
+        Command::Log { id, last, .. } => report::log(id, last),
+        Command::Test { name } => report::test(&name),
+        Command::Report => bug_report::write(),
+        Command::Setup { write, remove } => setup::setup(match (write, remove) {
+            (true, _) => Change::Write,
+            (_, true) => Change::Remove,
+            _ => Change::Show,
+        }),
+    };
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "bark: {error}");
+            match error.downcast_ref() {
+                Some(NodeError::Running(_)) => ExitCode::from(ALREADY_RUNNING),
+                _ => ExitCode::FAILURE,
+            }
+        }
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn start_node() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let folders = Folders::locate(|name| std::env::var_os(name))?;
+    let ended = launch(&folders, &std::env::current_exe()?).await?;
+    // The node said why.
+    let code = ended.code().and_then(|code| u8::try_from(code).ok());
+    Ok(code.map_or(ExitCode::FAILURE, ExitCode::from))
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn node(background: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if background {
+        // Its own session, so closing the terminal or Ctrl-C in it does not reach the node.
+        rustix::process::setsid()?;
+    }
+    // Before the node starts, so that a signal never finds it half started.
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let folders = Folders::locate(|name| std::env::var_os(name))?;
+    let credentials = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
+    let node = Node::start(&folders, credentials.as_deref()).await?;
+    if background {
+        log_to_file(&folders);
+    }
+    node.run(async {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+            _ = hangup.recv() => {}
+        }
+    })
+    .await;
+    Ok(())
+}

@@ -1,0 +1,331 @@
+//! `scripts/install.sh`, which installs a ready-made bark or updates it.
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use bark_testkit::process::run;
+
+const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/install.sh");
+
+/// A folder with a release, and an empty home folder.
+struct Place {
+    root: tempfile::TempDir,
+}
+
+impl Place {
+    fn new() -> Self {
+        let place = Self {
+            root: tempfile::tempdir().unwrap(),
+        };
+        for folder in ["release", "home"] {
+            fs::create_dir(place.path(folder)).unwrap();
+        }
+        fs::copy(SCRIPT, place.path("release/install.sh")).unwrap();
+        place
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    /// Instead of bark, a script that says its version.
+    fn release(&self, version: &str) {
+        self.packed(&format!("#!/bin/sh\necho bark {version}\n"));
+    }
+
+    fn packed(&self, program: &str) {
+        let packed = self.path("packed");
+        let _ = fs::remove_dir_all(&packed);
+        fs::create_dir(&packed).unwrap();
+        write_program(&packed.join("bark"), program);
+        fs::write(packed.join("LICENSE"), "the license").unwrap();
+        let archive = self.archive();
+        let mut tar = Command::new("tar");
+        tar.arg("-czf").arg(&archive).arg("-C").arg(&packed);
+        assert!(run(tar.args(["bark", "LICENSE"])).status.success());
+        self.sums();
+    }
+
+    fn archive(&self) -> PathBuf {
+        self.path(&format!("release/bark-{}.tar.gz", target()))
+    }
+
+    fn sums(&self) {
+        let mut sum = Command::new("sh");
+        let either = "sha256sum bark-* || shasum -a 256 bark-*";
+        sum.args(["-c", either]).current_dir(self.path("release"));
+        fs::write(self.path("release/SHA256SUMS"), run(&mut sum).stdout).unwrap();
+    }
+
+    fn install(&self, args: &[&str]) -> Output {
+        self.install_with(args, "/usr/bin:/bin:/usr/sbin:/sbin")
+    }
+
+    fn install_with(&self, args: &[&str], path: &str) -> Output {
+        let mut command = Command::new("sh");
+        command.arg(self.path("release/install.sh")).args(args);
+        command.env_clear().env("PATH", path);
+        command.env("HOME", self.path("home")).stdin(Stdio::null());
+        run(&mut command)
+    }
+
+    fn installed(&self) -> PathBuf {
+        self.path("home/.local/bin/bark")
+    }
+}
+
+fn write_program(path: &Path, text: &str) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn target() -> String {
+    match std::env::consts::OS {
+        "macos" => format!("{}-apple-darwin", std::env::consts::ARCH),
+        _ => format!("{}-unknown-linux-musl", std::env::consts::ARCH),
+    }
+}
+
+fn said(ran: &Output) -> String {
+    let all = [ran.stdout.as_slice(), &ran.stderr].concat();
+    String::from_utf8(all).unwrap()
+}
+
+fn fails(ran: &Output, why: &str) {
+    assert!(!ran.status.success(), "{}", said(ran));
+    assert!(said(ran).contains(why), "{}", said(ran));
+}
+
+#[test]
+fn it_installs_and_says_what_comes_next() {
+    let place = Place::new();
+    place.release("1.0.0");
+    let ran = place.install(&[]);
+    assert!(ran.status.success(), "{}", said(&ran));
+    let mode = fs::metadata(place.installed()).unwrap().permissions();
+    assert_eq!(mode.mode() & 0o777, 0o755);
+    let said = said(&ran);
+    assert!(said.contains("bark 1.0.0"), "{said}");
+    assert!(said.contains("bark setup --write"), "{said}");
+    // It is not in this PATH.
+    assert!(said.contains("is not in your PATH"), "{said}");
+    let left: Vec<_> = fs::read_dir(place.path("home/.local/bin"))
+        .unwrap()
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+}
+
+/// Claude Code's settings name the program by its place, and the old node still runs from it.
+#[test]
+fn an_update_goes_where_bark_is_and_replaces_the_file() {
+    let place = Place::new();
+    place.release("2.0.0");
+    let folder = place.path("home/.cargo/bin");
+    fs::create_dir_all(&folder).unwrap();
+    let old = folder.join("bark");
+    write_program(&old, "#!/bin/sh\necho bark 1.0.0\n");
+    let kept = place.path("kept");
+    fs::hard_link(&old, &kept).unwrap();
+    let ran = place.install_with(&[], &format!("{}:/usr/bin:/bin", folder.display()));
+    assert!(ran.status.success(), "{}", said(&ran));
+    assert!(fs::read_to_string(&old).unwrap().contains("2.0.0"));
+    // Who has the old file open keeps it.
+    assert!(fs::read_to_string(kept).unwrap().contains("1.0.0"));
+    assert!(!place.installed().exists());
+    let said = said(&ran);
+    assert!(said.contains("from bark 1.0.0 to bark 2.0.0"), "{said}");
+    assert!(said.contains("bark status"), "{said}");
+}
+
+/// Another program may have that name too, in the PATH or where `--to` points.
+#[test]
+fn another_program_of_that_name_is_not_replaced() {
+    let place = Place::new();
+    place.release("1.0.0");
+    let folder = place.path("other");
+    fs::create_dir(&folder).unwrap();
+    let other = folder.join("bark");
+    for text in [
+        "#!/bin/sh\necho Bark TTS 1.0\n",
+        "#!/bin/sh\necho bark\n",
+        "#!/bin/sh\nexit 1\n",
+    ] {
+        write_program(&other, text);
+        let path = format!("{}:/usr/bin:/bin", folder.display());
+        fails(&place.install_with(&[], &path), "another program");
+        let to = ["--to", folder.to_str().unwrap()];
+        fails(&place.install(&to), "another program");
+        assert_eq!(fs::read_to_string(&other).unwrap(), text);
+    }
+    // It is no program at all.
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o644)).unwrap();
+    fails(
+        &place.install(&["--to", folder.to_str().unwrap()]),
+        "another program",
+    );
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    assert!(!place.installed().exists());
+}
+
+#[test]
+fn a_folder_with_that_name_stays_as_it_is() {
+    let place = Place::new();
+    place.release("1.0.0");
+    let folder = place.path("folder");
+    fs::create_dir(&folder).unwrap();
+    fs::create_dir_all(place.path("home/.local/bin")).unwrap();
+    symlink(&folder, place.installed()).unwrap();
+    fails(&place.install(&[]), "is a folder");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+#[test]
+fn it_says_when_another_bark_comes_first() {
+    let place = Place::new();
+    place.release("2.0.0");
+    let first = place.path("first");
+    fs::create_dir(&first).unwrap();
+    write_program(&first.join("bark"), "#!/bin/sh\necho bark 1.0.0\n");
+    let to = place.path("second");
+    let path = format!("{}:{}:/usr/bin:/bin", first.display(), to.display());
+    let ran = place.install_with(&["--to", to.to_str().unwrap()], &path);
+    assert!(ran.status.success(), "{}", said(&ran));
+    let runs = format!("`bark` still runs {}", first.join("bark").display());
+    assert!(said(&ran).contains(&runs), "{}", said(&ran));
+}
+
+/// Such as with the slash that the Tab key adds, or through a link.
+#[test]
+fn it_knows_the_folder_by_another_spelling() {
+    let place = Place::new();
+    place.release("1.0.0");
+    let folder = place.path("programs");
+    fs::create_dir(&folder).unwrap();
+    symlink(&folder, place.path("link")).unwrap();
+    let path = format!("{}:/usr/bin:/bin", folder.display());
+    let folder = folder.to_str().unwrap();
+    let link = place.path("link");
+    for to in [
+        format!("{folder}/"),
+        format!("{folder}/../programs/."),
+        link.to_str().unwrap().into(),
+    ] {
+        let ran = place.install_with(&["--to", &to], &path);
+        assert!(ran.status.success(), "{}", said(&ran));
+        for wrong in ["not in your PATH", "still runs", "//"] {
+            assert!(!said(&ran).contains(wrong), "{to}: {}", said(&ran));
+        }
+    }
+}
+
+/// With `CDPATH`, `cd` looks elsewhere too, and prints where it went.
+#[test]
+fn the_shell_settings_of_the_user_do_not_lead_it_astray() {
+    let place = Place::new();
+    place.release("1.0.0");
+    fs::create_dir(place.path("programs")).unwrap();
+    let mut command = Command::new("sh");
+    command.args(["release/install.sh", "--to", "programs"]);
+    command.current_dir(place.root.path()).stdin(Stdio::null());
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    command.env("HOME", place.path("home"));
+    let ran = run(command.env("CDPATH", place.root.path()));
+    assert!(ran.status.success(), "{}", said(&ran));
+    assert!(place.path("programs/bark").exists());
+}
+
+#[test]
+fn a_folder_that_it_may_not_write_to_is_named() {
+    let place = Place::new();
+    place.release("1.0.0");
+    let to = place.path("locked");
+    fs::create_dir(&to).unwrap();
+    fs::set_permissions(&to, fs::Permissions::from_mode(0o555)).unwrap();
+    fails(
+        &place.install(&["--to", to.to_str().unwrap()]),
+        "Nothing was installed",
+    );
+}
+
+#[test]
+fn a_changed_archive_is_refused_and_the_old_bark_stays() {
+    let place = Place::new();
+    place.release("1.0.0");
+    assert!(place.install(&[]).status.success());
+    let sums = fs::read(place.path("release/SHA256SUMS")).unwrap();
+    place.release("6.6.6");
+    fs::write(place.path("release/SHA256SUMS"), sums).unwrap();
+    fails(&place.install(&[]), "checksum");
+    let installed = fs::read_to_string(place.installed()).unwrap();
+    assert!(installed.contains("1.0.0"));
+}
+
+#[test]
+fn without_a_checksum_nothing_is_installed() {
+    let place = Place::new();
+    place.release("1.0.0");
+    let sums = place.path("release/SHA256SUMS");
+    fs::write(&sums, "0000  another-file.tar.gz\n").unwrap();
+    fails(&place.install(&[]), "checksum");
+    fs::remove_file(&sums).unwrap();
+    fails(&place.install(&[]), "SHA256SUMS");
+    assert!(!place.installed().exists());
+}
+
+#[test]
+fn a_program_that_does_not_run_here_is_not_installed() {
+    let place = Place::new();
+    place.packed("#!/bin/sh\nexit 1\n");
+    fails(&place.install(&[]), "does not run");
+    assert!(!place.installed().exists());
+}
+
+#[test]
+fn a_computer_that_it_was_not_built_for_is_named() {
+    let place = Place::new();
+    place.release("1.0.0");
+    fs::remove_file(place.archive()).unwrap();
+    fails(&place.install(&[]), &target());
+}
+
+#[test]
+fn it_can_come_from_another_folder_and_go_to_another() {
+    let place = Place::new();
+    place.release("1.0.0");
+    let moved = place.path("moved to");
+    fs::create_dir(&moved).unwrap();
+    for file in fs::read_dir(place.path("release")).unwrap() {
+        let file = file.unwrap();
+        if file.file_name() != "install.sh" {
+            fs::rename(file.path(), moved.join(file.file_name())).unwrap();
+        }
+    }
+    let to = place.path("my programs");
+    let args = [
+        "--from",
+        moved.to_str().unwrap(),
+        "--to",
+        to.to_str().unwrap(),
+    ];
+    let ran = place.install(&args);
+    assert!(ran.status.success(), "{}", said(&ran));
+    assert!(to.join("bark").exists());
+    assert!(!place.installed().exists());
+}
+
+#[test]
+fn it_loads_only_over_https_and_knows_its_options() {
+    let place = Place::new();
+    place.release("1.0.0");
+    fails(
+        &place.install(&["--from", "http://192.0.2.7/bark"]),
+        "https",
+    );
+    fails(&place.install(&["--form", "x"]), "--form");
+    fails(&place.install(&["--to"]), "--to");
+    assert!(!place.installed().exists());
+}

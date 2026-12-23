@@ -1,0 +1,29 @@
+# Notes of the maintainers
+docs/private/
+
+# Rust
+/target/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/
+**/*.rs.bk
+
+# Mutation testing and other scratch
+/.scratch/
+
+# insta: snapshots under review (accepted ones are tracked)
+*.snap.new
+*.pending-snap
+
+# Env / secrets
+.env
+.env.local
+
+# OS / editor cruft
+.DS_Store
+
+# Ready-made programs
+/dist/
+
+# Settings and skills of coding agents stay out of the repository
+/.claude/

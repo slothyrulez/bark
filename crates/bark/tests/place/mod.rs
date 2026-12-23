@@ -1,0 +1,168 @@
+//! A place for a node of its own, for the tests that run the real program.
+#![allow(dead_code, reason = "each test file uses a part of it")]
+
+#[cfg(target_os = "linux")]
+use std::fs;
+use std::fs::DirBuilder;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Instant;
+
+use bark_node::{Client, Folders, Reply, Request};
+use bark_testkit::process::LIMIT;
+use bark_testkit::wait::{DEADLINE, poll_for, poll_until};
+use rustix::process::{Pid, Signal, kill_process};
+use tempfile::TempDir;
+
+pub const BARK: &str = env!("CARGO_BIN_EXE_bark");
+
+/// Ends the node it finds there when the test is over, whoever started it.
+pub struct Place {
+    pub folders: Folders,
+    root: TempDir,
+}
+
+impl Place {
+    pub fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let folders = Folders {
+            config: root.path().join("config"),
+            data: root.path().join("data"),
+            runtime: root.path().join("run"),
+        };
+        DirBuilder::new()
+            .mode(0o500)
+            .create(root.path().join("closed"))
+            .unwrap();
+        Self { folders, root }
+    }
+
+    /// For a bark that belongs here, and the node that it may start. Nobody can write to its temporary
+    /// folder: the database would put whole messages there, not encrypted.
+    pub fn environment(&self) -> [(&'static str, PathBuf); 5] {
+        let closed = self.root.path().join("closed");
+        [
+            ("BARK_CONFIG_DIR", self.folders.config.clone()),
+            ("BARK_DATA_DIR", self.folders.data.clone()),
+            ("BARK_RUNTIME_DIR", self.folders.runtime.clone()),
+            ("TMPDIR", closed.clone()),
+            ("TURSO_TMPDIR", closed),
+        ]
+    }
+
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(BARK);
+        command
+            .arg("node")
+            .envs(self.environment())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// In the foreground, as a service would run it.
+    pub async fn node(&self) -> Child {
+        let child = self.command().spawn().unwrap();
+        let until = Instant::now() + LIMIT;
+        while Client::connect(&self.folders).await.is_err() {
+            assert!(Instant::now() < until, "the node did not start");
+            tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
+        }
+        child
+    }
+
+    pub async fn session(&self, folder: &str) -> Client {
+        let client = Client::connect_or_start(&self.folders, Path::new(BARK), DEADLINE);
+        let mut client = client.await.unwrap();
+        let request = Request::Enter {
+            folder: folder.into(),
+            before: None,
+            conversation: None,
+        };
+        let reply = ask(&mut client, &request).await;
+        assert!(matches!(reply, Reply::Entered(_)), "{reply:?}");
+        client
+    }
+
+    /// The sessions start another one after a second.
+    pub fn kill(&self) {
+        let nodes = self.nodes();
+        for node in &nodes {
+            kill_process(*node, Signal::KILL).unwrap();
+        }
+        poll_until("the node is gone", || {
+            let now = self.nodes();
+            nodes.iter().all(|node| !now.contains(node))
+        });
+    }
+
+    /// The nodes of this place that run now.
+    pub fn nodes(&self) -> Vec<Pid> {
+        self.running("node")
+    }
+
+    /// The only node. When several clients start one at once, the others stop again.
+    pub fn the_node(&self) -> Pid {
+        poll_for("one node", || match self.nodes()[..] {
+            [node] if self.running("start-node").is_empty() => Some(node),
+            _ => None,
+        })
+    }
+
+    /// `ps` shows the environment of one's own processes.
+    #[cfg(target_os = "macos")]
+    fn running(&self, what: &str) -> Vec<Pid> {
+        let its = format!(" BARK_DATA_DIR={} ", self.folders.data.display());
+        let ps = Command::new("ps")
+            .args(["-axEww", "-o", "pid=,command="])
+            .output();
+        let listed = String::from_utf8_lossy(&ps.unwrap().stdout).into_owned();
+        let found = listed
+            .lines()
+            .filter(|line| format!("{line} ").contains(&its));
+        let pids = found.filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let pid = words.next()?.parse().ok()?;
+            (words.nth(1) == Some(what)).then(|| Pid::from_raw(pid))?
+        });
+        pids.collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn running(&self, what: &str) -> Vec<Pid> {
+        let its = format!("BARK_DATA_DIR={}\0", self.folders.data.display());
+        let mut nodes = Vec::new();
+        for entry in fs::read_dir("/proc").unwrap().flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|pid| pid.parse().ok()) else {
+                continue;
+            };
+            let environment = fs::read(entry.path().join("environ")).unwrap_or_default();
+            let command = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+            let is_it = command.split(|byte| *byte == 0).nth(1) == Some(what.as_bytes());
+            if is_it && String::from_utf8_lossy(&environment).contains(&its) {
+                nodes.extend(Pid::from_raw(pid));
+            }
+        }
+        nodes
+    }
+}
+
+/// What the node answers.
+pub async fn ask(client: &mut Client, request: &Request) -> Reply {
+    let reply = tokio::time::timeout(LIMIT, client.ask(request)).await;
+    reply.expect("the node did not answer").unwrap()
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        // Again and again, because one may be about to start.
+        poll_until("the nodes are gone", || {
+            let all = [self.running("start-node"), self.nodes()].concat();
+            for process in &all {
+                let _ = kill_process(*process, Signal::KILL);
+            }
+            all.is_empty()
+        });
+        let _ = &self.root;
+    }
+}

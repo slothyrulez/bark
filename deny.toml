@@ -1,0 +1,36 @@
+# `make licenses`: what bark is built from may have only these licenses, and comes only from crates.io.
+# Advisories are not checked here: `make audit` does that.
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+]
+
+[licenses]
+# Each fits the AGPL-3.0. The same list is in about.toml, which writes the notices: `make licenses` compares them.
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+private = { ignore = true }
+unused-allowed-license = "deny"
+
+[bans]
+# Many, and nearly all from iroh and Turso.
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

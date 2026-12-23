@@ -1,0 +1,1771 @@
+use std::collections::HashMap;
+use std::fs::{self, File, TryLockError};
+use std::future::Future;
+use std::io::{self, ErrorKind};
+use std::net::IpAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use bark_link::{Code, JoinError, Joined, LinkError};
+use bark_proto::{
+    Broadcast, ContentType, DEPTH_MAX, Draft, FRAME_MAX, Frame, MachineKey, MachineName, Message,
+    MessageId, Presence, Refusal, SESSIONS_MAX, SessionAddress, SessionName, SigningKey, Text,
+    Unverified, Verified,
+};
+use bark_store::{
+    Acked, Break, Checked, Held, Load, Notices, Paired, Pairing, Part, Partner, Receipt, Received,
+    Renamed, Sender, Sent, Store, StoreError, Unended,
+};
+use jiff::Timestamp;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until};
+
+use crate::address::has_address;
+use crate::asking::{Asked, Asking};
+use crate::line::AT_ONCE;
+use crate::local::{NOT_KNOWN, check, line};
+use crate::log::{self, log};
+use crate::machines::{self, Machines};
+use crate::process::Process;
+use crate::sleep::{Clocks, Sleep};
+use crate::{
+    Config, ConfigError, Elsewhere, Exposed, FolderError, Folders, History, KeyError, LinkState,
+    Machine, Outcome, PairingCode, Reply, Request, Status, Unread, link_secret, open_private,
+    signing_key, store_key,
+};
+
+/// The most messages in one answer to `Request::Log`.
+pub const LOGGED: usize = 1000;
+
+/// How often it looks for what has expired.
+const SWEEP: Duration = Duration::from_secs(5 * 60);
+
+/// How often it checks the history of steps, besides at its start.
+const CHECK: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How much of a mailbox it lists at once. Claude Code puts a result of more than 50,000 characters
+/// into a file.
+const LISTED: usize = 20;
+
+/// How long a machine's further faults leave no line in the log.
+const QUIET: Duration = Duration::from_secs(60);
+const LISTED_BYTES: usize = 30_000;
+
+const RECIPIENTS: usize = 100;
+
+/// The most sessions that a quiet broadcast reaches.
+pub const BROADCAST_MAX: usize = 100;
+
+/// How long a copy of a broadcast lives, unless all messages live shorter.
+const BROADCAST_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// After its start. Sessions notice that the node was gone and come back after about a second.
+const SETTLING: Duration = Duration::from_secs(5);
+
+/// Between two times that a session is woken. Measured with Claude Code 2.1.353: at 2 seconds the
+/// tenth hook in a row started no turn, and at 2.5 all did.
+const WAKE_GAP: Duration = Duration::from_secs(3);
+
+const ITSELF: &str = "that machine has the signing key of this one, so they cannot be told apart";
+
+const NOT_ITS_SESSION: &str = "the session that it names did not start it";
+
+#[derive(Debug, thiserror::Error)]
+pub enum NodeError {
+    #[error("another node runs already: it holds {}", .0.display())]
+    Running(PathBuf),
+    #[error(transparent)]
+    Folder(#[from] FolderError),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    #[error("the database {}: {source}", path.display())]
+    Store { path: PathBuf, source: StoreError },
+    #[error("cannot use {}: {source}", path.display())]
+    Io { path: PathBuf, source: io::Error },
+}
+
+/// Each one needs an open file, and so does the database. A user's programs get 1024 by default. More
+/// connections wait until others close.
+const CONNECTIONS: usize = 512;
+
+/// How often it looks whether this machine slept. Its clock stops in sleep, so that is this long after
+/// it woke.
+const LOOK: Duration = Duration::from_secs(1);
+
+/// The one program that has the database open. Everything else asks it over a socket.
+pub struct Node {
+    store: Store,
+    key: Arc<SigningKey>,
+    config: Config,
+    /// Where it comes from.
+    config_file: PathBuf,
+    /// `None` without an address to listen on.
+    machines: Option<Machines>,
+    asking: Asking,
+    /// When each machine may again leave a line in the log about a message it handed on.
+    quiet: HashMap<MachineKey, Instant>,
+    listener: UnixListener,
+    socket: PathBuf,
+    /// Of each connection that has a mailbox.
+    sessions: HashMap<u64, Session>,
+    /// The hook that waits, for each session process that has one.
+    waiting: HashMap<Process, Waiting>,
+    /// When each session process was woken last.
+    woken: HashMap<Process, Instant>,
+    /// Whom each connection that is still open was told to wake, and for which mailbox.
+    told: HashMap<u64, (Process, SessionName)>,
+    /// Who tests each connection of a hook, and waits until that has heard it.
+    tests: HashMap<u64, oneshot::Sender<Reply>>,
+    /// When a session may be woken that was woken just before.
+    wake_at: Option<Instant>,
+    /// When all sessions that had the node before are back.
+    settled: Instant,
+    /// When the history of steps was last checked, and where it was broken then.
+    checked: Option<(i64, Option<Break>)>,
+    /// To be said once there is a log.
+    exposed: Vec<Exposed>,
+    clocks: Box<dyn FnMut() -> Option<Duration> + Send + Sync>,
+    has_address: Box<dyn Fn(IpAddr) -> bool + Send + Sync>,
+    /// `None` until the clocks were read once.
+    sleep: Option<Sleep>,
+    /// Last, so that nobody else starts before the rest is closed.
+    _locks: [File; 2],
+}
+
+struct Session {
+    mailbox: SessionName,
+    process: Option<Process>,
+}
+
+/// Claude Code's are UUIDs. In bytes.
+const CONVERSATION_MAX: usize = 100;
+
+fn is_conversation(text: &str) -> bool {
+    (1..=CONVERSATION_MAX).contains(&text.len())
+}
+
+struct Waiting {
+    number: u64,
+    reply: oneshot::Sender<Reply>,
+}
+
+/// Who is on the other side of a connection.
+#[derive(Clone, Copy)]
+struct Peer {
+    number: u64,
+    pid: Option<i32>,
+}
+
+/// From a connection to the node.
+enum Event {
+    Asked(Peer, Box<Request>, oneshot::Sender<Reply>),
+    /// The connection has ended, and whether its hook could not be told what it waited for.
+    Gone(u64, bool),
+}
+
+/// What to answer for a message that did not pass `verify`.
+fn refusal(why: Unverified) -> Refusal {
+    match why {
+        Unverified::BadSignature => Refusal::BadSignature,
+        Unverified::TooDeep => Refusal::TooDeep,
+        Unverified::NotTheirs => Refusal::NotTheirs,
+    }
+}
+
+/// What a session sends, besides to whom.
+struct Sending {
+    text: Text,
+    content_type: Option<ContentType>,
+    in_reply_to: Option<MessageId>,
+    forward: Option<MessageId>,
+}
+
+impl Node {
+    /// Must run inside Tokio. `credentials` is what systemd puts in `CREDENTIALS_DIRECTORY`.
+    pub async fn start(folders: &Folders, credentials: Option<&Path>) -> Result<Self, NodeError> {
+        let exposed = folders.prepare()?;
+        // Before anything is touched that another node may be using. Its database and its socket are
+        // in different folders, and two nodes may share only one of them.
+        let locks = [lock(&folders.data)?, lock(&folders.runtime)?];
+        let config_file = folders.config.join("config.toml");
+        let config = Config::load(&config_file)?;
+        let store_key = store_key(folders, credentials)?;
+        let key = Arc::new(signing_key(folders, credentials)?);
+        let path = folders.database();
+        let failed = |source| NodeError::Store {
+            path: path.clone(),
+            source,
+        };
+        let mut store = Store::open(&path, &store_key).await.map_err(failed)?;
+        store.invite_ended().await.map_err(failed)?;
+        let machines = match config.listen {
+            Some(at) => {
+                let paired = store.machines().await.map_err(failed)?;
+                let secret = link_secret(folders, credentials, !paired.is_empty())?;
+                Some(Machines::open(secret, Arc::clone(&key), at, &paired).await)
+            }
+            None => None,
+        };
+
+        let socket = folders.socket();
+        let listener = listen(&socket).map_err(|source| NodeError::Io {
+            path: socket.clone(),
+            source,
+        })?;
+        Ok(Self {
+            store,
+            key,
+            config,
+            config_file,
+            machines,
+            asking: Asking::default(),
+            quiet: HashMap::new(),
+            listener,
+            socket,
+            sessions: HashMap::new(),
+            waiting: HashMap::new(),
+            woken: HashMap::new(),
+            told: HashMap::new(),
+            tests: HashMap::new(),
+            wake_at: None,
+            settled: Instant::now() + SETTLING,
+            checked: None,
+            exposed,
+            clocks: Box::new(|| Clocks::read().map(Clocks::apart)),
+            sleep: None,
+            has_address: Box::new(has_address),
+            _locks: locks,
+        })
+    }
+
+    /// Reads how far apart the clock that goes on while this machine sleeps is from the one that
+    /// stops, instead of reading them. For tests.
+    #[doc(hidden)]
+    pub fn clocks(
+        mut self,
+        apart: impl FnMut() -> Option<Duration> + Send + Sync + 'static,
+    ) -> Self {
+        self.clocks = Box::new(apart);
+        self
+    }
+
+    /// Says whether this machine has an address, instead of [`has_address`]. For tests.
+    #[doc(hidden)]
+    pub fn addresses(mut self, has: impl Fn(IpAddr) -> bool + Send + Sync + 'static) -> Self {
+        self.has_address = Box::new(has);
+        self
+    }
+
+    /// Its store reads this clock instead of the system's. For tests.
+    #[doc(hidden)]
+    pub fn clock(mut self, clock: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
+        self.store = self.store.with_clock(clock);
+        self
+    }
+
+    /// How long it waits from now for sessions to come back, before it sends a broadcast. For tests.
+    #[doc(hidden)]
+    pub fn settled_after(mut self, time: Duration) -> Self {
+        self.settled = Instant::now() + time;
+        self
+    }
+
+    /// Works until `stop` is ready. Only this loop uses the store, and each step runs to its end, so
+    /// neither a client that dies nor `stop` can interrupt one.
+    pub async fn run(mut self, stop: impl Future<Output = ()>) {
+        for exposed in &self.exposed {
+            log(&exposed.to_string());
+        }
+        // Before anybody can ask how it went.
+        self.check_or_log().await;
+        let mut stop = std::pin::pin!(stop);
+        let (events, mut next) = mpsc::channel(64);
+        let mut connections = JoinSet::new();
+        let mut number = 0;
+        let mut paused = false;
+        let mut pause = std::pin::pin!(sleep(Duration::ZERO));
+        let mut sweep = tokio::time::interval(SWEEP);
+        sweep.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut check = interval_at(Instant::now() + CHECK, CHECK);
+        check.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut look = tokio::time::interval(LOOK);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            let (wake_at, asked_until) = (self.wake_at, self.asking.until());
+            tokio::select! {
+                () = &mut stop => break,
+                Some(event) = next.recv() => self.handle(event).await,
+                event = machines::next(&mut self.machines) => self.pairing(event).await,
+                _ = sweep.tick() => self.tidy().await,
+                _ = check.tick() => self.check_or_log().await,
+                _ = look.tick() => self.after_sleep(),
+                () = sleep_until(wake_at.unwrap_or_else(Instant::now)), if wake_at.is_some() => {
+                    self.wake_at = None;
+                    self.wake().await;
+                }
+                () = sleep_until(asked_until.unwrap_or_else(Instant::now)), if asked_until.is_some() => {
+                    self.asking.end_overdue();
+                }
+                Some(_) = connections.join_next() => {}
+                () = &mut pause, if paused => paused = false,
+                accepted = self.listener.accept(), if !paused && connections.len() < CONNECTIONS => match accepted {
+                    Ok((stream, _)) => {
+                        number += 1;
+                        connections.spawn(serve(stream, number, events.clone()));
+                    }
+                    Err(error) => {
+                        log(&format!("cannot accept a connection: {error}"));
+                        // It would fail again at once.
+                        paused = true;
+                        pause.as_mut().reset(Instant::now() + Duration::from_millis(100));
+                    }
+                },
+            }
+            // Whatever looked at a mailbox: their senders hear it now, not at the next sweep.
+            if self.store.ended_by_time() {
+                self.deliver_or_log().await;
+            }
+        }
+        // While it still has the lock, so this is never the socket of the next node.
+        let _ = fs::remove_file(&self.socket);
+        if let Some(machines) = self.machines.take() {
+            machines.end().await;
+        }
+        if let Err(error) = self.store.close().await {
+            log(&format!("cannot close the database: {error}"));
+        }
+    }
+
+    /// After a sleep, connections may be dead without anybody knowing. They would time out, but only
+    /// after a while.
+    fn after_sleep(&mut self) {
+        let Some(apart) = (self.clocks)() else { return };
+        let sleep = self.sleep.get_or_insert_with(|| Sleep::new(apart));
+        let Some(slept) = sleep.woke(apart) else {
+            return;
+        };
+        log(&format!(
+            "this machine slept for {} s, so it connects again to the machines that it is paired with",
+            slept.as_secs()
+        ));
+        if let Some(machines) = &mut self.machines {
+            machines.start_over();
+        }
+    }
+
+    async fn handle(&mut self, event: Event) {
+        match event {
+            Event::Asked(peer, request, reply) => {
+                // Sessions do not pair: only the user does.
+                if request.pairs() && self.sessions.contains_key(&peer.number) {
+                    let _ = reply.send(Reply::Failed("it has a mailbox already".into()));
+                    return;
+                }
+                let request = match *request {
+                    Request::Wait {
+                        session,
+                        conversation,
+                        ..
+                    } => return self.wait(peer, session, conversation, reply).await,
+                    Request::Test(name) => return self.test(name, reply).await,
+                    Request::Invite(label) => return self.invite(peer, label, reply),
+                    Request::Invited => {
+                        match &mut self.machines {
+                            Some(machines) => machines.await_joining(peer.number, reply),
+                            None => drop(reply.send(self.no_link())),
+                        }
+                        return;
+                    }
+                    Request::Join { code, label } => return self.join(&code, label, reply).await,
+                    Request::Elsewhere => return self.ask_machines(reply).await,
+                    request => request,
+                };
+                let answer = self.answer(peer, request).await;
+                let answer = answer.unwrap_or_else(|error| {
+                    log(&error.to_string());
+                    Reply::Failed(error.to_string())
+                });
+                // Nobody may be there any more. What was done stays done.
+                let _ = reply.send(answer);
+            }
+            Event::Gone(number, is_unheard) => {
+                if let Some(machines) = &mut self.machines
+                    && machines.is_taken_back(number)
+                {
+                    self.end_invite().await;
+                }
+                self.waiting.retain(|_, waiting| waiting.number != number);
+                // Whoever tests it hears that from the end of the reply.
+                self.tests.remove(&number);
+                if let Some((process, mailbox)) = self.told.remove(&number)
+                    && is_unheard
+                {
+                    self.woken.remove(&process);
+                    if let Err(error) = self.store.unheard(&mailbox).await {
+                        log(&error.to_string());
+                    }
+                    self.wake().await;
+                }
+                if let Some(session) = self.sessions.remove(&number)
+                    && let Err(error) = self.store.leave(&session.mailbox).await
+                {
+                    log(&error.to_string());
+                }
+            }
+        }
+    }
+
+    /// Usually the hook is there a moment before the MCP server, and then waits for that too.
+    async fn wait(
+        &mut self,
+        peer: Peer,
+        session: i32,
+        conversation: Option<String>,
+        reply: oneshot::Sender<Reply>,
+    ) {
+        let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+            let _ = reply.send(Reply::Failed(NOT_ITS_SESSION.into()));
+            return;
+        };
+        let number = peer.number;
+        // Who asks again has heard the last answer.
+        self.told.remove(&number);
+        if let Some(old) = self.waiting.insert(process, Waiting { number, reply }) {
+            let _ = old.reply.send(Reply::Replaced);
+        }
+        if let Some(mailbox) = self.mailbox(process).cloned() {
+            self.remember(&mailbox, conversation).await;
+        }
+        self.wake().await;
+    }
+
+    /// Through the same hook as a message, but nothing is stored.
+    async fn test(&mut self, name: SessionName, reply: oneshot::Sender<Reply>) {
+        self.waiting.retain(|_, waiting| !waiting.reply.is_closed());
+        let mut processes = self.waiting.keys().copied();
+        let process = processes.find(|process| self.mailbox(*process) == Some(&name));
+        if let Some(process) = process
+            && let Some(waiting) = self.waiting.remove(&process)
+        {
+            self.woken.insert(process, Instant::now());
+            self.tests.insert(waiting.number, reply);
+            let _ = waiting.reply.send(Reply::Test);
+            return;
+        }
+        let why = match self.presence(&name) {
+            Presence::Away => match self.store.mailboxes().await {
+                Ok(all) if all.iter().any(|(its, _)| *its == name) => {
+                    format!("{name} is not running")
+                }
+                Ok(_) => format!("no session has the name {name}"),
+                Err(error) => {
+                    log(&error.to_string());
+                    error.to_string()
+                }
+            },
+            _ => format!(
+                "{name} runs, but nothing waits to wake it. Either it is in the middle of a turn: then try \
+                again when it is done. Or it was started before `bark setup --write`, or not in a \
+                terminal: then start it again"
+            ),
+        };
+        let _ = reply.send(Reply::Rejected(why));
+    }
+
+    /// Without it a session only gets another mailbox when it comes back, so it goes on after an error.
+    async fn remember(&mut self, mailbox: &SessionName, conversation: Option<String>) {
+        if let Some(conversation) = conversation.filter(|it| is_conversation(it))
+            && let Err(error) = self.store.remember(mailbox, &conversation).await
+        {
+            log(&error.to_string());
+        }
+    }
+
+    /// Of the newest connection, because an MCP server may be started again.
+    fn mailbox(&self, of: Process) -> Option<&SessionName> {
+        let sessions = self.sessions.iter();
+        let its = sessions.filter(|(_, session)| session.process == Some(of));
+        let newest = its.max_by_key(|(number, _)| **number);
+        newest.map(|(_, session)| &session.mailbox)
+    }
+
+    /// Tells the hooks about mail that their sessions have not been told about.
+    async fn wake(&mut self) {
+        // What nobody hears must not count as told.
+        self.waiting.retain(|_, waiting| !waiting.reply.is_closed());
+        let processes: Vec<_> = self.waiting.keys().copied().collect();
+        for process in processes {
+            let Some(mailbox) = self.mailbox(process).cloned() else {
+                continue;
+            };
+            if let Some(woken) = self.woken.get(&process)
+                && woken.elapsed() < WAKE_GAP
+            {
+                let at = *woken + WAKE_GAP;
+                self.wake_at = Some(self.wake_at.map_or(at, |other| other.min(at)));
+                continue;
+            }
+            let from = self.store.announce(&mailbox).await;
+            let from = match self.named(from).await {
+                Ok(from) => from,
+                Err(error) => {
+                    log(&error.to_string());
+                    continue;
+                }
+            };
+            if !from.is_empty()
+                && let Some(waiting) = self.waiting.remove(&process)
+            {
+                self.woken.insert(process, Instant::now());
+                self.told.insert(waiting.number, (process, mailbox));
+                let _ = waiting.reply.send(Reply::Unread(Unread {
+                    from,
+                    ..Unread::default()
+                }));
+            }
+        }
+    }
+
+    /// Senders as a hook names them: by the label of their machine, if it is another one.
+    async fn named(
+        &self,
+        senders: Result<Vec<Sender>, StoreError>,
+    ) -> Result<Vec<(String, usize)>, StoreError> {
+        let senders = senders?;
+        let own = self.key.machine_key();
+        let paired = match senders.iter().any(|it| it.machine != own) {
+            true => self.store.machines().await?,
+            false => Vec::new(),
+        };
+        let name = |Sender { machine, session }: Sender| {
+            let label = paired.iter().find(|it| it.partner.machine == machine);
+            match (machine == own, label) {
+                (true, _) => session.to_string(),
+                (false, Some(paired)) => format!("{session}@{}", paired.label),
+                (false, None) => format!("{session} on a machine that is not paired any more"),
+            }
+        };
+        Ok(count(senders.into_iter().map(name)))
+    }
+
+    fn presence(&self, mailbox: &SessionName) -> Presence {
+        let mut sessions = self.sessions.values();
+        let mut processes = self.waiting.keys();
+        if processes.any(|process| self.mailbox(*process) == Some(mailbox)) {
+            Presence::Listening
+        } else if sessions.any(|session| session.mailbox == *mailbox) {
+            Presence::Running
+        } else {
+            Presence::Away
+        }
+    }
+
+    async fn answer(&mut self, peer: Peer, request: Request) -> Result<Reply, StoreError> {
+        let number = peer.number;
+        if let Request::Unread { session } = request {
+            let process = peer.pid.and_then(|pid| Process::above(session, pid));
+            let Some(process) = process else {
+                return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
+            };
+            let Some(mailbox) = self.mailbox(process) else {
+                return Ok(Reply::Unread(Unread::default()));
+            };
+            let unread = self.store.unread(mailbox).await?;
+            let pairings = unread.pairings.into_iter();
+            return Ok(Reply::Unread(Unread {
+                from: self.named(Ok(unread.from)).await?,
+                notices: unread.notices,
+                listed: unread.listed,
+                pairings: pairings.map(|news| (news.change, news.label)).collect(),
+            }));
+        }
+        let own = self.key.machine_key();
+        if let Request::Log { id, at_most } = request {
+            let tracks = self.store.tracks(&own, id, at_most.min(LOGGED)).await?;
+            return Ok(Reply::Log(tracks));
+        }
+        if let Request::Check = request {
+            return Ok(Reply::Checked(self.check().await?));
+        }
+        if let Request::Unpair(label) = request {
+            let Some(link) = self.store.unpair(&label).await? else {
+                let why = format!("no paired machine has the name {label}");
+                return Ok(Reply::Rejected(why));
+            };
+            if let Some(machines) = &mut self.machines {
+                machines.unpair(&link);
+            }
+            return Ok(Reply::Unpaired);
+        }
+        // That it asked at all says that it has the answer before.
+        if let Request::Heard = request {
+            if let Some(test) = self.tests.remove(&number) {
+                let _ = test.send(Reply::Noted);
+            }
+            return Ok(Reply::Noted);
+        }
+        if let Request::Version = request {
+            return Ok(Reply::Version(crate::VERSION.clone()));
+        }
+        if let Request::Processes = request {
+            let known = |session: &Session| Some((session.mailbox.clone(), session.process?));
+            let processes = self.sessions.values().filter_map(known);
+            return Ok(Reply::Processes(processes.collect()));
+        }
+        if let Request::Status = request {
+            let Unended { mailboxes, queues } = self.store.unended(&own).await?;
+            let with_presence = |load: Load| {
+                let presence = self.presence(&load.name);
+                (load, presence)
+            };
+            let (steps, since) = self.store.history_size().await?;
+            return Ok(Reply::Status(Status {
+                machine: own,
+                mailboxes: mailboxes.into_iter().map(with_presence).collect(),
+                queues,
+                log: log::FILE.get().cloned(),
+                history: Some(History {
+                    steps,
+                    since,
+                    checked: self.checked,
+                }),
+                machines: self.paired().await?,
+                link: Some(match &self.machines {
+                    Some(machines) => machines.state(&self.has_address),
+                    None => LinkState::Off,
+                }),
+            }));
+        }
+        let name = self.sessions.get(&number);
+        let name = name.map(|session| session.mailbox.clone());
+        let Some(name) = name else {
+            let Request::Enter {
+                folder,
+                before,
+                conversation,
+            } = request
+            else {
+                return Ok(Reply::Failed("enter a mailbox first".into()));
+            };
+            let folder = Path::new(&folder);
+            let its = match conversation.as_deref().filter(|it| is_conversation(it)) {
+                Some(conversation) => self.store.mailbox_of(folder, conversation).await?,
+                None => None,
+            };
+            let before: Vec<_> = before.iter().chain(&its).collect();
+            let name = self.store.enter_one_of(folder, &before).await?;
+            self.remember(&name, conversation).await;
+            let session = Session {
+                mailbox: name.clone(),
+                process: peer.pid.and_then(Process::parent),
+            };
+            self.sessions.insert(number, session);
+            self.wake().await;
+            return Ok(Reply::Entered(name));
+        };
+        match request {
+            Request::Enter { .. }
+            | Request::Wait { .. }
+            | Request::Unread { .. }
+            | Request::Status
+            | Request::Processes
+            | Request::Version
+            | Request::Heard
+            | Request::Check
+            | Request::Test(_)
+            | Request::Invite(_)
+            | Request::Invited
+            | Request::Join { .. }
+            | Request::Elsewhere
+            | Request::Unpair(_)
+            | Request::Log { .. } => Ok(Reply::Failed("it has a mailbox already".into())),
+            Request::Who => {
+                let all = self.store.mailboxes().await?.into_iter();
+                let others = all.map(|(other, _)| other).filter(|other| *other != name);
+                let others = others.map(|other| {
+                    let presence = self.presence(&other);
+                    (other, presence)
+                });
+                let others = others.collect();
+                Ok(Reply::Who { name, others })
+            }
+            Request::Inbox { after } => {
+                let part = Part {
+                    after,
+                    at_most: LISTED,
+                    bytes: LISTED_BYTES,
+                };
+                let page = self.store.mailbox(&name, part).await?;
+                let (notices, pairings) = match after {
+                    0 => (
+                        self.store.notices(&name, LISTED).await?,
+                        self.store.pairings(&name).await?,
+                    ),
+                    _ => (Notices::default(), Vec::new()),
+                };
+                let from = page.messages.iter().map(|it| it.message.from_machine);
+                let named: Vec<_> = from
+                    .chain(notices.notices.iter().map(|it| it.to_machine))
+                    .collect();
+                let paired = match named.iter().any(|machine| *machine != own) {
+                    true => self.store.machines().await?,
+                    false => Vec::new(),
+                };
+                let paired = paired
+                    .into_iter()
+                    .filter(|it| named.contains(&it.partner.machine));
+                let labels = paired.map(|it| (it.partner.machine, it.label)).collect();
+                Ok(Reply::Inbox {
+                    machine: own,
+                    page,
+                    notices,
+                    pairings,
+                    labels,
+                })
+            }
+            Request::Ack(ids) => {
+                let mut all = Vec::new();
+                for id in ids {
+                    all.push(self.ack(&name, id).await?);
+                }
+                // The messages have ended, whether or not their senders can be told now.
+                self.deliver_or_log().await;
+                Ok(Reply::Acked(all))
+            }
+            Request::Rename(to) => {
+                if to.passes_for_another() {
+                    let reason = format!("a session named {to} could pass for somebody else");
+                    return Ok(Reply::Rejected(reason));
+                }
+                let renamed = self.store.rename(&name, &to).await?;
+                if renamed == Renamed::Done
+                    && let Some(session) = self.sessions.get_mut(&number)
+                {
+                    session.mailbox = to;
+                }
+                Ok(Reply::Renamed(renamed))
+            }
+            Request::Send {
+                to,
+                text,
+                content_type,
+                in_reply_to,
+                forward,
+            } => {
+                let what = Sending {
+                    text,
+                    content_type,
+                    in_reply_to,
+                    forward,
+                };
+                self.send(&name, to, what).await
+            }
+            Request::Broadcast {
+                id,
+                text,
+                content_type,
+            } => self.broadcast(&name, id, text, content_type).await,
+        }
+    }
+
+    async fn send(
+        &mut self,
+        name: &SessionName,
+        to: Vec<(SessionAddress, MessageId)>,
+        what: Sending,
+    ) -> Result<Reply, StoreError> {
+        let Sending {
+            text,
+            content_type,
+            in_reply_to,
+            forward,
+        } = what;
+        // Asked again: the client did not hear the answer.
+        let known = match to.first() {
+            Some((_, first)) => self.store.fate(name, *first).await?.is_some(),
+            None => false,
+        };
+        let held = match forward {
+            Some(id) if !known => match self.held(name, id, in_reply_to).await? {
+                Ok(held) => Some(held),
+                Err(why) => return Ok(Reply::Rejected(why)),
+            },
+            _ => None,
+        };
+        let bytes = text.as_str().len() + held.as_ref().map_or(0, Message::bytes);
+        if !known && let Some(wrong) = self.wrong(name, &to, bytes, in_reply_to).await? {
+            return Ok(Reply::Rejected(wrong));
+        }
+        let own = self.key.machine_key();
+        let mut depth = None;
+        if let Some(id) = in_reply_to {
+            for author in self.store.authors(name, id).await? {
+                depth = depth.max(self.store.depth(name, &author, id).await?);
+            }
+        }
+        let depth = depth.map_or(0, |answered| answered.saturating_add(1));
+        let paired = self.store.machines().await?;
+        let mut copies: Vec<(Target, MachineKey, SessionName, MessageId)> = Vec::new();
+        let mut ids = Vec::new();
+        for (to, id) in to {
+            let (copy, machine) = match &to.machine {
+                None => (Target::Here(self.store.leads_to(&to.session).await?), own),
+                Some(label) => match paired.iter().find(|it| it.label == *label) {
+                    Some(it) => (
+                        Target::There(it.partner.machine, to.session.clone()),
+                        it.partner.machine,
+                    ),
+                    // Unpaired since it was sent.
+                    None => (Target::Gone(id), own),
+                },
+            };
+            match copies.iter().find(|(other, ..)| *other == copy) {
+                Some((.., id)) => ids.push(*id),
+                None => {
+                    ids.push(id);
+                    copies.push((copy, machine, to.session, id));
+                }
+            }
+        }
+        let answered = if known {
+            // It says what the first time did, and ends nothing more.
+            let to = copies.first().map_or(own, |(_, machine, ..)| *machine);
+            match in_reply_to {
+                Some(id) => Some(self.store.answered(name, id, &to).await?),
+                None => None,
+            }
+        } else {
+            let sent_at_ms = now();
+            let sign = |(_, machine, to, id): (_, MachineKey, SessionName, MessageId)| {
+                let draft = Draft {
+                    id,
+                    from: name.clone(),
+                    to,
+                    to_machine: machine,
+                    in_reply_to,
+                    depth,
+                    broadcast: None,
+                    sent_at_ms,
+                    content_type: content_type.clone(),
+                    text: text.clone(),
+                };
+                match &held {
+                    Some(held) => self.key.forward(draft, held.clone()),
+                    None => self.key.sign(draft),
+                }
+            };
+            let messages: Vec<_> = copies.into_iter().map(sign).collect();
+            let expires_in = self.config.message_ttl;
+            let answered = self.store.queue(&messages, expires_in).await?;
+            if let Some(machines) = &self.machines {
+                for message in &messages {
+                    machines.nudge(&message.message().to_machine);
+                }
+            }
+            answered
+        };
+        // From here on they are kept, so a failure must not say that nothing was done.
+        self.deliver_or_log().await;
+        let mut outcomes = Vec::new();
+        for id in ids {
+            outcomes.push(self.outcome(name, id).await);
+        }
+        Ok(Reply::Sent {
+            outcomes,
+            answered,
+            too_deep: depth > DEPTH_MAX,
+        })
+    }
+
+    async fn broadcast(
+        &mut self,
+        name: &SessionName,
+        id: MessageId,
+        text: Text,
+        content_type: Option<ContentType>,
+    ) -> Result<Reply, StoreError> {
+        let mut copies = self.store.copies(name, id).await?;
+        // Otherwise it is asked again: the client did not hear the answer.
+        if copies.is_empty() {
+            let live = self.store.mailboxes().await?.into_iter();
+            let others = live.filter(|(other, is_live)| *is_live && other != name);
+            let others: Vec<_> = others.map(|(other, _)| other).collect();
+            if let Some(wrong) = self.wrong_for_all(&others, &text) {
+                return Ok(Reply::Rejected(wrong));
+            }
+            let (own, sent_at_ms) = (self.key.machine_key(), now());
+            let sign = |to| {
+                self.key.sign(Draft {
+                    id: MessageId::random(),
+                    from: name.clone(),
+                    to,
+                    to_machine: own,
+                    in_reply_to: None,
+                    depth: 0,
+                    broadcast: Some(Broadcast::Quiet),
+                    sent_at_ms,
+                    content_type: content_type.clone(),
+                    text: text.clone(),
+                })
+            };
+            let messages: Vec<_> = others.into_iter().map(sign).collect();
+            let expires_in = self.config.message_ttl.min(BROADCAST_TTL);
+            self.store.queue_copies(id, &messages, expires_in).await?;
+            let copy = |message: &Verified| (message.message().to.clone(), message.message().id);
+            copies = messages.iter().map(copy).collect();
+        }
+        // From here on they are kept, so a failure must not say that nothing was done.
+        self.deliver_or_log().await;
+        let mut outcomes = Vec::new();
+        for (to, id) in copies {
+            outcomes.push((to, self.outcome(name, id).await));
+        }
+        Ok(Reply::Broadcast(outcomes))
+    }
+
+    fn wrong_for_all(&self, others: &[SessionName], text: &Text) -> Option<String> {
+        if Instant::now() < self.settled {
+            let why = "the node has just started, and sessions are still coming back: try again in a \
+                few seconds";
+            return Some(why.into());
+        }
+        match others.len() {
+            0 => Some("no other session runs on this machine now".into()),
+            1..=BROADCAST_MAX => self.too_long(text.as_str().len()),
+            count => Some(format!(
+                "that would reach {count} sessions, and at most {BROADCAST_MAX} are allowed. You can \
+                 name some of them instead, but a message to names wakes them"
+            )),
+        }
+    }
+
+    async fn outcome(&mut self, from: &SessionName, id: MessageId) -> Outcome {
+        let fate = self.store.fate(from, id).await.unwrap_or_else(|error| {
+            log(&error.to_string());
+            None
+        });
+        let (state, reason) = fate.unwrap_or((Sent::Queued, None));
+        Outcome { id, state, reason }
+    }
+
+    fn too_long(&self, length: usize) -> Option<String> {
+        let longest = self.config.limits().message_bytes;
+        (length > longest)
+            .then(|| format!("the text has {length} bytes, and at most {longest} are allowed"))
+    }
+
+    /// The message to pass on, or why it cannot be.
+    async fn held(
+        &mut self,
+        by: &SessionName,
+        id: MessageId,
+        in_reply_to: Option<MessageId>,
+    ) -> Result<Result<Message, String>, StoreError> {
+        if in_reply_to.is_some() {
+            let why =
+                "a message has `in_reply_to` or `forward`, not both: a forward answers nothing";
+            return Ok(Err(why.into()));
+        }
+        let message = match self.store.to_pass_on(by, id).await? {
+            Held::Waits(message) => *message,
+            Held::Ended => {
+                return Ok(Err(format!(
+                    "the message {id} has ended, and its text is deleted then"
+                )));
+            }
+            Held::Nowhere => {
+                return Ok(Err(format!(
+                    "no message {id} was listed in your mailbox, and only those can be forwarded"
+                )));
+            }
+            Held::Several => {
+                return Ok(Err(format!(
+                    "more than one message in your mailbox has the id {id}, so which one is meant \
+                     cannot be known"
+                )));
+            }
+        };
+        let (hops, most) = (message.hops() + 1, self.config.forward_hops_max);
+        if hops > most {
+            return Ok(Err(format!(
+                "it would pass on a chain of {hops} forwards, and `forward_hops_max` here is {most}"
+            )));
+        }
+        // What was changed on disk would only be refused where it goes.
+        if message.clone().verify().is_err() {
+            return Ok(Err(format!(
+                "the message {id} was changed, so it is not passed on"
+            )));
+        }
+        Ok(Ok(message))
+    }
+
+    /// What will not work, said before a reply ends the message that it answers.
+    async fn wrong(
+        &self,
+        from: &SessionName,
+        to: &[(SessionAddress, MessageId)],
+        bytes: usize,
+        in_reply_to: Option<MessageId>,
+    ) -> Result<Option<String>, StoreError> {
+        if to.is_empty() {
+            return Ok(Some("it is for nobody".into()));
+        }
+        if to.len() > RECIPIENTS {
+            let reason = format!("a message goes to at most {RECIPIENTS} sessions at once");
+            return Ok(Some(reason));
+        }
+        if let Some(reason) = self.too_long(bytes) {
+            return Ok(Some(reason));
+        }
+        let paired = self.store.machines().await?;
+        for (to, _) in to {
+            match &to.machine {
+                None if self.store.leads_to(&to.session).await?.is_none() => {
+                    return Ok(Some(format!("no session has the name {to}")));
+                }
+                Some(label) if !paired.iter().any(|it| it.label == *label) => {
+                    return Ok(Some(format!("no machine with the name {label} is paired")));
+                }
+                _ => {}
+            }
+        }
+        let Some(id) = in_reply_to else {
+            return Ok(None);
+        };
+        let authors = self.store.authors(from, id).await?;
+        if authors.is_empty() {
+            return Ok(Some(format!("the inbox has not listed a message {id}")));
+        }
+        // Its label may name another machine by now.
+        let own = self.key.machine_key();
+        let is_gone = |author: &MachineKey| {
+            *author != own && !paired.iter().any(|it| it.partner.machine == *author)
+        };
+        let there = to.iter().find(|(to, _)| to.machine.is_some());
+        if there.is_some() && authors.iter().all(is_gone) {
+            let why = "the message you answer came from a machine that is not paired any more, so \
+                an answer cannot reach it. A machine of the same name now is another one";
+            return Ok(Some(why.into()));
+        }
+        // Two machines used that id, and only where the reply goes tells which message it answers.
+        let machine = |to: &SessionAddress| match &to.machine {
+            None => Some(own),
+            Some(label) => paired
+                .iter()
+                .find(|it| it.label == *label)
+                .map(|it| it.partner.machine),
+        };
+        let mut machines = to.iter().filter_map(|(to, _)| machine(to));
+        if authors.len() > 1 && !machines.any(|machine| authors.contains(&machine)) {
+            let why = format!(
+                "{} messages listed to you have that id, from different machines, and this goes to \
+                 none of them, so bark cannot tell which one it answers. Send it to the sender of one, \
+                 or without `in_reply_to`",
+                authors.len()
+            );
+            return Ok(Some(why));
+        }
+        Ok(None)
+    }
+
+    /// Two machines may have used the same id. The session has seen all that this ends.
+    async fn ack(&mut self, name: &SessionName, id: MessageId) -> Result<Acked, StoreError> {
+        let mut all = vec![self.store.told(name, id).await?];
+        for from in self.store.authors(name, id).await? {
+            all.push(self.store.ack(name, &from, id).await?);
+        }
+        Ok(most(all))
+    }
+
+    /// Whether anybody changed the history of steps. It goes on in any case.
+    async fn check(&mut self) -> Result<Checked, StoreError> {
+        self.checked = None;
+        let checked = self.store.check().await?;
+        if let Some(broken) = checked.broken {
+            log(&format!("the history is broken: {broken}"));
+        }
+        self.checked = Some((Timestamp::now().as_millisecond(), checked.broken));
+        Ok(checked)
+    }
+
+    async fn check_or_log(&mut self) {
+        if let Err(error) = self.check().await {
+            log(&format!("cannot check the history: {error}"));
+        }
+    }
+
+    async fn tidy(&mut self) {
+        // A session that was killed may leave its hook behind.
+        self.waiting.retain(|process, _| process.runs());
+        self.woken.retain(|process, _| process.runs());
+        if let Err(error) = self.store.sweep().await {
+            log(&error.to_string());
+        }
+        self.deliver_or_log().await;
+    }
+
+    async fn paired(&self) -> Result<Vec<Machine>, StoreError> {
+        let machine = |Paired {
+                           label,
+                           partner,
+                           since,
+                       }| Machine {
+            label,
+            since: Some(since),
+            key: partner.machine,
+            address: partner.address,
+            is_connected: self
+                .machines
+                .as_ref()
+                .is_some_and(|machines| machines.is_connected(&partner.link)),
+            why: self
+                .machines
+                .as_ref()
+                .and_then(|machines| machines.why(&partner.link)),
+        };
+        Ok(self
+            .store
+            .machines()
+            .await?
+            .into_iter()
+            .map(machine)
+            .collect())
+    }
+
+    fn no_link(&self) -> Reply {
+        Reply::Rejected(format!(
+            "this machine does not listen to others yet. Name the address that they reach it at in {}, \
+             such as `listen = \"192.168.1.5\"`, and restart the node",
+            self.config_file.display()
+        ))
+    }
+
+    fn invite(&mut self, peer: Peer, label: MachineName, reply: oneshot::Sender<Reply>) {
+        match &mut self.machines {
+            Some(machines) => machines.invite(peer.number, label, &self.has_address, reply),
+            None => drop(reply.send(self.no_link())),
+        }
+    }
+
+    async fn join(
+        &mut self,
+        code: &PairingCode,
+        label: MachineName,
+        reply: oneshot::Sender<Reply>,
+    ) {
+        let code = match code.as_str().parse::<Code>() {
+            Ok(code) => code,
+            Err(wrong) => return drop(reply.send(Reply::Rejected(wrong.to_string()))),
+        };
+        // The other machine would believe that it is paired.
+        match self.store.machines().await {
+            Ok(paired) => {
+                let is_same = |it: &Paired| it.partner.link == *code.key().as_bytes();
+                let other = paired.iter().find(|it| (it.label == label) != is_same(it));
+                if let Some(other) = other {
+                    return drop(reply.send(Reply::Rejected(taken(&other.label, &label))));
+                }
+            }
+            Err(error) => {
+                log(&error.to_string());
+                return drop(reply.send(Reply::Failed(error.to_string())));
+            }
+        }
+        match &mut self.machines {
+            Some(machines) => machines.join(code, label, reply),
+            None => drop(reply.send(self.no_link())),
+        }
+    }
+
+    async fn pairing(&mut self, event: machines::Event) {
+        let event = match event {
+            machines::Event::Ready(ready) => {
+                for machine in ready {
+                    // It may have been asked over a connection that is gone. Twice does no harm.
+                    if self.asking.waits_for(&machine) {
+                        self.tell(&machine, Frame::Who {});
+                    }
+                    if let Err(error) = self.pump(&machine).await {
+                        log(&error.to_string());
+                    }
+                }
+                return;
+            }
+            machines::Event::Heard(machine, frame) => {
+                if let Err(error) = self.heard(machine, frame).await {
+                    log(&error.to_string());
+                    // It offers everything again over a new connection.
+                    if let Some(machines) = &mut self.machines {
+                        machines.hang_up(&machine);
+                    }
+                }
+                return;
+            }
+            event => event,
+        };
+        let Some(machines) = &mut self.machines else {
+            return;
+        };
+        match event {
+            machines::Event::Ready(_) | machines::Event::Heard(..) => {}
+            machines::Event::Again => match self.store.machines().await {
+                Ok(paired) => machines.listen(&paired).await,
+                Err(error) => log(&error.to_string()),
+            },
+            machines::Event::Opened {
+                number,
+                port,
+                only,
+                reply,
+            } => {
+                let label = machines.is_for(number);
+                let answer = match (port, label) {
+                    (Ok(port), Some(label)) => {
+                        let code = port.code();
+                        match self.store.invite(label, code.secret().as_bytes()).await {
+                            Ok(()) => Reply::Invited(machines.invited(port, only)),
+                            Err(error) => {
+                                log(&error.to_string());
+                                machines.close(port, only);
+                                Reply::Failed(error.to_string())
+                            }
+                        }
+                    }
+                    (Ok(port), None) => {
+                        machines.close(port, only);
+                        Reply::Rejected("there is a newer invite".into())
+                    }
+                    (Err(why), _) => Reply::Rejected(why.to_string()),
+                };
+                let _ = reply.send(answer);
+            }
+            machines::Event::Asked(ask) => {
+                let (own, its) = (self.key.machine_key(), ask.partner());
+                let secret = ask.secret().as_bytes();
+                let pairing = self.store.spend(&own, secret, &partner(&its)).await;
+                let hint = match pairing {
+                    Ok(Pairing::Done { before }) => {
+                        machines.pair(before, &its);
+                        return machines.accept(ask);
+                    }
+                    Ok(Pairing::WrongSecret | Pairing::TooOld) => None,
+                    Ok(Pairing::Used) => {
+                        Some("another machine tried the code too, and was turned away".into())
+                    }
+                    Ok(Pairing::Itself) => Some(ITSELF.into()),
+                    Ok(Pairing::Taken(label)) => Some(format!(
+                        "the machine that has the code was turned away: {label} is paired already. If \
+                         it is the same one, end that with `bark unpair {label}` and let it join again"
+                    )),
+                    Err(error) => {
+                        log(&error.to_string());
+                        Some(error.to_string())
+                    }
+                };
+                ask.refuse();
+                if let Some(hint) = hint {
+                    machines.hint(hint);
+                }
+            }
+            machines::Event::Answered {
+                number,
+                is_confirmed,
+            } => {
+                if machines.answered(number, is_confirmed) {
+                    self.end_invite().await;
+                }
+            }
+            machines::Event::Over(why) => {
+                machines.over(why);
+                self.end_invite().await;
+            }
+            machines::Event::Joined {
+                label,
+                joined,
+                at,
+                reply,
+            } => {
+                let answer = match joined {
+                    Ok(joined) => self.joined(label, joined).await,
+                    Err(JoinError::Link(LinkError::Silent)) => Reply::Rejected(format!(
+                        "there is no answer from {at}. Either the code is used or too old, or a \
+                         firewall there is in the way. Then open UDP port {} in it, or invite from this \
+                         machine and join from that one",
+                        at.port()
+                    )),
+                    Err(why) => Reply::Rejected(why.to_string()),
+                };
+                let _ = reply.send(answer);
+            }
+        }
+    }
+
+    /// The other machine has stored the pairing, and waits to hear that this one has too.
+    async fn joined(&mut self, label: MachineName, joined: Joined) -> Reply {
+        let (own, its) = (self.key.machine_key(), joined.partner());
+        let why = match self.store.pair(&own, &label, &partner(&its)).await {
+            Ok(Pairing::Done { before }) => {
+                if let Some(machines) = &mut self.machines {
+                    machines.pair(before, &its);
+                    machines.confirm(joined);
+                }
+                return Reply::Paired {
+                    label,
+                    key: its.machine,
+                    is_confirmed: true,
+                };
+            }
+            Ok(Pairing::Taken(other)) => taken(&other, &label),
+            Ok(_) => ITSELF.into(),
+            Err(error) => {
+                log(&error.to_string());
+                error.to_string()
+            }
+        };
+        Reply::Rejected(format!(
+            "{why}. The other machine believes that it is paired: end that there with `bark unpair`"
+        ))
+    }
+
+    async fn end_invite(&mut self) {
+        if let Err(error) = self.store.invite_ended().await {
+            log(&error.to_string());
+        }
+    }
+
+    /// What fails here is still in the database, and is tried again later.
+    async fn deliver_or_log(&mut self) {
+        if let Err(error) = self.deliver().await {
+            log(&error.to_string());
+        }
+        let connected = self.machines.as_ref().map(Machines::connected);
+        for machine in connected.unwrap_or_default() {
+            if let Err(error) = self.pump(&machine).await {
+                log(&error.to_string());
+            }
+        }
+        self.wake().await;
+    }
+
+    /// Sends a machine what waits for it, as far as there is room on its connection.
+    async fn pump(&mut self, machine: &MachineKey) -> Result<(), StoreError> {
+        let Some(machines) = &mut self.machines else {
+            return Ok(());
+        };
+        let Some(line) = machines.line(machine) else {
+            return Ok(());
+        };
+        let mut frames = Vec::new();
+        let (sent, room) = (
+            line.messages.len(),
+            AT_ONCE.saturating_sub(line.messages.len()),
+        );
+        let offered = self.store.offered(machine, at_most(sent + AT_ONCE)).await?;
+        // An id other than the message's would never be answered.
+        let new: Vec<_> = offered
+            .into_iter()
+            .filter(|it| !line.messages.contains(&it.id) && !line.full.contains(&it.id))
+            .filter(|it| it.message.id == it.id)
+            .take(room)
+            .collect();
+        for offer in new {
+            line.messages.insert(offer.id);
+            let (expires_in, signed) = (offer.expires_in, Box::new(offer.message));
+            frames.push(Frame::Message { expires_in, signed });
+        }
+        let (sent, room) = (
+            line.receipts.len(),
+            AT_ONCE.saturating_sub(line.receipts.len()),
+        );
+        let receipts = self
+            .store
+            .receipts(machine, at_most(sent + AT_ONCE))
+            .await?;
+        let new: Vec<_> = receipts
+            .into_iter()
+            .filter(|it| !line.receipts.contains(&it.id))
+            .take(room)
+            .collect();
+        for Receipt { id, end } in new {
+            line.receipts.insert(id);
+            frames.push(Frame::Receipt { id, end });
+        }
+        for frame in frames {
+            machines.send(machine, frame);
+        }
+        Ok(())
+    }
+
+    /// Answers now, or once the paired machines have said who is there.
+    async fn ask_machines(&mut self, reply: oneshot::Sender<Reply>) {
+        let paired = match self.store.machines().await {
+            Ok(paired) => paired,
+            Err(error) => {
+                log(&error.to_string());
+                return drop(reply.send(Reply::Failed(error.to_string())));
+            }
+        };
+        let connected = self.machines.as_ref().map(Machines::connected);
+        let connected = connected.unwrap_or_default();
+        let machines = paired.into_iter().map(|Paired { label, partner, .. }| {
+            let machine = partner.machine;
+            if !connected.contains(&machine) {
+                return (machine, label, Elsewhere::NotConnected);
+            }
+            if !self.asking.waits_for(&machine) {
+                self.tell(&machine, Frame::Who {});
+            }
+            (machine, label, Elsewhere::Silent)
+        });
+        let machines = machines.collect();
+        self.asking.add(Asked { reply, machines });
+    }
+
+    /// The sessions of this machine, for another one.
+    async fn sessions(&self) -> Result<Frame, StoreError> {
+        let all = self.store.mailboxes().await?.into_iter();
+        let all = all.map(|(name, _)| {
+            let presence = self.presence(&name);
+            (name, presence)
+        });
+        let mut sessions: Vec<_> = all.collect();
+        sessions.sort_by_key(|(_, presence)| *presence);
+        let more = sessions.len().saturating_sub(SESSIONS_MAX);
+        sessions.truncate(SESSIONS_MAX);
+        let more = u32::try_from(more).unwrap_or(u32::MAX);
+        Ok(Frame::Sessions { sessions, more })
+    }
+
+    /// What a machine says. Each answer may come twice, or late, or over a connection that was
+    /// replaced: the store's steps change nothing then.
+    async fn heard(&mut self, machine: MachineKey, frame: Frame) -> Result<(), StoreError> {
+        let own = self.key.machine_key();
+        match frame {
+            Frame::Message { expires_in, signed } => {
+                let id = signed.id;
+                let received = match signed.verify() {
+                    Ok(message) if message.message().hops() > self.config.forward_hops_max => {
+                        Received::Refused(Refusal::TooDeep)
+                    }
+                    Ok(message) => {
+                        let limits = self.config.limits();
+                        let received = self
+                            .store
+                            .receive(&own, &machine, &message, expires_in, &limits);
+                        received.await?
+                    }
+                    Err(why) => Received::Refused(refusal(why)),
+                };
+                let answer = match received {
+                    Received::Accepted => Frame::Accepted { id },
+                    Received::Refused(reason) => {
+                        if reason == Refusal::BadSignature {
+                            self.handed_on(&machine, id);
+                        }
+                        Frame::Refused { id, reason }
+                    }
+                };
+                self.tell(&machine, answer);
+                self.wake().await;
+            }
+            Frame::Accepted { id } => {
+                self.store.accepted(&machine, id).await?;
+                self.answered(&machine, |line| line.messages.remove(&id));
+                self.pump(&machine).await?;
+            }
+            Frame::Refused { id, reason } => {
+                self.store.refused(&machine, id, reason).await?;
+                match (reason.is_retryable(), &mut self.machines) {
+                    (true, Some(machines)) => machines.later(&machine, id),
+                    _ => {
+                        self.answered(&machine, |line| line.messages.remove(&id));
+                    }
+                }
+                self.pump(&machine).await?;
+            }
+            Frame::Receipt { id, end } => {
+                self.store.ended(&machine, Receipt { id, end }).await?;
+                self.tell(&machine, Frame::Confirmed { id });
+            }
+            Frame::Confirmed { id } => {
+                self.store.confirmed(&machine, id).await?;
+                self.answered(&machine, |line| line.receipts.remove(&id));
+                self.pump(&machine).await?;
+            }
+            Frame::Who {} => {
+                let sessions = self.sessions().await?;
+                self.tell(&machine, sessions);
+            }
+            Frame::Sessions { mut sessions, more } => {
+                // Whatever it says, an agent gets no endless list.
+                let cut = sessions.len().saturating_sub(SESSIONS_MAX);
+                sessions.truncate(SESSIONS_MAX);
+                let more = more.saturating_add(u32::try_from(cut).unwrap_or(u32::MAX));
+                let sessions = Elsewhere::Sessions { sessions, more };
+                self.asking.heard(&machine, &sessions);
+            }
+        }
+        Ok(())
+    }
+
+    /// At most one line a minute for each machine, so that one cannot fill the log.
+    fn handed_on(&mut self, machine: &MachineKey, id: MessageId) {
+        let now = Instant::now();
+        if self.quiet.get(machine).is_some_and(|until| now < *until) {
+            return;
+        }
+        self.quiet.insert(*machine, now + QUIET);
+        log(&format!(
+            "machine {machine} handed over message {id}, which it did not sign for this machine, or not \
+             at all. It was refused. Further ones are not logged for a minute"
+        ));
+    }
+
+    fn tell(&mut self, machine: &MachineKey, frame: Frame) {
+        if let Some(machines) = &mut self.machines {
+            machines.send(machine, frame);
+        }
+    }
+
+    fn answered(
+        &mut self,
+        machine: &MachineKey,
+        done: impl FnOnce(&mut crate::line::Line) -> bool,
+    ) {
+        if let Some(line) = self.machines.as_mut().and_then(|it| it.line(machine)) {
+            done(line);
+        }
+    }
+
+    /// Hands over what is for this machine. It takes the same steps as between two machines, so the
+    /// node may stop after each of them.
+    async fn deliver(&mut self) -> Result<(), StoreError> {
+        let (own, limits) = (self.key.machine_key(), self.config.limits());
+        loop {
+            let mut moved = false;
+            for offer in self.store.offered(&own, u32::MAX).await? {
+                let id = offer.id;
+                let received = match offer.message.verify() {
+                    Ok(message) if message.message().hops() > self.config.forward_hops_max => {
+                        Received::Refused(Refusal::TooDeep)
+                    }
+                    Ok(message) if message.message().id == id => {
+                        let received =
+                            self.store
+                                .receive(&own, &own, &message, offer.expires_in, &limits);
+                        received.await?
+                    }
+                    Ok(_) => Received::Refused(Refusal::BadSignature),
+                    Err(why) => Received::Refused(refusal(why)),
+                };
+                match received {
+                    Received::Accepted => {
+                        self.store.accepted(&own, id).await?;
+                        moved = true;
+                    }
+                    Received::Refused(reason) => {
+                        self.store.refused(&own, id, reason).await?;
+                        moved |= !reason.is_retryable();
+                    }
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+        loop {
+            let receipts = self.store.receipts(&own, 64).await?;
+            if receipts.is_empty() {
+                return Ok(());
+            }
+            for receipt in receipts {
+                self.store.ended(&own, receipt).await?;
+                self.store.confirmed(&own, receipt.id).await?;
+            }
+        }
+    }
+}
+
+/// Where the copies of a message go. Two names may lead to one mailbox here.
+#[derive(PartialEq, Eq)]
+enum Target {
+    Here(Option<i64>),
+    There(MachineKey, SessionName),
+    /// To a machine that was unpaired since. Only asked again, so it is not sent.
+    Gone(MessageId),
+}
+
+/// The best of what acknowledging did.
+fn most(all: impl IntoIterator<Item = Acked>) -> Acked {
+    let all: Vec<_> = all.into_iter().collect();
+    let any = |acked| all.contains(&acked).then_some(acked);
+    any(Acked::Now)
+        .or(any(Acked::Before))
+        .unwrap_or(Acked::Unknown)
+}
+
+fn at_most(number: usize) -> u32 {
+    u32::try_from(number).unwrap_or(u32::MAX)
+}
+
+fn partner(its: &bark_link::Partner) -> Partner {
+    Partner {
+        machine: its.machine,
+        link: *its.link.as_bytes(),
+        address: its.address,
+    }
+}
+
+/// Of the machine `other`, which is not the one that should get the name `label` now.
+fn taken(other: &MachineName, label: &MachineName) -> String {
+    match other == label {
+        true => format!(
+            "another machine is paired as {label}. Take another name, or end that with `bark unpair \
+             {label}`"
+        ),
+        false => format!(
+            "that machine is paired already, as {other}. To change its name, end that with `bark \
+             unpair {other}` on both"
+        ),
+    }
+}
+
+/// Reads one request after the other. It never waits for a client while it keeps others waiting.
+async fn serve(stream: UnixStream, number: u64, node: mpsc::Sender<Event>) {
+    if let Err(reason) = check(&stream) {
+        return log(&format!("refused a connection: {reason}"));
+    }
+    let peer = Peer {
+        number,
+        pid: stream.peer_cred().ok().and_then(|peer| peer.pid()),
+    };
+    let (read, mut write) = stream.into_split();
+    let mut read = BufReader::new(read);
+    let mut asked = Vec::new();
+    let mut is_unheard = false;
+    let mut says_heard = false;
+    loop {
+        asked.clear();
+        let more = (&mut read)
+            .take(FRAME_MAX as u64)
+            .read_until(b'\n', &mut asked)
+            .await;
+        // It closed the connection and had not read the last answer.
+        is_unheard |= more.is_err();
+        // Without its end a request may be only the first part of one.
+        let whole = asked.last() == Some(&b'\n');
+        let too_long = !whole && asked.len() == FRAME_MAX;
+        if more.is_err() || !(whole || too_long && skip_line(&mut read).await) {
+            break;
+        }
+        let reply = match serde_json::from_slice(&asked) {
+            _ if too_long => Reply::Rejected("the request is too long".into()),
+            Ok(request) => {
+                let (reply, answer) = oneshot::channel();
+                let waits = matches!(request, Request::Wait { .. }) || request.pairs();
+                is_unheard = waits;
+                says_heard = matches!(
+                    request,
+                    Request::Wait {
+                        says_heard: true,
+                        ..
+                    }
+                );
+                if node
+                    .send(Event::Asked(peer, Box::new(request), reply))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                tokio::select! {
+                    answer = answer => match answer {
+                        Ok(reply) => reply,
+                        Err(_) => break,
+                    },
+                    // It may take days, and nobody else would notice that the hook is gone.
+                    () = closed(&mut read), if waits => break,
+                }
+            }
+            // It may quote the request, so only where it went wrong.
+            Err(error) => Reply::Failed(format!("{NOT_KNOWN} (column {})", error.column())),
+        };
+        if write.write_all(&line(&reply)).await.is_err() {
+            break;
+        }
+        is_unheard = says_heard;
+    }
+    let _ = node.send(Event::Gone(number, is_unheard)).await;
+}
+
+/// Ready when the other side has closed the connection, unless it sent something more before.
+async fn closed(read: &mut (impl AsyncBufRead + Unpin)) {
+    if let Ok([_, ..]) = read.fill_buf().await {
+        std::future::pending().await
+    }
+}
+
+/// How many messages each one wrote, in the order of their first.
+fn count(senders: impl Iterator<Item = String>) -> Vec<(String, usize)> {
+    let mut counted: Vec<(String, usize)> = Vec::new();
+    for session in senders {
+        match counted.iter_mut().find(|(name, _)| *name == session) {
+            Some((_, number)) => *number += 1,
+            None => counted.push((session, 1)),
+        }
+    }
+    counted
+}
+
+/// Reads up to the end of a line without keeping it. `false` if there is none.
+async fn skip_line(read: &mut (impl AsyncBufRead + Unpin)) -> bool {
+    loop {
+        let Ok(part) = read.fill_buf().await else {
+            return false;
+        };
+        let end = part.iter().position(|byte| *byte == b'\n');
+        let length = end.map_or(part.len(), |end| end + 1);
+        read.consume(length);
+        if end.is_some() || length == 0 {
+            return end.is_some();
+        }
+    }
+}
+
+fn lock(folder: &Path) -> Result<File, NodeError> {
+    let path = folder.join("bark.lock");
+    let failed = |source| NodeError::Io {
+        path: path.clone(),
+        source,
+    };
+    let file = open_private(&path).map_err(failed)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(NodeError::Running(path)),
+        Err(TryLockError::Error(source)) => Err(failed(source)),
+    }
+}
+
+/// Only with the lock: the old socket belongs to a node that is gone.
+fn listen(socket: &Path) -> io::Result<UnixListener> {
+    match fs::remove_file(socket) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let listener = UnixListener::bind(socket)?;
+    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+fn now() -> u64 {
+    let passed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    passed.map_or(0, |passed| passed.as_millis() as u64)
+}

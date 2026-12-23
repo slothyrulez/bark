@@ -1,0 +1,13 @@
+bark is built from the packages below. Each belongs to its authors and is under its own license.
+bark itself is under the AGPL-3.0: see LICENSE. The standard library of Rust: see RUST-NOTICES.html.
+{{#each licenses}}
+
+================================================================================
+{{{name}}}
+
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+--------------------------------------------------------------------------------
+{{{text}}}
+{{/each}}
