@@ -14,16 +14,25 @@ use bark_testkit::process::run;
 use place::{BARK, Place};
 use tempfile::TempDir;
 
-/// Notes how it was called, and hangs if the file `hang` is there. `is-enabled` and `is-active` say what
-/// the files `enabled` and `active` hold. `start` and `enable --now` start the node as the unit would, or
-/// fail if the file `broken` is there.
+/// Notes how it was called and which `XDG_RUNTIME_DIR` it was given, and hangs if the file `hang` is
+/// there. `is-enabled` and `is-active` say what the files `enabled` and `active` hold. `start` and
+/// `enable --now` start the node as the unit would, or fail if the file `broken` is there. The service is
+/// then active, unless the file `taken` says that another node runs, or the file `idle` that it starts
+/// nothing.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$HOME/calls"
+echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"
 [ ! -e "$HOME/hang" ] || sleep 30
 case "$2" in
     is-enabled) cat "$HOME/enabled" 2>/dev/null || { echo disabled; exit 1; } ;;
     is-active) cat "$HOME/active" 2>/dev/null || { echo inactive; exit 3; } ;;
-    start|enable) [ ! -e "$HOME/broken" ] || exit 1; setsid "$BARK" node --background </dev/null >/dev/null 2>&1 & ;;
+    start|enable)
+        [ ! -e "$HOME/broken" ] || exit 1
+        [ "$2" = start ] || echo enabled > "$HOME/enabled"
+        [ ! -e "$HOME/idle" ] || exit 0
+        [ -e "$HOME/taken" ] || echo active > "$HOME/active"
+        setsid "$BARK" node --background </dev/null >/dev/null 2>&1 & ;;
+    disable) rm -f "$HOME/enabled" "$HOME/active" ;;
 esac
 "#;
 
@@ -184,6 +193,7 @@ fn it_says_when_the_unit_names_another_bark() {
 async fn a_node_that_runs_already_is_left_alone_and_named() {
     let home = Home::new();
     let mut node = home.place.node().await;
+    fs::write(home.path("taken"), "").unwrap();
     let said = home.works(&["service", "--write"]);
     assert!(said.contains("A node runs already"), "{said}");
     // How to stop it, so that the service can take over.
@@ -347,6 +357,8 @@ fn a_service_for_other_folders_is_left_alone() {
 fn it_says_that_the_node_stopped_only_if_the_service_ran() {
     let home = Home::new();
     home.works(&["service", "--write"]);
+    // It ended since.
+    fs::remove_file(home.path("active")).unwrap();
     let said = home.works(&["service", "--remove"]);
     assert!(!said.contains("stopped"), "{said}");
     home.works(&["service", "--write"]);
@@ -429,6 +441,67 @@ async fn a_session_starts_the_node_itself_when_systemd_hangs() {
     home.works(&["start-node"]);
     assert!(
         began.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(Client::connect(&home.place.folders).await.is_ok());
+}
+
+/// A `--write` that failed half way is not shown as done, and the next one finishes it.
+#[test]
+fn a_service_that_systemd_does_not_run_is_not_shown_as_running() {
+    let home = Home::new();
+    fs::write(home.path("broken"), "").unwrap();
+    let ran = run(&mut home.command(&["service", "--write"]));
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let said = home.works(&["service"]);
+    assert!(!said.contains("already"), "{said}");
+    assert!(
+        said.contains("disabled") && said.contains("bark service --write"),
+        "{said}"
+    );
+    fs::remove_file(home.path("broken")).unwrap();
+    home.works(&["service", "--write"]);
+    let said = home.works(&["service"]);
+    assert!(said.contains("runs as a service already"), "{said}");
+    // Enabled, but it ended.
+    fs::remove_file(home.path("active")).unwrap();
+    let said = home.works(&["service"]);
+    assert!(said.contains("inactive"), "{said}");
+}
+
+/// Some agents start bark without it. Without it, the real `systemctl --user` cannot reach systemd.
+#[test]
+fn systemctl_gets_the_folder_of_the_user_that_bark_found() {
+    let Some(expected) = bark_node::runtime_in(std::path::Path::new("/run/user")) else {
+        return;
+    };
+    for runtime in [None, Some(""), Some("relative")] {
+        let home = Home::new();
+        let mut command = home.command(&["service", "--write"]);
+        command
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        if let Some(runtime) = runtime {
+            command.env("XDG_RUNTIME_DIR", runtime);
+        }
+        said(run(&mut command));
+        let given = fs::read_to_string(home.path("runtime")).unwrap();
+        assert_eq!(given.trim(), expected.display().to_string(), "{runtime:?}");
+    }
+}
+
+/// Its node may be slow, but a session must not wait long for it before it starts one itself.
+#[tokio::test]
+async fn a_session_waits_at_most_three_seconds_for_the_service() {
+    let home = Home::new();
+    // Enabled, but systemd starts nothing.
+    fs::write(home.path("idle"), "").unwrap();
+    run(&mut home.command(&["service", "--write"]));
+    let began = std::time::Instant::now();
+    home.works(&["start-node"]);
+    assert!(
+        began.elapsed() < Duration::from_millis(3500),
         "{:?}",
         began.elapsed()
     );
