@@ -16,6 +16,8 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 - **bark does not wake them.** A message waits until the agent looks. Tell it: *"Read your bark inbox."*
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
   with: *"Who can you reach with bark?"*
+- **Use one Hermes session at a time.** All of them share one mailbox, because Hermes starts bark once for all. In Codex and pi,
+  each session has its own.
 
 ## Add bark
 
