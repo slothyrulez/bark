@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
@@ -277,12 +278,10 @@ pub async fn touch(
 /// Whether a session of this folder could have it without a renaming.
 fn is_default(folder: &Path, name: &SessionName) -> bool {
     let number = name.as_str().rsplit_once('-');
-    let number = number.and_then(|(_, number)| number.parse().ok());
-    let number = number.filter(|number| *number > 1);
-    [Some(1), number]
-        .into_iter()
-        .flatten()
-        .any(|number| default_name(folder, number) == *name)
+    let number = number.and_then(|(_, number)| number.parse::<NonZeroU32>().ok());
+    let numbers = [Some(NonZeroU32::MIN), number];
+    let mut numbers = numbers.into_iter().flatten();
+    numbers.any(|number| default_name(folder, number.get()) == *name)
 }
 
 /// The folder's own name, with what a name cannot hold turned into `-`.

@@ -208,6 +208,11 @@ async fn open(path: &Path, time: &Arc<Mutex<Duration>>, machine: usize) -> Store
         .with_clock(move || start + *time.lock().unwrap())
 }
 
+/// Not that of its folder. `Step::Rename` gives such names.
+fn is_chosen(name: &SessionName) -> bool {
+    name.as_str().starts_with('n')
+}
+
 /// On machine 0 both sessions run in one folder.
 fn folder(at: usize, session: usize) -> PathBuf {
     format!("/src/s{}", at * session).into()
@@ -390,7 +395,10 @@ impl World {
             return;
         }
         let before = self.machines[at].sessions[session].name.clone();
-        let before = knows.then_some(before);
+        // One with a chosen name knows its conversation, as `claude --resume` tells it. Without that it
+        // would begin anew, and the mailbox would wait for nobody here.
+        let before = (knows || is_chosen(&before)).then_some(before);
+        let knows = before.is_some();
         let its = folder(at, session);
         let all = self.store(at).mailboxes().await.unwrap();
         let entered = self.store(at).enter(&its, before.as_ref());
@@ -407,9 +415,15 @@ impl World {
             true => other,
             false => session,
         };
+        if got == other {
+            assert!(!is_chosen(&name), "it was to wait for its own session");
+        }
         if kept(own) {
             assert!(name == own.name || (!knows && got == other), "D15: lost");
-        } else if shared && kept(&machine.sessions[other]) {
+        } else if shared
+            && kept(&machine.sessions[other])
+            && !is_chosen(&machine.sessions[other].name)
+        {
             // Its own is too old, but stays until the next sweep.
             let has_own = name == own.name && all.contains(&(name.clone(), false));
             assert!(got == other || has_own, "there was a free one");
