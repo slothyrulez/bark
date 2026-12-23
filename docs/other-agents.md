@@ -16,8 +16,6 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 - **bark does not wake them.** A message waits until the agent looks. Tell it: *"Read your bark inbox."*
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
   with: *"Who can you reach with bark?"*
-- **One session at a time of Codex, and one of Hermes.** Their sessions share one parent process, and bark tells sessions
-  apart by that. Two at once would share a mailbox.
 
 ## Add bark
 
@@ -29,8 +27,8 @@ With the place of your bark, if it is another one than `~/.local/bin/bark`. Star
 codex mcp add bark -- ~/.local/bin/bark mcp
 ```
 
-Codex starts bark without `XDG_RUNTIME_DIR`. bark 0.2.0 then finds no node. Newer versions find its folder themselves. With
-0.2.0, pass the variable on in `~/.codex/config.toml`:
+Codex starts bark without `XDG_RUNTIME_DIR`. bark 0.2.0 does not start then, and Codex does not say so. Later versions do not
+need the variable. With 0.2.0, pass it on in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.bark]
@@ -70,4 +68,4 @@ hermes mcp add bark --command ~/.local/bin/bark --args mcp
 
 ## Take it out
 
-Remove the entry for `bark` again, with the agent's own command or in its file.
+`codex mcp remove bark`, `agy mcp remove bark` or `hermes mcp remove bark`. For pi, delete the entry in its file.
