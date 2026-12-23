@@ -8,6 +8,8 @@ wait.
 
 ## Not released yet
 
+- **A message that wakes a session no longer looks like an error there.** Run `bark setup --write` once after the update, and
+  start your sessions again
 - **`send` says what happened to a message for another machine.** It waits up to a second for that machine, so it normally says
   "delivered". Before, it said "not delivered yet" each time. If the machine is not connected, it says so
 
