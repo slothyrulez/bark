@@ -42,13 +42,19 @@ How far that goes, and where it ends: [Can agents trust bark?](docs/security.md)
 
 ## Start
 
-You need [Rust](https://rustup.rs) and Claude Code.
+On Linux, in an empty folder. On a Mac with an Apple chip, the archive is `bark-aarch64-apple-darwin.tar.gz`:
 
 ```
-make install         # put bark in ~/.cargo/bin
+archive=bark-$(uname -m)-unknown-linux-musl.tar.gz
+for file in $archive SHA256SUMS install.sh; do
+  curl -fLO https://github.com/slothyrulez/bark/releases/latest/download/$file
+done
+sh install.sh        # put bark in ~/.local/bin
 bark setup           # show what it adds to Claude Code
 bark setup --write   # add it
 ```
+
+Or build it yourself: `make install`, with [Rust](https://rustup.rs) and a C compiler.
 
 Start your Claude Code sessions again, and ask one: *"Who can you reach with bark?"*
 
