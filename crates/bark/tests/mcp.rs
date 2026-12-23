@@ -10,8 +10,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use bark_node::{
-    Broadcast, Change, Elsewhere, End, Machine, Notice, Notices, Outcome, Page, PairingNews,
-    Presence, Reason, Refusal, Renamed, Reply, Request, Sent, Status, Step, Track, Waiting,
+    Broadcast, Change, Client, Elsewhere, End, Machine, Notice, Notices, Outcome, Page,
+    PairingNews, Presence, Reason, Refusal, Renamed, Reply, Request, Sent, Status, Step, Track,
+    Waiting,
 };
 use bark_proto::{Draft, Message, MessageId, SigningKey, Text};
 use bark_testkit::process::{LIMIT, ended};
@@ -397,6 +398,12 @@ impl Line {
     fn say(&mut self, reply: &Reply) {
         let line = serde_json::to_string(reply).unwrap() + "\n";
         self.0.get_mut().write_all(line.as_bytes()).unwrap();
+    }
+
+    /// The session asks whether it is a mailbox of its own, only with another name.
+    fn is_another_mailbox(&mut self) {
+        assert_eq!(self.hear(), Request::IsBack);
+        self.say(&Reply::IsBack(false));
     }
 }
 
@@ -930,6 +937,7 @@ fn a_send_is_not_repeated_from_another_mailbox() {
     let place = Place::new();
     let (stub, mut web, _) = cut_short(&place);
     let (mut line, _) = stub.enter("web-2");
+    line.is_another_mailbox();
     let said = answer(&mut web);
     assert!(
         said.contains("you are web-2") && said.contains("not certain"),
@@ -1058,6 +1066,7 @@ fn an_idle_session_that_lost_its_mailbox_hears_it_with_its_next_call() {
     drop((line, stub.watch.take()));
     let (mut line, before) = stub.enter("web-2");
     assert_eq!(before.as_deref(), Some("web"));
+    line.is_another_mailbox();
     stub.watch = Some(stub.accept());
     let call = r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inbox"}}"#;
     web.write(call);
@@ -1426,16 +1435,17 @@ fn nobody_takes_over_from_a_session_that_still_runs() {
     assert_eq!(one.name(), "front");
 }
 
-/// While the node was away, another session had the mailbox for a moment.
+/// Also with the name of its folder. After a start of the node, another one may be faster.
 #[test]
-fn a_session_that_comes_back_makes_the_mailbox_its_own_again() {
+fn a_session_that_runs_keeps_its_mailbox() {
     let place = Place::new();
     let start = |conversation| resumed(&place, "/src/web", "sdk-ts", conversation);
     let mut own = start("own");
     assert_eq!(own.name(), "web");
     place.kill();
     let mut other = start("other");
-    assert_eq!(other.name(), "web");
+    assert_eq!(other.name(), "web-2");
+    assert_eq!(own.name(), "web");
     end(other);
     own.works("rename", json!({"name": "front"}));
     end(own);
@@ -1443,7 +1453,8 @@ fn a_session_that_comes_back_makes_the_mailbox_its_own_again() {
     assert_eq!(start("own").name(), "front");
 }
 
-/// Its Claude Code started the MCP server again, and that does not know what it was called.
+/// Its Claude Code started the MCP server again, and that does not know what it was called. It could also
+/// be another agent of the same program, so it has to ask for the name.
 #[test]
 fn a_session_takes_its_own_mailbox_back() {
     let place = Place::new();
@@ -1468,4 +1479,108 @@ fn a_process_that_nobody_has_waited_for_does_not_run_any_more() {
         new.call("rename", json!({"name": "front"})).0 == "You are front."
     });
     old.child.wait().unwrap();
+}
+
+/// Such a name is from long ago, and that of another session by now, which is not back yet.
+#[tokio::test]
+async fn an_old_name_does_not_open_the_mailbox_of_a_session_that_runs() {
+    let place = Place::new();
+    let start = || apart(&place, "/src/web", "sdk-ts");
+    let mut web = start();
+    assert_eq!(web.name(), "web");
+    place.kill();
+    let mut db = apart(&place, "/src/db", "sdk-ts");
+    assert_eq!(db.name(), "db", "the node runs again");
+    let enter = Request::Enter {
+        folder: "/src/web".into(),
+        before: Some("web".parse().unwrap()),
+        conversation: None,
+    };
+    // Nor does it get it as a free one with a default name.
+    let mut client = Client::connect(&place.folders).await.unwrap();
+    let entered = ask(&mut client, &enter).await;
+    assert_ne!(entered, Reply::Entered("web".parse().unwrap()));
+    assert_eq!(web.name(), "web");
+}
+
+/// A hook renamed its mailbox days ago. Its old name leads nowhere now, or to somebody else.
+#[tokio::test]
+async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
+    let place = Place::new();
+    let mut other = apart(&place, "/src/web", "sdk-ts");
+    other.works("rename", json!({"name": "other"}));
+    end(other);
+    let mut own = place.session("/src/web").await;
+    let front = Request::Rename("front".parse().unwrap());
+    assert_eq!(ask(&mut own, &front).await, Reply::Renamed(Renamed::Done));
+    drop(own);
+    has_left(&place, "front").await;
+    for before in ["nobody", "other"] {
+        let mut client = Client::connect(&place.folders).await.unwrap();
+        let enter = Request::Enter {
+            folder: "/src/web".into(),
+            before: Some(before.parse().unwrap()),
+            conversation: None,
+        };
+        let entered = ask(&mut client, &enter).await;
+        assert_eq!(
+            entered,
+            Reply::Entered("front".parse().unwrap()),
+            "{before}"
+        );
+        assert_eq!(
+            ask(&mut client, &Request::IsBack).await,
+            Reply::IsBack(true)
+        );
+        drop(client);
+        has_left(&place, "front").await;
+    }
+    // With a second one of the same process, nobody can tell which is whose.
+    let mut second = place.session("/src/web").await;
+    let ops = Request::Rename("ops".parse().unwrap());
+    assert_eq!(ask(&mut second, &ops).await, Reply::Renamed(Renamed::Done));
+    drop(second);
+    has_left(&place, "ops").await;
+    let mut unsure = Client::connect(&place.folders).await.unwrap();
+    let enter = Request::Enter {
+        folder: "/src/web".into(),
+        before: Some("nobody".parse().unwrap()),
+        conversation: None,
+    };
+    let Reply::Entered(name) = ask(&mut unsure, &enter).await else {
+        panic!("it did not enter");
+    };
+    assert!(
+        !["front", "ops", "other"].contains(&name.as_str()),
+        "{name}"
+    );
+    assert_eq!(
+        ask(&mut unsure, &Request::IsBack).await,
+        Reply::IsBack(false)
+    );
+
+    let mut new = Client::connect(&place.folders).await.unwrap();
+    let enter = Request::Enter {
+        folder: "/src/new".into(),
+        before: Some("front".parse().unwrap()),
+        conversation: None,
+    };
+    ask(&mut new, &enter).await;
+    assert_eq!(ask(&mut new, &Request::IsBack).await, Reply::IsBack(false));
+}
+
+async fn has_left(place: &Place, name: &str) {
+    let mut client = Client::connect(&place.folders).await.unwrap();
+    let until = Instant::now() + LIMIT;
+    loop {
+        let Reply::Status(status) = ask(&mut client, &Request::Status).await else {
+            panic!("no status");
+        };
+        let mut mailboxes = status.mailboxes.iter();
+        if mailboxes.any(|(its, now)| its.name.as_str() == name && *now == Presence::Away) {
+            return;
+        }
+        assert!(Instant::now() < until, "{name} is still there");
+        tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
+    }
 }

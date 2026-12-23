@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use bark_proto::{
-    Draft, End, MachineKey, MessageId, Refusal, SessionName, SigningKey, Text, Verified,
+    Draft, End, MachineKey, MessageId, NAME_MAX, Refusal, SessionName, SigningKey, Text, Verified,
 };
-use bark_store::{Acked, Limits, Part, Receipt, Received, Renamed, Store, StoreKey};
+use bark_store::{Acked, Limits, Part, Receipt, Received, Renamed, Store, StoreKey, title_name};
 use tempfile::TempDir;
 
 const LIMITS: Limits = Limits {
@@ -103,6 +103,11 @@ impl Node {
 
     async fn rename(&mut self, from: &str, to: &str) -> Renamed {
         self.store.rename(&name(from), &name(to)).await.unwrap()
+    }
+
+    async fn entitle(&mut self, own: &str, title: &str) -> Option<String> {
+        let named = self.store.entitle(&name(own), title).await.unwrap();
+        named.map(|name| name.to_string())
     }
 
     async fn leads_to(&self, one: &str, other: &str) -> bool {
@@ -770,4 +775,92 @@ async fn the_process_of_a_mailbox_is_that_of_its_last_session() {
         None,
         "not said yet"
     );
+}
+
+#[test]
+fn a_title_becomes_a_name() {
+    let named = |title: &str, number| title_name(title, number).map(|name| name.to_string());
+    let long = "x".repeat(200);
+    for (title, name) in [
+        ("Fix the login!", Some("fix-the-login")),
+        ("  --api_v1.2 -- (new) ", Some("api_v1.2-new")),
+        ("..hidden", Some("hidden")),
+        ("a@b/c\nd\u{202e}e", Some("a-b-c-d-e")),
+        ("", None),
+        ("日本", None),
+        ("...", None),
+        ("The user", Some("the-user")),
+        ("USER", None),
+        ("Claude Code", None),
+    ] {
+        assert_eq!(named(title, 1).as_deref(), name, "{title}");
+    }
+    assert_eq!(named("front", 2).as_deref(), Some("front-2"));
+    let cut = named(&long, 12).unwrap();
+    assert!(cut.ends_with("x-12") && cut.len() == NAME_MAX, "{cut}");
+}
+
+#[tokio::test]
+async fn a_title_names_a_mailbox_unless_somebody_chose_its_name() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    assert_eq!(node.entitle("web", "Front").await.as_deref(), Some("front"));
+    assert_eq!(node.entitle("front", "Front").await, None, "it has it");
+    assert_eq!(node.entitle("front", "日本").await, None);
+    assert_eq!(node.entitle("nobody", "other").await, None);
+    assert_eq!(
+        node.entitle("front", "front 2").await.as_deref(),
+        Some("front-2")
+    );
+    // The number was a part of the title.
+    assert_eq!(
+        node.entitle("front-2", "front").await.as_deref(),
+        Some("front")
+    );
+    node.rename("front", "front").await;
+    assert_eq!(node.entitle("front", "other").await, None, "chosen");
+    node.rename("front", "web").await;
+    assert_eq!(node.entitle("web", "other").await, None, "chosen as well");
+    // The next session there chose nothing.
+    node.leave("web").await;
+    assert_eq!(node.enter("/src/web").await, "web");
+    assert_eq!(node.entitle("web", "other").await.as_deref(), Some("other"));
+    assert!(node.store.leads_to(&name("web")).await.unwrap().is_some());
+    node = node.reopen().await;
+    assert_eq!(node.entitle("other", "more").await.as_deref(), Some("more"));
+}
+
+/// Its session may come back for the mail.
+#[tokio::test]
+async fn a_title_never_takes_the_mailbox_of_a_closed_session() {
+    let mut node = Node::new().await;
+    for (own, named) in [("web", "front"), ("web-2", "front-2")] {
+        assert_eq!(node.enter("/src/web").await, own);
+        assert_eq!(node.entitle(own, "front").await.as_deref(), Some(named));
+    }
+    node.leave("front").await;
+    assert_eq!(
+        node.entitle("front-2", "front").await,
+        None,
+        "it stays that"
+    );
+    node.leave("front-2").await;
+    let new = node.enter("/src/web").await;
+    assert_eq!(
+        node.entitle(&new, "front").await.as_deref(),
+        Some("front-3")
+    );
+}
+
+#[tokio::test]
+async fn a_mailbox_that_is_held_is_not_free() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    node.leave("web").await;
+    let (web, folder) = (name("web"), Path::new("/src/web"));
+    let held = [web.clone()];
+    let other = node.store.enter_one_of(folder, &[&web], &held).await;
+    assert_eq!(other.unwrap(), name("web-2"));
+    let own = node.store.enter_one_of(folder, &[&web], &[]).await;
+    assert_eq!(own.unwrap(), web);
 }

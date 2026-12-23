@@ -147,7 +147,11 @@ impl Session {
         // What was asked was meant for the other mailbox. Unless it was renamed just before the node
         // stopped.
         let renamed = matches!(request, Request::Rename(to) if *to == name);
-        if before.is_some_and(|before| before != name) && !renamed {
+        if let Some(before) = before
+            && before != name
+            && !renamed
+            && !is_back(&mut client).await
+        {
             self.client = Some(client);
             return Err(Failure::Moved { to: name, asked });
         }
@@ -159,6 +163,10 @@ impl Session {
         self.client = Some(client);
         // The old name would find the mailbox too, but only for some days.
         if let (Request::Rename(name), Reply::Renamed(Renamed::Done)) = (request, &reply) {
+            self.name = Some(name.clone());
+        }
+        // A hook may have renamed it.
+        if let Reply::Who { name, .. } = &reply {
             self.name = Some(name.clone());
         }
         reply
@@ -179,4 +187,9 @@ impl Session {
             other => Err(unexpected(other)),
         }
     }
+}
+
+/// Whether it is in a mailbox of its own, which a hook has renamed meanwhile.
+async fn is_back(client: &mut Client) -> bool {
+    matches!(client.ask(&Request::IsBack).await, Ok(Reply::IsBack(true)))
 }

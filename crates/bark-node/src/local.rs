@@ -87,6 +87,14 @@ pub enum Request {
     Unread {
         session: i32,
     },
+    /// From a hook too: what Claude Code calls the session, if somebody gave it that name. The mailbox
+    /// gets it, unless its own was chosen.
+    Titled {
+        session: i32,
+        title: String,
+    },
+    /// Whether the mailbox that it entered is one that its session had before, maybe with another name.
+    IsBack,
     /// For the user, as `Log` is. Neither needs a mailbox, changes anything or holds a text.
     Status,
     /// Not a part of `Status`, because an older `bark status` refuses a field that it does not know.
@@ -217,6 +225,9 @@ pub enum Reply {
     /// One for each id, in the same order.
     Acked(Vec<Acked>),
     Renamed(Renamed),
+    /// The new name, if it changed.
+    Titled(Option<SessionName>),
+    IsBack(bool),
     Unread(Unread),
     /// Another hook waits for the session now.
     Replaced,

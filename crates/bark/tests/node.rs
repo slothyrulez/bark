@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use bark_node::{ALREADY_RUNNING, Client, ClientError, Reply, Request, Sent, Waiting};
+use bark_node::{ALREADY_RUNNING, Client, ClientError, Presence, Reply, Request, Sent, Waiting};
 use bark_proto::{MessageId, SessionName, Text};
 use bark_testkit::process;
 use bark_testkit::wait::{DEADLINE, poll_for, poll_until};
@@ -161,10 +161,14 @@ async fn a_client_killed_in_the_middle_of_a_request_harms_nobody() {
         std::io::Read::read_exact(&mut said, &mut [0; 5]).unwrap();
         client.kill().unwrap();
         client.wait().unwrap();
-        // The node frees the mailbox after it has done everything the client had asked for.
+        // The node sees that it has left after it has done everything the client had asked for.
         let until = Instant::now() + process::LIMIT;
-        while enter(&place, "/a").await.1.as_str() != "a" {
-            assert!(Instant::now() < until, "the mailbox is not free again");
+        let left = Reply::Who {
+            name: "web".parse().unwrap(),
+            others: vec![("a".parse().unwrap(), Presence::Away)],
+        };
+        while ask(&mut web, &Request::Who).await != left {
+            assert!(Instant::now() < until, "it is still there");
             tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
         }
         let expected = usize::from(cut == request.len());
