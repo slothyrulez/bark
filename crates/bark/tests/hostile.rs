@@ -117,6 +117,7 @@ async fn send(api: &mut Client, id: MessageId, text: &str) {
         content_type: None,
         in_reply_to: None,
         forward: None,
+        no_hurry: false,
     };
     let reply = ask(api, &request).await;
     assert!(matches!(reply, Reply::Sent { .. }), "{reply:?}");

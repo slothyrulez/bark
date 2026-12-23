@@ -26,6 +26,7 @@ fn draft() -> Draft {
         in_reply_to: Some("f47ac10b-58cc-4372-a567-0e02b2c3d479".parse().unwrap()),
         depth: 0,
         broadcast: None,
+        no_hurry: false,
         sent_at_ms: 1_766_000_000_000,
         content_type: Some("text/plain".parse().unwrap()),
         text: Text::from("the tests pass"),
@@ -59,13 +60,14 @@ fn changing_any_field_breaks_the_signature() {
         in_reply_to: _,
         depth: _,
         broadcast: _,
+        no_hurry: _,
         sent_at_ms: _,
         content_type: _,
         text: _,
         signature: _,
         forward: _,
     } = signed();
-    let changes: [(&str, Change); 14] = [
+    let changes: [(&str, Change); 15] = [
         ("id", |m, other| m.id = other),
         ("from", |m, _| m.from = "root".parse().unwrap()),
         ("from_machine", |m, _| {
@@ -77,6 +79,7 @@ fn changing_any_field_breaks_the_signature() {
         ("no in_reply_to", |m, _| m.in_reply_to = None),
         ("depth", |m, _| m.depth = 1),
         ("broadcast", |m, _| m.broadcast = Some(Broadcast::Quiet)),
+        ("no_hurry", |m, _| m.no_hurry = true),
         ("sent_at_ms", |m, _| m.sent_at_ms += 1),
         ("content_type", |m, _| {
             m.content_type = Some("text/html".parse().unwrap())
@@ -148,6 +151,49 @@ fn a_quiet_broadcast_wakes_nobody() {
         };
         assert!(!nook().sign(quiet).message().wakes());
     }
+}
+
+/// With every other field that is only there when it is needed, and without.
+#[test]
+fn that_it_is_in_no_hurry_is_signed_too() {
+    for depth in [0, 1, u32::MAX] {
+        for broadcast in [None, Some(Broadcast::Quiet)] {
+            let calm = Draft {
+                depth,
+                broadcast,
+                no_hurry: true,
+                ..draft()
+            };
+            let (original, _) = forwarded();
+            for calm in [
+                nook().sign(calm.clone()),
+                attic().forward(calm, original.clone()),
+            ] {
+                let calm = calm.into_message();
+                assert!(calm.no_hurry);
+                assert!(calm.clone().verify().is_ok());
+                let changed = Message {
+                    no_hurry: false,
+                    ..calm
+                };
+                assert_eq!(changed.verify(), Err(Unverified::BadSignature));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_message_in_no_hurry_wakes_nobody_and_an_answer_to_it_does() {
+    let wakes = |no_hurry, depth| {
+        let draft = Draft {
+            no_hurry,
+            depth,
+            ..draft()
+        };
+        nook().sign(draft).message().wakes()
+    };
+    assert!(!wakes(true, 0) && !wakes(true, 1));
+    assert!(wakes(false, 1));
 }
 
 /// Written before messages had a depth. Databases hold such messages.
@@ -373,6 +419,7 @@ fn written(by: &SigningKey, from: &str, to: (&str, &SigningKey), text: &str) -> 
         in_reply_to: None,
         depth: 0,
         broadcast: None,
+        no_hurry: false,
         sent_at_ms: 1_766_000_000_000 + u64::from(by.machine_key().as_bytes()[0]),
         content_type: None,
         text: Text::from(text),

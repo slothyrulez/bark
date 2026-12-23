@@ -688,6 +688,7 @@ fn send_to(to: &str, id: MessageId, text: &str) -> Request {
         content_type: None,
         in_reply_to: None,
         forward: None,
+        no_hurry: false,
     }
 }
 
@@ -944,6 +945,44 @@ async fn a_message_reaches_a_session_on_the_other_machine_and_its_end_comes_back
     until_sent(&mut api, &request, Sent::Acked).await;
 }
 
+/// The hook hears only of the second one. `unread` is what the next prompt there mentions.
+#[tokio::test]
+async fn a_message_in_no_hurry_waits_on_the_other_machine_for_something_that_wakes() {
+    let (one, other) = paired().await;
+    let (mut api, mut web) = (
+        one.session("/src/api").await,
+        other.session("/src/web").await,
+    );
+    let session = std::os::unix::process::parent_id().cast_signed();
+    let wait = Request::Wait {
+        session,
+        conversation: None,
+        says_heard: false,
+    };
+    let mut hook = other.client().await;
+    let wakes = tokio::spawn(async move { ask(&mut hook, wait).await });
+    let mut calm = send_to("web@laptop", MessageId::random(), "thank you");
+    let Request::Send { no_hurry, .. } = &mut calm else {
+        unreachable!()
+    };
+    *no_hurry = true;
+    state(&mut api, &calm).await;
+    until_sent(&mut api, &calm, Sent::Delivered).await;
+    assert_eq!(unread(&other).await.len(), 1);
+    assert!(!wakes.is_finished());
+
+    let question = send_to("web@laptop", MessageId::random(), "are you there?");
+    state(&mut api, &question).await;
+    let Reply::Unread(heard) = wakes.await.unwrap() else {
+        panic!("no news")
+    };
+    assert_eq!(heard.from.len(), 1);
+    assert_eq!(heard.from[0].1, 2, "both, once it is awake");
+    let messages = arrived(&mut web).await;
+    let kinds: Vec<_> = messages.iter().map(|it| it.no_hurry).collect();
+    assert_eq!(kinds, [true, false]);
+}
+
 #[tokio::test]
 async fn a_message_for_a_machine_that_is_off_waits_and_arrives_when_it_is_back() {
     let (one, mut other) = paired().await;
@@ -978,6 +1017,7 @@ async fn an_answer_goes_back_and_ends_what_it_answers() {
         content_type: None,
         in_reply_to: Some(question),
         forward: None,
+        no_hurry: false,
     };
     // Asked again, it says what the first time did.
     for expected in [Acked::Now, Acked::Before] {
@@ -1119,6 +1159,7 @@ impl Peer {
             in_reply_to: None,
             depth: 0,
             broadcast: None,
+            no_hurry: false,
             sent_at_ms: 0,
             content_type: None,
             text: Text::from(text),
@@ -1483,6 +1524,7 @@ async fn a_reply_to_a_machine_that_is_not_paired_any_more_does_not_go_to_the_nex
         content_type: None,
         in_reply_to: Some(id),
         forward: None,
+        no_hurry: false,
     };
     let why = why(ask(&mut web, reply).await);
     assert!(why.contains("not paired any more"), "{why}");
@@ -1521,6 +1563,7 @@ async fn a_reply_to_an_id_of_two_machines_that_goes_to_neither_is_refused() {
         content_type: None,
         in_reply_to: Some(id),
         forward: None,
+        no_hurry: false,
     };
     for to in ["db", "api@zed"] {
         let why = why(ask(&mut web, reply(to, id)).await);
@@ -1549,7 +1592,7 @@ async fn a_new_message_dials_at_once() {
     let newer = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .secret_key(SecretKey::from_bytes(&theirs.to_bytes()))
-        .alpns(vec![b"bark/4".to_vec()])
+        .alpns(vec![b"bark/5".to_vec()])
         .bind_addr((own_address().ip(), 0))
         .unwrap()
         .bind()
@@ -1625,7 +1668,7 @@ async fn a_machine_that_speaks_another_version_is_reported() {
     let newer = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .secret_key(secret.clone())
-        .alpns(vec![b"bark/4".to_vec()])
+        .alpns(vec![b"bark/5".to_vec()])
         .bind_addr((own_address().ip(), 0))
         .unwrap()
         .bind()
@@ -1728,6 +1771,7 @@ fn forward_to(to: &str, held: MessageId, comment: &str) -> Request {
         content_type: None,
         in_reply_to: None,
         forward: Some(held),
+        no_hurry: false,
     }
 }
 
@@ -1787,6 +1831,7 @@ async fn a_forward_that_breaks_the_rules_of_a_chain_is_refused_for_what_it_break
         in_reply_to: None,
         depth: 0,
         broadcast: None,
+        no_hurry: false,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from(text),

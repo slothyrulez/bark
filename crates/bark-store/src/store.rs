@@ -160,6 +160,10 @@ ALTER TABLE inbox ADD COLUMN in_reply_to TEXT",
     // Where its name comes from. NULL: from its folder, or an older bark did not say. Empty: somebody
     // chose it. Otherwise from the title of its session, which makes this name.
     "ALTER TABLE mailboxes ADD COLUMN titled TEXT",
+    // Without the copies of a broadcast that were refused.
+    "DROP INDEX outbox_notices;
+CREATE INDEX outbox_notices ON outbox (from_mailbox)
+    WHERE (state = 'refused' OR state = 'expired') AND broadcast IS NULL AND notice <> 2",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.

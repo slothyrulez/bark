@@ -40,6 +40,8 @@ pub struct Draft {
     pub in_reply_to: Option<MessageId>,
     pub depth: u32,
     pub broadcast: Option<Broadcast>,
+    /// Its author does not want to wake the session.
+    pub no_hurry: bool,
     pub sent_at_ms: u64,
     pub content_type: Option<ContentType>,
     pub text: Text,
@@ -63,6 +65,9 @@ pub struct Message {
     /// Left out for a message to sessions that its author named.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub broadcast: Option<Broadcast>,
+    /// Its author does not want to wake the session. Left out if not so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_hurry: bool,
     /// The author's clock, in milliseconds since 1970. To show, never to compare with ours.
     pub sent_at_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,6 +111,7 @@ impl SigningKey {
             in_reply_to,
             depth,
             broadcast,
+            no_hurry,
             sent_at_ms,
             content_type,
             text,
@@ -119,6 +125,7 @@ impl SigningKey {
             in_reply_to,
             depth,
             broadcast,
+            no_hurry,
             sent_at_ms,
             content_type,
             text,
@@ -181,13 +188,13 @@ impl Message {
 
     /// Whether it may wake the session that it is for. It arrives in any case.
     pub fn wakes(&self) -> bool {
-        self.broadcast.is_none() && self.depth <= DEPTH_MAX
+        self.broadcast.is_none() && !self.no_hurry && self.depth <= DEPTH_MAX
     }
 
     /// What the signature covers: the label, then every field with its length in front, so that
     /// nothing can move from one field to the next. A field that is absent is empty. The depth, the
-    /// word for a broadcast and what it passes on are more fields at the end, only as far as they are
-    /// needed: messages were signed before there were any.
+    /// word for a broadcast, what it passes on and that it is in no hurry are more fields at the end,
+    /// only as far as they are needed: messages were signed before there were any.
     pub fn signed_bytes(&self) -> Vec<u8> {
         let held = self.forward.as_deref().map(|held| {
             let mut bytes = held.signed_bytes();
@@ -208,6 +215,7 @@ impl Message {
             in_reply_to,
             depth,
             broadcast,
+            no_hurry,
             sent_at_ms,
             content_type,
             text,
@@ -239,15 +247,18 @@ impl Message {
                 .as_bytes(),
         );
         field(text.as_str().as_bytes());
-        if *depth > 0 || broadcast.is_some() || forward.is_some() {
+        if *depth > 0 || broadcast.is_some() || forward.is_some() || *no_hurry {
             field(&depth.to_be_bytes());
         }
-        if broadcast.is_some() || forward.is_some() {
+        if broadcast.is_some() || forward.is_some() || *no_hurry {
             field(broadcast.map_or("", Broadcast::as_str).as_bytes());
         }
         // Its signature too, so that no hop can be swapped for another that its author signed.
-        if let Some(held) = held {
-            field(held);
+        if held.is_some() || *no_hurry {
+            field(held.unwrap_or_default());
+        }
+        if *no_hurry {
+            field(b"no hurry");
         }
         bytes
     }

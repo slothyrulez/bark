@@ -622,6 +622,7 @@ async fn the_log_names_a_session_on_another_machine_by_the_label_of_its_machine(
             in_reply_to: None,
             depth: 0,
             broadcast: None,
+            no_hurry: false,
             sent_at_ms: 0,
             content_type: None,
             text: Text::from("hello"),

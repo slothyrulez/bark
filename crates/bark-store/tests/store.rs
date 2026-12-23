@@ -33,6 +33,7 @@ fn message(text: &str) -> Verified {
         in_reply_to: None,
         depth: 0,
         broadcast: None,
+        no_hurry: false,
         sent_at_ms: 1_766_000_000_000,
         content_type: None,
         text: Text::from(text),

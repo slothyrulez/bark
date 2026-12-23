@@ -10,9 +10,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use bark_node::{
-    Broadcast, Change, Client, Elsewhere, End, Machine, Missed, Notice, Notices, Outcome, Page,
-    PairingNews, Presence, Reason, Refusal, Renamed, Reply, Request, Sent, Status, Step, Track,
-    Waiting,
+    Broadcast, Change, Client, Elsewhere, End, Machine, Missed, NOT_KNOWN, Notice, Notices,
+    Outcome, Page, PairingNews, Presence, Reason, Refusal, Renamed, Reply, Request, Sent, Status,
+    Step, Track, Waiting,
 };
 use bark_proto::{Draft, Message, MessageId, SigningKey, Text};
 use bark_testkit::process::{LIMIT, ended};
@@ -127,6 +127,7 @@ async fn others_can_write_to_a_session_that_has_called_no_tool() {
             content_type: None,
             in_reply_to: None,
             forward: None,
+            no_hurry: false,
         };
         match ask(&mut api, &request).await {
             Reply::Sent { outcomes, .. } if outcomes[0].state == Sent::Delivered => break,
@@ -728,6 +729,65 @@ fn a_send_that_wakes_nobody_says_so() {
     }
 }
 
+#[test]
+fn a_send_in_no_hurry_says_that_it_wakes_nobody() {
+    for (state, expected) in [(Sent::Delivered, true), (Sent::Refused, false)] {
+        for too_deep in [false, true] {
+            let place = Place::new();
+            let (_stub, mut web, mut line) = entered(&place);
+            let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "send",
+                "arguments": {"to": "api", "text": "thank you", "no_hurry": true}}});
+            web.write(&call.to_string());
+            let Request::Send { to, no_hurry, .. } = line.hear() else {
+                panic!("no send")
+            };
+            assert!(no_hurry);
+            let (id, reason) = (to[0].1, None);
+            line.say(&Reply::Sent {
+                outcomes: vec![Outcome { id, state, reason }],
+                answered: None,
+                too_deep,
+            });
+            let said = answer(&mut web);
+            let times = said.matches("wakes nobody").count();
+            assert_eq!(times, usize::from(expected), "{said}");
+            assert!(!said.contains("replies in a row"), "{said}");
+        }
+    }
+}
+
+/// It would wake them, which its sender did not want.
+#[test]
+fn a_send_in_no_hurry_is_not_sent_through_an_older_node() {
+    let place = Place::new();
+    let (_stub, mut web, mut line) = entered(&place);
+    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "send",
+        "arguments": {"to": "api", "text": "thank you", "no_hurry": true}}});
+    web.write(&call.to_string());
+    line.hear();
+    line.say(&Reply::Failed(format!("{NOT_KNOWN} (column 9)")));
+    let said = answer(&mut web);
+    assert!(said.starts_with("Nothing was sent"), "{said}");
+    assert!(said.contains("without `no_hurry`"), "{said}");
+}
+
+/// Only for what an older node does not know. Whatever else went wrong, it may have been sent.
+#[test]
+fn a_send_that_failed_does_not_blame_the_age_of_the_node() {
+    for (no_hurry, why) in [(true, "the disk is full"), (false, NOT_KNOWN)] {
+        let place = Place::new();
+        let (_stub, mut web, mut line) = entered(&place);
+        let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "send",
+            "arguments": {"to": "api", "text": "thank you", "no_hurry": no_hurry}}});
+        web.write(&call.to_string());
+        line.hear();
+        line.say(&Reply::Failed(why.into()));
+        let said = answer(&mut web);
+        assert!(said.starts_with("It is not certain"), "{said}");
+        assert!(said.contains(why), "{said}");
+    }
+}
+
 /// Also when the first answer was lost: then it asks for the same broadcast again.
 #[test]
 fn a_broadcast_says_who_gets_it_and_that_it_wakes_nobody() {
@@ -1252,6 +1312,7 @@ fn signed_as(by: u8, text: &str, broadcast: Option<Broadcast>) -> Message {
         in_reply_to: None,
         depth: 0,
         broadcast,
+        no_hurry: false,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from(text),
@@ -1474,6 +1535,7 @@ fn what_a_chain_holds_from_an_unknown_machine_is_not_verified() {
         in_reply_to: None,
         depth: 0,
         broadcast: None,
+        no_hurry: false,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from(text),
