@@ -37,7 +37,8 @@ pub fn service(change: Change) -> Result<ExitCode> {
                 Now::Runs => format!("bark runs as a service already: {path}\n"),
                 Now::Restarts => format!(
                     "{path} is written, and systemd starts its node again after it ended. \
-                    `journalctl --user -u {UNIT}` says why it ended.\n"
+                    `journalctl --user -u {UNIT}` says why it ended, or the end of {}.\n",
+                    folders.log().display()
                 ),
                 Now::Outside => format!("{path} is written and enabled. {}", hand_over(&program)),
                 Now::NotEnabled(enabled) => format!(
@@ -175,11 +176,13 @@ fn now(folders: &Folders) -> Now {
     }
 }
 
-/// How a node that a session started gives way to the service.
+/// How a node that a session started gives way to the service. The old node holds its lock while it says
+/// goodbye to other machines, for up to a second. A node that systemd starts before then ends at once, and
+/// is not tried again.
 fn hand_over(program: &Path) -> String {
     format!(
         "A node runs already, which a session started. The service takes over when it stops. To stop it \
-        now:\n  pkill -u \"$USER\" -fx \"{} node --background\"\n  systemctl --user start {UNIT}\n",
+        now:\n  pkill -u \"$USER\" -fx \"{} node --background\"\n  sleep 2\n  systemctl --user start {UNIT}\n",
         program.display()
     )
 }

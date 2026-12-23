@@ -18,7 +18,7 @@ use tempfile::TempDir;
 /// there, or cannot reach systemd if the file `nobus` is there. `is-enabled` and `is-active` say what the files `enabled` and `active` hold. `start` and
 /// `enable --now` start the node as the unit would, or fail if the file `broken` is there. The service is
 /// then active, unless the file `taken` says that another node runs, or the file `idle` that it starts
-/// nothing.
+/// nothing. `start` takes two and a half seconds if the file `slow` is there.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$HOME/calls"
 echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"
@@ -30,6 +30,7 @@ case "$2" in
     start|enable)
         [ ! -e "$HOME/broken" ] || exit 1
         [ "$2" = start ] || echo enabled > "$HOME/enabled"
+    [ "$2" != start ] || [ ! -e "$HOME/slow" ] || sleep 2.5
         [ ! -e "$HOME/idle" ] || exit 0
         [ -e "$HOME/taken" ] || echo active > "$HOME/active"
         setsid "$BARK" node --background </dev/null >/dev/null 2>&1 & ;;
@@ -206,6 +207,15 @@ async fn a_node_that_runs_already_is_left_alone_and_named() {
         "{shown}"
     );
     assert!(!shown.contains("finishes"), "{shown}");
+    // The old node says goodbye to other machines for up to a second, and holds its lock meanwhile. A
+    // node that systemd starts before then ends at once, and is not tried again. Not run here: `pkill`
+    // would stop the nodes of all the tests that run now.
+    for said in [said, shown] {
+        let lines: Vec<_> = said.lines().map(str::trim).collect();
+        let at = |line: &str| lines.iter().position(|it| it.starts_with(line));
+        let (stop, wait, start) = (at("pkill "), at("sleep 2"), at("systemctl --user start"));
+        assert!(stop < wait && wait < start && stop.is_some(), "{said}");
+    }
     assert!(node.try_wait().unwrap().is_none());
     node.kill().unwrap();
 }
@@ -518,6 +528,8 @@ async fn a_session_waits_at_most_three_seconds_for_the_service() {
     // Enabled, but systemd starts nothing.
     fs::write(home.path("idle"), "").unwrap();
     run(&mut home.command(&["service", "--write"]));
+    // Three seconds in all, not three for systemd and then three more for its node.
+    fs::write(home.path("slow"), "").unwrap();
     let began = std::time::Instant::now();
     home.works(&["start-node"]);
     let waited = began.elapsed().saturating_sub(alone);
@@ -543,6 +555,11 @@ fn it_says_what_systemd_does_with_the_unit() {
     // The two seconds before systemd starts it again.
     let said = shown("enabled", "activating");
     assert!(said.contains("starts its node again"), "{said}");
+    // Once started, the node writes its errors to its log; the journal has what came before.
+    assert!(
+        said.contains("journalctl") && said.contains("node.log"),
+        "{said}"
+    );
     assert!(!said.contains("finishes"), "{said}");
     // It runs, but would not start again after a login.
     let said = shown("disabled", "active");
