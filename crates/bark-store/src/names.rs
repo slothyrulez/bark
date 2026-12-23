@@ -244,11 +244,6 @@ impl Store {
         Ok(taken)
     }
 
-    /// What the mailbox is called now that gets the mail for this name.
-    pub async fn name_now(&self, name: &SessionName) -> Result<Option<SessionName>, StoreError> {
-        self.current_name(self.now(), name).await
-    }
-
     /// Which process the last session of the mailbox `name` was, if that is known.
     pub async fn process_of(&self, name: &SessionName) -> Result<Option<String>, StoreError> {
         let sql = "SELECT process FROM mailboxes WHERE position = ?1";

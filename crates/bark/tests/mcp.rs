@@ -400,10 +400,10 @@ impl Line {
         self.0.get_mut().write_all(line.as_bytes()).unwrap();
     }
 
-    /// The session asks whether it is in the same mailbox still, only with another name.
+    /// The session asks whether it is a mailbox of its own, only with another name.
     fn is_another_mailbox(&mut self) {
-        assert_eq!(self.hear(), Request::Current("web".parse().unwrap()));
-        self.say(&Reply::Current(None));
+        assert_eq!(self.hear(), Request::IsBack);
+        self.say(&Reply::IsBack(false));
     }
 }
 
@@ -1455,15 +1455,16 @@ fn a_session_that_runs_keeps_its_mailbox() {
 
 /// Its Claude Code started the MCP server again, and that does not know what it was called.
 #[test]
-fn a_session_takes_its_own_mailbox_back() {
+fn a_session_gets_its_own_mailbox_back() {
     let place = Place::new();
     let mut before = Server::ready(&place, "/src/web");
     before.works("rename", json!({"name": "front"}));
     end(before);
+    let mut api = Server::ready(&place, "/src/api");
+    api.works("send", json!({"to": "front", "text": "for the front"}));
     let mut after = Server::ready(&place, "/src/web");
-    assert_eq!(after.name(), "web-2");
-    let said = after.works("rename", json!({"name": "front"}));
-    assert_eq!(said, "You are front.");
+    assert_eq!(after.name(), "front");
+    assert_eq!(after.inbox()["messages"][0]["text"], "for the front");
 }
 
 /// It has ended, and only its parent has not looked yet.
@@ -1502,27 +1503,60 @@ async fn an_old_name_does_not_open_the_mailbox_of_a_session_that_runs() {
     assert_eq!(web.name(), "web");
 }
 
-/// A hook renamed its mailbox days ago, and its old name is that of a closed session now.
+/// A hook renamed its mailbox days ago. Its old name leads nowhere now, or to somebody else.
 #[tokio::test]
 async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
     let place = Place::new();
-    let mut old = apart(&place, "/src/web", "sdk-ts");
-    old.works("rename", json!({"name": "front"}));
     let mut other = apart(&place, "/src/web", "sdk-ts");
     other.works("rename", json!({"name": "other"}));
-    end(old);
-    // This process had `other` last, and asks for `front`.
-    let mut own = Client::connect(&place.folders).await.unwrap();
-    let enter = |before: &str| Request::Enter {
-        folder: "/src/web".into(),
-        before: Some(before.parse().unwrap()),
+    end(other);
+    let mut own = place.session("/src/web").await;
+    let front = Request::Rename("front".parse().unwrap());
+    assert_eq!(ask(&mut own, &front).await, Reply::Renamed(Renamed::Done));
+    drop(own);
+    has_left(&place, "front").await;
+    for before in ["nobody", "other"] {
+        let mut client = Client::connect(&place.folders).await.unwrap();
+        let enter = Request::Enter {
+            folder: "/src/web".into(),
+            before: Some(before.parse().unwrap()),
+            conversation: None,
+        };
+        let entered = ask(&mut client, &enter).await;
+        assert_eq!(
+            entered,
+            Reply::Entered("front".parse().unwrap()),
+            "{before}"
+        );
+        assert_eq!(
+            ask(&mut client, &Request::IsBack).await,
+            Reply::IsBack(true)
+        );
+        drop(client);
+        has_left(&place, "front").await;
+    }
+    let mut new = Client::connect(&place.folders).await.unwrap();
+    let enter = Request::Enter {
+        folder: "/src/new".into(),
+        before: Some("front".parse().unwrap()),
         conversation: None,
     };
-    let Reply::Entered(name) = ask(&mut own, &enter("mine")).await else {
-        panic!("it did not enter");
-    };
-    drop(own);
-    let mut own = Client::connect(&place.folders).await.unwrap();
-    let entered = ask(&mut own, &enter("front")).await;
-    assert_eq!(entered, Reply::Entered(name));
+    ask(&mut new, &enter).await;
+    assert_eq!(ask(&mut new, &Request::IsBack).await, Reply::IsBack(false));
+}
+
+async fn has_left(place: &Place, name: &str) {
+    let mut client = Client::connect(&place.folders).await.unwrap();
+    let until = Instant::now() + LIMIT;
+    loop {
+        let Reply::Status(status) = ask(&mut client, &Request::Status).await else {
+            panic!("no status");
+        };
+        let mut mailboxes = status.mailboxes.iter();
+        if mailboxes.any(|(its, now)| its.name.as_str() == name && *now == Presence::Away) {
+            return;
+        }
+        assert!(Instant::now() < until, "{name} is still there");
+        tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
+    }
 }

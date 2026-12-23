@@ -93,8 +93,8 @@ pub enum Request {
         session: i32,
         title: String,
     },
-    /// Which name the mailbox has now that gets the mail for this one.
-    Current(SessionName),
+    /// Whether the mailbox that it entered is one that its session had before, maybe with another name.
+    IsBack,
     /// For the user, as `Log` is. Neither needs a mailbox, changes anything or holds a text.
     Status,
     /// Not a part of `Status`, because an older `bark status` refuses a field that it does not know.
@@ -227,7 +227,7 @@ pub enum Reply {
     Renamed(Renamed),
     /// The new name, if it changed.
     Titled(Option<SessionName>),
-    Current(Option<SessionName>),
+    IsBack(bool),
     Unread(Unread),
     /// Another hook waits for the session now.
     Replaced,

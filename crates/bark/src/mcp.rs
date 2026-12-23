@@ -150,7 +150,7 @@ impl Session {
         if let Some(before) = before
             && before != name
             && !renamed
-            && !leads_to(&mut client, before, &name).await
+            && !is_back(&mut client).await
         {
             self.client = Some(client);
             return Err(Failure::Moved { to: name, asked });
@@ -189,8 +189,7 @@ impl Session {
     }
 }
 
-/// Whether it is the same mailbox, which got the name of its Claude Code session meanwhile.
-async fn leads_to(client: &mut Client, before: SessionName, name: &SessionName) -> bool {
-    let now = client.ask(&Request::Current(before)).await;
-    matches!(now, Ok(Reply::Current(Some(now))) if now == *name)
+/// Whether it is in a mailbox of its own, which a hook has renamed meanwhile.
+async fn is_back(client: &mut Client) -> bool {
+    matches!(client.ask(&Request::IsBack).await, Ok(Reply::IsBack(true)))
 }

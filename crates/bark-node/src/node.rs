@@ -142,6 +142,8 @@ pub struct Node {
 struct Session {
     mailbox: SessionName,
     process: Option<Process>,
+    /// Whether it had this mailbox before it entered.
+    is_back: bool,
 }
 
 /// Claude Code's are UUIDs. In bytes.
@@ -644,8 +646,11 @@ impl Node {
             };
             return Ok(Reply::Titled(self.titled(process, &title).await?));
         }
-        if let Request::Current(name) = request {
-            return Ok(Reply::Current(self.store.name_now(&name).await?));
+        if let Request::IsBack = request {
+            let session = self.sessions.get(&peer.number);
+            return Ok(Reply::IsBack(
+                session.is_some_and(|session| session.is_back),
+            ));
         }
         let own = self.key.machine_key();
         if let Request::Log { id, at_most } = request {
@@ -728,32 +733,34 @@ impl Node {
             // After a start of the node, sessions come back one by one. Until then nobody gets theirs.
             let held = others.into_iter().filter(|(_, its)| its.runs());
             let held: Vec<_> = held.map(|(name, _)| name).collect();
-            // It may not know that its mailbox was renamed, and its old name may be another's by now. An
-            // older bark did not say which process it was.
-            let back: Vec<_> = match before {
-                Some(before) => match self.last_in(&before).await? {
-                    Some(last) if Some(last) != process => {
-                        own.into_iter().map(|(name, _)| name).collect()
-                    }
-                    _ => vec![before],
+            let own: Vec<_> = own.into_iter().map(|(name, _)| name).collect();
+            // Its name from before may be another's by now, if a hook renamed the mailbox. An older bark
+            // did not say which process it was.
+            let had = match &before {
+                Some(before) => match self.last_in(before).await? {
+                    Some(last) if Some(last) != process => None,
+                    _ => Some(before),
                 },
-                None => vec![],
+                None => None,
             };
-            let known: Vec<_> = back.iter().chain(&its).collect();
-            let name = self.store.enter_one_of(folder, &known, &held).await?;
-            let mut is_back = false;
-            for back in &back {
-                is_back |= self.store.leads_to(back).await? == self.store.leads_to(&name).await?;
+            let mut its_own = Vec::new();
+            for name in own.iter().chain(had) {
+                its_own.extend(self.store.leads_to(name).await?);
             }
+            let known: Vec<_> = had.into_iter().chain(&its).chain(&own).collect();
+            let name = self.store.enter_one_of(folder, &known, &held).await?;
+            let mailbox = self.store.leads_to(&name).await?;
+            let is_back = mailbox.is_some_and(|mailbox| its_own.contains(&mailbox));
             let written = process.and_then(|process| serde_json::to_string(&process).ok());
             self.store.set_process(&name, written).await?;
             // It says what it was started with. Its hooks may have told a newer one since.
-            if !is_back {
+            if !is_back || before.is_none() {
                 self.remember(&name, conversation).await;
             }
             let session = Session {
                 mailbox: name.clone(),
                 process,
+                is_back,
             };
             self.sessions.insert(number, session);
             self.wake().await;
@@ -764,7 +771,7 @@ impl Node {
             | Request::Wait { .. }
             | Request::Unread { .. }
             | Request::Titled { .. }
-            | Request::Current(_)
+            | Request::IsBack
             | Request::Status
             | Request::Processes
             | Request::Version
