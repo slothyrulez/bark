@@ -3,7 +3,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
-use bark_node::{Exposed, FolderError, Folders, open_private};
+use bark_node::{Exposed, FolderError, Folders, open_private, runtime_in};
 
 fn locate(variables: &[(&str, &str)]) -> Result<Folders, FolderError> {
     Folders::locate(|name| {
@@ -104,17 +104,50 @@ fn a_folder_that_cannot_be_known_is_an_error_that_names_the_variable() {
 }
 
 #[test]
-fn only_a_mac_has_a_usual_place_for_the_socket() {
+fn the_socket_has_a_usual_place_where_the_variable_is_missing() {
     for variables in [&[HOME][..], &[HOME, ("XDG_RUNTIME_DIR", "run")]] {
         let found = locate(variables);
-        if cfg!(target_os = "macos") {
-            let runtime = found.unwrap().runtime;
-            assert_eq!(runtime, Path::new("/home/a/.local/state/bark"));
-        } else {
-            let error = found.unwrap_err().to_string();
-            assert!(error.contains("BARK_RUNTIME_DIR"), "{error}");
+        let usual = match cfg!(target_os = "macos") {
+            true => Some("/home/a/.local/state".into()),
+            // Not there on every computer.
+            false => runtime_in(Path::new("/run/user")),
+        };
+        match usual {
+            Some(usual) => assert_eq!(found.unwrap().runtime, usual.join("bark")),
+            None => {
+                let error = found.unwrap_err().to_string();
+                assert!(error.contains("BARK_RUNTIME_DIR"), "{error}");
+            }
         }
     }
+}
+
+#[test]
+fn a_usual_place_that_others_could_use_is_not_taken() {
+    let users = tempfile::tempdir().unwrap();
+    assert_eq!(runtime_in(users.path()), None, "not there");
+    let own = users
+        .path()
+        .join(rustix::process::getuid().as_raw().to_string());
+    fs::create_dir(&own).unwrap();
+    for (mode, is_taken) in [
+        (0o700, true),
+        (0o710, false),
+        (0o701, false),
+        (0o777, false),
+    ] {
+        fs::set_permissions(&own, Permissions::from_mode(mode)).unwrap();
+        let taken = runtime_in(users.path());
+        assert_eq!(taken, is_taken.then(|| own.clone()), "{mode:o}");
+    }
+    fs::remove_dir(&own).unwrap();
+    fs::write(&own, "").unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(runtime_in(users.path()), None, "no folder");
+    fs::remove_file(&own).unwrap();
+    let real = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(real.path(), &own).unwrap();
+    assert_eq!(runtime_in(users.path()), None, "somebody else chose it");
 }
 
 /// The node locks two of them, and would find its own lock. A link hides that they are the same.

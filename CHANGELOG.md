@@ -8,6 +8,7 @@ wait.
 
 ## Not released yet
 
+- **bark starts in agents that hide `XDG_RUNTIME_DIR` from it**, such as Codex. It did not start there, and Codex did not say so
 - **A session is called what you call it in Claude Code**, with `/rename` or `claude --name`. Other sessions see that name at the
   next prompt, also on paired machines. A name that it chose with bark's `rename` stays, and names that Claude Code makes up
   itself are not used
