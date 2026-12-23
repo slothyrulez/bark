@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 
+use super::arrival::settle;
 use super::shown::{clean, without_tags};
 use super::{Failure, Session};
 use crate::words::{self, ago};
@@ -271,10 +272,19 @@ impl Server {
         };
         match self.ask(&request, context).await {
             Ok(Reply::Sent {
-                outcomes,
+                mut outcomes,
                 answered,
                 too_deep,
-            }) => sent(&to, &outcomes, answered, too_deep),
+            }) => {
+                let folders = self.session.lock().await.folders.clone();
+                let settled = settle(&folders, &to, &mut outcomes);
+                // Nobody hears the answer to a cancelled call.
+                let away = tokio::select! {
+                    away = settled => away,
+                    () = context.ct.cancelled() => HashSet::new(),
+                };
+                sent(&to, &outcomes, &away, answered, too_deep)
+            }
             other => Err(unexpected(other)),
         }
     }
@@ -369,14 +379,25 @@ fn json_type() -> ContentType {
 fn sent(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
+    away: &HashSet<MachineName>,
     answered: Option<Acked>,
     too_deep: bool,
 ) -> Answer {
     let each = to.iter().zip(outcomes);
-    let mut lines: Vec<_> = each.map(|((name, _), copy)| became(name, copy)).collect();
+    let mut lines: Vec<_> = each
+        .map(|((name, _), copy)| {
+            let away = name
+                .machine
+                .as_ref()
+                .filter(|machine| away.contains(*machine));
+            became(name, away, copy)
+        })
+        .collect();
     match answered {
         None => {}
-        Some(Acked::Now | Acked::Before) => lines.push("The message you answer has ended.".into()),
+        Some(Acked::Now | Acked::Before) => {
+            lines.push("The message you answer is done with.".into())
+        }
         Some(Acked::Unknown) => {
             lines.push("The message you answer is not in your inbox, so nothing ended.".into());
         }
@@ -397,7 +418,7 @@ fn sent(
 
 fn sent_to_all(copies: &[(SessionName, Outcome)]) -> Answer {
     let each = copies.iter();
-    let mut lines: Vec<_> = each.map(|(name, copy)| became(name, copy)).collect();
+    let mut lines: Vec<_> = each.map(|(name, copy)| became(name, None, copy)).collect();
     if copies.iter().all(|(_, copy)| is_bad(copy)) {
         return Err(lines.join("\n"));
     }
@@ -409,14 +430,25 @@ fn sent_to_all(copies: &[(SessionName, Outcome)]) -> Answer {
     Ok(lines.join("\n"))
 }
 
-/// What became of one copy.
-fn became(name: &impl fmt::Display, Outcome { id, state, reason }: &Outcome) -> String {
+/// What became of one copy. `away` is its machine, if that is not connected.
+fn became(
+    name: &impl fmt::Display,
+    away: Option<&MachineName>,
+    Outcome { id, state, reason }: &Outcome,
+) -> String {
     match state {
         Sent::Delivered | Sent::Acked => format!("{name}: delivered, id {id}"),
         Sent::Queued => {
-            let why = reason.map(|reason| format!("{}, ", words::refused(Some(reason))));
-            let why = why.unwrap_or_default();
-            format!("{name}: not delivered yet, {why}bark keeps trying, id {id}")
+            let how = match (away, reason) {
+                (Some(machine), _) => {
+                    format!(
+                        "waits, because {machine} is not connected now. bark sends it when {machine} is back"
+                    )
+                }
+                (None, Some(_)) => format!("waits, {}, bark keeps trying", words::refused(*reason)),
+                (None, None) => "on its way, bark keeps trying".into(),
+            };
+            format!("{name}: {how}, id {id}")
         }
         Sent::Refused => format!("{name}: refused, {}", refused(*reason)),
         Sent::Expired => format!("{name}: its time ran out"),

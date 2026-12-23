@@ -10,8 +10,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use bark_node::{
-    Broadcast, Change, Elsewhere, End, Notice, Notices, Outcome, Page, PairingNews, Presence,
-    Reason, Refusal, Renamed, Reply, Request, Sent, Waiting,
+    Broadcast, Change, Elsewhere, End, Machine, Notice, Notices, Outcome, Page, PairingNews,
+    Presence, Reason, Refusal, Renamed, Reply, Request, Sent, Status, Step, Track, Waiting,
 };
 use bark_proto::{Draft, Message, MessageId, SigningKey, Text};
 use bark_testkit::process::{LIMIT, ended};
@@ -214,7 +214,10 @@ fn two_sessions_hold_a_conversation() {
     let answer = "\"}], \"notices\": [] }\nthe long one";
     let order = json!({"to": "api", "text": answer, "in_reply_to": id});
     let said = web.works("send", order);
-    assert!(said.contains("The message you answer has ended"), "{said}");
+    assert!(
+        said.contains("The message you answer is done with"),
+        "{said}"
+    );
     assert_eq!(web.works("inbox", json!({})), "Nothing waits for you.");
 
     let got = api.inbox()["messages"][0].clone();
@@ -492,10 +495,146 @@ fn a_send_whose_answer_was_lost_is_repeated_as_the_same_one() {
     });
     let said = answer(&mut web);
     let expected = format!(
-        "api: not delivered yet, bark keeps trying, id {}\ndb: refused, its mailbox is full",
+        "api: on its way, bark keeps trying, id {}\ndb: refused, its mailbox is full",
         to[0].1
     );
     assert_eq!(said, expected);
+}
+
+/// With a session that has sent this message to a machine, and waits for what that says.
+fn sent_away(place: &Place) -> (Stub, Server, Line, MessageId) {
+    let (stub, mut web, mut line) = entered(place);
+    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
+        "params": {"name": "send", "arguments": {"to": "api@desk", "text": "hello"}}});
+    web.write(&call.to_string());
+    let Request::Send { to, .. } = line.hear() else {
+        panic!("no send")
+    };
+    let id = to[0].1;
+    line.say(&Reply::Sent {
+        outcomes: vec![Outcome {
+            id,
+            state: Sent::Queued,
+            reason: None,
+        }],
+        answered: None,
+        too_deep: false,
+    });
+    (stub, web, line, id)
+}
+
+fn desk_is(is_connected: bool) -> Reply {
+    Reply::Status(Status {
+        machine: signed(1, "").from_machine,
+        mailboxes: vec![],
+        queues: vec![],
+        log: None,
+        history: None,
+        machines: vec![Machine {
+            label: "desk".parse().unwrap(),
+            key: signed(2, "").from_machine,
+            address: "192.0.2.7:4500".parse().unwrap(),
+            is_connected,
+            why: None,
+            since: None,
+        }],
+        link: None,
+    })
+}
+
+/// It asks over a line of its own, so that this one still hears that it has another mailbox.
+#[test]
+fn a_send_to_another_machine_waits_a_moment_for_what_that_says() {
+    let full = Refusal::MailboxFull;
+    let unknown = Some(Refusal::UnknownRecipient.into());
+    let cases = [
+        (true, Some(Step::Delivered), "delivered, id ID"),
+        (
+            true,
+            Some(Step::HeldBack(full)),
+            "waits, its mailbox is full, bark keeps trying, id ID",
+        ),
+        (
+            true,
+            Some(Step::Refused(unknown)),
+            "refused, no session has this name (`who` lists them)",
+        ),
+        (true, None, "on its way, bark keeps trying, id ID"),
+        (
+            false,
+            None,
+            "waits, because desk is not connected now. bark sends it when desk is back, id ID",
+        ),
+        (false, Some(Step::Delivered), "delivered, id ID"),
+    ];
+    for (is_connected, then, expected) in cases {
+        let place = Place::new();
+        let (stub, mut web, _line, id) = sent_away(&place);
+        let began = Instant::now();
+        let mut aside = Line(BufReader::new(stub.accept()));
+        assert_eq!(aside.hear(), Request::Status);
+        let (own, desk) = (signed(1, "").from_machine, signed(2, "").from_machine);
+        aside.say(&desk_is(is_connected));
+        let track = |step: Option<Step>| Track {
+            id,
+            from: "web".parse().unwrap(),
+            from_machine: own,
+            to: "api".parse().unwrap(),
+            to_machine: desk,
+            bytes: 5,
+            steps: [Some(Step::Queued), step]
+                .into_iter()
+                .flatten()
+                .map(|it| (1, it))
+                .collect(),
+            behind: None,
+            from_mailbox: None,
+            to_mailbox: None,
+            in_reply_to: None,
+        };
+        // Not there yet when it asks first. It asks about one that is away too, but only once: that may
+        // have taken it just before.
+        let steps = if is_connected {
+            vec![None, then]
+        } else {
+            vec![then]
+        };
+        for step in steps {
+            let log = Request::Log {
+                id: Some(id),
+                at_most: 1,
+            };
+            assert_eq!(aside.hear(), log);
+            aside.say(&Reply::Log(vec![track(step)]));
+        }
+        let expected = expected.replace("ID", &id.to_string());
+        assert_eq!(answer(&mut web), format!("api@desk: {expected}"));
+        let is_patient = is_connected && then.is_none();
+        assert_eq!(began.elapsed() >= Duration::from_millis(900), is_patient);
+    }
+}
+
+#[test]
+fn a_send_that_waits_holds_up_no_other_tool_and_can_be_cancelled() {
+    let place = Place::new();
+    let (stub, mut web, mut line, _) = sent_away(&place);
+    let mut aside = Line(BufReader::new(stub.accept()));
+    assert_eq!(aside.hear(), Request::Status);
+    let ack = json!({"jsonrpc": "2.0", "id": 78, "method": "tools/call",
+        "params": {"name": "ack", "arguments": {"ids": [MessageId::random()]}}});
+    let began = Instant::now();
+    web.write(&ack.to_string());
+    assert!(matches!(line.hear(), Request::Ack(_)));
+    line.say(&Reply::Acked(vec![bark_node::Acked::Now]));
+    let first: Value = serde_json::from_str(&web.line()).unwrap();
+    assert_eq!(first["id"], 78, "{first}");
+    let cancel = json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": {"requestId": 77}});
+    web.write(&cancel.to_string());
+    // It hangs up at once.
+    let mut rest = String::new();
+    assert_eq!(aside.0.read_line(&mut rest).unwrap(), 0, "{rest}");
+    assert!(began.elapsed() < Duration::from_millis(900));
 }
 
 #[test]
@@ -546,7 +685,7 @@ fn a_broadcast_says_who_got_it_and_that_it_wakes_nobody() {
     ]));
     let expected = format!(
         "api: delivered, id {}\n\
-         db: not delivered yet, its mailbox is full, bark keeps trying, id {}\n\
+         db: waits, its mailbox is full, bark keeps trying, id {}\n\
          A broadcast wakes nobody. The others hear of it at their user's next prompt, or when they \
          call `inbox`. It ends after 24 hours at the latest, and you will not hear who read it.",
         ids[0], ids[1]

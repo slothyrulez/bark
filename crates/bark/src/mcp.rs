@@ -11,6 +11,7 @@ use tokio::time::sleep;
 use crate::hook::{conversation, is_interactive};
 use crate::words::unexpected;
 
+mod arrival;
 mod shown;
 mod tools;
 

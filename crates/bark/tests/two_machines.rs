@@ -1,6 +1,7 @@
 //! Two real nodes, paired, with a bad network between them.
 
 mod place;
+mod server;
 
 use std::path::Path;
 use std::time::Duration;
@@ -14,6 +15,8 @@ use bark_testkit::nodes::{Node, Two};
 use bark_testkit::process::run;
 use bark_testkit::wait::poll_until_for;
 use place::BARK;
+use serde_json::json;
+use server::Server;
 
 /// Long enough to notice that the other one is silent, and to try again after that.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -103,6 +106,37 @@ async fn paired_nodes_find_each_other_again_after_silence_and_a_restart() {
     two.one.kill();
     two.one.start();
     until(&two, "they are connected again after a restart", true);
+}
+
+/// As an agent sees it.
+#[tokio::test]
+async fn a_send_says_whether_the_other_machine_has_it() {
+    let mut two = Two::new(Path::new(BARK));
+    paired(&two).await;
+    two.start();
+    until(&two, "they are connected", true);
+    let _api = session(&two.other, "/src/api").await;
+    let mut command = two.one.command(&["mcp"]);
+    command
+        .env("CLAUDE_CODE_ENTRYPOINT", "cli")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env("CLAUDE_PROJECT_DIR", "/src/web");
+    let mut web = Server::run(command);
+    web.initialize("2025-11-25");
+    let mut send = || web.works("send", json!({"to": "api@other", "text": "hello"}));
+    let said = send();
+    assert!(said.starts_with("api@other: delivered, id "), "{said}");
+    two.other.kill();
+    until_not_connected(&two);
+    let said = send();
+    let expected = "api@other: waits, because other is not connected now. bark sends it when other is back, id ";
+    assert!(said.starts_with(expected), "{said}");
+}
+
+fn until_not_connected(two: &Two) {
+    poll_until_for("it notices that the other one is gone", PATIENCE, || {
+        peer(&two.one, "other").contains(": not connected")
+    });
 }
 
 /// Once the node has started.
