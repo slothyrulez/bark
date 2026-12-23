@@ -535,6 +535,14 @@ impl Node {
         Ok(named)
     }
 
+    /// The one mailbox among these that has no session now, if there is just one.
+    fn only_free(&self, mailboxes: Vec<(SessionName, Process)>) -> Option<SessionName> {
+        let names = mailboxes.into_iter().map(|(name, _)| name);
+        let is_free = |name: &SessionName| self.sessions.values().all(|its| its.mailbox != *name);
+        let mut free = names.filter(is_free);
+        free.next().filter(|_| free.next().is_none())
+    }
+
     /// The process that last had this mailbox. After a start of the node it may run without being back.
     async fn last_in(&self, mailbox: &SessionName) -> Result<Option<Process>, StoreError> {
         let process = self.store.process_of(mailbox).await?;
@@ -733,28 +741,32 @@ impl Node {
             // After a start of the node, sessions come back one by one. Until then nobody gets theirs.
             let held = others.into_iter().filter(|(_, its)| its.runs());
             let held: Vec<_> = held.map(|(name, _)| name).collect();
-            let own: Vec<_> = own.into_iter().map(|(name, _)| name).collect();
-            // Its name from before may be another's by now, if a hook renamed the mailbox. An older bark
-            // did not say which process it was.
-            let had = match &before {
-                Some(before) => match self.last_in(before).await? {
-                    Some(last) if Some(last) != process => None,
-                    _ => Some(before),
-                },
+            // Its name from before may be nobody's or another's by now, if a hook renamed the mailbox. Then
+            // it is the one of its process, if there is only one: a program may run several agents. An
+            // older bark did not say which process it was.
+            let had = match before {
+                Some(before) if self.store.leads_to(&before).await?.is_some() => {
+                    let last = self.last_in(&before).await?;
+                    match last.is_none() || last == process {
+                        true => Some(before),
+                        false => self.only_free(own),
+                    }
+                }
+                Some(_) => self.only_free(own),
                 None => None,
             };
-            let mut its_own = Vec::new();
-            for name in own.iter().chain(had) {
-                its_own.extend(self.store.leads_to(name).await?);
-            }
-            let known: Vec<_> = had.into_iter().chain(&its).chain(&own).collect();
+            let its_own = match &had {
+                Some(had) => self.store.leads_to(had).await?,
+                None => None,
+            };
+            let known: Vec<_> = had.iter().chain(&its).collect();
             let name = self.store.enter_one_of(folder, &known, &held).await?;
             let mailbox = self.store.leads_to(&name).await?;
-            let is_back = mailbox.is_some_and(|mailbox| its_own.contains(&mailbox));
+            let is_back = its_own.is_some() && its_own == mailbox;
             let written = process.and_then(|process| serde_json::to_string(&process).ok());
             self.store.set_process(&name, written).await?;
             // It says what it was started with. Its hooks may have told a newer one since.
-            if !is_back || before.is_none() {
+            if !is_back {
                 self.remember(&name, conversation).await;
             }
             let session = Session {

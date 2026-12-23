@@ -1453,18 +1453,18 @@ fn a_session_that_runs_keeps_its_mailbox() {
     assert_eq!(start("own").name(), "front");
 }
 
-/// Its Claude Code started the MCP server again, and that does not know what it was called.
+/// Its Claude Code started the MCP server again, and that does not know what it was called. It could also
+/// be another agent of the same program, so it has to ask for the name.
 #[test]
-fn a_session_gets_its_own_mailbox_back() {
+fn a_session_takes_its_own_mailbox_back() {
     let place = Place::new();
     let mut before = Server::ready(&place, "/src/web");
     before.works("rename", json!({"name": "front"}));
     end(before);
-    let mut api = Server::ready(&place, "/src/api");
-    api.works("send", json!({"to": "front", "text": "for the front"}));
     let mut after = Server::ready(&place, "/src/web");
-    assert_eq!(after.name(), "front");
-    assert_eq!(after.inbox()["messages"][0]["text"], "for the front");
+    assert_eq!(after.name(), "web-2");
+    let said = after.works("rename", json!({"name": "front"}));
+    assert_eq!(said, "You are front.");
 }
 
 /// It has ended, and only its parent has not looked yet.
@@ -1535,6 +1535,30 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         drop(client);
         has_left(&place, "front").await;
     }
+    // With a second one of the same process, nobody can tell which is whose.
+    let mut second = place.session("/src/web").await;
+    let ops = Request::Rename("ops".parse().unwrap());
+    assert_eq!(ask(&mut second, &ops).await, Reply::Renamed(Renamed::Done));
+    drop(second);
+    has_left(&place, "ops").await;
+    let mut unsure = Client::connect(&place.folders).await.unwrap();
+    let enter = Request::Enter {
+        folder: "/src/web".into(),
+        before: Some("nobody".parse().unwrap()),
+        conversation: None,
+    };
+    let Reply::Entered(name) = ask(&mut unsure, &enter).await else {
+        panic!("it did not enter");
+    };
+    assert!(
+        !["front", "ops", "other"].contains(&name.as_str()),
+        "{name}"
+    );
+    assert_eq!(
+        ask(&mut unsure, &Request::IsBack).await,
+        Reply::IsBack(false)
+    );
+
     let mut new = Client::connect(&place.folders).await.unwrap();
     let enter = Request::Enter {
         folder: "/src/new".into(),

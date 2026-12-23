@@ -257,10 +257,9 @@ impl Store {
         }
     }
 
-    /// The process of each mailbox, where it is known. The one used last comes first.
+    /// The process of each mailbox, where it is known.
     pub async fn processes(&self) -> Result<Vec<(SessionName, String)>, StoreError> {
-        let sql = "SELECT name, process FROM mailboxes WHERE process IS NOT NULL
-            ORDER BY used_at DESC";
+        let sql = "SELECT name, process FROM mailboxes WHERE process IS NOT NULL";
         let mut rows = self.connection.query(sql, ()).await?;
         let mut processes = Vec::new();
         while let Some(row) = rows.next().await? {
