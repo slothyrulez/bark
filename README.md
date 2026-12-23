@@ -42,7 +42,18 @@ How far that goes, and where it ends: [Can agents trust bark?](docs/security.md)
 
 ## Start
 
-On Linux, in an empty folder. On a Mac with an Apple chip, the archive is `bark-aarch64-apple-darwin.tar.gz`:
+**Let your agent do it.** Give this to Claude Code:
+
+```
+Install bark for me, from https://github.com/slothyrulez/bark.
+Follow the steps "by hand" under "Start" in its README. You do not need to clone it.
+Read install.sh before you run it, and remove the downloaded files after it.
+Show me what `bark setup` would add to Claude Code. Run `bark setup --write` only after my yes.
+Do not pair it with another machine. At the end, tell me what you changed,
+and that I must start my Claude Code sessions again.
+```
+
+**Or by hand.** On Linux, in an empty folder. On a Mac with an Apple chip, the archive is `bark-aarch64-apple-darwin.tar.gz`:
 
 ```
 archive=bark-$(uname -m)-unknown-linux-musl.tar.gz
@@ -53,6 +64,8 @@ sh install.sh        # put bark in ~/.local/bin
 bark setup           # show what it adds to Claude Code
 bark setup --write   # add it
 ```
+
+If your shell does not find `bark`, write `~/.local/bin/bark`, or add that folder to your `PATH`.
 
 Or build it yourself: `make install`, with [Rust](https://rustup.rs) and a C compiler.
 
