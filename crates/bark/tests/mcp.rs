@@ -10,7 +10,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use bark_node::{
-    Broadcast, Change, Client, Elsewhere, End, Machine, Notice, Notices, Outcome, Page,
+    Broadcast, Change, Client, Elsewhere, End, Machine, Missed, Notice, Notices, Outcome, Page,
     PairingNews, Presence, Reason, Refusal, Renamed, Reply, Request, Sent, Status, Step, Track,
     Waiting,
 };
@@ -673,31 +673,122 @@ fn a_send_that_wakes_nobody_says_so() {
 
 /// Also when the first answer was lost: then it asks for the same broadcast again.
 #[test]
-fn a_broadcast_says_who_got_it_and_that_it_wakes_nobody() {
+fn a_broadcast_says_who_gets_it_and_that_it_wakes_nobody() {
     let place = Place::new();
     let call = json!({"name": "send", "arguments": {"to": "*", "text": "hello"}});
     let (stub, mut web, first) = cut_short_in(&place, &call);
-    assert!(matches!(first, Request::Broadcast { .. }), "{first:?}");
+    assert!(matches!(first, Request::ToAll { .. }), "{first:?}");
     let (mut line, _) = stub.enter("web");
     assert_eq!(line.hear(), first);
-    let ids = [MessageId::random(), MessageId::random()];
-    let copy = |name: &str, id, state, reason| {
+    let ids = [(); 3].map(|()| MessageId::random());
+    let copy = |to: &str, id, state, reason| {
         let outcome = Outcome { id, state, reason };
-        (name.parse().unwrap(), outcome)
+        (to.parse().unwrap(), outcome)
     };
     let full = Some(Refusal::MailboxFull.into());
-    line.say(&Reply::Broadcast(vec![
-        copy("api", ids[0], Sent::Delivered, None),
-        copy("db", ids[1], Sent::Queued, full),
-    ]));
+    let missed = [
+        ("nook", Missed::NotConnected),
+        ("desk", Missed::Silent),
+        ("nano", Missed::NoSession),
+        ("farm", Missed::TooMany),
+        ("tower", Missed::Unknown),
+        ("laptop", Missed::JustConnected),
+    ];
+    line.say(&Reply::ToAll {
+        copies: vec![
+            copy("api", ids[0], Sent::Delivered, None),
+            copy("db", ids[1], Sent::Queued, full),
+            copy("api@laptop", ids[2], Sent::Delivered, None),
+        ],
+        missed: missed
+            .map(|(label, why)| (label.parse().unwrap(), why))
+            .into(),
+    });
     let expected = format!(
         "api: delivered, id {}\n\
          db: waits, its mailbox is full, bark keeps trying, id {}\n\
+         api@laptop: delivered, id {}\n\
+         Nobody on the machine nook gets it: it is not connected now, and a broadcast does not wait \
+         for it.\n\
+         Nobody on the machine desk gets it: it did not say in time which sessions it has.\n\
+         Nobody on the machine nano gets it: no session runs there now.\n\
+         Nobody on the machine farm gets it: with its sessions, it would go to more than are allowed.\n\
+         It is not known any more whether sessions on the machine tower that are not named here missed \
+         it.\n\
+         The machine laptop has only just connected, so sessions there that are not named here may have \
+         missed it.\n\
          A broadcast wakes nobody. The others hear of it at their user's next prompt, or when they \
          call `inbox`. It ends after 24 hours at the latest, and you will not hear who read it.",
-        ids[0], ids[1]
+        ids[0], ids[1], ids[2]
     );
     assert_eq!(answer(&mut web), expected);
+}
+
+#[test]
+fn a_broadcast_that_reaches_nobody_says_so_and_names_the_machines() {
+    let place = Place::new();
+    let call = json!({"name": "send", "arguments": {"to": "*", "text": "hello"}});
+    let (stub, mut web, first) = cut_short_in(&place, &call);
+    let (mut line, _) = stub.enter("web");
+    assert_eq!(line.hear(), first);
+    line.say(&Reply::ToAll {
+        copies: vec![],
+        missed: vec![("nook".parse().unwrap(), Missed::NotConnected)],
+    });
+    assert_eq!(
+        answer(&mut web),
+        "Nobody got it: no other session runs on this machine.\n\
+         Nobody on the machine nook gets it: it is not connected now, and a broadcast does not wait \
+         for it."
+    );
+}
+
+/// The program was updated, and the old node still runs.
+#[test]
+fn a_broadcast_through_an_older_node_says_that_it_stays_here() {
+    let place = Place::new();
+    let (_stub, mut web, mut line) = entered(&place);
+    web.write(
+        r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"send","arguments":{"to":"*","text":"hello"}}}"#,
+    );
+    let Request::ToAll { id, .. } = line.hear() else {
+        panic!("another request");
+    };
+    let unknown = "not a request that this version of bark knows (column 9)";
+    line.say(&Reply::Failed(unknown.into()));
+    let Request::Broadcast { id: same, .. } = line.hear() else {
+        panic!("another request");
+    };
+    assert_eq!(same, id);
+    let copy = Outcome {
+        id,
+        state: Sent::Delivered,
+        reason: None,
+    };
+    line.say(&Reply::Broadcast(vec![("api".parse().unwrap(), copy)]));
+    let said = answer(&mut web);
+    assert!(said.starts_with("api: delivered"), "{said}");
+    assert!(said.contains("Only sessions on this machine"), "{said}");
+}
+
+#[test]
+fn a_broadcast_to_nobody_through_an_older_node_says_that_the_paired_machines_were_not_asked() {
+    let place = Place::new();
+    let (_stub, mut web, mut line) = entered(&place);
+    web.write(
+        r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"send","arguments":{"to":"*","text":"hello"}}}"#,
+    );
+    assert!(matches!(line.hear(), Request::ToAll { .. }));
+    let unknown = "not a request that this version of bark knows (column 9)";
+    line.say(&Reply::Failed(unknown.into()));
+    assert!(matches!(line.hear(), Request::Broadcast { .. }));
+    let nobody = "no other session runs on this machine now";
+    line.say(&Reply::Rejected(nobody.into()));
+    assert_eq!(
+        answer(&mut web),
+        "Nothing was done: no other session runs on this machine now. Paired machines were not asked, \
+         because the node is older than this session."
+    );
 }
 
 #[test]

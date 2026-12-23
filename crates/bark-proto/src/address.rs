@@ -21,7 +21,7 @@ pub struct SessionAddress {
 /// Many sessions at once.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Wildcard {
-    /// `*`: every session on this machine.
+    /// `*`: every session on this machine. For `send`, it is every session on every machine.
     Here,
     /// `*@machine`: every session on that machine.
     Machine(MachineName),

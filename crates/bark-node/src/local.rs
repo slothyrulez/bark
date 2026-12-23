@@ -50,8 +50,15 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         forward: Option<MessageId>,
     },
-    /// To every other session that is connected now. All of it is done, or nothing. Asked again with
-    /// the same id, it sends nothing again, and tells about the same copies.
+    /// To every other session that is connected now, on this machine and on the paired ones. All of it is
+    /// done, or nothing. Asked again with the same id, it sends nothing again, and tells about the same
+    /// copies. The reply may take a second.
+    ToAll {
+        id: MessageId,
+        text: Text,
+        content_type: Option<ContentType>,
+    },
+    /// The same on this machine alone, from a session that is older than `ToAll`.
     Broadcast {
         id: MessageId,
         text: Text,
@@ -126,8 +133,21 @@ pub enum Request {
 }
 
 impl Request {
-    /// The same for a node from before there was a `conversation`, if this has one.
+    /// The same for a node from before there was a `conversation`, if this has one. To all is to all on
+    /// this machine there.
     pub(crate) fn for_older(&self) -> Option<Self> {
+        if let Self::ToAll {
+            id,
+            text,
+            content_type,
+        } = self
+        {
+            return Some(Self::Broadcast {
+                id: *id,
+                text: text.clone(),
+                content_type: content_type.clone(),
+            });
+        }
         let mut older = self.clone();
         // The newest part goes first.
         if let Self::Wait { says_heard, .. } = &mut older
@@ -163,6 +183,22 @@ pub enum Elsewhere {
         /// How many it has besides these.
         more: u32,
     },
+}
+
+/// Why no session on a paired machine gets a broadcast, or maybe not all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Missed {
+    NotConnected,
+    /// It is connected, but did not say in time which sessions it has.
+    Silent,
+    NoSession,
+    /// With its sessions, the broadcast would go to more than are allowed.
+    TooMany,
+    /// Those that it named get it. Others may run there that were not back yet after its start.
+    JustConnected,
+    /// It was sent before, and only the copies are kept: some may get it.
+    Unknown,
 }
 
 /// What `bark invite` shows and `bark join` takes. Whoever has it can pair, so `Debug` hides it.
@@ -206,6 +242,13 @@ pub enum Reply {
         /// session's MCP server may be older than the node.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         too_deep: bool,
+    },
+    /// The answer to `ToAll`.
+    ToAll {
+        /// Who gets a copy, and what became of it so far.
+        copies: Vec<(SessionAddress, Outcome)>,
+        /// The paired machines on which nobody gets one, or maybe not everybody.
+        missed: Vec<(MachineName, Missed)>,
     },
     /// Who got a copy, and what became of it.
     Broadcast(Vec<(SessionName, Outcome)>),

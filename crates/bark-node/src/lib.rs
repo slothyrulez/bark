@@ -20,8 +20,8 @@ pub use config::{Config, ConfigError};
 pub use folders::{Exposed, FolderError, Folders, open_private, runtime_in};
 pub use key::{KeyError, link_secret, signing_key, store_key};
 pub use local::{
-    ALREADY_RUNNING, Elsewhere, History, LinkState, Machine, NOT_KNOWN, Outcome, PairingCode,
-    Reply, Request, Status, Unread, admit,
+    ALREADY_RUNNING, Elsewhere, History, LinkState, Machine, Missed, NOT_KNOWN, Outcome,
+    PairingCode, Reply, Request, Status, Unread, admit,
 };
 pub use log::log_to_file;
 pub use node::{BROADCAST_MAX, LOGGED, Node, NodeError};

@@ -687,7 +687,10 @@ async fn the_copies_of_a_broadcast_are_found_again() {
     let kept = outbox.store.queue_copies(id, &twice[..2], EXPIRY_MAX).await;
     kept.unwrap();
     outbox.queue(&machine(2), "something else").await;
-    let expected = [&one, &two].map(|copy| (copy.message().to.clone(), copy.message().id));
+    let expected = [&one, &two].map(|copy| {
+        let copy = copy.message();
+        (copy.to_machine, copy.to.clone(), copy.id)
+    });
     let (here, first) = (one.message().to_machine, one.message().id);
     outbox.store.accepted(&here, first).await.unwrap();
     let end = Receipt {

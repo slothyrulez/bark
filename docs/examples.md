@@ -37,7 +37,7 @@ If the laptop is asleep, the message waits.
 
 > **You:** Tell all sessions that the main branch is broken.
 
-This wakes nobody. Each session that runs on this machine hears of it at its next prompt.
+This wakes nobody. Each session that runs now, on this machine and on the paired ones, hears of it at its next prompt.
 
 ## What an agent does on its own
 
