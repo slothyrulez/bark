@@ -5,10 +5,10 @@ use std::fs;
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use bark_node::{Client, Folders};
+use bark_node::{Client, Folders, runtime_in};
 use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::setup::Change;
@@ -31,7 +31,28 @@ pub fn service(change: Change) -> Result<ExitCode> {
     let others = others.map(|it| data_of(it).unwrap_or("?").to_owned());
     let mut said = match (change, others) {
         (Change::Show, _) if before.as_deref() == Some(&unit) => {
-            format!("bark runs as a service already: {}\n", path.display())
+            let path = path.display();
+            // The file alone may be left from a `--write` that failed.
+            match now(&folders) {
+                Now::Runs => format!("bark runs as a service already: {path}\n"),
+                Now::Restarts => format!(
+                    "{path} is written, and systemd starts its node again after it ended. \
+                    `journalctl --user -u {UNIT}` says why it ended, or the end of {}.\n",
+                    folders.log().display()
+                ),
+                Now::Outside => format!("{path} is written and enabled. {}", hand_over(&program)),
+                Now::NotEnabled(enabled) => format!(
+                    "systemd runs it, but {path} is {enabled}, so it does not start when you log in. \
+                    `bark service --write` finishes that.\n"
+                ),
+                Now::Stopped { enabled, active } => format!(
+                    "{path} is written, but systemd does not run it: it is {enabled} and {active}. \
+                    `bark service --write` finishes that.\n"
+                ),
+                Now::Unknown(why) => format!(
+                    "{path} is written, but bark could not ask systemd whether it runs it: {why}\n"
+                ),
+            }
         }
         (Change::Show, others) => {
             let now = match others {
@@ -92,11 +113,7 @@ pub fn service(change: Change) -> Result<ExitCode> {
                     "It still runs as it was set up before. To use the new setup:\n  systemctl --user restart {UNIT}\n"
                 ));
             } else if runs && !was_active && !is_active() {
-                said.push_str(&format!(
-                    "A node runs already, which a session started. The service takes over when it stops. To \
-                    stop it now:\n  pkill -u \"$USER\" -fx \"{} node --background\"\n  systemctl --user start {UNIT}\n",
-                    program.display()
-                ));
+                said.push_str(&hand_over(&program));
             }
             said
         }
@@ -124,14 +141,60 @@ pub fn service(change: Change) -> Result<ExitCode> {
     say(&said)
 }
 
-/// Whether systemd started a node for these folders. Cheap when there is no unit: each client that finds
-/// no node asks this. Never longer than a few seconds, so that it can still start the node itself.
-pub fn start(folders: &Folders) -> bool {
+/// What is true of a unit that is written for these folders.
+enum Now {
+    /// systemd runs its node, and starts it when the user logs in.
+    Runs,
+    /// systemd starts its node again, after it ended.
+    Restarts,
+    /// A node that a session started runs instead. The service takes over when it stops.
+    Outside,
+    /// systemd runs its node, but does not start it when the user logs in.
+    NotEnabled(String),
+    /// Nobody runs it.
+    Stopped { enabled: String, active: String },
+    /// Why systemd could not be asked.
+    Unknown(String),
+}
+
+/// Never longer than a few seconds.
+fn now(folders: &Folders) -> Now {
+    let until = Some(Instant::now() + Duration::from_secs(3));
+    let asked =
+        state("is-enabled", until).and_then(|enabled| Ok((enabled, state("is-active", until)?)));
+    let (enabled, active) = match asked {
+        Ok(asked) => asked,
+        Err(why) => return Now::Unknown(why.to_string()),
+    };
+    match (enabled.as_str(), active.as_str()) {
+        ("enabled", "active") => Now::Runs,
+        // Until RestartSec has passed.
+        ("enabled", "activating") => Now::Restarts,
+        ("enabled", _) if runs(folders, Duration::ZERO) => Now::Outside,
+        (_, "active") => Now::NotEnabled(enabled),
+        _ => Now::Stopped { enabled, active },
+    }
+}
+
+/// How a node that a session started gives way to the service. The old node holds its lock while it says
+/// goodbye to other machines, for up to a second. A node that systemd starts before then ends at once, and
+/// is not tried again.
+fn hand_over(program: &Path) -> String {
+    format!(
+        "A node runs already, which a session started. The service takes over when it stops. To stop it \
+        now:\n  pkill -u \"$USER\" -fx \"{} node --background\"\n  sleep 2\n  systemctl --user start {UNIT}\n",
+        program.display()
+    )
+}
+
+/// Whether systemd started a node for these folders, by `until`. Cheap when there is no unit: each client
+/// that finds no node asks this.
+pub fn start(folders: &Folders, until: Instant) -> bool {
     let Ok(path) = path() else { return false };
     let Ok(Some(unit)) = read(&path) else {
         return false;
     };
-    let until = Some(Instant::now() + Duration::from_secs(3));
+    let until = Some(until);
     // A unit for other folders would start another node.
     is_for(&unit, folders)
         && output(&["is-enabled", UNIT], until).is_ok_and(|said| said.trim() == "enabled")
@@ -288,7 +351,7 @@ async fn runs(folders: &Folders, patience: Duration) -> bool {
 }
 
 fn is_active() -> bool {
-    output(&["is-active", UNIT], None).is_ok_and(|said| said.trim() == "active")
+    state("is-active", None).is_ok_and(|it| it == "active")
 }
 
 /// Without it, a user's services start at login and end with the last one.
@@ -306,9 +369,43 @@ fn systemctl(args: &[&str]) -> Result<()> {
     output(args, None).map(|_| ())
 }
 
-/// Ended with all it started if it does not end before `until`.
+/// What `systemctl --user is-…` says about the unit. It ends with an error also for a state, such as
+/// `disabled`, so only an answer without one is an error.
+fn state(question: &str, until: Option<Instant>) -> Result<String> {
+    let ran = ran(&[question, UNIT], until)?;
+    match String::from_utf8_lossy(&ran.stdout)
+        .lines()
+        .next()
+        .map(str::trim)
+    {
+        Some(state) if !state.is_empty() => Ok(state.to_owned()),
+        _ => {
+            let why = String::from_utf8_lossy(&ran.stderr);
+            Err(format!("systemctl --user {question} {UNIT} failed: {}", why.trim()).into())
+        }
+    }
+}
+
 fn output(args: &[&str], until: Option<Instant>) -> Result<String> {
-    let child = Command::new("systemctl")
+    let ran = ran(args, until)?;
+    if !ran.status.success() {
+        let why = String::from_utf8_lossy(&ran.stderr);
+        return Err(format!("systemctl --user {} failed: {}", args.join(" "), why.trim()).into());
+    }
+    Ok(String::from_utf8_lossy(&ran.stdout).into())
+}
+
+/// Ended with all it started if it does not end before `until`.
+fn ran(args: &[&str], until: Option<Instant>) -> Result<Output> {
+    let mut command = Command::new("systemctl");
+    // Without it, it cannot reach the user's systemd. Some agents start bark so. XDG ignores a relative one.
+    let given = std::env::var_os("XDG_RUNTIME_DIR").filter(|it| Path::new(it).is_absolute());
+    if given.is_none()
+        && let Some(runtime) = runtime_in(Path::new("/run/user"))
+    {
+        command.env("XDG_RUNTIME_DIR", runtime);
+    }
+    let child = command
         .arg("--user")
         .args(args)
         .stdin(Stdio::null())
@@ -335,12 +432,7 @@ fn output(args: &[&str], until: Option<Instant>) -> Result<String> {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let ran = child.wait_with_output()?;
-    if !ran.status.success() {
-        let why = String::from_utf8_lossy(&ran.stderr);
-        return Err(format!("systemctl --user {} failed: {}", args.join(" "), why.trim()).into());
-    }
-    Ok(String::from_utf8_lossy(&ran.stdout).into())
+    Ok(child.wait_with_output()?)
 }
 
 fn say(text: &str) -> Result<ExitCode> {

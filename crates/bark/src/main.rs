@@ -12,6 +12,7 @@ mod words;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use bark_node::{
     ALREADY_RUNNING, Client, Folders, LOGGED, MachineName, MessageId, Node, NodeError, PairingCode,
@@ -179,7 +180,9 @@ fn main() -> ExitCode {
 #[tokio::main(flavor = "current_thread")]
 async fn start_node() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let folders = Folders::locate(|name| std::env::var_os(name))?;
-    if service::start(&folders) && started(&folders).await {
+    // At most three seconds for the service and its node. Then it starts the node itself.
+    let until = Instant::now() + Duration::from_secs(3);
+    if service::start(&folders, until) && started(&folders, until).await {
         return Ok(ExitCode::SUCCESS);
     }
     let ended = launch(&folders, &std::env::current_exe()?).await?;
@@ -219,13 +222,15 @@ async fn node(background: bool) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Whether the node that systemd started can be reached soon.
-async fn started(folders: &Folders) -> bool {
-    for _ in 0..100 {
+/// Whether the node that systemd started can be reached by `until`.
+async fn started(folders: &Folders, until: Instant) -> bool {
+    loop {
         if Client::connect(folders).await.is_ok() {
             return true;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    false
 }
