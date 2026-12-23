@@ -133,6 +133,8 @@ fn hooks(program: &str) -> [(&'static str, Value); 3] {
         "type": "command",
         "command": format!("{program} hook wait"),
         "asyncRewake": true,
+        "rewakeMessage": "Nothing failed. This is news from bark:",
+        "rewakeSummary": "bark: news",
         "timeout": 604_800,
     });
     let unread = json!({"type": "command", "command": format!("{program} hook unread")});
