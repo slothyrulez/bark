@@ -19,7 +19,7 @@ Two more:
 
 > Ask **tests@laptop** whether the build works there too.
 
-What the agents do then, step by step, and more to try: [Examples](docs/examples.md).
+More: [Examples](docs/examples.md).
 
 ## Why bark
 
