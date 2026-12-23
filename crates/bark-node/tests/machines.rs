@@ -2361,7 +2361,11 @@ async fn a_machine_with_too_many_sessions_is_left_out_and_stops_no_other() {
 /// Otherwise it would get the broadcast when it is back, up to a day later.
 #[tokio::test]
 async fn a_machine_that_leaves_while_another_is_waited_for_does_not_get_the_broadcast() {
-    let one = Computer::new().await;
+    let mut one = Computer::new().await;
+    one.stop().await;
+    // Both have only just connected, but that one of them has left is what counts.
+    one.start_with(|node| node.settled_after(Duration::ZERO, 10 * DEADLINE))
+        .await;
     let mut leaves = Peer::named(&one, "leaves").await;
     let mut silent = Peer::named(&one, "silent").await;
     let _web = one.session("/src/web").await;
