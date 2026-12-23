@@ -36,6 +36,20 @@ make install
 
 You need [Rust](https://rustup.rs) and a C compiler. The tools that `make doctor` names are only for working on bark.
 
+## Start with the computer
+
+On Linux with systemd, the node can run as a service of yours. Then it receives messages before you open Claude Code, and systemd
+starts it again after a crash. After five crashes in five minutes it gives up; `journalctl --user -u bark` says why.
+
+```
+bark service           # show what it would do
+bark service --write   # do it
+bark service --remove  # take it out again
+```
+
+It starts when you log in. To start it with the computer, before you log in, run once: `loginctl enable-linger`. On a Mac, bark
+cannot run as a service yet.
+
 ## Update
 
 Run the same script or `make install` again.
@@ -47,6 +61,8 @@ session starts the new one. No message is lost:
 pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
 ```
 
+If it runs as a service: `systemctl --user restart bark`. If you moved bark, run `bark service --write` again.
+
 Update all paired machines together if the release says that the link has changed.
 
 ## Remove
@@ -55,6 +71,7 @@ With the place of your bark, if it is another one:
 
 ```
 bark setup --remove          # out of Claude Code
+bark service --remove        # if it runs as a service
 pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
 rm ~/.local/bin/bark         # the program
 ```

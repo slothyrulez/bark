@@ -23,3 +23,13 @@ fn an_unknown_argument_is_refused() {
     assert_eq!(ran.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&ran.stderr).contains("--no-such-option"));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_cannot_run_the_node_as_a_service_yet() {
+    for args in [&["service"][..], &["service", "--write"]] {
+        let ran = bark(args);
+        assert_eq!(ran.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&ran.stderr).contains("on a Mac"));
+    }
+}

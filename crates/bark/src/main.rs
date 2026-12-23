@@ -5,6 +5,7 @@ mod mcp;
 mod pair;
 mod private;
 mod report;
+mod service;
 mod setup;
 mod words;
 
@@ -13,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bark_node::{
-    ALREADY_RUNNING, Folders, LOGGED, MachineName, MessageId, Node, NodeError, PairingCode,
+    ALREADY_RUNNING, Client, Folders, LOGGED, MachineName, MessageId, Node, NodeError, PairingCode,
     SessionName, VERSION, launch, log_to_file,
 };
 use clap::{Parser, Subcommand};
@@ -101,6 +102,16 @@ enum Command {
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
+    /// Show how the node would run as a systemd user service, from the start of the computer on, and set
+    /// that up only when asked.
+    Service {
+        /// Set it up.
+        #[arg(long)]
+        write: bool,
+        /// Take it out again.
+        #[arg(long, conflicts_with = "write")]
+        remove: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -147,6 +158,11 @@ fn main() -> ExitCode {
             (_, true) => Change::Remove,
             _ => Change::Show,
         }),
+        Command::Service { write, remove } => service::service(match (write, remove) {
+            (true, _) => Change::Write,
+            (_, true) => Change::Remove,
+            _ => Change::Show,
+        }),
     };
     match result {
         Ok(code) => code,
@@ -163,6 +179,9 @@ fn main() -> ExitCode {
 #[tokio::main(flavor = "current_thread")]
 async fn start_node() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let folders = Folders::locate(|name| std::env::var_os(name))?;
+    if service::start(&folders) && started(&folders).await {
+        return Ok(ExitCode::SUCCESS);
+    }
     let ended = launch(&folders, &std::env::current_exe()?).await?;
     // The node said why.
     let code = ended.code().and_then(|code| u8::try_from(code).ok());
@@ -172,8 +191,12 @@ async fn start_node() -> Result<ExitCode, Box<dyn std::error::Error>> {
 #[tokio::main(flavor = "current_thread")]
 async fn node(background: bool) -> Result<(), Box<dyn std::error::Error>> {
     if background {
-        // Its own session, so closing the terminal or Ctrl-C in it does not reach the node.
-        rustix::process::setsid()?;
+        // Its own session, so closing the terminal or Ctrl-C in it does not reach the node. systemd
+        // starts it in one already.
+        let leads = rustix::process::getsid(None).is_ok_and(|it| it == rustix::process::getpid());
+        if !leads {
+            rustix::process::setsid()?;
+        }
     }
     // Before the node starts, so that a signal never finds it half started.
     let mut terminate = signal(SignalKind::terminate())?;
@@ -194,4 +217,15 @@ async fn node(background: bool) -> Result<(), Box<dyn std::error::Error>> {
     })
     .await;
     Ok(())
+}
+
+/// Whether the node that systemd started can be reached soon.
+async fn started(folders: &Folders) -> bool {
+    for _ in 0..100 {
+        if Client::connect(folders).await.is_ok() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
 }
