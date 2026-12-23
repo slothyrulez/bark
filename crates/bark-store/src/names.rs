@@ -37,14 +37,16 @@ impl Store {
         folder: &Path,
         before: Option<&SessionName>,
     ) -> Result<SessionName, StoreError> {
-        self.enter_one_of(folder, before.as_slice()).await
+        self.enter_one_of(folder, before.as_slice(), &[]).await
     }
 
     /// [`enter`](Self::enter) for a session that may have had one of several. The first free one counts.
+    /// The `held` ones are not free: their sessions run, and are only not back yet.
     pub async fn enter_one_of(
         &mut self,
         folder: &Path,
         before: &[&SessionName],
+        held: &[SessionName],
     ) -> Result<SessionName, StoreError> {
         let (now, live) = (self.now(), &self.live);
         let key = folder.as_os_str().as_bytes().to_vec();
@@ -60,7 +62,7 @@ impl Store {
             while let Some(row) = rows.next().await? {
                 let (position, name): (i64, String) = (row.get(0)?, row.get(1)?);
                 let name: SessionName = name.parse().map_err(|_| unreadable())?;
-                if !live.contains(&name) {
+                if !live.contains(&name) && !held.contains(&name) {
                     free.push((position, name));
                 }
             }
@@ -188,7 +190,10 @@ impl Store {
             let Some(mailbox) = named(step, from).await? else {
                 return Ok(Renamed::Unknown);
             };
+            // Whoever asks for a name chooses it, even the one that it has.
+            let sql = "UPDATE mailboxes SET titled = NULL WHERE position = ?1";
             if from == to {
+                step.execute(sql, (mailbox,)).await?;
                 return Ok(Renamed::Done);
             }
             // It may take back a name that it had.
@@ -199,6 +204,7 @@ impl Store {
             {
                 return Ok(Renamed::Taken);
             }
+            step.execute(sql, (mailbox,)).await?;
             let sql = "UPDATE mailboxes SET name = ?2 WHERE position = ?1";
             step.execute(sql, (mailbox, to.to_string())).await?;
             let sql = "DELETE FROM forwards WHERE name = ?1";
@@ -239,7 +245,7 @@ impl Store {
             let (own, other): (i64, i64) = (row.get(0)?, row.get(1)?);
             drop(rows);
             for sql in [
-                "UPDATE mailboxes SET (used_at, conversation, process) =
+                "UPDATE mailboxes SET titled = NULL, (used_at, conversation, process) =
                     (SELECT used_at, conversation, process FROM mailboxes WHERE position = ?1)
                     WHERE position = ?2",
                 "UPDATE inbox SET mailbox = ?2 WHERE mailbox = ?1",
@@ -261,6 +267,11 @@ impl Store {
         Ok(taken)
     }
 
+    /// What the mailbox is called now that gets the mail for this name.
+    pub async fn name_now(&self, name: &SessionName) -> Result<Option<SessionName>, StoreError> {
+        self.current_name(self.now(), name).await
+    }
+
     /// Which process the last session of the mailbox `name` was, if that is known.
     pub async fn process_of(&self, name: &SessionName) -> Result<Option<String>, StoreError> {
         let sql = "SELECT process FROM mailboxes WHERE position = ?1";
@@ -274,6 +285,17 @@ impl Store {
         }
     }
 
+    /// The process of each mailbox, where it is known.
+    pub async fn processes(&self) -> Result<Vec<(SessionName, String)>, StoreError> {
+        let sql = "SELECT name, process FROM mailboxes WHERE process IS NOT NULL";
+        let mut rows = self.connection.query(sql, ()).await?;
+        let mut processes = Vec::new();
+        while let Some(row) = rows.next().await? {
+            processes.push((parsed(row.get(0)?)?, row.get(1)?));
+        }
+        Ok(processes)
+    }
+
     pub async fn set_process(
         &self,
         name: &SessionName,
@@ -285,6 +307,39 @@ impl Store {
             .await?;
         Ok(())
     }
+}
+
+/// Names that a session gets without asking for one.
+impl Store {
+    /// Whether nobody chose this mailbox's name: it is that of its folder, or came from a title.
+    pub async fn is_given(&self, name: &SessionName) -> Result<bool, StoreError> {
+        let sql = "SELECT folder, titled FROM mailboxes WHERE name = ?1";
+        let mut rows = self.connection.query(sql, (name.to_string(),)).await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(false);
+        };
+        let (folder, titled): (Vec<u8>, Option<String>) = (row.get(0)?, row.get(1)?);
+        let folder = Path::new(OsStr::from_bytes(&folder));
+        Ok(is_default(folder, name) || titled.is_some_and(|titled| titled == name.as_str()))
+    }
+
+    /// The name that the mailbox has now came from a title, and may change with it.
+    pub async fn set_titled(&self, name: &SessionName) -> Result<(), StoreError> {
+        let sql = "UPDATE mailboxes SET titled = name WHERE name = ?1";
+        self.connection.execute(sql, (name.to_string(),)).await?;
+        Ok(())
+    }
+}
+
+/// The name for a session with this title, and what to try after it if others have that: `-2`, `-3`.
+/// `None` if nothing in it can be in a name, or if a reader could take it for somebody else.
+pub fn title_name(title: &str, number: u32) -> Option<SessionName> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
+    let words = title.split(|c| !allowed(c)).filter(|word| !word.is_empty());
+    let plain = words.collect::<Vec<_>>().join("-").to_ascii_lowercase();
+    let plain = plain.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    let name = numbered(plain, number)?;
+    (!name.passes_for_another()).then_some(name)
 }
 
 async fn renaming(
@@ -404,11 +459,18 @@ fn default_name(folder: &Path, number: u32) -> SessionName {
             _ => plain.to_owned(),
         },
     };
+    numbered(&plain, number).expect("only characters of a name are left")
+}
+
+/// Cut where it would be too long.
+fn numbered(plain: &str, number: u32) -> Option<SessionName> {
     let end = match number {
         1 => String::new(),
         number => format!("-{number}"),
     };
     let start = &plain[..plain.len().min(NAME_MAX - end.len())];
-    let name = format!("{start}{end}");
-    name.parse().expect("only characters of a name are left")
+    if start.is_empty() {
+        return None;
+    }
+    format!("{start}{end}").parse().ok()
 }

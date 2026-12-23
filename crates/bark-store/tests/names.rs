@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use bark_proto::{
-    Draft, End, MachineKey, MessageId, Refusal, SessionName, SigningKey, Text, Verified,
+    Draft, End, MachineKey, MessageId, NAME_MAX, Refusal, SessionName, SigningKey, Text, Verified,
 };
-use bark_store::{Acked, Limits, Part, Receipt, Received, Renamed, Store, StoreKey};
+use bark_store::{Acked, Limits, Part, Receipt, Received, Renamed, Store, StoreKey, title_name};
 use tempfile::TempDir;
 
 const LIMITS: Limits = Limits {
@@ -770,4 +770,64 @@ async fn the_process_of_a_mailbox_is_that_of_its_last_session() {
         None,
         "not said yet"
     );
+}
+
+#[test]
+fn a_title_becomes_a_name() {
+    let named = |title: &str, number| title_name(title, number).map(|name| name.to_string());
+    let long = "x".repeat(200);
+    for (title, name) in [
+        ("Fix the login!", Some("fix-the-login")),
+        ("  --api_v1.2 -- (new) ", Some("api_v1.2-new")),
+        ("..hidden", Some("hidden")),
+        ("a@b/c\nd\u{202e}e", Some("a-b-c-d-e")),
+        ("", None),
+        ("日本", None),
+        ("...", None),
+        ("The user", Some("the-user")),
+        ("USER", None),
+        ("Claude Code", None),
+    ] {
+        assert_eq!(named(title, 1).as_deref(), name, "{title}");
+    }
+    assert_eq!(named("front", 2).as_deref(), Some("front-2"));
+    let cut = named(&long, 12).unwrap();
+    assert!(cut.ends_with("x-12") && cut.len() == NAME_MAX, "{cut}");
+}
+
+#[tokio::test]
+async fn only_a_name_that_nobody_chose_is_given() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    let given = async |node: &Node, its: &str| node.store.is_given(&name(its)).await.unwrap();
+    assert!(given(&node, "web").await);
+    assert!(!given(&node, "nobody").await);
+    node.rename("web", "front").await;
+    assert!(!given(&node, "front").await);
+    node.store.set_titled(&name("front")).await.unwrap();
+    assert!(given(&node, "front").await);
+    node.rename("front", "other").await;
+    node.rename("other", "front").await;
+    assert!(!given(&node, "front").await, "chosen this time");
+    node.store.set_titled(&name("front")).await.unwrap();
+    node.leave("front").await;
+    let new = node.enter("/src/web").await;
+    assert_eq!(node.take_over(&new, "front").await, Renamed::Done);
+    assert!(!given(&node, "front").await, "chosen too");
+    node.store.set_titled(&name("front")).await.unwrap();
+    node.rename("front", "front").await;
+    assert!(!given(&node, "front").await);
+}
+
+#[tokio::test]
+async fn a_mailbox_that_is_held_is_not_free() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    node.leave("web").await;
+    let (web, folder) = (name("web"), Path::new("/src/web"));
+    let held = [web.clone()];
+    let other = node.store.enter_one_of(folder, &[&web], &held).await;
+    assert_eq!(other.unwrap(), name("web-2"));
+    let own = node.store.enter_one_of(folder, &[&web], &[]).await;
+    assert_eq!(own.unwrap(), web);
 }

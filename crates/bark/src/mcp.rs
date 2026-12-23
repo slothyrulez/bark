@@ -147,7 +147,11 @@ impl Session {
         // What was asked was meant for the other mailbox. Unless it was renamed just before the node
         // stopped.
         let renamed = matches!(request, Request::Rename(to) if *to == name);
-        if before.is_some_and(|before| before != name) && !renamed {
+        if let Some(before) = before
+            && before != name
+            && !renamed
+            && !leads_to(&mut client, before, &name).await
+        {
             self.client = Some(client);
             return Err(Failure::Moved { to: name, asked });
         }
@@ -179,4 +183,10 @@ impl Session {
             other => Err(unexpected(other)),
         }
     }
+}
+
+/// Whether it is the same mailbox, which got the name of its Claude Code session meanwhile.
+async fn leads_to(client: &mut Client, before: SessionName, name: &SessionName) -> bool {
+    let now = client.ask(&Request::Current(before)).await;
+    matches!(now, Ok(Reply::Current(Some(now))) if now == *name)
 }
