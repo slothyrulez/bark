@@ -8,7 +8,8 @@ wait.
 
 ## Not released yet
 
-**The link between machines changes.** Update all paired machines together.
+**The link between machines changes.** Update all paired machines together. An older bark cannot open the database any more after
+that, so there is no way back to 0.2.0.
 
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for
