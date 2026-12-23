@@ -1,0 +1,349 @@
+//! `bark service`: the node as a systemd user service, so that it runs before any session.
+
+use std::error::Error;
+use std::fs;
+use std::io::{self, ErrorKind, Write as _};
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
+
+use bark_node::{Client, Folders};
+use rustix::process::{Pid, Signal, kill_process_group};
+
+use crate::setup::Change;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const UNIT: &str = "bark.service";
+
+pub fn service(change: Change) -> Result<ExitCode> {
+    if cfg!(target_os = "macos") {
+        return Err("on a Mac, bark cannot run as a service yet, so nothing changed".into());
+    }
+    let folders = Folders::locate(|name| std::env::var_os(name))?;
+    let program = std::env::current_exe()?;
+    let path = path()?;
+    let unit = unit(&program, &folders)?;
+    let before = read(&path)?;
+    // Replaced from a shell with other folders, the service of the user would be lost.
+    let others = before.as_deref().filter(|it| !is_for(it, &folders));
+    let others = others.map(|it| data_of(it).unwrap_or("?").to_owned());
+    let mut said = match (change, others) {
+        (Change::Show, _) if before.as_deref() == Some(&unit) => {
+            format!("bark runs as a service already: {}\n", path.display())
+        }
+        (Change::Show, others) => {
+            let now = match others {
+                Some(data) => Some(format!(
+                    "{} runs bark for other folders: {data}. ",
+                    path.display()
+                )),
+                None => before
+                    .as_deref()
+                    .and_then(program_of)
+                    .map(|it| format!("{} runs {it} now. ", path.display())),
+            };
+            format!(
+                "{}bark would write {}:\n\n{unit}\nand run:\n  systemctl --user daemon-reload\n  \
+                systemctl --user enable --now {UNIT}\n\n`bark service --write` does that.\n",
+                now.unwrap_or_default(),
+                path.display()
+            )
+        }
+        (Change::Write, Some(data)) => {
+            return Err(format!(
+                "{} runs bark for other folders: {data}, so nothing changed. Take it out first with \
+                `bark service --remove`, with the BARK_* settings of that service",
+                path.display()
+            )
+            .into());
+        }
+        (Change::Remove, Some(data)) => {
+            return Err(format!(
+                "{} runs bark for other folders: {data}, so nothing changed. Run this with the BARK_* \
+                settings of that service",
+                path.display()
+            )
+            .into());
+        }
+        (Change::Write, None) => {
+            let runs = runs(&folders, Duration::ZERO);
+            let was_active = before.is_some() && is_active();
+            fs::create_dir_all(path.parent().ok_or("the unit has no folder")?)?;
+            let new = path.with_extension("service.new");
+            fs::write(&new, &unit)?;
+            fs::rename(&new, &path)?;
+            systemctl(&["daemon-reload"])?;
+            systemctl(&["enable", "--now", UNIT])?;
+            if !runs && !self::runs(&folders, Duration::from_secs(5)) {
+                return Err(format!(
+                    "systemd did not start the node. `journalctl --user -u {UNIT}` says why, or the end of {}",
+                    folders.log().display()
+                )
+                .into());
+            }
+            let mut said =
+                "The node runs as a service now: systemd starts it again after a crash.\n"
+                    .to_owned();
+            if was_active && before.as_deref() != Some(&unit) {
+                // `enable --now` leaves a service that runs as it is.
+                said.push_str(&format!(
+                    "It still runs as it was set up before. To use the new setup:\n  systemctl --user restart {UNIT}\n"
+                ));
+            } else if runs && !was_active && !is_active() {
+                said.push_str(&format!(
+                    "A node runs already, which a session started. The service takes over when it stops. To \
+                    stop it now:\n  pkill -u \"$USER\" -fx \"{} node --background\"\n  systemctl --user start {UNIT}\n",
+                    program.display()
+                ));
+            }
+            said
+        }
+        (Change::Remove, None) if before.is_none() => {
+            return say("bark does not run as a service.\n");
+        }
+        (Change::Remove, None) => {
+            let was_active = is_active();
+            systemctl(&["disable", "--now", UNIT])?;
+            fs::remove_file(&path)?;
+            systemctl(&["daemon-reload"])?;
+            return say(if was_active {
+                "bark no longer runs as a service. Its node stopped, and the next session starts it again.\n"
+            } else {
+                "bark no longer runs as a service.\n"
+            });
+        }
+    };
+    if !lingers() {
+        said.push_str(
+            "Without lingering, systemd starts it when you log in and stops it when you log out. To have it \
+            run from the start of the computer on:\n  loginctl enable-linger\n",
+        );
+    }
+    say(&said)
+}
+
+/// Whether systemd started a node for these folders. Cheap when there is no unit: each client that finds
+/// no node asks this. Never longer than a few seconds, so that it can still start the node itself.
+pub fn start(folders: &Folders) -> bool {
+    let Ok(path) = path() else { return false };
+    let Ok(Some(unit)) = read(&path) else {
+        return false;
+    };
+    let until = Some(Instant::now() + Duration::from_secs(3));
+    // A unit for other folders would start another node.
+    is_for(&unit, folders)
+        && output(&["is-enabled", UNIT], until).is_ok_and(|said| said.trim() == "enabled")
+        && output(&["start", UNIT], until).is_ok()
+}
+
+fn is_for(unit: &str, folders: &Folders) -> bool {
+    environment(folders).iter().all(|line| {
+        line.as_ref()
+            .is_ok_and(|line| unit.lines().any(|it| it == line))
+    })
+}
+
+/// As the unit has it.
+fn data_of(unit: &str) -> Option<&str> {
+    let line = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("Environment=\"BARK_DATA_DIR="))?;
+    line.strip_suffix('"')
+}
+
+fn path() -> Result<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let config =
+        absolute("XDG_CONFIG_HOME").or_else(|| absolute("HOME").map(|home| home.join(".config")));
+    let config = config.ok_or("neither XDG_CONFIG_HOME nor HOME is set")?;
+    Ok(config.join("systemd/user").join(UNIT))
+}
+
+fn read(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn unit(program: &Path, folders: &Folders) -> Result<String> {
+    let program = text(program, "the path of bark")?;
+    let mut lines = String::new();
+    for line in environment(folders) {
+        lines.push_str(&line?);
+        lines.push('\n');
+    }
+    Ok(format!(
+        "# Written by `bark service --write`. `bark service --remove` takes it out.\n\
+        [Unit]\n\
+        Description=bark node, which keeps and delivers the messages of agents\n\
+        StartLimitIntervalSec=5min\n\
+        StartLimitBurst=5\n\
+        \n\
+        [Service]\n\
+        # Not notify: a node that ends at once because another one runs would count as failed.\n\
+        Type=exec\n\
+        ExecStart={} node --background\n\
+        {lines}\
+        Restart=on-failure\n\
+        RestartSec=2s\n\
+        # 3: another node runs already. That is no failure, and trying again would not help.\n\
+        SuccessExitStatus=3\n\
+        RestartPreventExitStatus=3\n\
+        \n\
+        [Install]\n\
+        WantedBy=default.target\n",
+        program_word(program)?
+    ))
+}
+
+/// All three folders, so that the node does not depend on what systemd sets.
+fn environment(folders: &Folders) -> [Result<String>; 3] {
+    let line = |name, path: &Path| -> Result<String> {
+        let path = text(path, "a folder of bark")?;
+        Ok(format!("Environment=\"{name}={}\"", escaped(path)))
+    };
+    [
+        line("BARK_CONFIG_DIR", &folders.config),
+        line("BARK_DATA_DIR", &folders.data),
+        line("BARK_RUNTIME_DIR", &folders.runtime),
+    ]
+}
+
+/// A line break would add lines to the unit.
+fn text<'a>(path: &'a Path, what: &str) -> Result<&'a str> {
+    let text = path.to_str().ok_or(format!("{what} is not UTF-8"))?;
+    if text.chars().any(char::is_control) {
+        return Err(format!(
+            "{what} has a line break or another control character, which a unit cannot hold"
+        )
+        .into());
+    }
+    Ok(text)
+}
+
+/// What systemd reads as the path of this program. It refuses one with `"` or `\\`, and takes `$` as it
+/// is.
+fn program_word(program: &str) -> Result<String> {
+    if program.contains(['"', '\\']) {
+        return Err(format!(
+            "systemd cannot start a program whose path has `\"` or `\\`: {program}"
+        )
+        .into());
+    }
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-+,:@".contains(&byte);
+    let word = program.replace('%', "%%");
+    Ok(if program.bytes().all(plain) {
+        word
+    } else {
+        format!("\"{word}\"")
+    })
+}
+
+/// What systemd reads as this text, between quotes in `Environment=`.
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    for character in text.chars() {
+        match character {
+            '\\' | '"' => out.extend(['\\', character]),
+            '%' => out.push_str("%%"),
+            _ => out.push(character),
+        }
+    }
+    out
+}
+
+/// The program in the `ExecStart` of a unit, if it is not this one's.
+fn program_of(unit: &str) -> Option<String> {
+    let line = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="))?;
+    Some(
+        line.strip_suffix(" node --background")
+            .unwrap_or(line)
+            .into(),
+    )
+}
+
+/// Whether a node can be reached within `patience`.
+#[tokio::main(flavor = "current_thread")]
+async fn runs(folders: &Folders, patience: Duration) -> bool {
+    let until = Instant::now() + patience;
+    loop {
+        if Client::connect(folders).await.is_ok() {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn is_active() -> bool {
+    output(&["is-active", UNIT], None).is_ok_and(|said| said.trim() == "active")
+}
+
+/// Without it, a user's services start at login and end with the last one.
+fn lingers() -> bool {
+    let user = rustix::process::getuid().as_raw().to_string();
+    let said = Command::new("loginctl")
+        .args(["show-user", &user, "--property=Linger", "--value"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    said.is_ok_and(|said| String::from_utf8_lossy(&said.stdout).trim() == "yes")
+}
+
+fn systemctl(args: &[&str]) -> Result<()> {
+    output(args, None).map(|_| ())
+}
+
+/// Ended with all it started if it does not end before `until`.
+fn output(args: &[&str], until: Option<Instant>) -> Result<String> {
+    let child = Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err("systemctl is missing: bark service needs systemd".into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    while let Some(until) = until
+        && child.try_wait()?.is_none()
+    {
+        if Instant::now() >= until {
+            let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+            let _ = child.wait();
+            return Err(
+                format!("systemctl --user {} did not answer in time", args.join(" ")).into(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ran = child.wait_with_output()?;
+    if !ran.status.success() {
+        let why = String::from_utf8_lossy(&ran.stderr);
+        return Err(format!("systemctl --user {} failed: {}", args.join(" "), why.trim()).into());
+    }
+    Ok(String::from_utf8_lossy(&ran.stdout).into())
+}
+
+fn say(text: &str) -> Result<ExitCode> {
+    io::stdout().write_all(text.as_bytes())?;
+    Ok(ExitCode::SUCCESS)
+}
