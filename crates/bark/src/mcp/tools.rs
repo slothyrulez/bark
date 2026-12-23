@@ -209,7 +209,8 @@ impl Server {
         let is_error = answer.is_err();
         let mut said = vec![answer.unwrap_or_else(|error| error)];
         let news = self.session.lock().await.went_on.take();
-        said.extend(news.as_ref().map(went_on));
+        // The agent sees both parts in one line otherwise.
+        said.extend(news.map(|name| format!("\n{}", went_on(&name))));
         let said = said.into_iter().map(ContentBlock::text).collect();
         match is_error {
             true => CallToolResult::error(said),

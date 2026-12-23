@@ -15,7 +15,7 @@ pub fn unexpected(reply: Reply) -> ClientError {
 /// For the agent, once: nothing else tells it that its process is another one.
 pub fn went_on(name: &SessionName) -> String {
     format!(
-        "your session moved to the background, and you are {name} there too, with the mail of that name."
+        "bark: your session moved to the background, and you are {name} there too, with the mail of that name."
     )
 }
 

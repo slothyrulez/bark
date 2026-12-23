@@ -18,7 +18,7 @@ use tempfile::TempDir;
 
 const JOB: &str = "4f6147ba";
 
-const MOVED: &str = "your session moved to the background, and you are front there too, with the mail of \
+const MOVED: &str = "bark: your session moved to the background, and you are front there too, with the mail of \
     that name.";
 
 /// What Claude Code writes about its sessions.
@@ -144,7 +144,7 @@ async fn a_session_that_moves_to_the_background_keeps_its_name_and_its_mail() {
     assert_eq!(messages[0]["text"], "before");
     assert_eq!(messages[1]["text"], "after");
     let heard = prompt(&place);
-    assert!(heard.starts_with(&format!("bark: {MOVED}\n")), "{heard}");
+    assert!(heard.starts_with(&format!("{MOVED}\n")), "{heard}");
     assert!(!prompt(&place).contains("moved"), "only once");
 
     // Nobody works in the old one any more. Should somebody do, it is another session.
@@ -171,7 +171,7 @@ async fn it_also_hears_that_it_moved_when_it_calls_a_tool() {
     let mut new = background(&place, &claude, "/src/web");
     let mut inbox = || new.ask("tools/call", json!({"name": "inbox", "arguments": {}}));
     let first = inbox()["result"]["content"].clone();
-    assert_eq!(first[1]["text"], MOVED, "{first}");
+    assert_eq!(first[1]["text"], format!("\n{MOVED}"), "{first}");
     assert_eq!(inbox()["result"]["content"].as_array().unwrap().len(), 1);
 }
 
