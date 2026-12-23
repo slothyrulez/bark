@@ -25,6 +25,8 @@ wait.
   start your sessions again
 - **`send` says what happened to a message for another machine.** It waits up to a second for that machine, so it normally says
   "delivered". Before, it said "not delivered yet" each time. If the machine is not connected, it says so
+- **On Linux the node can run as a service**, so a machine receives messages before anybody opens Claude Code: `bark service`
+  shows how, and `--write` sets it up. [Start with the computer](docs/install.md#start-with-the-computer)
 
 ## 0.2.0 — 2026-12-23
 
