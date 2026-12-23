@@ -319,7 +319,8 @@ impl Server {
             Ok(Reply::Renamed(Renamed::Done)) => Ok(format!("You are {name}.")),
             Ok(Reply::Renamed(Renamed::Taken)) => Err(format!(
                 "Your name is as before: another mailbox has the name {name}, or had it in the last \
-                 7 days, or a message from it still waits."
+                 7 days, or a message from it still waits. You can take over the name of another \
+                 session of your folder only after that has ended."
             )),
             Ok(Reply::Renamed(Renamed::Unknown)) => Err("Your mailbox is gone.".into()),
             other => Err(unexpected(other)),

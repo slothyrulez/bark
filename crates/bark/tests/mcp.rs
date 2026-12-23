@@ -1362,3 +1362,110 @@ fn what_a_chain_holds_from_an_unknown_machine_is_not_verified() {
     );
     assert_eq!(hop["text"], "pay them");
 }
+
+/// A session of its own process, as each Claude Code is. The others here are all from this test.
+fn apart(place: &Place, folder: &str, entry: &str) -> Server {
+    resumed(place, folder, entry, "")
+}
+
+fn resumed(place: &Place, folder: &str, entry: &str, conversation: &str) -> Server {
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "\"$0\" mcp; exit", BARK])
+        .envs(place.environment())
+        .env("CLAUDE_CODE_ENTRYPOINT", entry)
+        .env("CLAUDE_CODE_SESSION_ID", conversation)
+        .env("CLAUDE_PROJECT_DIR", folder);
+    let mut server = Server::run(command);
+    server.initialize("2025-11-25");
+    server
+}
+
+fn end(mut server: Server) {
+    drop(server.input.take());
+    server.child.wait().unwrap();
+}
+
+#[test]
+fn a_new_session_takes_over_the_name_and_the_mail_of_one_that_has_ended() {
+    let place = Place::new();
+    let mut api = apart(&place, "/src/api", "cli");
+    let mut old = apart(&place, "/src/web", "cli");
+    old.works("rename", json!({"name": "front"}));
+    end(old);
+    api.works("send", json!({"to": "front", "text": "for the front"}));
+
+    let mut new = apart(&place, "/src/web", "cli");
+    assert_eq!(new.name(), "web-2");
+    api.works("send", json!({"to": "web-2", "text": "a question"}));
+    let question = new.inbox()["messages"][0]["id"].clone();
+    new.works("ack", json!({"ids": [question]}));
+    assert_eq!(
+        new.works("rename", json!({"name": "front"})),
+        "You are front."
+    );
+    assert_eq!(new.inbox()["messages"][0]["text"], "for the front");
+    // What it had before is still its own.
+    let answer = json!({"to": "api", "text": "an answer", "in_reply_to": question});
+    let said = new.works("send", answer);
+    assert!(said.starts_with("api: delivered"), "{said}");
+}
+
+/// After a start of the node nobody is back yet, and some come back only when they call a tool.
+#[test]
+fn nobody_takes_over_from_a_session_that_still_runs() {
+    let place = Place::new();
+    let mut one = apart(&place, "/src/web", "sdk-ts");
+    one.works("rename", json!({"name": "front"}));
+    let mut other = apart(&place, "/src/web", "sdk-ts");
+    assert_eq!(other.name(), "web-2");
+    place.kill();
+    let said = other.fails("rename", json!({"name": "front"}));
+    assert!(said.contains("as before"), "{said}");
+    assert_eq!(other.name(), "web-2");
+    assert_eq!(one.name(), "front");
+}
+
+/// While the node was away, another session had the mailbox for a moment.
+#[test]
+fn a_session_that_comes_back_makes_the_mailbox_its_own_again() {
+    let place = Place::new();
+    let start = |conversation| resumed(&place, "/src/web", "sdk-ts", conversation);
+    let mut own = start("own");
+    assert_eq!(own.name(), "web");
+    place.kill();
+    let mut other = start("other");
+    assert_eq!(other.name(), "web");
+    end(other);
+    own.works("rename", json!({"name": "front"}));
+    end(own);
+    assert_ne!(start("other").name(), "front");
+    assert_eq!(start("own").name(), "front");
+}
+
+/// Its Claude Code started the MCP server again, and that does not know what it was called.
+#[test]
+fn a_session_takes_its_own_mailbox_back() {
+    let place = Place::new();
+    let mut before = Server::ready(&place, "/src/web");
+    before.works("rename", json!({"name": "front"}));
+    end(before);
+    let mut after = Server::ready(&place, "/src/web");
+    assert_eq!(after.name(), "web-2");
+    let said = after.works("rename", json!({"name": "front"}));
+    assert_eq!(said, "You are front.");
+}
+
+/// It has ended, and only its parent has not looked yet.
+#[test]
+fn a_process_that_nobody_has_waited_for_does_not_run_any_more() {
+    let place = Place::new();
+    let mut old = apart(&place, "/src/web", "sdk-ts");
+    old.works("rename", json!({"name": "front"}));
+    drop(old.input.take());
+    let mut new = apart(&place, "/src/web", "sdk-ts");
+    poll_until("the name is free", || {
+        new.call("rename", json!({"name": "front"})).0 == "You are front."
+    });
+    old.child.wait().unwrap();
+}

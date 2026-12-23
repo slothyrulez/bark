@@ -1720,6 +1720,44 @@ async fn a_hook_tells_which_conversation_its_session_has_now() {
     assert_eq!(back.as_str(), "web-2");
 }
 
+/// The node was started again after a `/clear`. The MCP server still says what it was started with.
+#[tokio::test]
+async fn a_session_that_comes_back_by_name_keeps_the_newer_conversation() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let (mut other, mut web) = (node.client().await, node.client().await);
+    resume(&mut other, "/src/web", "1").await;
+    assert_eq!(resume(&mut web, "/src/web", "2").await.as_str(), "web-2");
+    let mut hook = node.client().await;
+    let wait = Request::Wait {
+        session: session(),
+        conversation: Some("cleared".into()),
+        says_heard: false,
+    };
+    let nothing = tokio::time::timeout(Duration::from_millis(200), hook.ask(&wait)).await;
+    assert!(nothing.is_err(), "{nothing:?}");
+    drop((other, web, hook));
+    node.stop();
+
+    let node = start(&folders);
+    let mut web = node.client().await;
+    let back = Request::Enter {
+        folder: "/src/web".into(),
+        before: Some("web-2".parse().unwrap()),
+        conversation: Some("2".into()),
+    };
+    let entered = web.ask(&back).await.unwrap();
+    assert_eq!(entered, Reply::Entered("web-2".parse().unwrap()));
+    drop(web);
+    node.stop();
+
+    let node = start(&folders);
+    let mut web = node.client().await;
+    let back = resume(&mut web, "/src/web", "cleared").await;
+    assert_eq!(back.as_str(), "web-2");
+}
+
 /// It refuses a request with a field that it does not know, and it may run on after an update.
 #[tokio::test]
 async fn an_older_node_is_asked_again_without_the_conversation() {

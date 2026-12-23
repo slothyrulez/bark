@@ -105,6 +105,17 @@ impl Node {
         self.store.rename(&name(from), &name(to)).await.unwrap()
     }
 
+    async fn leads_to(&self, one: &str, other: &str) -> bool {
+        let [one, other] = [one, other].map(name);
+        let one = self.store.leads_to(&one).await.unwrap();
+        one.is_some() && one == self.store.leads_to(&other).await.unwrap()
+    }
+
+    async fn take_over(&mut self, from: &str, to: &str) -> Renamed {
+        let taken = self.store.take_over(&name(from), &name(to)).await;
+        taken.unwrap()
+    }
+
     async fn handed(&mut self, to: &str) -> (Received, MessageId) {
         let message = message(to);
         let received = self.store.handed(&message, DAY * 30, &LIMITS);
@@ -139,9 +150,13 @@ fn other() -> MachineKey {
 }
 
 fn message(to: &str) -> Verified {
+    message_from("api", to)
+}
+
+fn message_from(from: &str, to: &str) -> Verified {
     SigningKey::from_bytes(&[2; 32]).sign(Draft {
         id: MessageId::random(),
-        from: name("api"),
+        from: name(from),
         to: name(to),
         to_machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
         in_reply_to: None,
@@ -225,9 +240,37 @@ async fn a_returning_session_takes_back_its_folders_free_mailbox() {
     assert_eq!(node.enter("/other/web").await, "web-3", "not its folder");
     assert_eq!(node.enter("/src/web").await, "web-2");
 
-    assert_eq!(node.rename("web-2", "front").await, Renamed::Done);
-    node.leave("front").await;
-    assert_eq!(node.enter("/src/web").await, "front");
+    node.leave("web-2").await;
+    assert_eq!(node.enter("/src/web").await, "web-2");
+}
+
+/// Somebody chose that name for what its session does, and writes to it for that.
+#[tokio::test]
+async fn a_mailbox_with_a_chosen_name_waits_for_its_own_session() {
+    let mut node = Node::new().await;
+    let long = format!("/src/{}", "x".repeat(100));
+    for (folder, own) in [("/src/web", "web"), (long.as_str(), &"x".repeat(64))] {
+        for chosen in [
+            "front", "web-", "web-0", "web-1", "web-02", "web-2b", "webs-2", "x-2",
+        ] {
+            assert_eq!(node.resume(folder, "its").await, own);
+            assert_eq!(node.rename(own, chosen).await, Renamed::Done);
+            node.leave(chosen).await;
+            let other = node.resume(folder, "new").await;
+            assert_ne!(other, chosen, "a new session");
+            node.leave(&other).await;
+            assert_eq!(node.come_back(folder, chosen).await, chosen, "by its name");
+            node.leave(chosen).await;
+            assert_eq!(
+                node.resume(folder, "its").await,
+                chosen,
+                "by its conversation"
+            );
+            // The next round starts with its default name.
+            node.leave(chosen).await;
+            node = Node::new().await;
+        }
+    }
 }
 
 #[tokio::test]
@@ -459,7 +502,7 @@ async fn renaming_a_mailbox_without_a_session_does_not_make_it_live() {
     node.enter("/src/web").await;
     node.leave("web").await;
     assert_eq!(node.rename("web", "front").await, Renamed::Done);
-    assert_eq!(node.enter("/src/web").await, "front");
+    assert_eq!(node.come_back("/src/web", "front").await, "front");
 }
 
 #[tokio::test]
@@ -561,7 +604,7 @@ async fn a_resumed_conversation_gets_its_own_mailbox_back() {
 }
 
 #[tokio::test]
-async fn an_unknown_conversation_takes_the_oldest_free_mailbox() {
+async fn an_unknown_conversation_takes_the_oldest_free_mailbox_with_a_default_name() {
     let mut node = Node::new().await;
     node.resume("/src/web", "one").await;
     node.resume("/src/web", "two").await;
@@ -636,4 +679,95 @@ async fn a_conversation_moves_to_the_mailbox_that_its_session_took() {
     node.store.remember(&name("web"), "two").await.unwrap();
     node = node.reopen().await;
     assert_eq!(node.resume("/src/web", "two").await, "web");
+}
+
+/// Claude Code may tell the MCP server another conversation at the start than its hooks a moment later.
+#[tokio::test]
+async fn a_chosen_mailbox_keeps_its_conversation_when_another_session_has_the_same() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    node.leave("front").await;
+    assert_eq!(node.resume("/src/web", "start").await, "web-2");
+    let other = name("web-2");
+    node.store.remember(&other, "one").await.unwrap();
+    node.leave("web-2").await;
+    assert_eq!(node.resume("/src/web", "one").await, "front");
+}
+
+#[tokio::test]
+async fn whoever_had_a_mailbox_before_does_not_get_it_under_its_chosen_name() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    node.leave("web").await;
+    assert_eq!(
+        node.enter("/src/web").await,
+        "web",
+        "without a conversation"
+    );
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    node.leave("front").await;
+    assert_ne!(node.resume("/src/web", "one").await, "front");
+}
+
+/// A new session every day with the same task.
+#[tokio::test]
+async fn a_new_session_takes_over_the_name_and_the_mail_of_a_closed_one() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    node.leave("front").await;
+    let (_, waits) = node.handed("front").await;
+    assert_eq!(node.resume("/src/web", "two").await, "web-2");
+    let (_, own) = node.handed("web-2").await;
+    let sent = message_from("web-2", "far");
+    node.store.queue(from_ref(&sent), DAY).await.unwrap();
+    assert_eq!(node.take_over("web-2", "front").await, Renamed::Done);
+    assert_eq!(node.waiting("front").await, [waits, own]);
+    assert!(node.leads_to("web-2", "front").await, "its old name");
+    node.wait(DAY).await;
+    assert_eq!(node.notices("front").await, 1, "of what it sent before");
+    assert_ne!(node.enter("/src/web").await, "front", "it is in use");
+    node.leave("front").await;
+    assert_ne!(node.resume("/src/web", "one").await, "front");
+    assert_eq!(node.resume("/src/web", "two").await, "front");
+}
+
+#[tokio::test]
+async fn a_name_that_is_in_use_or_of_another_folder_is_not_taken_over() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    node.enter("/src/web").await;
+    node.enter("/src/db").await;
+    assert_eq!(node.take_over("web-2", "web").await, Renamed::Taken);
+    assert_eq!(node.take_over("web-2", "nobody").await, Renamed::Taken);
+    node.leave("web").await;
+    assert_eq!(node.take_over("db", "web").await, Renamed::Taken);
+    assert_eq!(node.take_over("web-2", "web-2").await, Renamed::Taken);
+    assert_eq!(node.take_over("web-2", "web").await, Renamed::Done);
+    assert_eq!(node.take_over("web", "web").await, Renamed::Taken);
+}
+
+#[tokio::test]
+async fn the_process_of_a_mailbox_is_that_of_its_last_session() {
+    let mut node = Node::new().await;
+    let web = name("web");
+    assert_eq!(node.store.process_of(&web).await.unwrap(), None);
+    node.enter("/src/web").await;
+    node.store
+        .set_process(&web, Some("1".into()))
+        .await
+        .unwrap();
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    node = node.reopen().await;
+    for its in ["web", "front"] {
+        let process = node.store.process_of(&name(its)).await.unwrap();
+        assert_eq!(process.as_deref(), Some("1"), "{its}");
+    }
+    node.come_back("/src/web", "front").await;
+    assert_eq!(
+        node.store.process_of(&web).await.unwrap(),
+        None,
+        "not said yet"
+    );
 }

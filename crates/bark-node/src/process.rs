@@ -52,7 +52,11 @@ fn look(pid: i32) -> Option<(Process, i32)> {
     // The name before this may hold anything, also a `)`.
     let (_, rest) = stat.rsplit_once(") ")?;
     let mut fields = rest.split(' ');
-    let parent = fields.nth(1)?.parse().ok()?;
+    // It has ended, and its parent has not asked how.
+    if fields.next()? == "Z" {
+        return None;
+    }
+    let parent = fields.next()?.parse().ok()?;
     let started = fields.nth(17)?.parse().ok()?;
     Some((Process { pid, started }, parent))
 }
