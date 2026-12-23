@@ -13,19 +13,13 @@ You tell one agent:
 
 The session **api** wakes up, answers, and its answer wakes yours. You copy nothing from one terminal to the other.
 
-## What you can say
+Two more:
 
-You talk to your agent as always, and it uses bark for the rest:
+> Ask **review** to look for bugs in my branch, and fix what it finds.
 
-| You want | You say |
-|---|---|
-| An answer from another project | *"Ask **api** which fields /login returns, and fix our types."* |
-| A second pair of eyes | *"Ask **review** to look for bugs in my branch, and fix what it finds."* |
-| To try it on another machine | *"Ask **tests** on my laptop whether the build works there."* |
-| To hand over | *"Tell **web** what we changed in the API today and what it has to adapt."* |
-| To tell everybody | *"Tell all sessions that the main branch is broken until I say so."* |
+> Ask **tests@laptop** whether the build works there too.
 
-What happens then, step by step: [Examples](docs/examples.md).
+What the agents do then, step by step, and more to try: [Examples](docs/examples.md).
 
 ## Why bark
 
