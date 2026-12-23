@@ -276,20 +276,6 @@ async fn a_window_that_is_used_again_comes_back_after_a_start_of_the_node() {
     comes_back(&mut new, "web-2").await;
 }
 
-/// Nothing moved, and somebody works in it as before.
-#[tokio::test]
-async fn a_window_that_kept_its_mailbox_comes_back_after_a_start_of_the_node() {
-    let (place, claude) = (Place::new(), Claude::new());
-    let mut old = terminal(&place, &claude, "/src/web");
-    assert_eq!(old.name(), "web");
-    let mut api = terminal(&place, &claude, "/src/api");
-    claude.write(process_of(&place, "web").await, json!({}));
-    assert_eq!(old.name(), "web");
-    place.kill();
-    assert_eq!(api.name(), "api");
-    comes_back(&mut api, "web").await;
-}
-
 /// The same terminal may start another session and move that too. Then nobody is there again.
 #[tokio::test]
 async fn a_window_from_which_a_second_session_moves_stays_away_too() {

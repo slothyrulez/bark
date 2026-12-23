@@ -645,34 +645,33 @@ async fn a_mailbox_in_use_is_not_given_away_and_stays_that_of_its_conversation()
 async fn a_conversation_comes_for_the_first_time_only_once() {
     let mut node = Node::new().await;
     assert!(!node.store.has_come("one").await.unwrap());
-    node.store.comes("one", None).await.unwrap();
-    node.store.comes("one", None).await.unwrap();
+    node.store.comes("one", Some("1"), None).await.unwrap();
+    node.store.comes("one", Some("1"), None).await.unwrap();
     node = node.reopen().await;
     assert!(node.store.has_come("one").await.unwrap());
     assert!(!node.store.has_come("two").await.unwrap());
 }
 
-/// The node may die right after it. Then the session asks again, but it does not come for the first time.
+/// The node may die right after it. Then the session does not come for the first time any more, and neither
+/// the window nor a new session may be faster.
 #[tokio::test]
 async fn a_conversation_comes_together_with_the_mailbox_that_it_left_behind() {
     let mut node = Node::new().await;
-    node.enter("/src/web").await;
-    node.enter("/src/web").await;
-    let window = "the window".to_owned();
-    for mailbox in ["web", "web-2"] {
-        let mailbox = name(mailbox);
-        let written = node.store.set_process(&mailbox, Some(window.clone())).await;
-        written.unwrap();
-    }
-    let left = name("web");
-    node.store.comes("one", Some(&left)).await.unwrap();
-    let live = node.store.mailboxes().await.unwrap();
-    assert_eq!(live, [(left, false), (name("web-2"), true)]);
+    let (web, folder) = (name("web"), Path::new("/src/web"));
+    let window = node.store.enter_one_of(folder, &[], &[], Some("window"));
+    assert_eq!(window.await.unwrap(), web);
+    let comes = node.store.comes("one", Some("background"), Some(&web));
+    comes.await.unwrap();
+    assert_eq!(
+        node.store.mailboxes().await.unwrap(),
+        [(web.clone(), false)]
+    );
     node = node.reopen().await;
     assert!(node.store.has_come("one").await.unwrap());
-    let others = node.store.processes().await.unwrap();
-    assert_eq!(others, [(name("web-2"), window)], "nobody holds it");
-    assert_eq!(node.resume("/src/web", "one").await, "web");
+    let its = node.store.mailbox_of(folder, "one").await.unwrap();
+    assert_eq!(its, Some(web.clone()));
+    let processes = node.store.processes().await.unwrap();
+    assert_eq!(processes, [(web, "background".to_owned())]);
 }
 
 /// Its mailbox may be somebody else's by the time that it comes back.
@@ -816,23 +815,26 @@ async fn the_process_of_a_mailbox_is_that_of_its_last_session() {
     let mut node = Node::new().await;
     let web = name("web");
     assert_eq!(node.store.process_of(&web).await.unwrap(), None);
-    node.enter("/src/web").await;
-    node.store
-        .set_process(&web, Some("1".into()))
-        .await
-        .unwrap();
+    let folder = Path::new("/src/web");
+    let entered = node.store.enter_one_of(folder, &[], &[], Some("1")).await;
+    assert_eq!(entered.unwrap(), web);
     assert_eq!(node.rename("web", "front").await, Renamed::Done);
     node = node.reopen().await;
     for its in ["web", "front"] {
         let process = node.store.process_of(&name(its)).await.unwrap();
         assert_eq!(process.as_deref(), Some("1"), "{its}");
     }
-    node.come_back("/src/web", "front").await;
-    assert_eq!(
-        node.store.process_of(&web).await.unwrap(),
-        None,
-        "not said yet"
-    );
+    // From the same step on, because the node may die right after it.
+    for (process, front) in [(Some("2"), name("front")), (None, name("web"))] {
+        node.leave("front").await;
+        let entered = node
+            .store
+            .enter_one_of(folder, &[&front], &[], process)
+            .await;
+        assert_eq!(entered.unwrap(), name("front"));
+        let its = node.store.process_of(&web).await.unwrap();
+        assert_eq!(its.as_deref(), process);
+    }
 }
 
 #[test]
@@ -917,8 +919,8 @@ async fn a_mailbox_that_is_held_is_not_free() {
     node.leave("web").await;
     let (web, folder) = (name("web"), Path::new("/src/web"));
     let held = [web.clone()];
-    let other = node.store.enter_one_of(folder, &[&web], &held).await;
+    let other = node.store.enter_one_of(folder, &[&web], &held, None).await;
     assert_eq!(other.unwrap(), name("web-2"));
-    let own = node.store.enter_one_of(folder, &[&web], &[]).await;
+    let own = node.store.enter_one_of(folder, &[&web], &[], None).await;
     assert_eq!(own.unwrap(), web);
 }

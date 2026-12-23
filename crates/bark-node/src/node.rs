@@ -780,6 +780,7 @@ impl Node {
                 None => (None, false),
             };
             let process = peer.pid.and_then(Process::parent);
+            let written = process.and_then(|process| serde_json::to_string(&process).ok());
             let all = self.store.processes().await?.into_iter();
             let all = all.filter_map(|(name, its)| Some((name, serde_json::from_str(&its).ok()?)));
             let (own, others): (Vec<(_, Process)>, Vec<_>) =
@@ -815,7 +816,8 @@ impl Node {
                 _ => None,
             };
             if let Some(conversation) = &conversation {
-                self.store.comes(conversation, left).await?;
+                let written = written.as_deref();
+                self.store.comes(conversation, written, left).await?;
             }
             if let Some(left) = left {
                 // Its connection has no mailbox any more.
@@ -826,12 +828,13 @@ impl Node {
                 held.retain(|name| name != left);
             }
             let known: Vec<_> = had.iter().chain(&its).chain(left).collect();
-            let name = self.store.enter_one_of(folder, &known, &held).await?;
+            let entered = self
+                .store
+                .enter_one_of(folder, &known, &held, written.as_deref());
+            let name = entered.await?;
             let went_on = left == Some(&name);
             let mailbox = self.store.leads_to(&name).await?;
             let is_back = its_own.is_some() && its_own == mailbox;
-            let written = process.and_then(|process| serde_json::to_string(&process).ok());
-            self.store.set_process(&name, written).await?;
             // It says what it was started with. Its hooks may have told a newer one since.
             if !is_back {
                 self.remember(&name, conversation).await;
