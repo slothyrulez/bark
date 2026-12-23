@@ -1042,7 +1042,7 @@ impl Node {
                 None => self.ask_machines(What::ToAll(all)).await,
             },
             // Asked again: the client did not hear the answer.
-            Ok(_) => self.reach(all, &[]).await,
+            Ok(_) => self.reach(all, Vec::new()).await,
             Err(error) => {
                 log(&error.to_string());
                 let _ = all.reply.send(Reply::Failed(error.to_string()));
@@ -1050,7 +1050,7 @@ impl Node {
         }
     }
 
-    async fn reach(&mut self, all: ToAll, others: &[Other]) {
+    async fn reach(&mut self, all: ToAll, mut others: Vec<Other>) {
         // Whoever left did not hear that anything was sent, and asks again.
         if all.reply.is_closed() {
             return;
@@ -1059,6 +1059,15 @@ impl Node {
             return;
         };
         let name = session.mailbox.clone();
+        // One may have left while the others were waited for. What is sent to it would arrive later.
+        let connected = self.machines.as_ref().map(Machines::connected);
+        let connected = connected.unwrap_or_default();
+        for other in &mut others {
+            if !connected.contains(&other.machine) {
+                other.said = Elsewhere::NotConnected;
+                other.is_new = false;
+            }
+        }
         let ToAll {
             id,
             text,
@@ -1066,7 +1075,7 @@ impl Node {
             reply,
             ..
         } = all;
-        let reached = self.try_reach(&name, id, text, content_type, others).await;
+        let reached = self.try_reach(&name, id, text, content_type, &others).await;
         let reached = reached.unwrap_or_else(|error| {
             log(&error.to_string());
             Reply::Failed(error.to_string())
@@ -1706,7 +1715,7 @@ impl Node {
                     // Nobody may be there any more.
                     let _ = reply.send(Reply::Elsewhere(machines.collect()));
                 }
-                What::ToAll(all) => self.reach(all, &machines).await,
+                What::ToAll(all) => self.reach(all, machines).await,
             }
         }
     }
@@ -1888,12 +1897,12 @@ fn missed_by(other: Option<&Other>, gets_it: bool) -> Option<Missed> {
         Some(Elsewhere::Sessions { sessions, .. }) if !gets_it && runs(sessions) => {
             Some(Missed::TooMany)
         }
+        None => Some(Missed::Unknown),
         _ if is_new => Some(Missed::JustConnected),
         _ if gets_it => None,
         Some(Elsewhere::Sessions { .. }) => Some(Missed::NoSession),
         Some(Elsewhere::NotConnected) => Some(Missed::NotConnected),
         Some(Elsewhere::Silent) => Some(Missed::Silent),
-        None => Some(Missed::Unknown),
     }
 }
 

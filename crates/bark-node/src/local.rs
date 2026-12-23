@@ -197,7 +197,7 @@ pub enum Missed {
     TooMany,
     /// Those that it named get it. Others may run there that were not back yet after its start.
     JustConnected,
-    /// It was sent before, and only the copies are kept.
+    /// It was sent before, and only the copies are kept: some may get it.
     Unknown,
 }
 

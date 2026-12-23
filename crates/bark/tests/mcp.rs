@@ -713,7 +713,8 @@ fn a_broadcast_says_who_gets_it_and_that_it_wakes_nobody() {
          Nobody on the machine desk gets it: it did not say in time which sessions it has.\n\
          Nobody on the machine nano gets it: no session runs there now.\n\
          Nobody on the machine farm gets it: with its sessions, it would go to more than are allowed.\n\
-         Nobody on the machine tower gets it: nobody there got it when it was sent.\n\
+         It is not known any more whether sessions on the machine tower that are not named here missed \
+         it.\n\
          The machine laptop has only just connected, so sessions there that are not named here may have \
          missed it.\n\
          A broadcast wakes nobody. The others hear of it at their user's next prompt, or when they \
@@ -768,6 +769,26 @@ fn a_broadcast_through_an_older_node_says_that_it_stays_here() {
     let said = answer(&mut web);
     assert!(said.starts_with("api: delivered"), "{said}");
     assert!(said.contains("Only sessions on this machine"), "{said}");
+}
+
+#[test]
+fn a_broadcast_to_nobody_through_an_older_node_says_that_the_paired_machines_were_not_asked() {
+    let place = Place::new();
+    let (_stub, mut web, mut line) = entered(&place);
+    web.write(
+        r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"send","arguments":{"to":"*","text":"hello"}}}"#,
+    );
+    assert!(matches!(line.hear(), Request::ToAll { .. }));
+    let unknown = "not a request that this version of bark knows (column 9)";
+    line.say(&Reply::Failed(unknown.into()));
+    assert!(matches!(line.hear(), Request::Broadcast { .. }));
+    let nobody = "no other session runs on this machine now";
+    line.say(&Reply::Rejected(nobody.into()));
+    assert_eq!(
+        answer(&mut web),
+        "Nothing was done: no other session runs on this machine now. Paired machines were not asked, \
+         because the node is older than this session."
+    );
 }
 
 #[test]

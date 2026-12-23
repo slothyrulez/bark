@@ -110,6 +110,11 @@ impl Client {
             && why.starts_with(NOT_KNOWN)
         {
             reply = self.ask_once(request).await?;
+            if let (Request::Broadcast { .. }, Reply::Rejected(why)) = (&request, &mut reply) {
+                why.push_str(
+                    ". Paired machines were not asked, because the node is older than this session",
+                );
+            }
             older = request.for_older();
         }
         Ok(reply)

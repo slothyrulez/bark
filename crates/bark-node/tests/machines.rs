@@ -1,5 +1,6 @@
 //! Two nodes that pair, inside the test's own process.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
@@ -2210,7 +2211,8 @@ async fn a_broadcast_reaches_the_sessions_on_all_machines_and_wakes_none() {
     }
     // Asked again, because the answer was lost: also when others are there by then.
     let mut late = other.session("/src/late").await;
-    assert_eq!(reached(&mut api, &request).await, first);
+    let unknown = vec![("laptop".to_owned(), Missed::Unknown)];
+    assert_eq!(reached(&mut api, &request).await, (first.0, unknown));
     assert_eq!(arrived(&mut db).await.len(), 1);
     assert_eq!(arrived_now(&mut late).await, []);
 }
@@ -2354,6 +2356,33 @@ async fn a_machine_with_too_many_sessions_is_left_out_and_stops_no_other() {
         assert_eq!(missed, left_out[usize::from(fits)..]);
         assert_eq!(arrived(&mut web).await.len(), number + 1);
     }
+}
+
+/// Otherwise it would get the broadcast when it is back, up to a day later.
+#[tokio::test]
+async fn a_machine_that_leaves_while_another_is_waited_for_does_not_get_the_broadcast() {
+    let one = Computer::new().await;
+    let mut leaves = Peer::named(&one, "leaves").await;
+    let mut silent = Peer::named(&one, "silent").await;
+    let _web = one.session("/src/web").await;
+    let mut api = one.session("/src/api").await;
+    let asks = tokio::spawn(async move { reached(&mut api, &to_all("hello")).await });
+    assert_eq!(leaves.hear().await, Frame::Who {});
+    assert_eq!(silent.hear().await, Frame::Who {});
+    leaves
+        .say(Frame::Sessions {
+            sessions: vec![("db".parse().unwrap(), Presence::Running)],
+            more: 0,
+        })
+        .await;
+    sleep(Duration::from_millis(200)).await;
+    drop(leaves.connection);
+    leaves.link.close().await;
+    let (copies, missed) = asks.await.unwrap();
+    assert_eq!(addresses(&copies), ["web"]);
+    let missed: BTreeMap<_, _> = missed.into_iter().collect();
+    assert_eq!(missed["leaves"], Missed::NotConnected);
+    assert_eq!(missed["silent"], Missed::Silent);
 }
 
 #[tokio::test]

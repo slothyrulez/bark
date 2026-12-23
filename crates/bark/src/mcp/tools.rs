@@ -468,7 +468,12 @@ fn sent_to_all(
             Missed::Silent => "it did not say in time which sessions it has",
             Missed::NoSession => "no session runs there now",
             Missed::TooMany => "with its sessions, it would go to more than are allowed",
-            Missed::Unknown => "nobody there got it when it was sent",
+            Missed::Unknown => {
+                return format!(
+                    "It is not known any more whether sessions on the machine {machine} that are not named \
+                     here missed it."
+                );
+            }
             Missed::JustConnected => {
                 return format!(
                     "The machine {machine} has only just connected, so sessions there that are not named \
