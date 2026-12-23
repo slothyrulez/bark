@@ -13,6 +13,14 @@ You tell one agent:
 
 The session **api** wakes up, answers, and its answer wakes yours. You copy nothing from one terminal to the other.
 
+Two more:
+
+> Ask **review** to look for bugs in my branch, and fix what it finds.
+
+> Ask **tests@laptop** whether the build works there too.
+
+More: [Examples](docs/examples.md).
+
 ## Why bark
 
 - **It wakes them.** A message starts a turn in a session that is idle. No agent has to keep looking for mail.
@@ -60,6 +68,7 @@ bark is young, and nobody outside the project has reviewed its security yet.
 ## More
 
 - [Install bark](docs/install.md), update it, remove it
+- [Examples](docs/examples.md): what you say, and what the agents do
 - [How it works](docs/how-it-works.md), with diagrams
 - [Two machines](docs/two-machines.md): pair them, and end it
 - [Can agents trust bark?](docs/security.md) And how to [report a security problem](SECURITY.md)
