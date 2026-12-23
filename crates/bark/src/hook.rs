@@ -93,7 +93,11 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         node.ask(&Request::Unread { session }).await
     };
-    match tokio::time::timeout(Duration::from_secs(2), asked).await? {
+    let Ok(asked) = tokio::time::timeout(Duration::from_secs(2), asked).await else {
+        // The computer is busy. The mail is there at the next prompt too.
+        return Ok(ExitCode::SUCCESS);
+    };
+    match asked {
         Ok(Reply::Unread(unread)) => {
             let mut parts = Vec::new();
             if !unread.from.is_empty() {

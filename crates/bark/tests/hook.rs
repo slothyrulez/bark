@@ -400,17 +400,16 @@ fn before_a_prompt_it_says_what_ended_without_an_acknowledgement() {
     });
 }
 
-/// It would hold up the prompt.
+/// It would hold up the prompt. Nor does it say that something failed: often the computer is only busy,
+/// and the mail is there at the next prompt.
 #[test]
 fn a_node_that_does_not_answer_holds_up_no_prompt() {
     let place = Place::new();
     place.folders.prepare().unwrap();
     let _silent = UnixListener::bind(place.folders.socket()).unwrap();
     let started = Instant::now();
-    assert_eq!(
-        process::run(&mut hook(&place, "unread")).status.code(),
-        Some(1)
-    );
+    let nothing = (Some(0), String::new(), String::new());
+    assert_eq!(said(process::run(&mut hook(&place, "unread"))), nothing);
     assert!(started.elapsed() < Duration::from_secs(4));
 }
 
