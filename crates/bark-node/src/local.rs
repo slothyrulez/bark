@@ -49,6 +49,9 @@ pub enum Request {
         /// comment on it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         forward: Option<MessageId>,
+        /// It wakes nobody. A node that does not know this refuses it, so nobody is woken after all.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_hurry: bool,
     },
     /// To every other session that is connected now, on this machine and on the paired ones. All of it is
     /// done, or nothing. Asked again with the same id, it sends nothing again, and tells about the same

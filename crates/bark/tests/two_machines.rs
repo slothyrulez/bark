@@ -171,6 +171,7 @@ fn send_to(to: &str, text: &str) -> Request {
         content_type: None,
         in_reply_to: None,
         forward: None,
+        no_hurry: false,
     }
 }
 

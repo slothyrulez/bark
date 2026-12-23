@@ -40,6 +40,7 @@ async fn a_message_to_the_own_machine_takes_every_step_and_survives_a_restart_af
         in_reply_to: None,
         depth: 0,
         broadcast: None,
+        no_hurry: false,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from("hello"),

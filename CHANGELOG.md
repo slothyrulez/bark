@@ -8,8 +8,12 @@ wait.
 
 ## Not released yet
 
+**The link between machines changes.** Update all paired machines together.
+
+- **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
+  prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for
 - **A message to everybody reaches the sessions on all paired machines.** `send` to `*` was for one machine only. It still wakes
-  nobody, and says which machines it did not reach. Only the machine that sends needs this version
+  nobody, and says which machines it did not reach
 - **A message to everybody never comes back as a notice.** If you ended a pairing, its sender got one for each session of that
   machine. A message to a name still gives one when it is refused or nobody reads it in time
 - **bark starts in agents that hide `XDG_RUNTIME_DIR` from it**, such as Codex. It did not start there, and Codex did not say so

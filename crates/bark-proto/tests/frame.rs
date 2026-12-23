@@ -18,6 +18,7 @@ fn draft(text: &str) -> Draft {
         in_reply_to: None,
         depth: 0,
         broadcast: None,
+        no_hurry: false,
         sent_at_ms: 1_766_000_000_000,
         content_type: None,
         text: Text::from(text),
@@ -51,11 +52,16 @@ fn every_frame() -> Vec<Frame> {
         broadcast: Some(Broadcast::Quiet),
         ..draft("to all")
     };
+    let calm = Draft {
+        no_hurry: true,
+        ..draft("thank you")
+    };
     let mut frames = vec![
         message("hi\n\u{1f415}"),
         sent(Duration::from_secs(60), full),
         sent(Duration::from_secs(60), deep),
         sent(Duration::from_secs(60), quiet),
+        sent(Duration::from_secs(60), calm),
         Frame::Accepted { id: id() },
     ];
     for reason in [
@@ -119,6 +125,7 @@ fn the_encoding_is_known() {
     {"message":{"expires_in_ms":60000,"signed":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","from":"api","from_machine":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","to":"web","to_machine":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394","in_reply_to":"f47ac10b-58cc-4372-a567-0e02b2c3d479","sent_at_ms":1766000000000,"content_type":"application/json","text":"{\"ok\": true}","signature":"65bda82aa281929173da794c7157d53372c1ed2b8796fc6ed44f339151c89e138df935798dd3f7d69656d53896e402ea7b4a056b36b21ca9c0315d5fee11ec06"}}}
     {"message":{"expires_in_ms":60000,"signed":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","from":"api","from_machine":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","to":"web","to_machine":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394","in_reply_to":"67e55044-10b1-426f-9247-bb680e5fe0c8","depth":21,"sent_at_ms":1766000000000,"text":"again","signature":"31efc6af9fd44446c050f19fbd49db9f03554a2587d7f581ff7f63a581a8e772681cea762e35079672c2aded8d51c1f631bfa683924854c648c9eb067ccb4f0f"}}}
     {"message":{"expires_in_ms":60000,"signed":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","from":"api","from_machine":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","to":"web","to_machine":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394","broadcast":"quiet","sent_at_ms":1766000000000,"text":"to all","signature":"616f8e3e7e5e89fe773122d6de884e86d2f23acc6cce7f17726b047b99759232c36b5087edd81202067c52c1c51bad834e9ac5c1d35f90b6d5cba1c6b930c70f"}}}
+    {"message":{"expires_in_ms":60000,"signed":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","from":"api","from_machine":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","to":"web","to_machine":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394","no_hurry":true,"sent_at_ms":1766000000000,"text":"thank you","signature":"c73e8ff4fc1d82ef4d2f7c41f5bd12d67f272bff9621e881386eaf7c24927c5e7137c40f4c2ada3f0625e09ccfd29d04e0ee77a63cc601eb0a2fc2b166584f0c"}}}
     {"accepted":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8"}}
     {"refused":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","reason":"mailbox_full"}}
     {"refused":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","reason":"unknown_recipient"}}
@@ -133,7 +140,7 @@ fn the_encoding_is_known() {
     {"who":{}}
     {"sessions":{"sessions":[["api","listening"],["web","running"],["db","away"]],"more":2}}
     "#);
-    insta::assert_snapshot!(String::from_utf8_lossy(ALPN), @"bark/3");
+    insta::assert_snapshot!(String::from_utf8_lossy(ALPN), @"bark/4");
 }
 
 #[test]
@@ -174,6 +181,25 @@ fn only_known_words_say_that_it_is_a_broadcast() {
     };
     assert!(read(&written(r#""quiet""#)).is_ok());
     for wrong in [r#""urgent""#, r#""Quiet""#, r#""""#, "true", "0", "null"] {
+        assert_eq!(
+            read(&written(wrong)),
+            Err(FrameError::WrongShape),
+            "{wrong}"
+        );
+    }
+}
+
+#[test]
+fn that_it_is_in_no_hurry_is_written_in_one_way() {
+    let bytes = message("hi").encode().unwrap();
+    let json = std::str::from_utf8(&bytes[4..]).unwrap();
+    assert!(!json.contains("no_hurry"), "{json}");
+    let written = |word: &str| {
+        let with = format!(r#""no_hurry":{word},"sent_at_ms""#);
+        framed(json.replace(r#""sent_at_ms""#, &with).as_bytes())
+    };
+    assert!(read(&written("true")).is_ok());
+    for wrong in ["false", "1", r#""true""#, "null"] {
         assert_eq!(
             read(&written(wrong)),
             Err(FrameError::WrongShape),

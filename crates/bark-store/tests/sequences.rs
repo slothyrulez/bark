@@ -468,6 +468,7 @@ impl World {
             in_reply_to: answered,
             depth: 0,
             broadcast: None,
+            no_hurry: false,
             sent_at_ms: 0,
             content_type: None,
             text: Text::from(number.to_string()),

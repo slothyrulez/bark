@@ -8,7 +8,7 @@ use crate::{Message, MessageId, SessionName};
 
 /// Names the protocol and its version when two machines connect. Machines that speak different
 /// versions find out then, before any frame.
-pub const ALPN: &[u8] = b"bark/3";
+pub const ALPN: &[u8] = b"bark/4";
 
 /// The most bytes of JSON in a frame. Room for a text of `TEXT_MAX`, also when JSON needs six
 /// bytes for each of its characters.
