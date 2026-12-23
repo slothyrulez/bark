@@ -39,7 +39,7 @@ impl Claude {
     fn write(&self, process: Process, changes: Value) {
         let mut session = json!({"pid": process.pid, "procStart": process.started.to_string(),
             "sessionId": "5c85a11a-ac95-4ce2-adb0-b264b7157c48", "kind": "interactive",
-            "parkedJobId": JOB});
+            "parkedJobId": JOB, "name": "long ".repeat(1000)});
         let changes = changes.as_object().unwrap().clone();
         session.as_object_mut().unwrap().extend(changes);
         self.put(process.pid, &session.to_string());
@@ -220,6 +220,8 @@ async fn a_session_with_a_mailbox_of_its_own_keeps_that() {
     new.end();
     let mut new = background(&place, &claude, "/src/web");
     assert_eq!(new.name(), own);
+    // It was not even disturbed: it would come back at its next call.
+    process_of(&place, "front").await;
     assert_eq!(old.name(), "front");
 }
 
@@ -268,6 +270,7 @@ async fn whatever_does_not_fit_moves_nothing() {
     claude.put(window.pid, "{}");
     claude.write(other, json!({}));
     stays("in another folder");
+    process_of(&place, "db").await;
     claude.write(window, json!({}));
     stays("two of them");
     assert_eq!(old.name(), "front");
