@@ -277,7 +277,12 @@ impl Server {
                 too_deep,
             }) => {
                 let folders = self.session.lock().await.folders.clone();
-                let away = settle(&folders, &to, &mut outcomes).await;
+                let settled = settle(&folders, &to, &mut outcomes);
+                // Nobody hears the answer to a cancelled call.
+                let away = tokio::select! {
+                    away = settled => away,
+                    () = context.ct.cancelled() => HashSet::new(),
+                };
                 sent(&to, &outcomes, &away, answered, too_deep)
             }
             other => Err(unexpected(other)),
@@ -436,7 +441,9 @@ fn became(
         Sent::Queued => {
             let how = match (away, reason) {
                 (Some(machine), _) => {
-                    format!("waits, because {machine} is not connected now. bark delivers it later")
+                    format!(
+                        "waits, because {machine} is not connected now. bark sends it when {machine} is back"
+                    )
                 }
                 (None, Some(_)) => format!("waits, {}, bark keeps trying", words::refused(*reason)),
                 (None, None) => "on its way, bark keeps trying".into(),

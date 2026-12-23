@@ -48,9 +48,8 @@ async fn watch(
     };
     let machines = status.machines.into_iter();
     away.extend(machines.filter(|it| !it.is_connected).map(|it| it.label));
-    open.retain(|(machine, _)| !away.contains(*machine));
     let mut pause = Duration::from_millis(10);
-    while !open.is_empty() {
+    loop {
         for (_, outcome) in &mut open {
             let log = Request::Log {
                 id: Some(outcome.id),
@@ -62,14 +61,14 @@ async fn watch(
                 }
             }
         }
-        open.retain(|(_, outcome)| is_open(outcome));
+        // One that is away is asked about once: that may have taken it just before.
+        open.retain(|(machine, outcome)| is_open(outcome) && !away.contains(*machine));
         if open.is_empty() {
-            break;
+            return Ok(());
         }
         sleep(pause).await;
         pause = (pause * 2).min(Duration::from_millis(200));
     }
-    Ok(())
 }
 
 fn follow(outcome: &mut Outcome, step: Step) {

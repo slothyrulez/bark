@@ -129,8 +129,7 @@ async fn a_send_says_whether_the_other_machine_has_it() {
     two.other.kill();
     until_not_connected(&two);
     let said = send();
-    let expected =
-        "api@other: waits, because other is not connected now. bark delivers it later, id ";
+    let expected = "api@other: waits, because other is not connected now. bark sends it when other is back, id ";
     assert!(said.starts_with(expected), "{said}");
 }
 
