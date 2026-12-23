@@ -15,7 +15,7 @@ use place::{BARK, Place};
 use tempfile::TempDir;
 
 /// Notes how it was called and which `XDG_RUNTIME_DIR` it was given, and hangs if the file `hang` is
-/// there. `is-enabled` and `is-active` say what the files `enabled` and `active` hold. `start` and
+/// there, or cannot reach systemd if the file `nobus` is there. `is-enabled` and `is-active` say what the files `enabled` and `active` hold. `start` and
 /// `enable --now` start the node as the unit would, or fail if the file `broken` is there. The service is
 /// then active, unless the file `taken` says that another node runs, or the file `idle` that it starts
 /// nothing.
@@ -23,6 +23,7 @@ const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$HOME/calls"
 echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"
 [ ! -e "$HOME/hang" ] || sleep 30
+[ ! -e "$HOME/nobus" ] || { echo "Failed to connect to user scope bus" >&2; exit 1; }
 case "$2" in
     is-enabled) cat "$HOME/enabled" 2>/dev/null || { echo disabled; exit 1; } ;;
     is-active) cat "$HOME/active" 2>/dev/null || { echo inactive; exit 3; } ;;
@@ -198,6 +199,13 @@ async fn a_node_that_runs_already_is_left_alone_and_named() {
     assert!(said.contains("A node runs already"), "{said}");
     // How to stop it, so that the service can take over.
     assert!(said.contains("pkill"), "{said}");
+    // Shown again later: the same, and not that a `--write` would change it.
+    let shown = home.works(&["service"]);
+    assert!(
+        shown.contains("A node runs already") && shown.contains("pkill"),
+        "{shown}"
+    );
+    assert!(!shown.contains("finishes"), "{shown}");
     assert!(node.try_wait().unwrap().is_none());
     node.kill().unwrap();
 }
@@ -439,8 +447,9 @@ async fn a_session_starts_the_node_itself_when_systemd_hangs() {
     fs::write(home.path("hang"), "").unwrap();
     let began = std::time::Instant::now();
     home.works(&["start-node"]);
+    // Far below the 30 seconds that it hangs, also on a busy computer: this run starts a second bark.
     assert!(
-        began.elapsed() < Duration::from_secs(6),
+        began.elapsed() < Duration::from_secs(15),
         "{:?}",
         began.elapsed()
     );
@@ -464,10 +473,16 @@ fn a_service_that_systemd_does_not_run_is_not_shown_as_running() {
     home.works(&["service", "--write"]);
     let said = home.works(&["service"]);
     assert!(said.contains("runs as a service already"), "{said}");
-    // Enabled, but it ended.
-    fs::remove_file(home.path("active")).unwrap();
+    // Enabled, but no node runs: systemd started nothing.
+    let home = Home::new();
+    fs::write(home.path("idle"), "").unwrap();
+    run(&mut home.command(&["service", "--write"]));
     let said = home.works(&["service"]);
-    assert!(said.contains("inactive"), "{said}");
+    assert!(said.contains("enabled and inactive"), "{said}");
+    assert!(
+        said.contains("`bark service --write` finishes that"),
+        "{said}"
+    );
 }
 
 /// Some agents start bark without it. Without it, the real `systemctl --user` cannot reach systemd.
@@ -494,16 +509,81 @@ fn systemctl_gets_the_folder_of_the_user_that_bark_found() {
 /// Its node may be slow, but a session must not wait long for it before it starts one itself.
 #[tokio::test]
 async fn a_session_waits_at_most_three_seconds_for_the_service() {
+    // How long a session takes to start its node with no service, on this computer now.
+    let plain = Home::new();
+    let began = std::time::Instant::now();
+    plain.works(&["start-node"]);
+    let alone = began.elapsed();
     let home = Home::new();
     // Enabled, but systemd starts nothing.
     fs::write(home.path("idle"), "").unwrap();
     run(&mut home.command(&["service", "--write"]));
     let began = std::time::Instant::now();
     home.works(&["start-node"]);
+    let waited = began.elapsed().saturating_sub(alone);
     assert!(
-        began.elapsed() < Duration::from_millis(3500),
+        waited < Duration::from_millis(4500),
+        "{waited:?} more than {alone:?}"
+    );
+    assert!(Client::connect(&home.place.folders).await.is_ok());
+}
+
+/// What `bark service` says, in each state that systemd can report about a unit that is written.
+#[test]
+fn it_says_what_systemd_does_with_the_unit() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let shown = |enabled: &str, active: &str| {
+        fs::write(home.path("enabled"), format!("{enabled}\n")).unwrap();
+        fs::write(home.path("active"), format!("{active}\n")).unwrap();
+        home.works(&["service"])
+    };
+    let said = shown("enabled", "active");
+    assert!(said.contains("runs as a service already"), "{said}");
+    // The two seconds before systemd starts it again.
+    let said = shown("enabled", "activating");
+    assert!(said.contains("starts its node again"), "{said}");
+    assert!(!said.contains("finishes"), "{said}");
+    // It runs, but would not start again after a login.
+    let said = shown("disabled", "active");
+    assert!(
+        said.contains("systemd runs it") && said.contains("disabled"),
+        "{said}"
+    );
+    assert!(
+        said.contains("`bark service --write` finishes that"),
+        "{said}"
+    );
+}
+
+/// Its answer may be anything but a state. The service may well run.
+#[test]
+fn it_says_once_when_systemd_cannot_be_asked() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    fs::write(home.path("nobus"), "").unwrap();
+    let said = home.works(&["service"]);
+    assert_eq!(said.matches("Failed to connect").count(), 1, "{said}");
+    assert!(said.contains("could not ask systemd"), "{said}");
+    assert!(!said.contains("finishes"), "{said}");
+}
+
+/// Showing is never held up long by a user bus that hangs.
+#[test]
+fn showing_waits_for_systemd_only_a_moment() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    fs::write(home.path("hang"), "").unwrap();
+    let began = std::time::Instant::now();
+    let said = home.works(&["service"]);
+    // Far below the 30 seconds that it hangs, also on a busy computer.
+    assert!(
+        began.elapsed() < Duration::from_secs(15),
         "{:?}",
         began.elapsed()
     );
-    assert!(Client::connect(&home.place.folders).await.is_ok());
+    assert!(
+        said.contains("could not ask systemd") && said.contains("in time"),
+        "{said}"
+    );
 }

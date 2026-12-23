@@ -31,16 +31,26 @@ pub fn service(change: Change) -> Result<ExitCode> {
     let others = others.map(|it| data_of(it).unwrap_or("?").to_owned());
     let mut said = match (change, others) {
         (Change::Show, _) if before.as_deref() == Some(&unit) => {
+            let path = path.display();
             // The file alone may be left from a `--write` that failed.
-            let (enabled, active) = (state("is-enabled"), state("is-active"));
-            if enabled == "enabled" && active == "active" {
-                format!("bark runs as a service already: {}\n", path.display())
-            } else {
-                format!(
-                    "{} is written, but systemd does not run it: it is {enabled} and {active}. \
-                    `bark service --write` finishes that.\n",
-                    path.display()
-                )
+            match now(&folders) {
+                Now::Runs => format!("bark runs as a service already: {path}\n"),
+                Now::Restarts => format!(
+                    "{path} is written, and systemd starts its node again after it ended. \
+                    `journalctl --user -u {UNIT}` says why it ended.\n"
+                ),
+                Now::Outside => format!("{path} is written and enabled. {}", hand_over(&program)),
+                Now::NotEnabled(enabled) => format!(
+                    "systemd runs it, but {path} is {enabled}, so it does not start when you log in. \
+                    `bark service --write` finishes that.\n"
+                ),
+                Now::Stopped { enabled, active } => format!(
+                    "{path} is written, but systemd does not run it: it is {enabled} and {active}. \
+                    `bark service --write` finishes that.\n"
+                ),
+                Now::Unknown(why) => format!(
+                    "{path} is written, but bark could not ask systemd whether it runs it: {why}\n"
+                ),
             }
         }
         (Change::Show, others) => {
@@ -102,11 +112,7 @@ pub fn service(change: Change) -> Result<ExitCode> {
                     "It still runs as it was set up before. To use the new setup:\n  systemctl --user restart {UNIT}\n"
                 ));
             } else if runs && !was_active && !is_active() {
-                said.push_str(&format!(
-                    "A node runs already, which a session started. The service takes over when it stops. To \
-                    stop it now:\n  pkill -u \"$USER\" -fx \"{} node --background\"\n  systemctl --user start {UNIT}\n",
-                    program.display()
-                ));
+                said.push_str(&hand_over(&program));
             }
             said
         }
@@ -132,6 +138,50 @@ pub fn service(change: Change) -> Result<ExitCode> {
         );
     }
     say(&said)
+}
+
+/// What is true of a unit that is written for these folders.
+enum Now {
+    /// systemd runs its node, and starts it when the user logs in.
+    Runs,
+    /// systemd starts its node again, after it ended.
+    Restarts,
+    /// A node that a session started runs instead. The service takes over when it stops.
+    Outside,
+    /// systemd runs its node, but does not start it when the user logs in.
+    NotEnabled(String),
+    /// Nobody runs it.
+    Stopped { enabled: String, active: String },
+    /// Why systemd could not be asked.
+    Unknown(String),
+}
+
+/// Never longer than a few seconds.
+fn now(folders: &Folders) -> Now {
+    let until = Some(Instant::now() + Duration::from_secs(3));
+    let asked =
+        state("is-enabled", until).and_then(|enabled| Ok((enabled, state("is-active", until)?)));
+    let (enabled, active) = match asked {
+        Ok(asked) => asked,
+        Err(why) => return Now::Unknown(why.to_string()),
+    };
+    match (enabled.as_str(), active.as_str()) {
+        ("enabled", "active") => Now::Runs,
+        // Until RestartSec has passed.
+        ("enabled", "activating") => Now::Restarts,
+        ("enabled", _) if runs(folders, Duration::ZERO) => Now::Outside,
+        (_, "active") => Now::NotEnabled(enabled),
+        _ => Now::Stopped { enabled, active },
+    }
+}
+
+/// How a node that a session started gives way to the service.
+fn hand_over(program: &Path) -> String {
+    format!(
+        "A node runs already, which a session started. The service takes over when it stops. To stop it \
+        now:\n  pkill -u \"$USER\" -fx \"{} node --background\"\n  systemctl --user start {UNIT}\n",
+        program.display()
+    )
 }
 
 /// Whether systemd started a node for these folders, by `until`. Cheap when there is no unit: each client
@@ -298,7 +348,7 @@ async fn runs(folders: &Folders, patience: Duration) -> bool {
 }
 
 fn is_active() -> bool {
-    state("is-active") == "active"
+    state("is-active", None).is_ok_and(|it| it == "active")
 }
 
 /// Without it, a user's services start at login and end with the last one.
@@ -316,15 +366,21 @@ fn systemctl(args: &[&str]) -> Result<()> {
     output(args, None).map(|_| ())
 }
 
-/// What `systemctl --user is-…` says about the unit, also when it fails.
-fn state(question: &str) -> String {
-    let said = match ran(&[question, UNIT], None) {
-        Ok(ran) if ran.stdout.is_empty() => ran.stderr,
-        Ok(ran) => ran.stdout,
-        Err(error) => return error.to_string(),
-    };
-    let said = String::from_utf8_lossy(&said);
-    said.lines().next().unwrap_or("unknown").trim().to_owned()
+/// What `systemctl --user is-…` says about the unit. It ends with an error also for a state, such as
+/// `disabled`, so only an answer without one is an error.
+fn state(question: &str, until: Option<Instant>) -> Result<String> {
+    let ran = ran(&[question, UNIT], until)?;
+    match String::from_utf8_lossy(&ran.stdout)
+        .lines()
+        .next()
+        .map(str::trim)
+    {
+        Some(state) if !state.is_empty() => Ok(state.to_owned()),
+        _ => {
+            let why = String::from_utf8_lossy(&ran.stderr);
+            Err(format!("systemctl --user {question} {UNIT} failed: {}", why.trim()).into())
+        }
+    }
 }
 
 fn output(args: &[&str], until: Option<Instant>) -> Result<String> {
