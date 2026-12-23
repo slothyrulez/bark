@@ -8,9 +8,15 @@ wait.
 
 ## Not released yet
 
+## 0.2.0 — 2026-12-23
+
+It works together with 0.1.0 on another machine: the link has not changed.
+
 - **`bark report` writes a file that helps to find a bug**, with nothing private in it: no message texts, and numbers in place of
   names, addresses and keys. bark sends it nowhere
 - **`bark test <session>` shows whether bark can wake a session**, and if not, why. It sends no message
+- **`make install` needs only Rust and a C compiler.** It failed without the build cache that the project uses
+- How to report a security problem in private: `SECURITY.md`
 
 ## 0.1.0 — 2026-12-23
 

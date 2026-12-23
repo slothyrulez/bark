@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "bark"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bark-node",
  "bark-proto",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "bark-link"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bark-proto",
  "bark-testkit",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "bark-node"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bark-link",
  "bark-proto",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "bark-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "bark-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bark-proto",
  "blake3",
@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "bark-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tempfile",
 ]
