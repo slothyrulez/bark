@@ -8,6 +8,8 @@ wait.
 
 ## Not released yet
 
+- **A mailbox with a chosen name waits for its own session.** A new session in the same folder could take the mailbox of a closed
+  one, with its name and its mail. Now it does so only if the name is the default one, such as `web-2`
 - **`send` says what happened to a message for another machine.** It waits up to a second for that machine, so it normally says
   "delivered". Before, it said "not delivered yet" each time. If the machine is not connected, it says so
 

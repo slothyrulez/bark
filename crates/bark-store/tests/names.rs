@@ -225,9 +225,37 @@ async fn a_returning_session_takes_back_its_folders_free_mailbox() {
     assert_eq!(node.enter("/other/web").await, "web-3", "not its folder");
     assert_eq!(node.enter("/src/web").await, "web-2");
 
-    assert_eq!(node.rename("web-2", "front").await, Renamed::Done);
-    node.leave("front").await;
-    assert_eq!(node.enter("/src/web").await, "front");
+    node.leave("web-2").await;
+    assert_eq!(node.enter("/src/web").await, "web-2");
+}
+
+/// Somebody chose that name for what its session does, and writes to it for that.
+#[tokio::test]
+async fn a_mailbox_with_a_chosen_name_waits_for_its_own_session() {
+    let mut node = Node::new().await;
+    let long = format!("/src/{}", "x".repeat(100));
+    for (folder, own) in [("/src/web", "web"), (long.as_str(), &"x".repeat(64))] {
+        for chosen in [
+            "front", "web-", "web-0", "web-1", "web-02", "web-2b", "webs-2", "x-2",
+        ] {
+            assert_eq!(node.resume(folder, "its").await, own);
+            assert_eq!(node.rename(own, chosen).await, Renamed::Done);
+            node.leave(chosen).await;
+            let other = node.resume(folder, "new").await;
+            assert_ne!(other, chosen, "a new session");
+            node.leave(&other).await;
+            assert_eq!(node.come_back(folder, chosen).await, chosen, "by its name");
+            node.leave(chosen).await;
+            assert_eq!(
+                node.resume(folder, "its").await,
+                chosen,
+                "by its conversation"
+            );
+            // The next round starts with its default name.
+            node.leave(chosen).await;
+            node = Node::new().await;
+        }
+    }
 }
 
 #[tokio::test]
@@ -459,7 +487,7 @@ async fn renaming_a_mailbox_without_a_session_does_not_make_it_live() {
     node.enter("/src/web").await;
     node.leave("web").await;
     assert_eq!(node.rename("web", "front").await, Renamed::Done);
-    assert_eq!(node.enter("/src/web").await, "front");
+    assert_eq!(node.come_back("/src/web", "front").await, "front");
 }
 
 #[tokio::test]
@@ -561,7 +589,7 @@ async fn a_resumed_conversation_gets_its_own_mailbox_back() {
 }
 
 #[tokio::test]
-async fn an_unknown_conversation_takes_the_oldest_free_mailbox() {
+async fn an_unknown_conversation_takes_the_oldest_free_mailbox_with_a_default_name() {
     let mut node = Node::new().await;
     node.resume("/src/web", "one").await;
     node.resume("/src/web", "two").await;

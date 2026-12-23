@@ -29,7 +29,7 @@ pub enum Renamed {
 /// session started. After a start of the node no session is live until it comes back.
 impl Store {
     /// Gives a session a mailbox of its folder: the one it had `before`, if that is free, otherwise the
-    /// oldest free one, or else a new one.
+    /// oldest free one with a default name, or else a new one. A chosen name says whose mail it gets.
     pub async fn enter(
         &mut self,
         folder: &Path,
@@ -65,7 +65,8 @@ impl Store {
             let own = had
                 .iter()
                 .find_map(|had| free.iter().find(|(position, _)| position == had));
-            if let Some((_, name)) = own.or(free.first()) {
+            let unnamed = || free.iter().find(|(_, name)| is_default(folder, name));
+            if let Some((_, name)) = own.or_else(unnamed) {
                 touch(step, name, now).await?;
                 return Ok(name.clone());
             }
@@ -271,6 +272,17 @@ pub async fn touch(
     let sql = "UPDATE mailboxes SET used_at = ?2 WHERE name = ?1";
     connection.execute(sql, (name.to_string(), now)).await?;
     Ok(())
+}
+
+/// Whether a session of this folder could have it without a renaming.
+fn is_default(folder: &Path, name: &SessionName) -> bool {
+    let number = name.as_str().rsplit_once('-');
+    let number = number.and_then(|(_, number)| number.parse().ok());
+    let number = number.filter(|number| *number > 1);
+    [Some(1), number]
+        .into_iter()
+        .flatten()
+        .any(|number| default_name(folder, number) == *name)
 }
 
 /// The folder's own name, with what a name cannot hold turned into `-`.
