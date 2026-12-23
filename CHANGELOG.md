@@ -8,6 +8,9 @@ wait.
 
 ## Not released yet
 
+- **`send` says what happened to a message for another machine.** It waits up to a second for that machine, so it normally says
+  "delivered". Before, it said "not delivered yet" each time. If the machine is not connected, it says so
+
 ## 0.2.0 — 2026-12-23
 
 It works together with 0.1.0 on another machine: the link has not changed.

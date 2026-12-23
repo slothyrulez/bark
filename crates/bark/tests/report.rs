@@ -135,7 +135,7 @@ fn they_show_where_each_message_is_and_why() {
     let first = id(&web.works("send", json!({"to": "api", "text": "hello"})));
     let said = web.works("send", json!({"to": "api", "text": "again"}));
     let second = id(&said);
-    let waits = "api: not delivered yet, its mailbox is full, bark keeps trying";
+    let waits = "api: waits, its mailbox is full, bark keeps trying";
     assert_eq!(said, format!("{waits}, id {second}"));
 
     let status = works(&place, &["status"]);
