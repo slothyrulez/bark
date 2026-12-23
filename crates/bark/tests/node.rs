@@ -195,7 +195,7 @@ async fn in_the_background_it_keeps_its_log_in_a_file() {
     // So the words of a crash get there too.
     let node = place.the_node().as_raw_nonzero();
     let stderr = fs::read_link(format!("/proc/{node}/fd/2")).unwrap();
-    assert_eq!(stderr, log);
+    assert_eq!(stderr, log.canonicalize().unwrap());
 }
 
 #[tokio::test]
@@ -218,7 +218,8 @@ async fn its_log_does_not_grow_without_end() {
     });
     let node = place.the_node();
     poll_until("it writes there", || {
-        fs::read_link(format!("/proc/{}/fd/2", node.as_raw_nonzero())).unwrap() == log
+        let its = fs::read_link(format!("/proc/{}/fd/2", node.as_raw_nonzero())).unwrap();
+        log.canonicalize().is_ok_and(|log| log == its)
     });
 
     fill("b");
@@ -319,7 +320,7 @@ async fn a_node_in_the_background_does_not_keep_the_pipes_of_its_starter() {
         let node = place.the_node().as_raw_nonzero();
         let is = |number| fs::read_link(format!("/proc/{node}/fd/{number}")).unwrap();
         let null = Path::new("/dev/null");
-        let log = place.folders.log();
+        let log = place.folders.log().canonicalize().unwrap_or_default();
         assert_eq!([is(0), is(1)], [null, null]);
         assert_eq!(is(2), if has_log { &log } else { null });
         assert!(Client::connect(&place.folders).await.is_ok());

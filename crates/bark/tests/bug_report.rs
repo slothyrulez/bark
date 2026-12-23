@@ -379,7 +379,9 @@ fn it_says_where_it_cannot_write() {
     let ran = user.run();
     assert_eq!(ran.status.code(), Some(1));
     let said = String::from_utf8(ran.stderr).unwrap();
-    let expected = format!("cannot write the report in {}: ", here.display());
+    // On a Mac the folder for temporary files is behind a link.
+    let real = here.canonicalize().unwrap();
+    let expected = format!("cannot write the report in {}: ", real.display());
     assert!(said.contains(&expected), "{said}");
 }
 
