@@ -8,11 +8,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bark_link::{Code, Connection, Joined, Link, LinkSecret, PairingPort};
 use bark_node::{
-    Acked, Change, Client, Elsewhere, Folders, LinkState, Machine, MessageId, Node, PairingCode,
-    Reply, Request, Sent, Status, Text, Unread, log_to_file, store_key,
+    Acked, BROADCAST_MAX, Change, Client, Elsewhere, Folders, LinkState, Machine, MessageId,
+    Missed, Node, PairingCode, Reply, Request, Sent, Status, Text, Unread, log_to_file, store_key,
 };
 use bark_proto::{
-    Draft, End, Frame, HOPS_MAX, MachineKey, Message, Presence, Refusal, SESSIONS_MAX, SigningKey,
+    Broadcast, Draft, End, Frame, HOPS_MAX, MachineKey, Message, Presence, Refusal, SESSIONS_MAX,
+    SigningKey,
 };
 use bark_store::Store;
 use bark_testkit::network::own_address;
@@ -65,7 +66,8 @@ impl Computer {
     }
 
     async fn start(&mut self) {
-        self.start_with(|node| node).await;
+        self.start_with(|node| node.settled_after(Duration::ZERO))
+            .await;
     }
 
     async fn start_with(&mut self, change: impl FnOnce(Node) -> Node) {
@@ -2143,4 +2145,235 @@ async fn what_one_machine_says_is_not_taken_for_what_another_says() {
         assert_eq!(said.await.unwrap(), expected);
     }
     slow.hears_nothing().await;
+}
+
+fn to_all(text: &str) -> Request {
+    Request::ToAll {
+        id: MessageId::random(),
+        text: Text::from(text),
+        content_type: None,
+    }
+}
+
+/// Who gets a copy, as an address, with its id. Then the machines without one.
+type Reached = (Vec<(String, MessageId)>, Vec<(String, Missed)>);
+
+async fn reached(client: &mut Client, request: &Request) -> Reached {
+    match ask(client, request.clone()).await {
+        Reply::ToAll { copies, missed } => (
+            copies
+                .into_iter()
+                .map(|(to, copy)| (to.to_string(), copy.id))
+                .collect(),
+            missed
+                .into_iter()
+                .map(|(label, why)| (label.to_string(), why))
+                .collect(),
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn addresses(copies: &[(String, MessageId)]) -> Vec<&str> {
+    copies.iter().map(|(to, _)| to.as_str()).collect()
+}
+
+#[tokio::test]
+async fn a_broadcast_reaches_the_sessions_on_all_machines_and_wakes_none() {
+    let (one, other) = paired().await;
+    one.until_connected(true).await;
+    other.until_connected(true).await;
+    let mut api = one.session("/src/api").await;
+    let mut web = one.session("/src/web").await;
+    drop(other.session("/src/gone").await);
+    let mut db = other.session("/src/db").await;
+    let so = async {
+        let expected = says(&[("db", Presence::Running), ("gone", Presence::Away)], 0);
+        while elsewhere(&mut api).await[0].1 != expected {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(DEADLINE, so).await.expect("it never said so");
+
+    let request = to_all("the main branch is broken");
+    let first = reached(&mut api, &request).await;
+    assert_eq!(addresses(&first.0), ["web", "db@laptop"]);
+    assert_eq!(first.1, []);
+    for (client, id) in [(&mut web, first.0[0].1), (&mut db, first.0[1].1)] {
+        let [message] = &arrived(client).await[..] else {
+            panic!("not one message");
+        };
+        assert_eq!(message.id, id);
+        assert_eq!(message.text.as_str(), "the main branch is broken");
+        assert_eq!(message.broadcast, Some(Broadcast::Quiet));
+        assert!(!message.wakes());
+    }
+    // Asked again, because the answer was lost: also when others are there by then.
+    let mut late = other.session("/src/late").await;
+    assert_eq!(reached(&mut api, &request).await, first);
+    assert_eq!(arrived(&mut db).await.len(), 1);
+    assert_eq!(arrived_now(&mut late).await, []);
+}
+
+#[tokio::test]
+async fn a_broadcast_names_the_machines_that_it_does_not_reach_and_waits_for_none() {
+    let (one, mut other) = paired().await;
+    one.until_connected(true).await;
+    let mut api = one.session("/src/api").await;
+    let why = why(ask(&mut api, to_all("hello?")).await);
+    assert!(why.contains("no other session"), "{why}");
+
+    let mut web = one.session("/src/web").await;
+    let laptop = |why| vec![("laptop".to_owned(), why)];
+    let request = to_all("1");
+    let (copies, missed) = reached(&mut api, &request).await;
+    assert_eq!(addresses(&copies), ["web"]);
+    assert_eq!(missed, laptop(Missed::NoSession));
+    let again = reached(&mut api, &request).await;
+    assert_eq!(
+        again,
+        (copies, laptop(Missed::Unknown)),
+        "it keeps no reason"
+    );
+
+    let mut db = other.session("/src/db").await;
+    other.stop().await;
+    one.until_connected(false).await;
+    let (copies, missed) = reached(&mut api, &to_all("2")).await;
+    assert_eq!(addresses(&copies), ["web"]);
+    assert_eq!(missed, laptop(Missed::NotConnected));
+    assert_eq!(arrived(&mut web).await.len(), 2);
+
+    // What a session sends to a name later does arrive, so the broadcast would have by then.
+    other.start().await;
+    one.until_connected(true).await;
+    let mut db_again = other.session("/src/db").await;
+    ask(&mut api, send_to("db@laptop", MessageId::random(), "3")).await;
+    let texts = arrived(&mut db_again).await;
+    let texts: Vec<_> = texts.iter().map(|it| it.text.as_str()).collect();
+    assert_eq!(texts, ["3"]);
+    assert!(db.ask(&Request::Who).await.is_err());
+}
+
+/// It gets nothing but ordinary messages, so an older bark takes part too.
+#[tokio::test]
+async fn a_machine_gets_a_message_for_each_session_that_it_named_in_time() {
+    let one = Computer::new().await;
+    let mut peer = Peer::of(&one).await;
+    let _web = one.session("/src/web").await;
+    let mut api = one.session("/src/api").await;
+    let (copies, missed) = reached(&mut api, &to_all("silence")).await;
+    assert_eq!(addresses(&copies), ["web"]);
+    assert_eq!(missed, [("raw".to_owned(), Missed::Silent)]);
+    assert_eq!(peer.hear().await, Frame::Who {});
+
+    let asks = tokio::spawn(async move { reached(&mut api, &to_all("hello")).await });
+    assert_eq!(peer.hear().await, Frame::Who {});
+    let named = |name: &str, presence| (name.parse().unwrap(), presence);
+    peer.say(Frame::Sessions {
+        sessions: vec![
+            named("db", Presence::Listening),
+            named("db", Presence::Listening),
+            named("nook", Presence::Running),
+            named("gone", Presence::Away),
+        ],
+        // They may all be away.
+        more: 1000,
+    })
+    .await;
+    let (copies, missed) = asks.await.unwrap();
+    assert_eq!(addresses(&copies), ["web", "db@raw", "nook@raw"]);
+    assert_eq!(missed, []);
+    for (_, id) in &copies[1..] {
+        let Frame::Message { expires_in, signed } = peer.hear().await else {
+            panic!("no message");
+        };
+        assert_eq!(
+            (signed.id, signed.to_machine),
+            (*id, peer.signs.machine_key())
+        );
+        assert_eq!(signed.broadcast, Some(Broadcast::Quiet));
+        assert!(expires_in <= Duration::from_secs(24 * 60 * 60));
+    }
+    peer.hears_nothing().await;
+}
+
+#[tokio::test]
+async fn the_sessions_of_all_machines_together_count_for_the_limit() {
+    let one = Computer::new().await;
+    let mut peer = Peer::of(&one).await;
+    let mut web = one.session("/src/web").await;
+    let mut api = one.session("/src/api").await;
+    for (there, more, count) in [
+        (BROADCAST_MAX, 0, Some(BROADCAST_MAX + 1)),
+        (BROADCAST_MAX, 7, Some(BROADCAST_MAX + 8)),
+        (BROADCAST_MAX - 1, 0, None),
+    ] {
+        let asks = tokio::spawn(async move {
+            let said = ask(&mut api, to_all("hello")).await;
+            (said, api)
+        });
+        assert_eq!(peer.hear().await, Frame::Who {});
+        let sessions = (0..there).map(|it| (format!("s{it}").parse().unwrap(), Presence::Running));
+        let sessions = sessions.collect();
+        peer.say(Frame::Sessions { sessions, more }).await;
+        let (said, client) = asks.await.unwrap();
+        api = client;
+        match (said, count) {
+            (Reply::Rejected(why), Some(count)) => {
+                assert!(why.contains(&format!("{count} sessions")), "{why}");
+                assert_eq!(arrived_now(&mut web).await, []);
+            }
+            (Reply::ToAll { copies, .. }, None) => assert_eq!(copies.len(), BROADCAST_MAX),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// It does not know that anything was sent, so it asks again.
+#[tokio::test]
+async fn a_session_that_leaves_before_the_machines_have_answered_sends_nothing() {
+    let one = Computer::new().await;
+    let mut peer = Peer::of(&one).await;
+    let mut web = one.session("/src/web").await;
+    let mut api = one.session("/src/api").await;
+    let request = to_all("hello");
+    let cut = timeout(Duration::from_millis(100), api.ask(&request)).await;
+    assert!(cut.is_err());
+    drop(api);
+    assert_eq!(peer.hear().await, Frame::Who {});
+    let sessions = || Frame::Sessions {
+        sessions: vec![("db".parse().unwrap(), Presence::Running)],
+        more: 0,
+    };
+    sleep(Duration::from_millis(100)).await;
+    peer.say(sessions()).await;
+    peer.hears_nothing().await;
+    assert_eq!(arrived_now(&mut web).await, []);
+
+    let mut api = one.session("/src/api").await;
+    let asks = tokio::spawn(async move { reached(&mut api, &request).await });
+    assert_eq!(peer.hear().await, Frame::Who {});
+    peer.say(sessions()).await;
+    assert_eq!(addresses(&asks.await.unwrap().0), ["web", "db@raw"]);
+    assert_eq!(arrived(&mut web).await.len(), 1);
+}
+
+/// A session that is older than the node still means this machine alone, and says so.
+#[tokio::test]
+async fn what_an_older_session_sends_to_all_stays_on_this_machine() {
+    let one = Computer::new().await;
+    let mut peer = Peer::of(&one).await;
+    let _web = one.session("/src/web").await;
+    let mut api = one.session("/src/api").await;
+    let request = Request::Broadcast {
+        id: MessageId::random(),
+        text: Text::from("hello"),
+        content_type: None,
+    };
+    let Reply::Broadcast(copies) = ask(&mut api, request).await else {
+        panic!("another reply");
+    };
+    assert_eq!(copies.len(), 1);
+    peer.hears_nothing().await;
 }

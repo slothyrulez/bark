@@ -117,15 +117,19 @@ impl Store {
         &self,
         from: &SessionName,
         broadcast: MessageId,
-    ) -> Result<Vec<(SessionName, MessageId)>, StoreError> {
-        let sql = "SELECT to_session, id FROM outbox
+    ) -> Result<Vec<(MachineKey, SessionName, MessageId)>, StoreError> {
+        let sql = "SELECT to_machine, to_session, id FROM outbox
             WHERE from_mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
             AND broadcast = ?2 ORDER BY position";
         let row = (from.to_string(), broadcast.to_string());
         let mut rows = self.connection.query(sql, row).await?;
         let mut copies = Vec::new();
         while let Some(row) = rows.next().await? {
-            copies.push((parsed(row.get(0)?)?, parsed(row.get(1)?)?));
+            copies.push((
+                parsed(row.get(0)?)?,
+                parsed(row.get(1)?)?,
+                parsed(row.get(2)?)?,
+            ));
         }
         Ok(copies)
     }

@@ -8,6 +8,8 @@ wait.
 
 ## Not released yet
 
+- **A message to everybody reaches the sessions on all paired machines.** `send` to `*` was for one machine only. It still wakes
+  nobody, and says which machines it did not reach. Only the machine that sends needs this version
 - **bark starts in agents that hide `XDG_RUNTIME_DIR` from it**, such as Codex. It did not start there, and Codex did not say so
 - **A session is called what you call it in Claude Code**, with `/rename` or `claude --name`. Other sessions see that name at the
   next prompt, also on paired machines. A name that it chose with bark's `rename` stays, and names that Claude Code makes up

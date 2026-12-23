@@ -126,5 +126,6 @@ stateDiagram-v2
 - **In order:** what one session writes to another arrives in that order.
 - **It lasts:** messages survive when a session, a node or a machine is started again.
 - **For 30 days**, or less if you set `message_ttl`.
-- **To everybody** is quiet: a message to all sessions on the machine wakes nobody. They see it at their next prompt, and its sender
-  is not told if one of them never reads it.
+- **To everybody** is quiet: a message to all sessions, on this machine and on the paired ones, wakes nobody. They see it at
+  their next prompt, and its sender is not told if one of them never reads it. A machine that is not connected at that moment does
+  not get it, and the sender hears that at once. It reaches at most 100 sessions.
