@@ -340,9 +340,10 @@ async fn d11_an_end_without_a_reader_gives_one_notice() {
     assert_eq!(here.notices().await, expected);
 }
 
-/// Its sender asked nobody in particular. One that nobody could read is another matter.
+/// Its sender asked nobody in particular, and there may be many: one for each session of a machine that
+/// is not paired any more.
 #[tokio::test]
-async fn a_copy_of_a_broadcast_that_expires_unread_gives_no_notice() {
+async fn d11_no_copy_of_a_broadcast_gives_a_notice() {
     let (mut here, there) = (Machine::new(1).await, Machine::new(2).await);
     let copies = [(); 3].map(|()| here.message(&there));
     let [delivered, queued, refused] = &copies;
@@ -352,12 +353,13 @@ async fn a_copy_of_a_broadcast_that_expires_unread_gives_no_notice() {
         .accepted(&there.key(), id(delivered))
         .await
         .unwrap();
-    let ordinary = here.queue(&there, HOUR).await;
-    let reason = Refusal::TooLarge;
-    here.store
-        .refused(&there.key(), id(refused), reason)
-        .await
-        .unwrap();
+    let named = here.queue(&there, HOUR).await;
+    let named_and_refused = here.queue(&there, HOUR).await;
+    let (key, reason) = (there.key(), Refusal::TooLarge);
+    for refused in [refused, &named_and_refused] {
+        let refused = here.store.refused(&key, id(refused), reason);
+        refused.await.unwrap();
+    }
     here.wait(HOUR);
     here.store.sweep().await.unwrap();
     let end = Receipt {
@@ -366,8 +368,12 @@ async fn a_copy_of_a_broadcast_that_expires_unread_gives_no_notice() {
     };
     here.store.ended(&there.key(), end).await.unwrap();
 
-    for copy in [delivered, queued] {
-        assert_eq!(here.sent(copy).await, Some(Sent::Expired));
+    for (copy, end) in [
+        (delivered, Sent::Expired),
+        (queued, Sent::Expired),
+        (refused, Sent::Refused),
+    ] {
+        assert_eq!(here.sent(copy).await, Some(end));
     }
     // Asked for the same broadcast again, `send` looks at each copy.
     for looked in [false, true] {
@@ -379,9 +385,9 @@ async fn a_copy_of_a_broadcast_that_expires_unread_gives_no_notice() {
         let refused = Notice {
             end: End::Refused,
             reason: Some(reason.into()),
-            ..expired(refused)
+            ..expired(&named_and_refused)
         };
-        assert_eq!(here.notices().await, [refused, expired(&ordinary)]);
+        assert_eq!(here.notices().await, [refused, expired(&named)]);
         for copy in &copies {
             here.store.fate(&api(), id(copy)).await.unwrap();
         }

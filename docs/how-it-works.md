@@ -127,7 +127,7 @@ stateDiagram-v2
 - **It lasts:** messages survive when a session, a node or a machine is started again.
 - **For 30 days**, or less if you set `message_ttl`.
 - **To everybody** is quiet: a message to all sessions, on this machine and on the paired ones, wakes nobody. They see it at
-  their next prompt, and its sender is not told if one of them never reads it. A machine that is not connected at that moment does
-  not get it, and the sender hears that at once. If a machine has only just connected, some of its sessions may not be back yet,
+  their next prompt, and its sender is not told if one of them never reads it, or if you end the pairing before. A machine that is
+  not connected at that moment does not get it, and the sender hears that at once. If a machine has only just connected, some of its sessions may not be back yet,
   and the sender hears that they may have missed it. It reaches at most 100 sessions. A machine that has too many is left out, and
   the sender hears that too.

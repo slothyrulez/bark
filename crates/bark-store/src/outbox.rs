@@ -21,7 +21,7 @@ pub const NOTICE_LISTED: i64 = 3;
 
 /// Which messages their sender has to be told about. The index for them has the same words.
 pub const NOTICES: &str =
-    "(state = 'refused' OR state = 'expired' AND broadcast IS NULL) AND notice <> 2";
+    "(state = 'refused' OR state = 'expired') AND broadcast IS NULL AND notice <> 2";
 
 /// The turn behind all others. `max(turn)` would read all of them each time.
 const LAST: &str = "coalesce((SELECT turn FROM outbox ORDER BY turn DESC LIMIT 1), 0) + 1";
@@ -336,8 +336,8 @@ impl Store {
     }
 
     /// What a session has to be told: which of its messages ended without being read, in the order in
-    /// which they ended. Each is repeated until `told`. Not that nobody read a copy of a broadcast in
-    /// time: it asked for no answer, and there may be many.
+    /// which they ended. Each is repeated until `told`. Never a copy of a broadcast: it asked for no
+    /// answer, and there may be many.
     pub async fn notices(
         &mut self,
         to: &SessionName,
