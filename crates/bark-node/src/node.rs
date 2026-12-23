@@ -583,27 +583,6 @@ impl Node {
         Ok(process.and_then(|process| serde_json::from_str(&process).ok()))
     }
 
-    /// The mailbox that a session left behind in its window, when it moved to the background with `own`
-    /// or without one. `None` in any doubt: mail in the wrong mailbox is worse than mail that waits.
-    /// Somebody may work in the window again later. What it gets then is newer, and stays there.
-    async fn left_by(
-        &self,
-        window: Process,
-        folder: &Path,
-        own: Option<&SessionName>,
-    ) -> Result<Option<SessionName>, StoreError> {
-        let Ok(window) = serde_json::to_string(&window) else {
-            return Ok(None);
-        };
-        let all = self.store.processes().await?.into_iter();
-        let mut its = all.filter(|(_, process)| *process == window);
-        let (Some((left, _)), None) = (its.next(), its.next()) else {
-            return Ok(None);
-        };
-        let is_it = self.store.is_older(&left, folder, own).await?;
-        Ok(is_it.then_some(left))
-    }
-
     /// Its connection has no mailbox any more.
     async fn end_window(&mut self, mailbox: &SessionName) -> Result<(), StoreError> {
         let its = self
@@ -811,8 +790,8 @@ impl Node {
             let (own, others): (Vec<(_, Process)>, Vec<_>) =
                 all.partition(|(_, its)| Some(*its) == process);
             // After a start of the node, sessions come back one by one. Until then nobody gets theirs.
-            let held = others.into_iter().filter(|(_, its)| its.runs());
-            let mut held: Vec<_> = held.map(|(name, _)| name).collect();
+            let held = others.iter().filter(|(_, its)| its.runs());
+            let mut held: Vec<_> = held.map(|(name, _)| name.clone()).collect();
             // Its name from before may be nobody's or another's by now, if a hook renamed the mailbox. Then
             // it is the one of its process, if there is only one: a program may run several agents. An
             // older bark did not say which process it was.
@@ -831,38 +810,28 @@ impl Node {
                 Some(had) => self.store.leads_to(had).await?,
                 None => None,
             };
-            let own = had.as_ref().or(its.as_ref());
-            let window = window.filter(|window| Some(*window) != process);
-            let left = match window {
-                Some(window) => self.left_by(window, folder, own).await?,
-                None => None,
-            };
-            let known: Vec<_> = match (&left, own) {
-                // So it never gets one of its own.
-                (Some(left), None) => {
-                    self.end_window(left).await?;
-                    held.retain(|name| name != left);
-                    vec![left]
+            // A session that moved to the background left its mailbox in its window. It gets that before it
+            // has another one, and never later: somebody may work in the window again, with a new one.
+            let mut its_window = others.iter().filter(|(_, its)| Some(*its) == window);
+            let left = match (its_window.next(), its_window.next()) {
+                (Some((left, _)), None) if had.is_none() && its.is_none() => {
+                    self.store.is_in(folder, left).await?.then_some(left)
                 }
-                _ => had.iter().chain(&its).collect(),
+                _ => None,
             };
-            let mut name = self.store.enter_one_of(folder, &known, &held).await?;
-            // An older bark gave it one, and that may have mail by now.
-            if let (Some(left), Some(_)) = (&left, own)
-                && known.contains(&&name)
-            {
+            if let Some(left) = left {
                 self.end_window(left).await?;
-                if self.store.take_over(&name, left).await? == Renamed::Done {
-                    name = left.clone();
-                }
+                held.retain(|name| name != left);
             }
-            let went_on = left.is_some_and(|left| left == name);
+            let known: Vec<_> = had.iter().chain(&its).chain(left).collect();
+            let name = self.store.enter_one_of(folder, &known, &held).await?;
+            let went_on = left == Some(&name);
             let mailbox = self.store.leads_to(&name).await?;
-            let is_back = went_on || its_own.is_some() && its_own == mailbox;
+            let is_back = its_own.is_some() && its_own == mailbox;
             let written = process.and_then(|process| serde_json::to_string(&process).ok());
             self.store.set_process(&name, written).await?;
             // It says what it was started with. Its hooks may have told a newer one since.
-            if !is_back || went_on {
+            if !is_back {
                 self.remember(&name, conversation).await;
             }
             let session = Session {

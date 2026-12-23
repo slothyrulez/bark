@@ -1,7 +1,7 @@
 //! The MCP server of one session. It keeps nothing but a connection to the node.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use bark_node::{Client, ClientError, Folders, Renamed, Reply, Request, SessionName};
@@ -25,13 +25,14 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         Some(folder) => folder.into(),
         None => std::env::current_dir()?,
     };
+    let went_on = WentOn::default();
     let session = Arc::new(Mutex::new(Session {
         folders: Folders::locate(|name| std::env::var_os(name))?,
         program: std::env::current_exe()?,
         folder,
         name: None,
         moved: None,
-        went_on: None,
+        went_on: Arc::clone(&went_on),
         client: None,
     }));
     // `claude -p` gets a mailbox when it calls a tool. Before, it could take the one of a session that
@@ -39,7 +40,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if is_interactive() {
         tokio::spawn(stay(Arc::clone(&session)));
     }
-    tools::serve(session).await
+    tools::serve(session, went_on).await
 }
 
 /// Keeps the session in its mailbox, before it calls a tool and after the node was started again.
@@ -95,6 +96,15 @@ enum Failure {
     Moved { to: SessionName, asked: bool },
 }
 
+/// The mailbox of a session that moved to the background with it, as long as the agent does not know.
+/// Apart from the session, which is locked while the node is asked: an answer that is ready must not
+/// wait for the next one.
+type WentOn = Arc<std::sync::Mutex<Option<SessionName>>>;
+
+fn lock(went_on: &WentOn) -> std::sync::MutexGuard<'_, Option<SessionName>> {
+    went_on.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 struct Session {
     folders: Folders,
     program: PathBuf,
@@ -104,8 +114,7 @@ struct Session {
     name: Option<SessionName>,
     /// It came back to another mailbox, and the agent does not know yet.
     moved: Option<SessionName>,
-    /// It moved to the background and has its mailbox there too, and the agent does not know yet.
-    went_on: Option<SessionName>,
+    went_on: WentOn,
     client: Option<Client>,
 }
 
@@ -194,7 +203,7 @@ impl Session {
         let name = match client.ask(&enter).await? {
             Reply::Entered(name) => name,
             Reply::WentOn(name) => {
-                self.went_on = Some(name.clone());
+                *lock(&self.went_on) = Some(name.clone());
                 name
             }
             other => return Err(unexpected(other)),

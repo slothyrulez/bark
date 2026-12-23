@@ -25,7 +25,7 @@ use tokio::sync::Mutex;
 
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
-use super::{Failure, Session};
+use super::{Failure, Session, WentOn, lock};
 use crate::words::{self, ago, went_on};
 
 /// Claude Code cuts this at 4096 characters.
@@ -55,14 +55,19 @@ const EVERYBODY: &str = "*";
 /// Claude Code does not wake a session through a server that accepts a newer revision.
 const NEWEST: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 
-pub async fn serve(session: Arc<Mutex<Session>>) -> Result<(), Box<dyn std::error::Error>> {
-    let server = Server { session }.serve(rmcp::transport::stdio()).await?;
+pub async fn serve(
+    session: Arc<Mutex<Session>>,
+    went_on: WentOn,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = Server { session, went_on };
+    let server = server.serve(rmcp::transport::stdio()).await?;
     server.waiting().await?;
     Ok(())
 }
 
 struct Server {
     session: Arc<Mutex<Session>>,
+    went_on: WentOn,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -130,7 +135,7 @@ impl Server {
         Parameters(send): Parameters<ToSend>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        self.result(self.try_send(send, &context).await).await
+        self.result(self.try_send(send, &context).await)
     }
 
     /// Lists the messages that wait for you, oldest first, and notices about messages of yours that
@@ -158,7 +163,6 @@ impl Server {
             }
             other => Err(unexpected(other)),
         })
-        .await
     }
 
     /// Ends messages and notices from your inbox. Call it when you have dealt with them.
@@ -168,14 +172,14 @@ impl Server {
         Parameters(Ack { ids }): Parameters<Ack>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        self.result(self.try_ack(&ids, &context).await).await
+        self.result(self.try_ack(&ids, &context).await)
     }
 
     /// Shows your name, which other agents write to, and the names that you can write to, here and on
     /// paired machines.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn who(&self, context: RequestContext<RoleServer>) -> CallToolResult {
-        self.result(self.try_who(&context).await).await
+        self.result(self.try_who(&context).await)
     }
 
     /// Gives your mailbox another name. Its messages stay in it, and the old name goes on working for
@@ -190,7 +194,7 @@ impl Server {
         Parameters(Rename { name }): Parameters<Rename>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        self.result(self.try_rename(&name, &context).await).await
+        self.result(self.try_rename(&name, &context).await)
     }
 }
 
@@ -220,17 +224,17 @@ impl Server {
         }
     }
 
-    async fn result(&self, answer: Answer) -> CallToolResult {
-        let is_error = answer.is_err();
-        let mut said = vec![answer.unwrap_or_else(|error| error)];
-        let news = self.session.lock().await.went_on.take();
-        // The agent sees both parts in one line otherwise.
-        said.extend(news.map(|name| format!("\n{}", went_on(&name))));
-        let said = said.into_iter().map(ContentBlock::text).collect();
-        match is_error {
-            true => CallToolResult::error(said),
-            false => CallToolResult::success(said),
+    fn result(&self, answer: Answer) -> CallToolResult {
+        let mut result = match answer {
+            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
+        };
+        if let Some(name) = lock(&self.went_on).take() {
+            // The agent sees both parts in one line otherwise.
+            let news = format!("\n{}", went_on(&name));
+            result.content.push(ContentBlock::text(news));
         }
+        result
     }
 
     async fn try_who(&self, context: &RequestContext<RoleServer>) -> Answer {

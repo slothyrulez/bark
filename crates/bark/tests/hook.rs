@@ -15,7 +15,7 @@ use bark_testkit::wait::{poll_until, poll_until_for};
 use place::{BARK, Place};
 use rustix::process::{Signal, kill_process};
 use serde_json::{Value, json};
-use server::Server;
+use server::{Server, as_claude};
 
 fn hook(place: &Place, what: &str) -> Command {
     let mut command = Command::new(BARK);
@@ -54,13 +54,9 @@ impl Other {
         let mut command = Command::new("sh");
         command
             .args(["-c", "\"$0\" mcp; exit $?", BARK])
-            .envs(place.environment())
-            .env("CLAUDE_CODE_ENTRYPOINT", "cli")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("CLAUDE_JOB_DIR")
-            .env("CLAUDE_PROJECT_DIR", "/src/api");
-        let mut server = Server::run(command);
-        server.initialize("2025-11-25");
+            .envs(place.environment());
+        as_claude(&mut command, "cli", "/src/api");
+        let mut server = Server::session(command);
         assert_eq!(server.name(), "api");
         Self(server)
     }
@@ -476,16 +472,9 @@ async fn before_a_prompt_it_says_that_a_machine_was_paired() {
 /// A session of `/src/web` that goes on with that conversation, as after `claude --resume`.
 fn resumed(place: &Place, conversation: &str) -> Server {
     let mut command = Command::new(BARK);
-    command
-        .arg("mcp")
-        .envs(place.environment())
-        .env("CLAUDE_CODE_ENTRYPOINT", "cli")
-        .env_remove("CLAUDE_JOB_DIR")
-        .env("CLAUDE_CODE_SESSION_ID", conversation)
-        .env("CLAUDE_PROJECT_DIR", "/src/web");
-    let mut server = Server::run(command);
-    server.initialize("2025-11-25");
-    server
+    command.arg("mcp").envs(place.environment());
+    as_claude(&mut command, "cli", "/src/web").env("CLAUDE_CODE_SESSION_ID", conversation);
+    Server::session(command)
 }
 
 #[test]
@@ -497,7 +486,6 @@ fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
     assert_eq!(two.name(), "web-2");
     let mut api = Other::new(&place);
     let mut waits = hook(&place, "wait")
-        .env_remove("CLAUDE_JOB_DIR")
         .env("CLAUDE_CODE_SESSION_ID", "cleared")
         .spawn()
         .unwrap();
@@ -507,10 +495,8 @@ fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
     });
     waits.kill().unwrap();
     waits.wait().unwrap();
-    for mut server in [one, two] {
-        drop(server.input.take());
-        process::ended(&mut server.child);
-    }
+    one.end();
+    two.end();
     // Other programs can tell whose mailbox it is while nobody is there.
     let mut status = Command::new(BARK);
     status.args(["status", "--json"]).envs(place.environment());

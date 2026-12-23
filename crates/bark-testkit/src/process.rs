@@ -19,9 +19,8 @@ pub fn write_program(to: &Path, text: &str) {
     let mut sh = Command::new("sh");
     sh.args(["-c", r#"cat > "$0" && chmod 755 "$0""#]).arg(to);
     let mut sh = sh.stdin(Stdio::piped()).spawn().unwrap();
-    let mut stdin = sh.stdin.take().unwrap();
+    let stdin = sh.stdin.as_mut().unwrap();
     stdin.write_all(text.as_bytes()).unwrap();
-    drop(stdin);
     assert!(ended(&mut sh).success(), "{}", to.display());
 }
 

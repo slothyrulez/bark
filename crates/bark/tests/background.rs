@@ -13,7 +13,7 @@ use bark_node::{Process, Reply, Request};
 use bark_testkit::process;
 use place::{BARK, Place, ask};
 use serde_json::{Value, json};
-use server::Server;
+use server::{Server, as_claude};
 use tempfile::TempDir;
 
 const JOB: &str = "4f6147ba";
@@ -28,7 +28,6 @@ impl Claude {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join("sessions")).unwrap();
-        fs::create_dir_all(root.path().join("jobs").join(JOB)).unwrap();
         Self(root)
     }
 
@@ -55,17 +54,8 @@ impl Claude {
 /// A session in a process of its own.
 fn terminal(place: &Place, claude: &Claude, folder: &str) -> Server {
     let mut command = Command::new("sh");
-    command
-        .args(["-c", "\"$0\" mcp; exit", BARK])
-        .envs(place.environment())
-        .env("CLAUDE_CODE_ENTRYPOINT", "cli")
-        .env("CLAUDE_CONFIG_DIR", claude.0.path())
-        .env_remove("CLAUDE_CODE_SESSION_ID")
-        .env_remove("CLAUDE_JOB_DIR")
-        .env("CLAUDE_PROJECT_DIR", folder);
-    let mut server = Server::run(command);
-    server.initialize("2025-11-25");
-    server
+    command.args(["-c", "\"$0\" mcp; exit", BARK]);
+    session(command, place, claude, folder, |command| command)
 }
 
 fn background(place: &Place, claude: &Claude, folder: &str) -> Server {
@@ -79,22 +69,25 @@ fn background(place: &Place, claude: &Claude, folder: &str) -> Server {
 
 fn background_as(place: &Place, claude: &Claude, folder: &str, conversation: &str) -> Server {
     let mut command = Command::new(BARK);
-    command
-        .arg("mcp")
-        .envs(place.environment())
-        .env("CLAUDE_CODE_ENTRYPOINT", "cli")
-        .env("CLAUDE_CONFIG_DIR", claude.0.path())
-        .env("CLAUDE_CODE_SESSION_ID", conversation)
-        .env("CLAUDE_JOB_DIR", claude.job())
-        .env("CLAUDE_PROJECT_DIR", folder);
-    let mut server = Server::run(command);
-    server.initialize("2025-11-25");
-    server
+    command.arg("mcp");
+    session(command, place, claude, folder, |command| {
+        command
+            .env("CLAUDE_CODE_SESSION_ID", conversation)
+            .env("CLAUDE_JOB_DIR", claude.job())
+    })
 }
 
-fn end(mut server: Server) {
-    drop(server.input.take());
-    server.child.wait().unwrap();
+fn session(
+    mut command: Command,
+    place: &Place,
+    claude: &Claude,
+    folder: &str,
+    more: impl FnOnce(&mut Command) -> &mut Command,
+) -> Server {
+    command.envs(place.environment());
+    as_claude(&mut command, "cli", folder).env("CLAUDE_CONFIG_DIR", claude.0.path());
+    more(&mut command);
+    Server::session(command)
 }
 
 /// The process of the session with this name.
@@ -155,10 +148,30 @@ async fn a_session_that_moves_to_the_background_keeps_its_name_and_its_mail() {
     );
     assert_eq!(new.name(), "front");
     // That one has a mailbox of its own now, and its file still says the same.
-    end(new);
+    new.end();
     let mut new = background(&place, &claude, "/src/web");
     assert_eq!(new.name(), "front");
     assert!(!prompt(&place).contains("moved"), "nothing has moved now");
+}
+
+/// What the window gets then may be older than the mailbox that went along.
+#[tokio::test]
+async fn a_window_that_is_used_again_takes_nothing_back() {
+    let (place, claude) = (Place::new(), Claude::new());
+    let mut other = terminal(&place, &claude, "/src/web");
+    assert_eq!(other.name(), "web");
+    let mut old = terminal(&place, &claude, "/src/web");
+    old.works("rename", json!({"name": "front"}));
+    claude.write(process_of(&place, "front").await, json!({}));
+    let mut new = background(&place, &claude, "/src/web");
+    assert_eq!(new.name(), "front");
+    other.end();
+    old.fails("who", json!({}));
+    assert_eq!(old.name(), "web");
+    new.end();
+    let mut new = background(&place, &claude, "/src/web");
+    assert_eq!(new.name(), "front");
+    assert_eq!(old.name(), "web");
 }
 
 /// A message may wake it before its user writes anything.
@@ -195,27 +208,19 @@ async fn after_a_start_of_the_node_only_the_one_in_the_background_comes_back() {
     );
 }
 
-/// Both have mail by now, because an older bark did not join them.
+/// An older bark gave it one when it moved, and that may have mail and be known to others by now.
 #[tokio::test]
-async fn two_mailboxes_that_were_split_before_are_joined() {
+async fn a_session_with_a_mailbox_of_its_own_keeps_that() {
     let (place, claude) = (Place::new(), Claude::new());
-    let mut api = terminal(&place, &claude, "/src/api");
-    assert_eq!(api.name(), "api");
     let mut old = terminal(&place, &claude, "/src/web");
     old.works("rename", json!({"name": "front"}));
     let mut new = background(&place, &claude, "/src/web");
-    assert_eq!(new.name(), "web-2");
-    for to in ["front", "web-2"] {
-        api.works("send", json!({"to": to, "text": to}));
-    }
+    let own = new.name();
     claude.write(process_of(&place, "front").await, json!({}));
-    end(new);
+    new.end();
     let mut new = background(&place, &claude, "/src/web");
-    assert_eq!(new.name(), "front");
-    let messages = new.inbox()["messages"].clone();
-    let mut texts = [&messages[0]["text"], &messages[1]["text"]].map(|it| it.as_str().unwrap());
-    texts.sort_unstable();
-    assert_eq!(texts, ["front", "web-2"]);
+    assert_eq!(new.name(), own);
+    assert_eq!(old.name(), "front");
 }
 
 /// Mail in the wrong mailbox is worse than mail that waits.
@@ -228,11 +233,17 @@ async fn whatever_does_not_fit_moves_nothing() {
     assert_eq!(elsewhere.name(), "db");
     let window = process_of(&place, "front").await;
     let other = process_of(&place, "db").await;
-    let stays = |what: &str| {
-        let mut new = background(&place, &claude, "/src/web");
+    // Each one is another session, which has no mailbox yet.
+    let mut number = 0;
+    let mut next = || {
+        number += 1;
+        background_as(&place, &claude, "/src/web", &format!("{JOB}-{number}"))
+    };
+    let mut stays = |what: &str| {
+        let mut new = next();
         assert_ne!(new.name(), "front", "{what}");
         assert_ne!(new.name(), "db", "{what}");
-        end(new);
+        new.end();
     };
     stays("no file");
     for (what, change) in [
@@ -266,6 +277,5 @@ async fn whatever_does_not_fit_moves_nothing() {
     let another = "5f6147ba-6f13-414e-a419-1c06737b3e29";
     let mut child = background_as(&place, &claude, "/src/web", another);
     assert_ne!(child.name(), "front");
-    let mut new = background(&place, &claude, "/src/web");
-    assert_eq!(new.name(), "front", "and this fits");
+    assert_eq!(next().name(), "front", "and this fits");
 }

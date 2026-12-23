@@ -60,15 +60,23 @@ impl Place {
         command
     }
 
-    /// In the foreground, as a service would run it.
+    /// In the foreground, as a service would run it. It has started when it answers: before, it still
+    /// works on its socket.
     pub async fn node(&self) -> Child {
         let child = self.command().spawn().unwrap();
         let until = Instant::now() + LIMIT;
-        while Client::connect(&self.folders).await.is_err() {
+        while !self.answers().await {
             assert!(Instant::now() < until, "the node did not start");
             tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
         }
         child
+    }
+
+    async fn answers(&self) -> bool {
+        match Client::connect(&self.folders).await {
+            Ok(mut client) => client.ask(&Request::Version).await.is_ok(),
+            Err(_) => false,
+        }
     }
 
     pub async fn session(&self, folder: &str) -> Client {

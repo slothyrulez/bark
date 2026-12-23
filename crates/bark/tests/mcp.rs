@@ -20,7 +20,7 @@ use bark_testkit::wait::{poll_until, poll_until_for};
 use place::{BARK, Place, ask};
 use rustix::process::{Signal, kill_process};
 use serde_json::{Value, json};
-use server::Server;
+use server::{Server, as_claude};
 
 /// What Claude Code 2.1.353 sent, recorded. It asks for the newest revision first. When that is
 /// refused it starts again in the old way, although no specification promises that.
@@ -451,22 +451,17 @@ fn a_session_in_the_background_enters_an_older_node_too() {
     let claude = tempfile::tempdir().unwrap();
     let job = claude.path().join("jobs/4f6147ba");
     let sessions = claude.path().join("sessions");
-    fs::create_dir_all(&job).unwrap();
     fs::create_dir_all(&sessions).unwrap();
     let window =
         r#"{"pid": 7, "procStart": "70", "kind": "interactive", "parkedJobId": "4f6147ba"}"#;
     fs::write(sessions.join("7.json"), window).unwrap();
     let stub = Stub::new(&place);
     let mut command = Command::new(BARK);
-    command
-        .arg("mcp")
-        .envs(place.environment())
-        .env("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")
+    command.arg("mcp").envs(place.environment());
+    as_claude(&mut command, "sdk-ts", "/src/web")
         .env("CLAUDE_CODE_SESSION_ID", "4f6147ba-6f13")
-        .env("CLAUDE_JOB_DIR", &job)
-        .env("CLAUDE_PROJECT_DIR", "/src/web");
-    let mut web = Server::run(command);
-    web.initialize("2025-11-25");
+        .env("CLAUDE_JOB_DIR", &job);
+    let mut web = Server::session(command);
     let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
         "params": {"name": "inbox", "arguments": {}}});
     web.write(&call.to_string());
@@ -1591,19 +1586,9 @@ fn resumed(place: &Place, folder: &str, entry: &str, conversation: &str) -> Serv
     let mut command = Command::new("sh");
     command
         .args(["-c", "\"$0\" mcp; exit", BARK])
-        .envs(place.environment())
-        .env("CLAUDE_CODE_ENTRYPOINT", entry)
-        .env_remove("CLAUDE_JOB_DIR")
-        .env("CLAUDE_CODE_SESSION_ID", conversation)
-        .env("CLAUDE_PROJECT_DIR", folder);
-    let mut server = Server::run(command);
-    server.initialize("2025-11-25");
-    server
-}
-
-fn end(mut server: Server) {
-    drop(server.input.take());
-    server.child.wait().unwrap();
+        .envs(place.environment());
+    as_claude(&mut command, entry, folder).env("CLAUDE_CODE_SESSION_ID", conversation);
+    Server::session(command)
 }
 
 #[test]
@@ -1612,7 +1597,7 @@ fn a_new_session_takes_over_the_name_and_the_mail_of_one_that_has_ended() {
     let mut api = apart(&place, "/src/api", "cli");
     let mut old = apart(&place, "/src/web", "cli");
     old.works("rename", json!({"name": "front"}));
-    end(old);
+    old.end();
     api.works("send", json!({"to": "front", "text": "for the front"}));
 
     let mut new = apart(&place, "/src/web", "cli");
@@ -1657,9 +1642,9 @@ fn a_session_that_runs_keeps_its_mailbox() {
     let mut other = start("other");
     assert_eq!(other.name(), "web-2");
     assert_eq!(own.name(), "web");
-    end(other);
+    other.end();
     own.works("rename", json!({"name": "front"}));
-    end(own);
+    own.end();
     assert_ne!(start("other").name(), "front");
     assert_eq!(start("own").name(), "front");
 }
@@ -1671,7 +1656,7 @@ fn a_session_takes_its_own_mailbox_back() {
     let place = Place::new();
     let mut before = Server::ready(&place, "/src/web");
     before.works("rename", json!({"name": "front"}));
-    end(before);
+    before.end();
     let mut after = Server::ready(&place, "/src/web");
     assert_eq!(after.name(), "web-2");
     let said = after.works("rename", json!({"name": "front"}));
@@ -1721,7 +1706,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
     let place = Place::new();
     let mut other = apart(&place, "/src/web", "sdk-ts");
     other.works("rename", json!({"name": "other"}));
-    end(other);
+    other.end();
     let mut own = place.session("/src/web").await;
     let front = Request::Rename("front".parse().unwrap());
     assert_eq!(ask(&mut own, &front).await, Reply::Renamed(Renamed::Done));

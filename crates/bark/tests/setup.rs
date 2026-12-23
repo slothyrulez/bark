@@ -323,13 +323,8 @@ fn without_claude_nothing_changes() {
     fs::remove_file(home.path("bin/claude")).unwrap();
     let why = home.fails(&["--write"]);
     assert!(why.contains("`claude`"), "{why}");
-    fs::write(
-        home.path("bin/claude"),
-        "#!/bin/sh\necho broken >&2\nexit 1\n",
-    )
-    .unwrap();
-    let executable = Permissions::from_mode(0o755);
-    fs::set_permissions(home.path("bin/claude"), executable).unwrap();
+    let broken = "#!/bin/sh\necho broken >&2\nexit 1\n";
+    write_program(&home.path("bin/claude"), broken);
     let why = home.fails(&["--write"]);
     assert!(why.contains("broken"), "{why}");
     assert_eq!(home.read(), SETTINGS);

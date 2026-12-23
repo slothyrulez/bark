@@ -112,11 +112,19 @@ pub fn setup(change: Change) -> Result<ExitCode> {
 /// Where Claude Code keeps its servers, and its settings.
 fn files() -> Result<(PathBuf, PathBuf)> {
     let home = std::env::home_dir().ok_or("HOME is not set")?;
-    let own = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|folder| !folder.is_empty());
-    let own = own.map(PathBuf::from);
-    let servers = own.as_ref().unwrap_or(&home).join(".claude.json");
-    let settings = own.unwrap_or_else(|| home.join(".claude"));
+    let servers = own_folder().unwrap_or(home).join(".claude.json");
+    let settings = claude_folder().ok_or("HOME is not set")?;
     Ok((servers, settings.join("settings.json")))
+}
+
+/// Where Claude Code keeps the rest.
+pub fn claude_folder() -> Option<PathBuf> {
+    own_folder().or_else(|| Some(std::env::home_dir()?.join(".claude")))
+}
+
+fn own_folder() -> Option<PathBuf> {
+    let own = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|folder| !folder.is_empty());
+    own.map(PathBuf::from)
 }
 
 /// For a bug report.

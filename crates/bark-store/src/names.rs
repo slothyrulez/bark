@@ -122,22 +122,13 @@ impl Store {
         }
     }
 
-    /// Whether that mailbox is one of this folder, and was there before `other`, if there is one.
-    pub async fn is_older(
-        &self,
-        name: &SessionName,
-        folder: &Path,
-        other: Option<&SessionName>,
-    ) -> Result<bool, StoreError> {
+    pub async fn is_in(&self, folder: &Path, name: &SessionName) -> Result<bool, StoreError> {
         let folder = folder.as_os_str().as_bytes().to_vec();
-        let other = match other {
-            Some(other) => self.leads_to(other).await?,
-            None => None,
-        };
-        let sql = "SELECT 1 FROM mailboxes
-            WHERE name = ?1 AND folder = ?2 AND (?3 IS NULL OR position < ?3)";
-        let key = (name.to_string(), folder, other);
-        let mut rows = self.connection.query(sql, key).await?;
+        let sql = "SELECT 1 FROM mailboxes WHERE name = ?1 AND folder = ?2";
+        let mut rows = self
+            .connection
+            .query(sql, (name.to_string(), folder))
+            .await?;
         Ok(rows.next().await?.is_some())
     }
 
