@@ -50,6 +50,16 @@ impl fmt::Display for Exposed {
     }
 }
 
+/// The user's folder there, where systemd puts it. Some agents start bark without the variable that names
+/// it, such as Codex. Only if nobody else can open it.
+pub fn runtime_in(users: &Path) -> Option<PathBuf> {
+    let user = rustix::process::getuid().as_raw();
+    let path = users.join(user.to_string());
+    let its = fs::symlink_metadata(&path).ok()?;
+    let is_private = its.is_dir() && its.uid() == user && its.mode() & 0o077 == 0;
+    is_private.then_some(path)
+}
+
 impl Folders {
     /// From environment variables: bark's own, otherwise the XDG ones.
     pub fn locate(env: impl Fn(&str) -> Option<OsString>) -> Result<Self, FolderError> {
@@ -85,9 +95,10 @@ impl Folders {
                 "BARK_RUNTIME_DIR",
                 "XDG_RUNTIME_DIR",
                 // A Mac has none. Not its temporary folder: hooks and sessions may be given others.
-                cfg!(target_os = "macos")
-                    .then(|| home(".local/state"))
-                    .flatten(),
+                match cfg!(target_os = "macos") {
+                    true => home(".local/state"),
+                    false => runtime_in(Path::new("/run/user")),
+                },
                 "XDG_RUNTIME_DIR",
             )?,
         };
