@@ -37,9 +37,12 @@ flowchart TB
     node <--> db[("encrypted<br/>database")]
 ```
 
-Each session has a **mailbox**, named after its project folder: `web`, and `web-2` for a second session there. If a session takes
-a name of its own, its mailbox waits for it when it is closed. A new session there gets it only if it takes the
-same name. The mailbox stays when the session ends, so messages wait for the next one.
+Each session has a **mailbox**, named after its project folder: `web`, and `web-2` for a second session there. If you name the
+session in Claude Code, with `/rename` or `claude --name`, the mailbox gets that name at the next prompt. The agent can also
+choose one with the tool `rename`, and that one stays.
+
+The mailbox stays when the session ends, so messages wait for the next one. A mailbox with a name of its own waits for its own
+session. A new session there gets it only if it takes the same name.
 
 | Tool | What the agent does with it |
 |---|---|
