@@ -3,14 +3,13 @@
 
 mod place;
 
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use bark_node::Client;
-use bark_testkit::process::run;
+use bark_testkit::process::{run, write_program};
 use place::{BARK, Place};
 use tempfile::TempDir;
 
@@ -56,9 +55,7 @@ impl Home {
         };
         fs::create_dir(home.path("bin")).unwrap();
         for (name, script) in [("systemctl", SYSTEMCTL), ("loginctl", LOGINCTL)] {
-            fs::write(home.path("bin").join(name), script).unwrap();
-            fs::set_permissions(home.path("bin").join(name), Permissions::from_mode(0o755))
-                .unwrap();
+            write_program(&home.path("bin").join(name), script);
         }
         home
     }

@@ -7,7 +7,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use bark_testkit::process::run;
+use bark_testkit::process::{copy_program, run, write_program};
 use place::{BARK, Place};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -62,9 +62,7 @@ impl Home {
             root: tempfile::tempdir().unwrap(),
         };
         fs::create_dir(home.path("bin")).unwrap();
-        let claude = home.path("bin/claude");
-        fs::write(&claude, CLAUDE).unwrap();
-        fs::set_permissions(&claude, Permissions::from_mode(0o755)).unwrap();
+        write_program(&home.path("bin/claude"), CLAUDE);
         fs::create_dir(home.path("claude")).unwrap();
         home
     }
@@ -368,7 +366,7 @@ fn a_path_with_a_space_or_a_quote_works() {
     let folder = home.path("it's a dir");
     fs::create_dir(&folder).unwrap();
     let program = folder.join("bark");
-    fs::copy(BARK, &program).unwrap();
+    copy_program(Path::new(BARK), &program);
     said(run(&mut home.command(&program, &["--write"])));
     let written: Value = serde_json::from_str(&home.read()).unwrap();
     let hook = &written["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"];
@@ -422,7 +420,7 @@ fn a_longer_command_of_the_user_stays_and_is_named() {
 fn a_program_with_another_name_is_refused() {
     let home = Home::with(SETTINGS);
     let program = home.path("bark-0.2.0");
-    fs::copy(BARK, &program).unwrap();
+    copy_program(Path::new(BARK), &program);
     let link = home.path("bark");
     symlink(&program, &link).unwrap();
     // Only on Linux a program that is started through a link has the name of the file behind it.
