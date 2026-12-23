@@ -165,6 +165,10 @@ impl Session {
         if let (Request::Rename(name), Reply::Renamed(Renamed::Done)) = (request, &reply) {
             self.name = Some(name.clone());
         }
+        // A hook may have renamed it.
+        if let Reply::Who { name, .. } = &reply {
+            self.name = Some(name.clone());
+        }
         reply
     }
 

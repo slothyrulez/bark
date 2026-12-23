@@ -16,7 +16,7 @@ use bark_proto::{
 };
 use bark_store::{
     Acked, Break, Checked, Held, Load, Notices, Paired, Pairing, Part, Partner, Receipt, Received,
-    Renamed, Sender, Sent, Store, StoreError, Unended, title_name,
+    Renamed, Sender, Sent, Store, StoreError, Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -38,9 +38,6 @@ use crate::{
     Machine, Outcome, PairingCode, Reply, Request, Status, Unread, link_secret, open_private,
     signing_key, store_key,
 };
-
-/// How many sessions may have the same title. The next one keeps the name of its folder.
-const TITLED: u32 = 100;
 
 /// The most messages in one answer to `Request::Log`.
 pub const LOGGED: usize = 1000;
@@ -506,14 +503,18 @@ impl Node {
             renamed = self.store.take_over(from, &to).await?;
         }
         if renamed == Renamed::Done {
-            let sessions = self.sessions.values_mut();
-            for session in sessions.filter(|session| session.mailbox == *from) {
-                session.mailbox = to.clone();
-            }
-            // Mail may wait there that a closed session left.
-            self.wake().await;
+            self.moved(from, &to).await;
         }
         Ok(renamed)
+    }
+
+    async fn moved(&mut self, from: &SessionName, to: &SessionName) {
+        let sessions = self.sessions.values_mut();
+        for session in sessions.filter(|session| session.mailbox == *from) {
+            session.mailbox = to.clone();
+        }
+        // Mail may wait there that a closed session left.
+        self.wake().await;
     }
 
     /// Names the mailbox of that session after its title. The new name, if there is one.
@@ -525,22 +526,11 @@ impl Node {
         let Some(own) = self.mailbox(process).cloned() else {
             return Ok(None);
         };
-        if !self.store.is_given(&own).await? {
-            return Ok(None);
+        let named = self.store.entitle(&own, title).await?;
+        if let Some(name) = &named {
+            self.moved(&own, name).await;
         }
-        let names = (1..=TITLED).map_while(|number| title_name(title, number));
-        // `front-2` stays that when `front` closes, which may come back.
-        if names.clone().any(|name| name == own) {
-            self.store.set_titled(&own).await?;
-            return Ok(None);
-        }
-        for name in names {
-            if self.rename(&own, name.clone(), Some(process)).await? == Renamed::Done {
-                self.store.set_titled(&name).await?;
-                return Ok(Some(name));
-            }
-        }
-        Ok(None)
+        Ok(named)
     }
 
     /// The process that last had this mailbox. After a start of the node it may run without being back.
@@ -731,29 +721,30 @@ impl Node {
                 None => None,
             };
             let process = peer.pid.and_then(Process::parent);
+            let all = self.store.processes().await?.into_iter();
+            let all = all.filter_map(|(name, its)| Some((name, serde_json::from_str(&its).ok()?)));
+            let (own, others): (Vec<(_, Process)>, Vec<_>) =
+                all.partition(|(_, its)| Some(*its) == process);
             // After a start of the node, sessions come back one by one. Until then nobody gets theirs.
-            let mut held = self.store.processes().await?;
-            held.retain(|(_, its)| {
-                let its = serde_json::from_str::<Process>(its).ok();
-                its.is_some_and(|its| Some(its) != process && its.runs())
-            });
-            let held: Vec<_> = held.into_iter().map(|(name, _)| name).collect();
-            let known: Vec<_> = before.iter().chain(&its).collect();
-            // An older bark did not say which process it was.
-            let is_back = match &before {
-                Some(before) => match self.last_in(before).await? {
-                    Some(last) => Some(last) == process,
-                    None => true,
+            let held = others.into_iter().filter(|(_, its)| its.runs());
+            let held: Vec<_> = held.map(|(name, _)| name).collect();
+            // It may not know that its mailbox was renamed, and its old name may be another's by now. An
+            // older bark did not say which process it was.
+            let back: Vec<_> = match before {
+                Some(before) => match self.last_in(&before).await? {
+                    Some(last) if Some(last) != process => {
+                        own.into_iter().map(|(name, _)| name).collect()
+                    }
+                    _ => vec![before],
                 },
-                None => false,
+                None => vec![],
             };
+            let known: Vec<_> = back.iter().chain(&its).collect();
             let name = self.store.enter_one_of(folder, &known, &held).await?;
-            let is_back = match &before {
-                Some(before) if is_back => {
-                    self.store.leads_to(before).await? == self.store.leads_to(&name).await?
-                }
-                _ => false,
-            };
+            let mut is_back = false;
+            for back in &back {
+                is_back |= self.store.leads_to(back).await? == self.store.leads_to(&name).await?;
+            }
             let written = process.and_then(|process| serde_json::to_string(&process).ok());
             self.store.set_process(&name, written).await?;
             // It says what it was started with. Its hooks may have told a newer one since.

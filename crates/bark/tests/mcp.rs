@@ -1501,3 +1501,28 @@ async fn an_old_name_does_not_open_the_mailbox_of_a_session_that_runs() {
     assert_ne!(entered, Reply::Entered("web".parse().unwrap()));
     assert_eq!(web.name(), "web");
 }
+
+/// A hook renamed its mailbox days ago, and its old name is that of a closed session now.
+#[tokio::test]
+async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
+    let place = Place::new();
+    let mut old = apart(&place, "/src/web", "sdk-ts");
+    old.works("rename", json!({"name": "front"}));
+    let mut other = apart(&place, "/src/web", "sdk-ts");
+    other.works("rename", json!({"name": "other"}));
+    end(old);
+    // This process had `other` last, and asks for `front`.
+    let mut own = Client::connect(&place.folders).await.unwrap();
+    let enter = |before: &str| Request::Enter {
+        folder: "/src/web".into(),
+        before: Some(before.parse().unwrap()),
+        conversation: None,
+    };
+    let Reply::Entered(name) = ask(&mut own, &enter("mine")).await else {
+        panic!("it did not enter");
+    };
+    drop(own);
+    let mut own = Client::connect(&place.folders).await.unwrap();
+    let entered = ask(&mut own, &enter("front")).await;
+    assert_eq!(entered, Reply::Entered(name));
+}

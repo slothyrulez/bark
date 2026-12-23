@@ -105,6 +105,11 @@ impl Node {
         self.store.rename(&name(from), &name(to)).await.unwrap()
     }
 
+    async fn entitle(&mut self, own: &str, title: &str) -> Option<String> {
+        let named = self.store.entitle(&name(own), title).await.unwrap();
+        named.map(|name| name.to_string())
+    }
+
     async fn leads_to(&self, one: &str, other: &str) -> bool {
         let [one, other] = [one, other].map(name);
         let one = self.store.leads_to(&one).await.unwrap();
@@ -796,27 +801,55 @@ fn a_title_becomes_a_name() {
 }
 
 #[tokio::test]
-async fn only_a_name_that_nobody_chose_is_given() {
+async fn a_title_names_a_mailbox_unless_somebody_chose_its_name() {
     let mut node = Node::new().await;
     node.enter("/src/web").await;
-    let given = async |node: &Node, its: &str| node.store.is_given(&name(its)).await.unwrap();
-    assert!(given(&node, "web").await);
-    assert!(!given(&node, "nobody").await);
-    node.rename("web", "front").await;
-    assert!(!given(&node, "front").await);
-    node.store.set_titled(&name("front")).await.unwrap();
-    assert!(given(&node, "front").await);
-    node.rename("front", "other").await;
-    node.rename("other", "front").await;
-    assert!(!given(&node, "front").await, "chosen this time");
-    node.store.set_titled(&name("front")).await.unwrap();
-    node.leave("front").await;
-    let new = node.enter("/src/web").await;
-    assert_eq!(node.take_over(&new, "front").await, Renamed::Done);
-    assert!(!given(&node, "front").await, "chosen too");
-    node.store.set_titled(&name("front")).await.unwrap();
+    assert_eq!(node.entitle("web", "Front").await.as_deref(), Some("front"));
+    assert_eq!(node.entitle("front", "Front").await, None, "it has it");
+    assert_eq!(node.entitle("front", "日本").await, None);
+    assert_eq!(node.entitle("nobody", "other").await, None);
+    assert_eq!(
+        node.entitle("front", "front 2").await.as_deref(),
+        Some("front-2")
+    );
+    // The number was a part of the title.
+    assert_eq!(
+        node.entitle("front-2", "front").await.as_deref(),
+        Some("front")
+    );
     node.rename("front", "front").await;
-    assert!(!given(&node, "front").await);
+    assert_eq!(node.entitle("front", "other").await, None, "chosen");
+    node.rename("front", "web").await;
+    assert_eq!(node.entitle("web", "other").await, None, "chosen as well");
+    // The next session there chose nothing.
+    node.leave("web").await;
+    assert_eq!(node.enter("/src/web").await, "web");
+    assert_eq!(node.entitle("web", "other").await.as_deref(), Some("other"));
+    assert!(node.store.leads_to(&name("web")).await.unwrap().is_some());
+    node = node.reopen().await;
+    assert_eq!(node.entitle("other", "more").await.as_deref(), Some("more"));
+}
+
+/// Its session may come back for the mail.
+#[tokio::test]
+async fn a_title_never_takes_the_mailbox_of_a_closed_session() {
+    let mut node = Node::new().await;
+    for (own, named) in [("web", "front"), ("web-2", "front-2")] {
+        assert_eq!(node.enter("/src/web").await, own);
+        assert_eq!(node.entitle(own, "front").await.as_deref(), Some(named));
+    }
+    node.leave("front").await;
+    assert_eq!(
+        node.entitle("front-2", "front").await,
+        None,
+        "it stays that"
+    );
+    node.leave("front-2").await;
+    let new = node.enter("/src/web").await;
+    assert_eq!(
+        node.entitle(&new, "front").await.as_deref(),
+        Some("front-3")
+    );
 }
 
 #[tokio::test]
