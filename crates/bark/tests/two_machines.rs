@@ -120,6 +120,7 @@ async fn a_send_says_whether_the_other_machine_has_it() {
     command
         .env("CLAUDE_CODE_ENTRYPOINT", "cli")
         .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDE_JOB_DIR")
         .env("CLAUDE_PROJECT_DIR", "/src/web");
     let mut web = Server::run(command);
     web.initialize("2025-11-25");
@@ -158,6 +159,7 @@ async fn session(node: &Node, folder: &str) -> Client {
         folder: folder.into(),
         before: None,
         conversation: None,
+        window: None,
     };
     let reply = client.ask(&request).await.unwrap();
     assert!(matches!(reply, Reply::Entered(_)), "{reply:?}");

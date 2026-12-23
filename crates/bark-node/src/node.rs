@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, TryLockError};
 use std::future::Future;
 use std::io::{self, ErrorKind};
@@ -118,6 +118,9 @@ pub struct Node {
     socket: PathBuf,
     /// Of each connection that has a mailbox.
     sessions: HashMap<u64, Session>,
+    /// Connections that lost their mailbox to the same session in the background. They end when they
+    /// ask for something.
+    ended: HashSet<u64>,
     /// The hook that waits, for each session process that has one.
     waiting: HashMap<Process, Waiting>,
     /// When each session process was woken last.
@@ -149,6 +152,8 @@ struct Session {
     process: Option<Process>,
     /// Whether it had this mailbox before it entered.
     is_back: bool,
+    /// It has the mailbox of its window, and has not heard so.
+    went_on: bool,
 }
 
 /// Claude Code's are UUIDs. In bytes.
@@ -237,6 +242,7 @@ impl Node {
             listener,
             socket,
             sessions: HashMap::new(),
+            ended: HashSet::new(),
             waiting: HashMap::new(),
             woken: HashMap::new(),
             told: HashMap::new(),
@@ -373,6 +379,8 @@ impl Node {
 
     async fn handle(&mut self, event: Event) {
         match event {
+            // Without a reply the connection ends, and whoever asked enters again.
+            Event::Asked(peer, ..) if self.ended.contains(&peer.number) => {}
             Event::Asked(peer, request, reply) => {
                 // Sessions do not pair: only the user does.
                 if request.pairs() && self.sessions.contains_key(&peer.number) {
@@ -422,6 +430,7 @@ impl Node {
                 let _ = reply.send(answer);
             }
             Event::Gone(number, is_unheard) => {
+                self.ended.remove(&number);
                 if let Some(machines) = &mut self.machines
                     && machines.is_taken_back(number)
                 {
@@ -573,6 +582,42 @@ impl Node {
         Ok(process.and_then(|process| serde_json::from_str(&process).ok()))
     }
 
+    /// The mailbox that a session left behind in its window, when it moved to the background with `own`
+    /// or without one. `None` in any doubt: mail in the wrong mailbox is worse than mail that waits.
+    /// Somebody may work in the window again later. What it gets then is newer, and stays there.
+    async fn left_by(
+        &self,
+        window: Process,
+        folder: &Path,
+        own: Option<&SessionName>,
+    ) -> Result<Option<SessionName>, StoreError> {
+        let Ok(window) = serde_json::to_string(&window) else {
+            return Ok(None);
+        };
+        let all = self.store.processes().await?.into_iter();
+        let mut its = all.filter(|(_, process)| *process == window);
+        let (Some((left, _)), None) = (its.next(), its.next()) else {
+            return Ok(None);
+        };
+        let is_it = self.store.is_older(&left, folder, own).await?;
+        Ok(is_it.then_some(left))
+    }
+
+    /// Its connection has no mailbox any more.
+    async fn end_window(&mut self, mailbox: &SessionName) -> Result<(), StoreError> {
+        let its = self
+            .sessions
+            .extract_if(|_, session| session.mailbox == *mailbox);
+        self.ended.extend(its.map(|(number, _)| number));
+        self.store.leave(mailbox).await
+    }
+
+    /// Whether the session of this process has to hear it. It hears it once.
+    fn hears_that_it_went_on(&mut self, process: Process) -> bool {
+        let mut sessions = self.sessions.values_mut();
+        sessions.any(|its| its.process == Some(process) && std::mem::take(&mut its.went_on))
+    }
+
     /// Of the newest connection, because an MCP server may be started again.
     fn mailbox(&self, of: Process) -> Option<&SessionName> {
         let sessions = self.sessions.iter();
@@ -659,16 +704,17 @@ impl Node {
             let Some(process) = process else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            let Some(mailbox) = self.mailbox(process) else {
+            let Some(mailbox) = self.mailbox(process).cloned() else {
                 return Ok(Reply::Unread(Unread::default()));
             };
-            let unread = self.store.unread(mailbox).await?;
+            let unread = self.store.unread(&mailbox).await?;
             let pairings = unread.pairings.into_iter();
             return Ok(Reply::Unread(Unread {
                 from: self.named(Ok(unread.from)).await?,
                 notices: unread.notices,
                 listed: unread.listed,
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
+                went_on: self.hears_that_it_went_on(process).then_some(mailbox),
             }));
         }
         if let Request::Titled { session, title } = request {
@@ -748,6 +794,7 @@ impl Node {
                 folder,
                 before,
                 conversation,
+                window,
             } = request
             else {
                 return Ok(Reply::Failed("enter a mailbox first".into()));
@@ -764,7 +811,7 @@ impl Node {
                 all.partition(|(_, its)| Some(*its) == process);
             // After a start of the node, sessions come back one by one. Until then nobody gets theirs.
             let held = others.into_iter().filter(|(_, its)| its.runs());
-            let held: Vec<_> = held.map(|(name, _)| name).collect();
+            let mut held: Vec<_> = held.map(|(name, _)| name).collect();
             // Its name from before may be nobody's or another's by now, if a hook renamed the mailbox. Then
             // it is the one of its process, if there is only one: a program may run several agents. An
             // older bark did not say which process it was.
@@ -783,24 +830,52 @@ impl Node {
                 Some(had) => self.store.leads_to(had).await?,
                 None => None,
             };
-            let known: Vec<_> = had.iter().chain(&its).collect();
-            let name = self.store.enter_one_of(folder, &known, &held).await?;
+            let own = had.as_ref().or(its.as_ref());
+            let window = window.filter(|window| Some(*window) != process);
+            let left = match window {
+                Some(window) => self.left_by(window, folder, own).await?,
+                None => None,
+            };
+            let known: Vec<_> = match (&left, own) {
+                // So it never gets one of its own.
+                (Some(left), None) => {
+                    self.end_window(left).await?;
+                    held.retain(|name| name != left);
+                    vec![left]
+                }
+                _ => had.iter().chain(&its).collect(),
+            };
+            let mut name = self.store.enter_one_of(folder, &known, &held).await?;
+            // An older bark gave it one, and that may have mail by now.
+            if let (Some(left), Some(_)) = (&left, own)
+                && known.contains(&&name)
+            {
+                self.end_window(left).await?;
+                if self.store.take_over(&name, left).await? == Renamed::Done {
+                    name = left.clone();
+                }
+            }
+            let went_on = left.is_some_and(|left| left == name);
             let mailbox = self.store.leads_to(&name).await?;
-            let is_back = its_own.is_some() && its_own == mailbox;
+            let is_back = went_on || its_own.is_some() && its_own == mailbox;
             let written = process.and_then(|process| serde_json::to_string(&process).ok());
             self.store.set_process(&name, written).await?;
             // It says what it was started with. Its hooks may have told a newer one since.
-            if !is_back {
+            if !is_back || went_on {
                 self.remember(&name, conversation).await;
             }
             let session = Session {
                 mailbox: name.clone(),
                 process,
                 is_back,
+                went_on,
             };
             self.sessions.insert(number, session);
             self.wake().await;
-            return Ok(Reply::Entered(name));
+            return Ok(match went_on {
+                true => Reply::WentOn(name),
+                false => Reply::Entered(name),
+            });
         };
         match request {
             Request::Enter { .. }

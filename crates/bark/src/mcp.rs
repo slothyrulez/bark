@@ -8,6 +8,7 @@ use bark_node::{Client, ClientError, Folders, Renamed, Reply, Request, SessionNa
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
+use crate::background::{is_window, window};
 use crate::hook::{conversation, is_interactive};
 use crate::words::unexpected;
 
@@ -30,6 +31,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         folder,
         name: None,
         moved: None,
+        went_on: None,
         client: None,
     }));
     // `claude -p` gets a mailbox when it calls a tool. Before, it could take the one of a session that
@@ -44,6 +46,12 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 /// Otherwise nothing could wake it. If this fails, the next call tells why.
 async fn stay(session: Arc<Mutex<Session>>) {
     loop {
+        // Nobody works here any more, and other sessions would write to nobody.
+        let gone = tokio::task::spawn_blocking(is_window).await;
+        if gone.unwrap_or(false) {
+            sleep(Duration::from_secs(30)).await;
+            continue;
+        }
         let node = {
             let mut session = session.lock().await;
             let entered = match session.ask(&Request::Who, || false).await {
@@ -96,6 +104,8 @@ struct Session {
     name: Option<SessionName>,
     /// It came back to another mailbox, and the agent does not know yet.
     moved: Option<SessionName>,
+    /// It moved to the background and has its mailbox there too, and the agent does not know yet.
+    went_on: Option<SessionName>,
     client: Option<Client>,
 }
 
@@ -174,18 +184,23 @@ impl Session {
 
     async fn enter(&mut self) -> Result<(Client, SessionName), ClientError> {
         let mut client = Client::connect_or_start(&self.folders, &self.program, PATIENCE).await?;
+        let window = tokio::task::spawn_blocking(window).await.ok().flatten();
         let enter = Request::Enter {
             folder: self.folder.clone().into(),
             before: self.name.clone(),
             conversation: conversation(),
+            window,
         };
-        match client.ask(&enter).await? {
-            Reply::Entered(name) => {
-                self.name = Some(name.clone());
-                Ok((client, name))
+        let name = match client.ask(&enter).await? {
+            Reply::Entered(name) => name,
+            Reply::WentOn(name) => {
+                self.went_on = Some(name.clone());
+                name
             }
-            other => Err(unexpected(other)),
-        }
+            other => return Err(unexpected(other)),
+        };
+        self.name = Some(name.clone());
+        Ok((client, name))
     }
 }
 

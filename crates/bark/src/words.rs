@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use bark_node::{ClientError, Reason, Refusal, Reply};
+use bark_node::{ClientError, Reason, Refusal, Reply, SessionName};
 
 /// Why a reply is not the one that belongs to the request.
 pub fn unexpected(reply: Reply) -> ClientError {
@@ -10,6 +10,13 @@ pub fn unexpected(reply: Reply) -> ClientError {
         Reply::Failed(reason) => ClientError::Refused(reason),
         _ => ClientError::OtherVersion,
     }
+}
+
+/// For the agent, once: nothing else tells it that its process is another one.
+pub fn went_on(name: &SessionName) -> String {
+    format!(
+        "your session moved to the background, and you are {name} there too, with the mail of that name."
+    )
 }
 
 pub fn refused(reason: Option<Reason>) -> &'static str {

@@ -122,6 +122,25 @@ impl Store {
         }
     }
 
+    /// Whether that mailbox is one of this folder, and was there before `other`, if there is one.
+    pub async fn is_older(
+        &self,
+        name: &SessionName,
+        folder: &Path,
+        other: Option<&SessionName>,
+    ) -> Result<bool, StoreError> {
+        let folder = folder.as_os_str().as_bytes().to_vec();
+        let other = match other {
+            Some(other) => self.leads_to(other).await?,
+            None => None,
+        };
+        let sql = "SELECT 1 FROM mailboxes
+            WHERE name = ?1 AND folder = ?2 AND (?3 IS NULL OR position < ?3)";
+        let key = (name.to_string(), folder, other);
+        let mut rows = self.connection.query(sql, key).await?;
+        Ok(rows.next().await?.is_some())
+    }
+
     /// The session in this mailbox has this conversation now. Only what sessions say, so it never
     /// takes one from a mailbox in use, nor from one with a chosen name: nobody would get that back.
     /// Nor from another folder: whatever a session starts there says the same.

@@ -78,6 +78,7 @@ impl Place {
             folder: folder.into(),
             before: None,
             conversation: None,
+            window: None,
         };
         let reply = ask(&mut client, &request).await;
         assert!(matches!(reply, Reply::Entered(_)), "{reply:?}");

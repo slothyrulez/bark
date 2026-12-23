@@ -176,6 +176,7 @@ fn without_a_project_folder_it_takes_the_one_it_was_started_in() {
         .arg("mcp")
         .envs(place.environment())
         .env_remove("CLAUDE_PROJECT_DIR")
+        .env_remove("CLAUDE_JOB_DIR")
         .current_dir(&folder);
     let mut server = Server::run(command);
     server.initialize("2025-11-25");
@@ -440,6 +441,62 @@ impl Stub {
         line.say(&Reply::Entered(name.parse().unwrap()));
         (line, before.map(|before| before.to_string()))
     }
+}
+
+/// It gets a mailbox there too, only not the one of its window.
+#[test]
+fn a_session_in_the_background_enters_an_older_node_too() {
+    let place = Place::new();
+    let claude = tempfile::tempdir().unwrap();
+    let job = claude.path().join("jobs/4f6147ba");
+    let sessions = claude.path().join("sessions");
+    fs::create_dir_all(&job).unwrap();
+    fs::create_dir_all(&sessions).unwrap();
+    let window =
+        r#"{"pid": 7, "procStart": "70", "kind": "interactive", "parkedJobId": "4f6147ba"}"#;
+    fs::write(sessions.join("7.json"), window).unwrap();
+    let stub = Stub::new(&place);
+    let mut command = Command::new(BARK);
+    command
+        .arg("mcp")
+        .envs(place.environment())
+        .env("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")
+        .env("CLAUDE_CODE_SESSION_ID", "4f6147ba-6f13")
+        .env("CLAUDE_JOB_DIR", &job)
+        .env("CLAUDE_PROJECT_DIR", "/src/web");
+    let mut web = Server::run(command);
+    web.initialize("2025-11-25");
+    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
+        "params": {"name": "inbox", "arguments": {}}});
+    web.write(&call.to_string());
+    let mut line = Line(BufReader::new(stub.accept()));
+    let asked = line.hear();
+    let expected = bark_node::Process {
+        pid: 7,
+        started: 70,
+    };
+    assert!(
+        matches!(asked, Request::Enter { window: Some(window), .. } if window == expected),
+        "{asked:?}"
+    );
+    line.say(&Reply::Failed(format!(
+        "{} (column 99)",
+        bark_node::NOT_KNOWN
+    )));
+    let again = line.hear();
+    assert!(
+        matches!(
+            again,
+            Request::Enter {
+                window: None,
+                conversation: Some(_),
+                ..
+            }
+        ),
+        "{again:?}"
+    );
+    line.say(&Reply::Entered("web".parse().unwrap()));
+    assert_eq!(line.hear(), Request::Inbox { after: 0 });
 }
 
 /// With a session that has entered, called a tool and lost the node before the answer.
@@ -1474,6 +1531,7 @@ fn resumed(place: &Place, folder: &str, entry: &str, conversation: &str) -> Serv
         .args(["-c", "\"$0\" mcp; exit", BARK])
         .envs(place.environment())
         .env("CLAUDE_CODE_ENTRYPOINT", entry)
+        .env_remove("CLAUDE_JOB_DIR")
         .env("CLAUDE_CODE_SESSION_ID", conversation)
         .env("CLAUDE_PROJECT_DIR", folder);
     let mut server = Server::run(command);
@@ -1586,6 +1644,7 @@ async fn an_old_name_does_not_open_the_mailbox_of_a_session_that_runs() {
         folder: "/src/web".into(),
         before: Some("web".parse().unwrap()),
         conversation: None,
+        window: None,
     };
     // Nor does it get it as a free one with a default name.
     let mut client = Client::connect(&place.folders).await.unwrap();
@@ -1612,6 +1671,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
             folder: "/src/web".into(),
             before: Some(before.parse().unwrap()),
             conversation: None,
+            window: None,
         };
         let entered = ask(&mut client, &enter).await;
         assert_eq!(
@@ -1637,6 +1697,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         folder: "/src/web".into(),
         before: Some("nobody".parse().unwrap()),
         conversation: None,
+        window: None,
     };
     let Reply::Entered(name) = ask(&mut unsure, &enter).await else {
         panic!("it did not enter");
@@ -1655,6 +1716,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         folder: "/src/new".into(),
         before: Some("front".parse().unwrap()),
         conversation: None,
+        window: None,
     };
     ask(&mut new, &enter).await;
     assert_eq!(ask(&mut new, &Request::IsBack).await, Reply::IsBack(false));

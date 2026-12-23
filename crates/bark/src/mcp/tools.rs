@@ -25,7 +25,7 @@ use tokio::sync::Mutex;
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
 use super::{Failure, Session};
-use crate::words::{self, ago};
+use crate::words::{self, ago, went_on};
 
 /// Claude Code cuts this at 4096 characters.
 const INSTRUCTIONS: &str = "\
@@ -125,7 +125,7 @@ impl Server {
         Parameters(send): Parameters<ToSend>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        result(self.try_send(send, &context).await)
+        self.result(self.try_send(send, &context).await).await
     }
 
     /// Lists the messages that wait for you, oldest first, and notices about messages of yours that
@@ -137,7 +137,7 @@ impl Server {
         Parameters(Inbox { after }): Parameters<Inbox>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        result(match self.ask(&Request::Inbox { after }, &context).await {
+        self.result(match self.ask(&Request::Inbox { after }, &context).await {
             Ok(Reply::Inbox {
                 machine,
                 page,
@@ -153,6 +153,7 @@ impl Server {
             }
             other => Err(unexpected(other)),
         })
+        .await
     }
 
     /// Ends messages and notices from your inbox. Call it when you have dealt with them.
@@ -162,14 +163,14 @@ impl Server {
         Parameters(Ack { ids }): Parameters<Ack>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        result(self.try_ack(&ids, &context).await)
+        self.result(self.try_ack(&ids, &context).await).await
     }
 
     /// Shows your name, which other agents write to, and the names that you can write to, here and on
     /// paired machines.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn who(&self, context: RequestContext<RoleServer>) -> CallToolResult {
-        result(self.try_who(&context).await)
+        self.result(self.try_who(&context).await).await
     }
 
     /// Gives your mailbox another name. Its messages stay in it, and the old name goes on working for
@@ -184,7 +185,7 @@ impl Server {
         Parameters(Rename { name }): Parameters<Rename>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        result(self.try_rename(&name, &context).await)
+        self.result(self.try_rename(&name, &context).await).await
     }
 }
 
@@ -201,6 +202,18 @@ impl Server {
                 Err(Failure::Uncertain(ClientError::Refused(reason)).to_string())
             }
             reply => Ok(reply),
+        }
+    }
+
+    async fn result(&self, answer: Answer) -> CallToolResult {
+        let is_error = answer.is_err();
+        let mut said = vec![answer.unwrap_or_else(|error| error)];
+        let news = self.session.lock().await.went_on.take();
+        said.extend(news.as_ref().map(went_on));
+        let said = said.into_iter().map(ContentBlock::text).collect();
+        match is_error {
+            true => CallToolResult::error(said),
+            false => CallToolResult::success(said),
         }
     }
 
@@ -371,13 +384,6 @@ impl ServerHandler for Server {
 /// Otherwise Claude Code hides a tool until the agent searches for it.
 fn upfront() -> MetaObject {
     MetaObject(object(json!({"anthropic/alwaysLoad": true})))
-}
-
-fn result(answer: Answer) -> CallToolResult {
-    match answer {
-        Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
-        Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
-    }
 }
 
 fn unexpected(asked: Asked) -> String {

@@ -31,6 +31,7 @@ impl Server {
             .env("CLAUDE_CODE_ENTRYPOINT", entry)
             // Of the session that runs the tests, if one does.
             .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CLAUDE_JOB_DIR")
             .env("CLAUDE_PROJECT_DIR", folder);
         Self::run(command)
     }

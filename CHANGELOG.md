@@ -17,6 +17,9 @@ wait.
 - **A mailbox with a chosen name waits for its own session.** A new session in the same folder could take the mailbox of a closed
   one, with its name and its mail. Now it does so only if the name is the default one, such as `web-2`, or if it takes the same
   name with `rename`. A mailbox that was closed before this update cannot be taken over like that
+- **A session that you move to the background with the left arrow keeps its name and its mail.** It goes on in another process and
+  got another mailbox there, while its mail stayed with the old terminal. The agent hears that it moved. After `/background` it still
+  has to take its old name with `rename`
 - **Sessions that run keep their mailboxes when the node starts again.** Before, two sessions of one folder with default names could
   come back in each other's
 - **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on

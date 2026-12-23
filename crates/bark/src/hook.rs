@@ -11,7 +11,7 @@ use bark_node::{
 use tokio::time::sleep;
 
 use crate::mcp::PATIENCE;
-use crate::words::unexpected;
+use crate::words::{unexpected, went_on};
 
 const WAKE: u8 = 2;
 
@@ -99,6 +99,9 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
     };
     match asked {
         Ok(Reply::Unread(unread)) => {
+            if let Some(name) = &unread.went_on {
+                println!("bark: {}", went_on(name));
+            }
             let mut parts = Vec::new();
             if !unread.from.is_empty() {
                 parts.push(format!("{} unread from {}", total(&unread), names(&unread)));

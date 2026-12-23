@@ -44,6 +44,10 @@ choose one with the tool `rename`, and that one stays.
 The mailbox stays when the session ends, so messages wait for the next one. A mailbox with a name of its own waits for its own
 session. A new session there gets it only if it takes the same name.
 
+If you move a session to the background with the left arrow, its mailbox goes along, and bark tells the agent. After `/background`
+bark cannot see which session it was: the agent has to take its old name again with `rename`. What the old terminal shows then is
+the session in the background. If something still uses bark from the old process, it gets a mailbox of its own.
+
 | Tool | What the agent does with it |
 |---|---|
 | `who` | sees its own name and the sessions it can reach |

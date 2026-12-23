@@ -104,6 +104,7 @@ async fn enter(client: &mut Client, folder: &str, before: Option<&SessionName>) 
         folder: folder.into(),
         before: before.cloned(),
         conversation: None,
+        window: None,
     };
     match client.ask(&request).await.unwrap() {
         Reply::Entered(name) => name,
@@ -249,6 +250,7 @@ async fn a_connection_speaks_only_for_its_own_mailbox() {
         folder: "/src/api".into(),
         before: None,
         conversation: None,
+        window: None,
     };
     let reply = client.ask(&again).await.unwrap();
     assert!(matches!(reply, Reply::Failed(_)), "{reply:?}");
@@ -506,6 +508,7 @@ async fn a_folder_whose_name_is_not_unicode_has_a_mailbox_too() {
         folder,
         before: None,
         conversation: None,
+        window: None,
     };
     let reply = client.ask(&request).await.unwrap();
     assert_eq!(reply, Reply::Entered("caf".parse().unwrap()));
@@ -1614,6 +1617,7 @@ async fn resume(client: &mut Client, folder: &str, conversation: &str) -> Sessio
         folder: folder.into(),
         before: None,
         conversation: Some(conversation.into()),
+        window: None,
     };
     match client.ask(&request).await.unwrap() {
         Reply::Entered(name) => name,
@@ -1696,6 +1700,7 @@ async fn if_the_name_it_had_is_taken_the_conversation_counts() {
             folder: "/src/web".into(),
             before: Some("web".parse().unwrap()),
             conversation: Some(conversation.into()),
+            window: None,
         };
         let entered = client.ask(&request).await.unwrap();
         assert_eq!(entered, Reply::Entered(expected.parse().unwrap()));
@@ -1756,6 +1761,7 @@ async fn a_session_that_comes_back_by_name_keeps_the_newer_conversation() {
         folder: "/src/web".into(),
         before: Some("web-2".parse().unwrap()),
         conversation: Some("2".into()),
+        window: None,
     };
     let entered = web.ask(&back).await.unwrap();
     assert_eq!(entered, Reply::Entered("web-2".parse().unwrap()));

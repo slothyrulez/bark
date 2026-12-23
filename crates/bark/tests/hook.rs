@@ -24,6 +24,7 @@ fn hook(place: &Place, what: &str) -> Command {
         .envs(place.environment())
         .env("CLAUDE_CODE_ENTRYPOINT", "cli")
         .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDE_JOB_DIR")
         .env("CLAUDE_PID", std::process::id().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -56,6 +57,7 @@ impl Other {
             .envs(place.environment())
             .env("CLAUDE_CODE_ENTRYPOINT", "cli")
             .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CLAUDE_JOB_DIR")
             .env("CLAUDE_PROJECT_DIR", "/src/api");
         let mut server = Server::run(command);
         server.initialize("2025-11-25");
@@ -478,6 +480,7 @@ fn resumed(place: &Place, conversation: &str) -> Server {
         .arg("mcp")
         .envs(place.environment())
         .env("CLAUDE_CODE_ENTRYPOINT", "cli")
+        .env_remove("CLAUDE_JOB_DIR")
         .env("CLAUDE_CODE_SESSION_ID", conversation)
         .env("CLAUDE_PROJECT_DIR", "/src/web");
     let mut server = Server::run(command);
@@ -494,6 +497,7 @@ fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
     assert_eq!(two.name(), "web-2");
     let mut api = Other::new(&place);
     let mut waits = hook(&place, "wait")
+        .env_remove("CLAUDE_JOB_DIR")
         .env("CLAUDE_CODE_SESSION_ID", "cleared")
         .spawn()
         .unwrap();
