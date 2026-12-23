@@ -39,7 +39,9 @@ You need [Rust](https://rustup.rs) and a C compiler. The tools that `make doctor
 ## Start with the computer
 
 On Linux with systemd, the node can run as a service of yours. Then it receives messages before you open Claude Code, and systemd
-starts it again after a crash. After five crashes in five minutes it gives up; `journalctl --user -u bark` says why.
+starts it again after a crash. After five crashes in five minutes it gives up. What the node said before it stopped is at the end
+of its log, `~/.local/share/bark/node.log`. When systemd stopped it or gave up, and errors before the node had started, are in
+`journalctl --user -u bark`.
 
 ```
 bark service           # show what it would do
@@ -47,8 +49,8 @@ bark service --write   # do it
 bark service --remove  # take it out again
 ```
 
-It starts when you log in. To start it with the computer, before you log in, run once: `loginctl enable-linger`. On a Mac, bark
-cannot run as a service yet.
+It starts when you log in and stops when you log out. To have it run from the start of the computer on, run once:
+`loginctl enable-linger`. On a Mac, bark cannot run as a service yet.
 
 ## Update
 
@@ -61,7 +63,7 @@ session starts the new one. No message is lost:
 pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
 ```
 
-If it runs as a service: `systemctl --user restart bark`. If you moved bark, run `bark service --write` again.
+If it runs as a service: `systemctl --user restart bark`. If you moved bark, run `bark service --write` first, and then that.
 
 Update all paired machines together if the release says that the link has changed.
 

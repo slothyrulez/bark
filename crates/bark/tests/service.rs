@@ -14,12 +14,15 @@ use bark_testkit::process::run;
 use place::{BARK, Place};
 use tempfile::TempDir;
 
-/// Notes how it was called. `is-enabled` says what the file `enabled` holds. `start` and `enable --now`
-/// start the node as the unit would, or fail if the file `broken` is there.
+/// Notes how it was called, and hangs if the file `hang` is there. `is-enabled` and `is-active` say what
+/// the files `enabled` and `active` hold. `start` and `enable --now` start the node as the unit would, or
+/// fail if the file `broken` is there.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$HOME/calls"
+[ ! -e "$HOME/hang" ] || sleep 30
 case "$2" in
     is-enabled) cat "$HOME/enabled" 2>/dev/null || { echo disabled; exit 1; } ;;
+    is-active) cat "$HOME/active" 2>/dev/null || { echo inactive; exit 3; } ;;
     start|enable) [ ! -e "$HOME/broken" ] || exit 1; setsid "$BARK" node --background </dev/null >/dev/null 2>&1 & ;;
 esac
 "#;
@@ -142,7 +145,7 @@ fn it_puts_the_service_in_and_takes_it_out() {
     assert!(!home.unit().exists());
     assert_eq!(
         home.calls(),
-        "--user disable --now bark.service\n--user daemon-reload\n"
+        "--user is-active bark.service\n--user disable --now bark.service\n--user daemon-reload\n"
     );
     fs::remove_file(home.path("calls")).unwrap();
     let said = home.works(&["service", "--remove"]);
@@ -155,6 +158,8 @@ fn it_says_that_without_lingering_it_starts_only_at_login() {
     let home = Home::new();
     let said = home.works(&["service"]);
     assert!(said.contains("loginctl enable-linger"), "{said}");
+    // A node that a session started could outlive it. This one cannot.
+    assert!(said.contains("log out"), "{said}");
     fs::write(home.path("linger"), "yes\n").unwrap();
     let said = home.works(&["service"]);
     assert!(!said.contains("enable-linger"), "{said}");
@@ -286,4 +291,146 @@ fn it_says_when_systemd_does_not_start_the_node() {
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(said.contains("journalctl --user -u bark.service"), "{said}");
+}
+
+impl Home {
+    fn fails(&self, args: &[&str]) -> String {
+        let ran = run(&mut self.command(args));
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        String::from_utf8(ran.stderr).unwrap()
+    }
+
+    /// The unit, with `from` in place of `to`.
+    fn change(&self, from: &str, to: &str) {
+        let unit = fs::read_to_string(self.unit()).unwrap();
+        assert!(unit.contains(from), "{unit}");
+        fs::write(self.unit(), unit.replace(from, to)).unwrap();
+    }
+}
+
+/// `enable --now` leaves a service that runs as it is.
+#[test]
+fn it_says_when_a_running_service_must_be_restarted() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    fs::write(home.path("active"), "active\n").unwrap();
+    let said = home.works(&["service", "--write"]);
+    assert!(!said.contains("restart"), "{said}");
+    home.change(BARK, "/elsewhere/bark");
+    let said = home.works(&["service", "--write"]);
+    assert!(
+        said.contains("systemctl --user restart bark.service"),
+        "{said}"
+    );
+}
+
+/// For example from a shell with the folders of a trial.
+#[test]
+fn a_service_for_other_folders_is_left_alone() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let data = home.place.folders.data.display().to_string();
+    home.change(&data, "/elsewhere/data");
+    let before = fs::read_to_string(home.unit()).unwrap();
+    let said = home.works(&["service"]);
+    assert!(said.contains("/elsewhere/data"), "{said}");
+    for args in [&["service", "--write"][..], &["service", "--remove"]] {
+        let said = home.fails(args);
+        assert!(said.contains("/elsewhere/data"), "{said}");
+        assert!(said.contains("nothing changed"), "{said}");
+    }
+    assert!(home.fails(&["service", "--write"]).contains("--remove"));
+    assert_eq!(fs::read_to_string(home.unit()).unwrap(), before);
+}
+
+#[test]
+fn it_says_that_the_node_stopped_only_if_the_service_ran() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let said = home.works(&["service", "--remove"]);
+    assert!(!said.contains("stopped"), "{said}");
+    home.works(&["service", "--write"]);
+    fs::write(home.path("active"), "active\n").unwrap();
+    let said = home.works(&["service", "--remove"]);
+    assert!(said.contains("stopped"), "{said}");
+}
+
+#[test]
+fn a_line_break_in_a_path_is_refused() {
+    let home = Home::new();
+    let mut command = home.command(&["service"]);
+    command.env("BARK_DATA_DIR", "/x\n[Service]\nExecStartPre=/bin/evil");
+    let ran = run(&mut command);
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert!(String::from_utf8_lossy(&ran.stderr).contains("line break"));
+}
+
+impl Home {
+    /// `bark service` as a bark at `program`, with its data in `data`.
+    fn shows_as(&self, program: &std::path::Path, data: &std::path::Path) -> Output {
+        let mut command = Command::new(program);
+        command
+            .arg("service")
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+            )
+            .env("HOME", self.path(""))
+            .env("XDG_CONFIG_HOME", self.path("config"))
+            .envs(self.place.environment())
+            .env("BARK_DATA_DIR", data);
+        run(&mut command)
+    }
+}
+
+/// As `systemd-analyze verify` and a real start read them.
+#[test]
+fn odd_paths_are_written_as_systemd_reads_them() {
+    let home = Home::new();
+    let odd = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let place = odd.path().join("a b%$");
+    let data = odd.path().join("a b\"%$\\");
+    fs::create_dir(&place).unwrap();
+    fs::hard_link(BARK, place.join("bark")).unwrap();
+    let shown = said(home.shows_as(&place.join("bark"), &data.join("data")));
+    let base = odd.path().display();
+    let lines = [
+        format!(r#"ExecStart="{base}/a b%%$/bark" node --background"#),
+        format!(r#"Environment="BARK_DATA_DIR={base}/a b\"%%$\\/data""#),
+    ];
+    for line in lines {
+        assert!(shown.lines().any(|it| it == line), "{line}\n{shown}");
+    }
+}
+
+/// systemd refuses to start it from there.
+#[test]
+fn a_program_with_a_quote_or_a_backslash_in_its_path_is_refused() {
+    let home = Home::new();
+    for name in ["a\"b", "a\\b"] {
+        let odd = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let place = odd.path().join(name);
+        fs::create_dir(&place).unwrap();
+        fs::hard_link(BARK, place.join("bark")).unwrap();
+        let ran = home.shows_as(&place.join("bark"), &home.place.folders.data);
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        assert!(String::from_utf8_lossy(&ran.stderr).contains("systemd cannot start"));
+    }
+}
+
+/// A user bus that hangs must not keep a session from its node.
+#[tokio::test]
+async fn a_session_starts_the_node_itself_when_systemd_hangs() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    fs::write(home.path("enabled"), "enabled\n").unwrap();
+    fs::write(home.path("hang"), "").unwrap();
+    let began = std::time::Instant::now();
+    home.works(&["start-node"]);
+    assert!(
+        began.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(Client::connect(&home.place.folders).await.is_ok());
 }

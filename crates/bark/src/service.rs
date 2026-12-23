@@ -3,11 +3,13 @@
 use std::error::Error;
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use bark_node::{Client, Folders};
+use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::setup::Change;
 
@@ -24,22 +26,50 @@ pub fn service(change: Change) -> Result<ExitCode> {
     let path = path()?;
     let unit = unit(&program, &folders)?;
     let before = read(&path)?;
-    let mut said = match change {
-        Change::Show if before.as_deref() == Some(&unit) => {
+    // Replaced from a shell with other folders, the service of the user would be lost.
+    let others = before.as_deref().filter(|it| !is_for(it, &folders));
+    let others = others.map(|it| data_of(it).unwrap_or("?").to_owned());
+    let mut said = match (change, others) {
+        (Change::Show, _) if before.as_deref() == Some(&unit) => {
             format!("bark runs as a service already: {}\n", path.display())
         }
-        Change::Show => {
-            let other = before.as_deref().and_then(program_of);
-            let other = other.map(|it| format!("{} runs {it} now. ", path.display()));
+        (Change::Show, others) => {
+            let now = match others {
+                Some(data) => Some(format!(
+                    "{} runs bark for other folders: {data}. ",
+                    path.display()
+                )),
+                None => before
+                    .as_deref()
+                    .and_then(program_of)
+                    .map(|it| format!("{} runs {it} now. ", path.display())),
+            };
             format!(
                 "{}bark would write {}:\n\n{unit}\nand run:\n  systemctl --user daemon-reload\n  \
                 systemctl --user enable --now {UNIT}\n\n`bark service --write` does that.\n",
-                other.unwrap_or_default(),
+                now.unwrap_or_default(),
                 path.display()
             )
         }
-        Change::Write => {
+        (Change::Write, Some(data)) => {
+            return Err(format!(
+                "{} runs bark for other folders: {data}, so nothing changed. Take it out first with \
+                `bark service --remove`, with the BARK_* settings of that service",
+                path.display()
+            )
+            .into());
+        }
+        (Change::Remove, Some(data)) => {
+            return Err(format!(
+                "{} runs bark for other folders: {data}, so nothing changed. Run this with the BARK_* \
+                settings of that service",
+                path.display()
+            )
+            .into());
+        }
+        (Change::Write, None) => {
             let runs = runs(&folders, Duration::ZERO);
+            let was_active = before.is_some() && is_active();
             fs::create_dir_all(path.parent().ok_or("the unit has no folder")?)?;
             let new = path.with_extension("service.new");
             fs::write(&new, &unit)?;
@@ -48,14 +78,20 @@ pub fn service(change: Change) -> Result<ExitCode> {
             systemctl(&["enable", "--now", UNIT])?;
             if !runs && !self::runs(&folders, Duration::from_secs(5)) {
                 return Err(format!(
-                    "systemd did not start the node. `journalctl --user -u {UNIT}` says why"
+                    "systemd did not start the node. `journalctl --user -u {UNIT}` says why, or the end of {}",
+                    folders.log().display()
                 )
                 .into());
             }
             let mut said =
                 "The node runs as a service now: systemd starts it again after a crash.\n"
                     .to_owned();
-            if runs && !is_active() {
+            if was_active && before.as_deref() != Some(&unit) {
+                // `enable --now` leaves a service that runs as it is.
+                said.push_str(&format!(
+                    "It still runs as it was set up before. To use the new setup:\n  systemctl --user restart {UNIT}\n"
+                ));
+            } else if runs && !was_active && !is_active() {
                 said.push_str(&format!(
                     "A node runs already, which a session started. The service takes over when it stops. To \
                     stop it now:\n  pkill -u \"$USER\" -fx \"{} node --background\"\n  systemctl --user start {UNIT}\n",
@@ -64,41 +100,57 @@ pub fn service(change: Change) -> Result<ExitCode> {
             }
             said
         }
-        Change::Remove if before.is_none() => return say("bark does not run as a service.\n"),
-        Change::Remove => {
+        (Change::Remove, None) if before.is_none() => {
+            return say("bark does not run as a service.\n");
+        }
+        (Change::Remove, None) => {
+            let was_active = is_active();
             systemctl(&["disable", "--now", UNIT])?;
             fs::remove_file(&path)?;
             systemctl(&["daemon-reload"])?;
-            return say(
-                "bark no longer runs as a service. Its node stopped, and the next session starts it again.\n",
-            );
+            return say(if was_active {
+                "bark no longer runs as a service. Its node stopped, and the next session starts it again.\n"
+            } else {
+                "bark no longer runs as a service.\n"
+            });
         }
     };
     if !lingers() {
         said.push_str(
-            "Without lingering, systemd starts it when you log in, not when the computer starts. For that \
-            too:\n  loginctl enable-linger\n",
+            "Without lingering, systemd starts it when you log in and stops it when you log out. To have it \
+            run from the start of the computer on:\n  loginctl enable-linger\n",
         );
     }
     say(&said)
 }
 
 /// Whether systemd started a node for these folders. Cheap when there is no unit: each client that finds
-/// no node asks this.
+/// no node asks this. Never longer than a few seconds, so that it can still start the node itself.
 pub fn start(folders: &Folders) -> bool {
     let Ok(path) = path() else { return false };
     let Ok(Some(unit)) = read(&path) else {
         return false;
     };
+    let until = Some(Instant::now() + Duration::from_secs(3));
     // A unit for other folders would start another node.
-    let ours = environment(folders);
-    let is_ours = ours.iter().all(|line| {
+    is_for(&unit, folders)
+        && output(&["is-enabled", UNIT], until).is_ok_and(|said| said.trim() == "enabled")
+        && output(&["start", UNIT], until).is_ok()
+}
+
+fn is_for(unit: &str, folders: &Folders) -> bool {
+    environment(folders).iter().all(|line| {
         line.as_ref()
             .is_ok_and(|line| unit.lines().any(|it| it == line))
-    });
-    is_ours
-        && output(&["is-enabled", UNIT]).is_ok_and(|said| said.trim() == "enabled")
-        && systemctl(&["start", UNIT]).is_ok()
+    })
+}
+
+/// As the unit has it.
+fn data_of(unit: &str) -> Option<&str> {
+    let line = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("Environment=\"BARK_DATA_DIR="))?;
+    line.strip_suffix('"')
 }
 
 fn path() -> Result<PathBuf> {
@@ -122,7 +174,7 @@ fn read(path: &Path) -> io::Result<Option<String>> {
 }
 
 fn unit(program: &Path, folders: &Folders) -> Result<String> {
-    let program = program.to_str().ok_or("the path of bark is not UTF-8")?;
+    let program = text(program, "the path of bark")?;
     let mut lines = String::new();
     for line in environment(folders) {
         lines.push_str(&line?);
@@ -148,15 +200,15 @@ fn unit(program: &Path, folders: &Folders) -> Result<String> {
         \n\
         [Install]\n\
         WantedBy=default.target\n",
-        quoted(program, true)
+        program_word(program)?
     ))
 }
 
 /// All three folders, so that the node does not depend on what systemd sets.
 fn environment(folders: &Folders) -> [Result<String>; 3] {
     let line = |name, path: &Path| -> Result<String> {
-        let path = path.to_str().ok_or("a folder of bark is not UTF-8")?;
-        Ok(format!("Environment=\"{name}={}\"", escaped(path, false)))
+        let path = text(path, "a folder of bark")?;
+        Ok(format!("Environment=\"{name}={}\"", escaped(path)))
     };
     [
         line("BARK_CONFIG_DIR", &folders.config),
@@ -165,23 +217,43 @@ fn environment(folders: &Folders) -> [Result<String>; 3] {
     ]
 }
 
-/// What systemd reads as this word.
-fn quoted(word: &str, in_command: bool) -> String {
-    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-+,:@".contains(&byte);
-    if word.bytes().all(plain) {
-        word.into()
-    } else {
-        format!("\"{}\"", escaped(word, in_command))
+/// A line break would add lines to the unit.
+fn text<'a>(path: &'a Path, what: &str) -> Result<&'a str> {
+    let text = path.to_str().ok_or(format!("{what} is not UTF-8"))?;
+    if text.chars().any(char::is_control) {
+        return Err(format!(
+            "{what} has a line break or another control character, which a unit cannot hold"
+        )
+        .into());
     }
+    Ok(text)
 }
 
-fn escaped(text: &str, in_command: bool) -> String {
+/// What systemd reads as the path of this program. It refuses one with `"` or `\\`, and takes `$` as it
+/// is.
+fn program_word(program: &str) -> Result<String> {
+    if program.contains(['"', '\\']) {
+        return Err(format!(
+            "systemd cannot start a program whose path has `\"` or `\\`: {program}"
+        )
+        .into());
+    }
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-+,:@".contains(&byte);
+    let word = program.replace('%', "%%");
+    Ok(if program.bytes().all(plain) {
+        word
+    } else {
+        format!("\"{word}\"")
+    })
+}
+
+/// What systemd reads as this text, between quotes in `Environment=`.
+fn escaped(text: &str) -> String {
     let mut out = String::new();
     for character in text.chars() {
         match character {
             '\\' | '"' => out.extend(['\\', character]),
             '%' => out.push_str("%%"),
-            '$' if in_command => out.push_str("$$"),
             _ => out.push(character),
         }
     }
@@ -216,7 +288,7 @@ async fn runs(folders: &Folders, patience: Duration) -> bool {
 }
 
 fn is_active() -> bool {
-    output(&["is-active", UNIT]).is_ok_and(|said| said.trim() == "active")
+    output(&["is-active", UNIT], None).is_ok_and(|said| said.trim() == "active")
 }
 
 /// Without it, a user's services start at login and end with the last one.
@@ -231,22 +303,39 @@ fn lingers() -> bool {
 }
 
 fn systemctl(args: &[&str]) -> Result<()> {
-    output(args).map(|_| ())
+    output(args, None).map(|_| ())
 }
 
-fn output(args: &[&str]) -> Result<String> {
-    let ran = Command::new("systemctl")
+/// Ended with all it started if it does not end before `until`.
+fn output(args: &[&str], until: Option<Instant>) -> Result<String> {
+    let child = Command::new("systemctl")
         .arg("--user")
         .args(args)
         .stdin(Stdio::null())
-        .output();
-    let ran = match ran {
-        Ok(ran) => ran,
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Err("systemctl is missing: bark service needs systemd".into());
         }
         Err(error) => return Err(error.into()),
     };
+    while let Some(until) = until
+        && child.try_wait()?.is_none()
+    {
+        if Instant::now() >= until {
+            let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+            let _ = child.wait();
+            return Err(
+                format!("systemctl --user {} did not answer in time", args.join(" ")).into(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ran = child.wait_with_output()?;
     if !ran.status.success() {
         let why = String::from_utf8_lossy(&ran.stderr);
         return Err(format!("systemctl --user {} failed: {}", args.join(" "), why.trim()).into());
