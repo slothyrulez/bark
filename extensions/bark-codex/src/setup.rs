@@ -8,7 +8,10 @@ use serde_json::{Map, Value};
 
 use crate::Result;
 
-const LIST: [&str; 3] = ["mcp", "list", "--json"];
+/// Not `mcp list`: that one asks every server of the user that is reached over the network, and waits for it.
+const GET: [&str; 4] = ["mcp", "get", "bark", "--json"];
+/// How `codex mcp get` starts its answer when there is no such server. Any other failure is not "no bark".
+const NO_SERVER: &str = "No MCP server named";
 const REMOVE: [&str; 3] = ["mcp", "remove", "bark"];
 
 /// Codex gives a server only a few variables, and not this one. So an entry names the place of a Codex
@@ -29,8 +32,8 @@ enum Server {
     /// It starts another bark, or names another place of Codex. `add` would replace it without a word.
     Old {
         command: String,
-        /// Variables that somebody gave it, which `add` would drop.
-        env: bool,
+        /// What somebody set for it, which `add` would drop.
+        own: Vec<String>,
     },
     Current {
         enabled: bool,
@@ -62,12 +65,18 @@ pub fn setup(change: Change, program: &Path) -> Result<String> {
             "bark is already in Codex, but turned off there: its server has `enabled = false` in {}.\n",
             settings(place.as_deref())?.display()
         ),
-        (_, Server::Old { env: true, .. }) => {
-            return Err(
-                "the server `bark` in Codex has an `env`, which would be lost, so nothing \
-                changed. `setup --remove` takes it out"
-                    .into(),
-            );
+        (Change::Show, Server::Old { command, own }) if !own.is_empty() => format!(
+            "The server `bark` in Codex starts {command}, and somebody set {} for it, which `codex mcp \
+            add` would drop. So it is left alone. `setup --remove` takes it out.\n",
+            named(&own),
+        ),
+        (_, Server::Old { own, .. }) if !own.is_empty() => {
+            return Err(format!(
+                "somebody set {} for the server `bark` in Codex, which would be lost, so nothing \
+                changed. `setup --remove` takes it out",
+                named(&own)
+            )
+            .into());
         }
         (Change::Show, before) => plan(&add, &before, &settings(place.as_deref())?),
         (Change::Write, _) => {
@@ -81,6 +90,12 @@ pub fn setup(change: Change, program: &Path) -> Result<String> {
                 .into()
         }
     })
+}
+
+/// Such as "`env`, `cwd`".
+fn named(names: &[String]) -> String {
+    let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
+    names.join(", ")
 }
 
 fn still(what: &str, asked: &[impl AsRef<str>]) -> Box<dyn std::error::Error> {
@@ -125,8 +140,14 @@ fn place() -> Result<Option<String>> {
     let Some(place) = std::env::var_os(PLACE).filter(|place| !place.is_empty()) else {
         return Ok(None);
     };
+    // A server reads it, in a folder of its own.
+    if !Path::new(&place).is_absolute() {
+        return Err(format!("{PLACE} is not a full path, so nothing changed").into());
+    }
     let place = place.into_string();
-    Ok(Some(place.map_err(|_| format!("{PLACE} is not UTF-8"))?))
+    Ok(Some(place.map_err(|_| {
+        format!("{PLACE} is not UTF-8, so nothing changed")
+    })?))
 }
 
 /// The file in which Codex keeps its servers. Only to name it.
@@ -159,21 +180,17 @@ fn is_bark(path: &str) -> bool {
 
 /// Asks Codex, which may keep its servers in more than one file.
 fn server(program: &str, place: Option<&str>) -> Result<Server> {
-    let listed = codex(&LIST)?;
+    let said = match codex(&GET) {
+        Ok(said) => said,
+        Err(Failed::By(why)) if why.contains(NO_SERVER) => return Ok(Server::Missing),
+        Err(error) => return Err(error.into()),
+    };
     let odd = |why: &str| {
-        format!(
-            "`codex {}` said something else than expected ({why}), so nothing changed",
-            shown(&LIST)
-        )
+        let asked = shown(&GET);
+        format!("`codex {asked}` said something else than expected ({why}), so nothing changed")
     };
-    let servers: Vec<Map<String, Value>> =
-        serde_json::from_str(&listed).map_err(|error| odd(&error.to_string()))?;
-    let Some(server) = servers
-        .iter()
-        .find(|server| server.get("name") == Some(&"bark".into()))
-    else {
-        return Ok(Server::Missing);
-    };
+    let server: Map<String, Value> =
+        serde_json::from_str(&said).map_err(|error| odd(&error.to_string()))?;
     let enabled = server.get("enabled").and_then(Value::as_bool);
     let enabled = enabled.ok_or_else(|| odd("no `enabled`"))?;
     let transport = server.get("transport").and_then(Value::as_object);
@@ -193,31 +210,74 @@ fn server(program: &str, place: Option<&str>) -> Result<Server> {
             .as_object()
             .ok_or_else(|| odd("an `env` that is no table"))?,
     };
+    let names = match env.get(PLACE) {
+        None => None,
+        Some(place) => Some(
+            place
+                .as_str()
+                .ok_or_else(|| odd("a place that is no text"))?,
+        ),
+    };
     if !is_bark(command) || args[..] != ["mcp"] {
         return Err(other().into());
     }
-    let names = env.get(PLACE).and_then(Value::as_str);
     if command == program && names == place {
         return Ok(Server::Current { enabled });
     }
+    // All but what `add` writes itself. Also what a later Codex keeps and this does not know.
+    let written = ["name", "type", "command", "args", "env", "disabled_reason"];
+    let set = |(name, value): (&String, &Value)| {
+        let unset = match value {
+            Value::Null => true,
+            Value::Bool(enabled) => name == "enabled" && *enabled,
+            Value::Array(values) => values.is_empty(),
+            Value::Object(_) => name == "transport",
+            _ => false,
+        };
+        (!unset && !written.contains(&name.as_str())).then(|| name.clone())
+    };
+    let mut own: Vec<_> = server.iter().chain(transport).filter_map(set).collect();
+    if env.keys().any(|name| name != PLACE) {
+        own.insert(0, "env".into());
+    }
     Ok(Server::Old {
         command: command.into(),
-        env: env.keys().any(|name| name != PLACE),
+        own,
     })
 }
 
+/// Why `codex` gave no answer.
+enum Failed {
+    /// It did not start.
+    Missing(String),
+    /// What it wrote about its failure.
+    By(String),
+}
+
+impl From<Failed> for Box<dyn std::error::Error> {
+    fn from(failed: Failed) -> Self {
+        let (Failed::Missing(why) | Failed::By(why)) = failed;
+        why.into()
+    }
+}
+
 /// What it printed.
-fn codex(args: &[impl AsRef<str>]) -> Result<String> {
+fn codex(args: &[impl AsRef<str>]) -> std::result::Result<String, Failed> {
     let mut codex = Command::new("codex");
     codex
         .args(args.iter().map(AsRef::as_ref))
         .stdin(Stdio::null());
     let ran = codex.output().map_err(|error| {
-        format!("`codex` does not start: {error}. Is Codex installed, and on the PATH?")
+        let why = format!("`codex` does not start: {error}. Is Codex installed, and on the PATH?");
+        Failed::Missing(why)
     })?;
     if ran.status.success() {
         return Ok(String::from_utf8_lossy(&ran.stdout).into_owned());
     }
     let why = String::from_utf8_lossy(&ran.stderr);
-    Err(format!("`codex {}` failed: {}", shown(args), why.trim()).into())
+    Err(Failed::By(format!(
+        "`codex {}` failed: {}",
+        shown(args),
+        why.trim()
+    )))
 }

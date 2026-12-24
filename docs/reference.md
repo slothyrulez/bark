@@ -144,8 +144,9 @@ Codex keeps it in /home/you/.codex/config.toml.
 `setup --write` adds it, and `setup --remove` takes it out again.
 ```
 
-It leaves a server `bark` alone that is not bark's, and one that has variables of its own (`env`). If you keep Codex somewhere
-else, with `CODEX_HOME`, the entry names that place. bark does not wake a Codex session yet: see [other agents](other-agents.md).
+It leaves a server `bark` alone that is not bark's. It also leaves one alone that starts another bark and has settings that
+somebody made, such as `env_vars`, because `codex mcp add` would drop them: it names them, and `--remove` takes the entry out.
+If you keep Codex somewhere else, with `CODEX_HOME`, the entry names that place. bark does not wake a Codex session yet: see [other agents](other-agents.md).
 `bark-codex --version` says which one this is.
 
 ### `bark service`

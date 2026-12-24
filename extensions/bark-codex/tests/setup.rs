@@ -9,25 +9,16 @@ use tempfile::TempDir;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-codex");
 
-/// Keeps one server in `bark.json` as the real one prints it, lists it between two others, and notes how
-/// it was called. `mcp add` replaces what is there without a word, as the real one does.
+/// Keeps one server in `bark.json` as the real one prints it, and notes how it was called. `mcp add` replaces
+/// what is there without a word, as the real one does.
 const CODEX: &str = r#"#!/bin/sh
 [ -n "$CODEX_HOME" ] || CODEX_HOME=$HOME/.codex
 echo "$*" >> "$CODEX_HOME/calls"
 kept=$CODEX_HOME/bark.json
-other() {
-    echo "{\"name\":\"$1\",\"enabled\":true,\"disabled_reason\":null,\"transport\":{\"type\":\"stdio\","
-    echo "\"command\":\"/usr/bin/$1\",\"args\":[\"mcp\"],\"env\":null,\"env_vars\":[],\"cwd\":null},"
-    echo "\"startup_timeout_sec\":null,\"tool_timeout_sec\":null,\"auth_status\":\"unsupported\"}"
-}
 case "$1 $2" in
-"mcp list")
-    echo "["
-    other bark-notes
-    [ ! -f "$kept" ] || { echo ","; cat "$kept"; }
-    echo ","
-    other zebra
-    echo "]"
+"mcp get")
+    [ -f "$kept" ] || { echo "Error: No MCP server named '$3' found." >&2; exit 1; }
+    cat "$kept"
     ;;
 "mcp add")
     shift 3
@@ -38,7 +29,8 @@ case "$1 $2" in
     done
     echo "{\"name\":\"bark\",\"enabled\":true,\"disabled_reason\":null,\"transport\":{\"type\":\"stdio\",
         \"command\":\"$2\",\"args\":[\"$3\"],\"env\":$env,\"env_vars\":[],\"cwd\":null},
-        \"startup_timeout_sec\":null,\"tool_timeout_sec\":null,\"auth_status\":\"unsupported\"}" > "$kept"
+        \"enabled_tools\":null,\"disabled_tools\":null,\"startup_timeout_sec\":null,
+        \"tool_timeout_sec\":null}" > "$kept"
     echo "Added global MCP server 'bark'."
     ;;
 "mcp remove")
@@ -49,7 +41,7 @@ case "$1 $2" in
 esac
 "#;
 
-const LIST: &str = "mcp list --json\n";
+const GET: &str = "mcp get bark --json\n";
 
 struct Home {
     root: TempDir,
@@ -75,8 +67,17 @@ impl Home {
     }
 
     fn keep(&self, transport: &str, enabled: bool) {
+        self.keep_with(
+            transport,
+            enabled,
+            r#""enabled_tools":null,"startup_timeout_sec":null"#,
+        );
+    }
+
+    /// With more of what Codex keeps for a server.
+    fn keep_with(&self, transport: &str, enabled: bool, more: &str) {
         let server = format!(
-            r#"{{"name":"bark","enabled":{enabled},"disabled_reason":null,"transport":{transport}}}"#
+            r#"{{"name":"bark","enabled":{enabled},"disabled_reason":null,"transport":{transport},{more}}}"#
         );
         fs::write(self.path(".codex/bark.json"), server).unwrap();
     }
@@ -157,7 +158,7 @@ fn it_shows_what_it_would_add_and_changes_nothing() {
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
-    assert_eq!(home.calls(), LIST);
+    assert_eq!(home.calls(), GET);
     assert_eq!(home.kept(), None);
 }
 
@@ -169,7 +170,7 @@ fn it_adds_its_server_and_takes_it_out_again() {
     // Nobody is promised a wake-up that does not exist yet.
     assert!(done.contains("cannot wake"), "{done}");
     let add = format!("mcp add bark -- {} mcp\n", home.bark());
-    assert_eq!(home.calls(), format!("{LIST}{add}{LIST}"));
+    assert_eq!(home.calls(), format!("{GET}{add}{GET}"));
     let kept = home.kept().unwrap();
     assert!(
         kept.contains(&format!("\"command\":\"{}\"", home.bark())),
@@ -179,12 +180,12 @@ fn it_adds_its_server_and_takes_it_out_again() {
     let gone = home.works(&["--remove"]);
     assert!(gone.contains("no longer in Codex"), "{gone}");
     assert_eq!(home.kept(), None);
-    let calls = format!("{LIST}{add}{LIST}{LIST}mcp remove bark\n{LIST}");
+    let calls = format!("{GET}{add}{GET}{GET}mcp remove bark\n{GET}");
     assert_eq!(home.calls(), calls);
 
     let left = home.works(&["--remove"]);
     assert!(left.contains("is not in Codex"), "{left}");
-    assert_eq!(home.calls(), format!("{calls}{LIST}"));
+    assert_eq!(home.calls(), format!("{calls}{GET}"));
 }
 
 #[test]
@@ -197,7 +198,7 @@ fn the_second_time_changes_nothing() {
         assert!(again.contains("already in Codex"), "{again}");
     }
     assert_eq!(home.kept(), kept);
-    assert_eq!(home.calls(), format!("{calls}{LIST}{LIST}"));
+    assert_eq!(home.calls(), format!("{calls}{GET}{GET}"));
 }
 
 /// Codex gives a server none of its own variables. Whoever keeps Codex somewhere else needs that place in
@@ -222,7 +223,7 @@ fn a_codex_that_is_kept_elsewhere_is_named_in_the_entry() {
     );
     at(&["--write"]);
     let calls = fs::read_to_string(home.path("other/calls")).unwrap();
-    assert_eq!(calls, format!("{LIST}{LIST}{add}\n{LIST}"));
+    assert_eq!(calls, format!("{GET}{GET}{add}\n{GET}"));
     let again = at(&["--write"]);
     assert!(again.contains("already in Codex"), "{again}");
     // The place in the entry is bark's own, not a variable that somebody gave it.
@@ -259,21 +260,81 @@ fn a_bark_from_another_place_is_replaced_and_it_says_so() {
     assert!(!home.calls().contains("remove"), "{}", home.calls());
 }
 
-/// `codex mcp add` would drop them.
+/// `codex mcp add` drops all of them, as tried with Codex 0.180.0. Such as `env_vars`, which bark 0.2.0 needed.
 #[test]
-fn variables_that_somebody_gave_the_entry_are_not_lost() {
-    let given = r#"{"BARK_DATA_DIR":"/data"}"#;
-    let home = Home::with(&stdio("/old/place/bark", r#"["mcp"]"#, given));
-    let before = home.kept();
-    for args in [&[][..], &["--write"]] {
-        let why = home.fails(args);
-        assert!(why.contains("`env`"), "{why}");
-        assert!(why.contains("nothing changed"), "{why}");
+fn what_somebody_set_for_the_entry_is_not_lost() {
+    let plain = r#""enabled_tools":null,"disabled_tools":null,"startup_timeout_sec":null,"tool_timeout_sec":null"#;
+    let old = |more: &str| {
+        format!(r#"{{"type":"stdio","command":"/old/place/bark","args":["mcp"],{more}}}"#)
+    };
+    let set = [
+        (
+            "env",
+            old(r#""env":{"BARK_DATA_DIR":"/data"},"env_vars":[],"cwd":null"#),
+            plain,
+            true,
+        ),
+        (
+            "env_vars",
+            old(r#""env":null,"env_vars":["XDG_RUNTIME_DIR"],"cwd":null"#),
+            plain,
+            true,
+        ),
+        (
+            "cwd",
+            old(r#""env":null,"env_vars":[],"cwd":"/tmp""#),
+            plain,
+            true,
+        ),
+        (
+            "enabled_tools",
+            old(r#""env":null"#),
+            r#""enabled_tools":["who"]"#,
+            true,
+        ),
+        (
+            "disabled_tools",
+            old(r#""env":null"#),
+            r#""disabled_tools":["send"]"#,
+            true,
+        ),
+        (
+            "startup_timeout_sec",
+            old(r#""env":null"#),
+            r#""startup_timeout_sec":30.0"#,
+            true,
+        ),
+        (
+            "tool_timeout_sec",
+            old(r#""env":null"#),
+            r#""tool_timeout_sec":60.0"#,
+            true,
+        ),
+        ("enabled", old(r#""env":null"#), plain, false),
+        // Something that a later Codex keeps.
+        ("retries", old(r#""env":null"#), r#""retries":3"#, true),
+    ];
+    for (name, transport, more, enabled) in set {
+        let home = Home::new();
+        home.keep_with(&transport, enabled, more);
+        let before = home.kept();
+        let shown = home.works(&[]);
+        for part in [
+            &format!("`{name}`"),
+            "/old/place/bark",
+            "left alone",
+            "--remove",
+        ] {
+            assert!(shown.contains(part), "{name}, {part}: {shown}");
+        }
+        let why = home.fails(&["--write"]);
+        assert!(why.contains(&format!("`{name}`")), "{name}: {why}");
+        assert!(why.contains("nothing changed"), "{name}: {why}");
+        assert_eq!(home.kept(), before, "{name}");
+        assert!(!home.calls().contains("add"), "{name}: {}", home.calls());
+        home.works(&["--remove"]);
+        assert_eq!(home.kept(), None, "{name}");
     }
-    assert_eq!(home.kept(), before);
-    assert!(!home.calls().contains("add"), "{}", home.calls());
-    home.works(&["--remove"]);
-    assert_eq!(home.kept(), None);
 }
 
 /// It starts this bark already, so there is nothing to write and nothing to lose.
@@ -290,7 +351,7 @@ fn an_entry_of_this_bark_keeps_its_variables() {
         assert!(shown.contains("already in Codex"), "{shown}");
     }
     assert_eq!(home.kept(), before);
-    assert_eq!(home.calls(), LIST.repeat(2));
+    assert_eq!(home.calls(), GET.repeat(2));
 }
 
 #[test]
@@ -313,7 +374,7 @@ fn another_server_with_the_name_is_left_alone() {
             assert!(why.contains("nothing changed"), "{why}");
         }
         assert_eq!(home.kept(), before);
-        assert_eq!(home.calls(), LIST.repeat(3), "{transport}");
+        assert_eq!(home.calls(), GET.repeat(3), "{transport}");
     }
 }
 
@@ -326,7 +387,7 @@ fn a_server_that_is_turned_off_is_not_called_ready() {
         assert!(shown.contains("turned off"), "{shown}");
         assert!(shown.contains("enabled"), "{shown}");
     }
-    assert_eq!(home.calls(), LIST.repeat(2));
+    assert_eq!(home.calls(), GET.repeat(2));
 }
 
 #[test]
@@ -334,12 +395,14 @@ fn what_it_does_not_understand_is_left_alone() {
     for odd in [
         "",
         "{",
-        "{}",
-        r#"[{"name":"bark"}]"#,
-        r#"[{"name":"bark","transport":"stdio"}]"#,
-        r#"[{"name":"bark","enabled":true,"transport":{"type":"stdio","command":7,"args":["mcp"]}}]"#,
-        r#"[{"name":"bark","enabled":true,"transport":{"type":"stdio","command":"/x/bark","args":"mcp"}}]"#,
-        r#"[{"name":"bark","enabled":true,"transport":{"type":"stdio","command":"/x/bark","args":["mcp"],"env":[]}}]"#,
+        "[]",
+        r#"{"name":"bark"}"#,
+        r#"{"name":"bark","enabled":"yes","transport":{"type":"stdio","command":"/x/bark","args":["mcp"]}}"#,
+        r#"{"name":"bark","enabled":true,"transport":"stdio"}"#,
+        r#"{"name":"bark","enabled":true,"transport":{"type":"stdio","command":7,"args":["mcp"]}}"#,
+        r#"{"name":"bark","enabled":true,"transport":{"type":"stdio","command":"/x/bark","args":"mcp"}}"#,
+        r#"{"name":"bark","enabled":true,"transport":{"type":"stdio","command":"/x/bark","args":["mcp"],"env":[]}}"#,
+        r#"{"name":"bark","enabled":true,"transport":{"type":"stdio","command":"/x/bark","args":["mcp"],"env":{"CODEX_HOME":1}}}"#,
     ] {
         let home = Home::new();
         let text =
@@ -347,10 +410,10 @@ fn what_it_does_not_understand_is_left_alone() {
         write_program(&home.path("bin/codex"), &text);
         for args in ALL {
             let why = home.fails(args);
-            assert!(why.contains("codex mcp list --json"), "{odd}: {why}");
+            assert!(why.contains("codex mcp get bark --json"), "{odd}: {why}");
             assert!(why.contains("nothing changed"), "{odd}: {why}");
         }
-        assert_eq!(home.calls(), LIST.repeat(3), "{odd}");
+        assert_eq!(home.calls(), GET.repeat(3), "{odd}");
     }
 }
 
@@ -362,7 +425,7 @@ fn a_codex_that_fails_is_not_taken_for_one_without_bark() {
     write_program(&home.path("bin/codex"), text);
     for args in ALL {
         let why = home.fails(args);
-        assert!(why.contains("`codex mcp list --json` failed"), "{why}");
+        assert!(why.contains("`codex mcp get bark --json` failed"), "{why}");
         assert!(
             why.contains("failed to load bootstrap configuration"),
             "{why}"
@@ -372,27 +435,43 @@ fn a_codex_that_fails_is_not_taken_for_one_without_bark() {
 
 #[test]
 fn it_says_when_codex_did_not_do_what_it_was_asked() {
-    // It lists what it has, and says yes to everything else.
-    let deaf = |listed: &str| format!("#!/bin/sh\n[ \"$2\" != list ] || echo '{listed}'\n");
+    let missing = "{ echo \"Error: No MCP server named 'bark' found.\" >&2; exit 1; }";
+    // It says what it has, and yes to everything else.
+    let deaf = |has: &str| format!("#!/bin/sh\n[ \"$2\" != get ] || {has}\n");
     let home = Home::new();
-    write_program(&home.path("bin/codex"), &deaf("[]"));
+    write_program(&home.path("bin/codex"), &deaf(missing));
     let why = home.fails(&["--write"]);
     assert!(why.contains("is still not in Codex"), "{why}");
 
     let ours = format!(
-        r#"[{{"name":"bark","enabled":true,"transport":{}}}]"#,
+        r#"{{"name":"bark","enabled":true,"transport":{}}}"#,
         stdio(&home.bark(), r#"["mcp"]"#, "null")
     );
-    write_program(&home.path("bin/codex"), &deaf(&ours));
+    write_program(&home.path("bin/codex"), &deaf(&format!("echo '{ours}'")));
     let why = home.fails(&["--remove"]);
     assert!(why.contains("is still in Codex"), "{why}");
 
     let refuses =
-        "#!/bin/sh\n[ \"$2\" != list ] || { echo '[]'; exit; }\necho 'no room' >&2\nexit 3\n";
-    write_program(&home.path("bin/codex"), refuses);
+        format!("#!/bin/sh\n[ \"$2\" != get ] || {missing}\necho 'no room' >&2\nexit 3\n");
+    write_program(&home.path("bin/codex"), &refuses);
     let why = home.fails(&["--write"]);
     assert!(why.contains("`codex mcp add bark -- "), "{why}");
     assert!(why.contains("no room"), "{why}");
+}
+
+/// The entry is read by a server whose folder is another one.
+#[test]
+fn a_place_of_codex_that_is_no_full_path_is_refused() {
+    let home = Home::new();
+    for args in ALL {
+        let mut command = home.command(args);
+        let why = why(&run(command
+            .env("CODEX_HOME", "other")
+            .current_dir(home.root.path())));
+        assert!(why.contains("CODEX_HOME"), "{why}");
+        assert!(why.contains("nothing changed"), "{why}");
+    }
+    assert!(!home.path("other/calls").exists());
 }
 
 #[test]
