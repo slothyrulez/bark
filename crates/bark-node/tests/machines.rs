@@ -349,6 +349,7 @@ async fn a_session_cannot_pair() {
         folder: "/work/app".into(),
         before: None,
         conversation: None,
+        window: None,
     };
     ask(&mut session, enter).await;
     let label = || "desk".parse().unwrap();
@@ -636,6 +637,7 @@ async fn every_session_hears_of_a_new_pairing_once() {
         folder: "/work/app".into(),
         before: None,
         conversation: None,
+        window: None,
     };
     ask(&mut session, enter).await;
     let before = std::time::SystemTime::now();
@@ -669,6 +671,7 @@ impl Computer {
             folder: folder.into(),
             before: None,
             conversation: None,
+            window: None,
         };
         match ask(&mut client, request).await {
             Reply::Entered(_) => client,

@@ -35,6 +35,7 @@ away
 aws
 azure
 back
+background
 backtrace
 bad
 bark

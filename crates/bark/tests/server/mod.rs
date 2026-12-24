@@ -5,10 +5,19 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
-use bark_testkit::process::LIMIT;
+use bark_testkit::process::{LIMIT, ended};
 use serde_json::{Value, json};
 
 use crate::place::{BARK, Place};
+
+/// Gives it what Claude Code gives to an MCP server, and nothing of the session that runs the tests.
+pub fn as_claude<'a>(command: &'a mut Command, entry: &str, folder: &str) -> &'a mut Command {
+    command
+        .env("CLAUDE_CODE_ENTRYPOINT", entry)
+        .env("CLAUDE_PROJECT_DIR", folder)
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDE_JOB_DIR")
+}
 
 pub struct Server {
     pub child: Child,
@@ -25,14 +34,21 @@ impl Server {
     /// `entry` is how Claude Code itself was started.
     pub fn start_as(entry: &str, place: &Place, folder: &str) -> Self {
         let mut command = Command::new(BARK);
-        command
-            .arg("mcp")
-            .envs(place.environment())
-            .env("CLAUDE_CODE_ENTRYPOINT", entry)
-            // Of the session that runs the tests, if one does.
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env("CLAUDE_PROJECT_DIR", folder);
+        command.arg("mcp").envs(place.environment());
+        as_claude(&mut command, entry, folder);
         Self::run(command)
+    }
+
+    /// As far as a session is before its first tool call.
+    pub fn session(command: Command) -> Self {
+        let mut server = Self::run(command);
+        server.initialize("2025-11-25");
+        server
+    }
+
+    pub fn end(mut self) {
+        drop(self.input.take());
+        ended(&mut self.child);
     }
 
     pub fn run(mut command: Command) -> Self {

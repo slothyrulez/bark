@@ -37,16 +37,19 @@ impl Store {
         folder: &Path,
         before: Option<&SessionName>,
     ) -> Result<SessionName, StoreError> {
-        self.enter_one_of(folder, before.as_slice(), &[]).await
+        self.enter_one_of(folder, before.as_slice(), &[], None)
+            .await
     }
 
     /// [`enter`](Self::enter) for a session that may have had one of several. The first free one counts.
-    /// The `held` ones are not free: their sessions run, and are only not back yet.
+    /// The `held` ones are not free: their sessions run, and are only not back yet. `process` is its own, and
+    /// holds the mailbox for it from the same step on: the node may die right after it.
     pub async fn enter_one_of(
         &mut self,
         folder: &Path,
         before: &[&SessionName],
         held: &[SessionName],
+        process: Option<&str>,
     ) -> Result<SessionName, StoreError> {
         let (now, live) = (self.now(), &self.live);
         let key = folder.as_os_str().as_bytes().to_vec();
@@ -79,9 +82,8 @@ impl Store {
                 step.execute(sql, (*position,)).await?;
             }
             if let Some((position, name)) = own.or_else(unnamed) {
-                // Until the caller says which one it is now.
-                let sql = "UPDATE mailboxes SET process = NULL WHERE position = ?1";
-                step.execute(sql, (*position,)).await?;
+                let sql = "UPDATE mailboxes SET process = ?2 WHERE position = ?1";
+                step.execute(sql, (*position, process)).await?;
                 touch(step, name, now).await?;
                 return Ok(name.clone());
             }
@@ -96,9 +98,9 @@ impl Store {
                 number += 1;
             };
             // It hears only of pairings that come after it.
-            let sql = "INSERT INTO mailboxes (name, folder, used_at, pairings_seen)
-                VALUES (?1, ?2, ?3, (SELECT last FROM history_ends))";
-            step.execute(sql, (name.to_string(), key.clone(), now))
+            let sql = "INSERT INTO mailboxes (name, folder, used_at, process, pairings_seen)
+                VALUES (?1, ?2, ?3, ?4, (SELECT last FROM history_ends))";
+            step.execute(sql, (name.to_string(), key.clone(), now, process))
                 .await?;
             Ok(name)
         })
@@ -120,6 +122,50 @@ impl Store {
             Some(row) => Ok(Some(parsed(row.get(0)?)?)),
             None => Ok(None),
         }
+    }
+
+    /// Whether a session with this conversation came before.
+    pub async fn has_come(&self, conversation: &str) -> Result<bool, StoreError> {
+        let sql = "SELECT 1 FROM conversations WHERE id = ?1";
+        let mut rows = self.connection.query(sql, (conversation,)).await?;
+        Ok(rows.next().await?.is_some())
+    }
+
+    /// A session with this conversation is here, in this process. If it left a mailbox behind in another one,
+    /// that is its own from the same step on: it would not get it at a second time, and somebody else might.
+    pub async fn comes(
+        &mut self,
+        conversation: &str,
+        process: Option<&str>,
+        left: Option<&SessionName>,
+    ) -> Result<(), StoreError> {
+        let now = self.now();
+        whole(&mut self.connection, async |step| {
+            let sql = "INSERT OR IGNORE INTO conversations (id) VALUES (?1)";
+            step.execute(sql, (conversation,)).await?;
+            if let Some(left) = left {
+                let sql = "UPDATE mailboxes SET process = ?2, conversation = ?3, used_at = ?4
+                    WHERE name = ?1";
+                step.execute(sql, (left.to_string(), process, conversation, now))
+                    .await?;
+            }
+            Ok(())
+        })
+        .await?;
+        if let Some(left) = left {
+            self.live.remove(left);
+        }
+        Ok(())
+    }
+
+    pub async fn is_in(&self, folder: &Path, name: &SessionName) -> Result<bool, StoreError> {
+        let folder = folder.as_os_str().as_bytes().to_vec();
+        let sql = "SELECT 1 FROM mailboxes WHERE name = ?1 AND folder = ?2";
+        let mut rows = self
+            .connection
+            .query(sql, (name.to_string(), folder))
+            .await?;
+        Ok(rows.next().await?.is_some())
     }
 
     /// The session in this mailbox has this conversation now. Only what sessions say, so it never
@@ -266,18 +312,6 @@ impl Store {
             processes.push((parsed(row.get(0)?)?, row.get(1)?));
         }
         Ok(processes)
-    }
-
-    pub async fn set_process(
-        &self,
-        name: &SessionName,
-        process: Option<String>,
-    ) -> Result<(), StoreError> {
-        let sql = "UPDATE mailboxes SET process = ?2 WHERE name = ?1";
-        self.connection
-            .execute(sql, (name.to_string(), process))
-            .await?;
-        Ok(())
     }
 }
 

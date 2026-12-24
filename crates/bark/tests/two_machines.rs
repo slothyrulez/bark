@@ -16,7 +16,7 @@ use bark_testkit::process::run;
 use bark_testkit::wait::poll_until_for;
 use place::BARK;
 use serde_json::json;
-use server::Server;
+use server::{Server, as_claude};
 
 /// Long enough to notice that the other one is silent, and to try again after that.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -117,12 +117,8 @@ async fn a_send_says_whether_the_other_machine_has_it() {
     until(&two, "they are connected", true);
     let _api = session(&two.other, "/src/api").await;
     let mut command = two.one.command(&["mcp"]);
-    command
-        .env("CLAUDE_CODE_ENTRYPOINT", "cli")
-        .env_remove("CLAUDE_CODE_SESSION_ID")
-        .env("CLAUDE_PROJECT_DIR", "/src/web");
-    let mut web = Server::run(command);
-    web.initialize("2025-11-25");
+    as_claude(&mut command, "cli", "/src/web");
+    let mut web = Server::session(command);
     let mut send = || web.works("send", json!({"to": "api@other", "text": "hello"}));
     let said = send();
     assert!(said.starts_with("api@other: delivered, id "), "{said}");
@@ -158,6 +154,7 @@ async fn session(node: &Node, folder: &str) -> Client {
         folder: folder.into(),
         before: None,
         conversation: None,
+        window: None,
     };
     let reply = client.ask(&request).await.unwrap();
     assert!(matches!(reply, Reply::Entered(_)), "{reply:?}");

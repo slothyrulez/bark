@@ -2,12 +2,14 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bark_node::{Client, ClientError, Folders, Renamed, Reply, Request, SessionName};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
+use crate::background::{self, window};
 use crate::hook::{conversation, is_interactive};
 use crate::words::unexpected;
 
@@ -24,12 +26,15 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         Some(folder) => folder.into(),
         None => std::env::current_dir()?,
     };
+    let went_on = Arc::new(AtomicBool::new(false));
     let session = Arc::new(Mutex::new(Session {
         folders: Folders::locate(|name| std::env::var_os(name))?,
         program: std::env::current_exe()?,
         folder,
         name: None,
         moved: None,
+        went_on: Arc::clone(&went_on),
+        used_after: None,
         client: None,
     }));
     // `claude -p` gets a mailbox when it calls a tool. Before, it could take the one of a session that
@@ -37,13 +42,19 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if is_interactive() {
         tokio::spawn(stay(Arc::clone(&session)));
     }
-    tools::serve(session).await
+    tools::serve(session, went_on).await
 }
 
 /// Keeps the session in its mailbox, before it calls a tool and after the node was started again.
 /// Otherwise nothing could wake it. If this fails, the next call tells why.
 async fn stay(session: Arc<Mutex<Session>>) {
     loop {
+        // Nobody works here any more, and other sessions would write to nobody.
+        let moved_to = moved_to().await;
+        if moved_to.is_some() && moved_to != session.lock().await.used_after {
+            sleep(Duration::from_secs(30)).await;
+            continue;
+        }
         let node = {
             let mut session = session.lock().await;
             let entered = match session.ask(&Request::Who, || false).await {
@@ -96,6 +107,11 @@ struct Session {
     name: Option<SessionName>,
     /// It came back to another mailbox, and the agent does not know yet.
     moved: Option<SessionName>,
+    /// It moved to the background, and the agent does not know yet. Shared, because `Session` is locked while
+    /// the node is asked, and an answer that is ready must not wait for the next one.
+    went_on: Arc<AtomicBool>,
+    /// The job to which its session had moved when it last got a mailbox. So somebody uses it again.
+    used_after: Option<String>,
     client: Option<Client>,
 }
 
@@ -174,19 +190,30 @@ impl Session {
 
     async fn enter(&mut self) -> Result<(Client, SessionName), ClientError> {
         let mut client = Client::connect_or_start(&self.folders, &self.program, PATIENCE).await?;
+        let window = tokio::task::spawn_blocking(window).await.ok().flatten();
         let enter = Request::Enter {
             folder: self.folder.clone().into(),
             before: self.name.clone(),
             conversation: conversation(),
+            window,
         };
-        match client.ask(&enter).await? {
-            Reply::Entered(name) => {
-                self.name = Some(name.clone());
-                Ok((client, name))
+        let name = match client.ask(&enter).await? {
+            Reply::Entered(name) => name,
+            Reply::WentOn(name) => {
+                self.went_on.store(true, Ordering::Relaxed);
+                name
             }
-            other => Err(unexpected(other)),
-        }
+            other => return Err(unexpected(other)),
+        };
+        self.used_after = moved_to().await;
+        self.name = Some(name.clone());
+        Ok((client, name))
     }
+}
+
+async fn moved_to() -> Option<String> {
+    let moved_to = tokio::task::spawn_blocking(background::moved_to).await;
+    moved_to.ok().flatten()
 }
 
 /// Whether it is in a mailbox of its own, which a hook has renamed meanwhile.

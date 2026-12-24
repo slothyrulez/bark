@@ -44,9 +44,8 @@ impl User {
     }
 
     fn claude(&self, does: &str) {
-        let claude = self.path("bin/claude");
-        fs::write(&claude, format!("#!/bin/sh\n{does}\n")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let does = format!("#!/bin/sh\n{does}\n");
+        process::write_program(&self.path("bin/claude"), &does);
     }
 
     fn configure(&self, config: &str) {

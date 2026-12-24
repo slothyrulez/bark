@@ -156,6 +156,24 @@ async fn a_message_between_two_sessions_here_is_one_track() {
     assert_eq!(here.track(id).await, expected);
 }
 
+/// The clock may tell the same time for many of them.
+#[tokio::test]
+async fn messages_of_one_moment_are_in_their_order_too() {
+    let mut here = Here::new().await;
+    let mut arrived = Vec::new();
+    let mut queued = Vec::new();
+    for _ in 0..2 {
+        let (from, to) = (
+            message((2, "db"), (1, "api")),
+            message((1, "web"), (2, "db")),
+        );
+        arrived.push(here.handed(100, &from, EXPIRY_MAX).await);
+        queued.push(here.queue(200, &to, EXPIRY_MAX).await);
+    }
+    assert_eq!(here.ids(4).await, [&arrived[..], &queued].concat());
+    assert_eq!(here.ids(3).await, [&arrived[1..], &queued].concat());
+}
+
 #[tokio::test]
 async fn the_track_of_a_message_from_another_machine_starts_here() {
     let mut here = Here::new().await;

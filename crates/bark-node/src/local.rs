@@ -36,6 +36,10 @@ pub enum Request {
         /// What it goes on with, if it knows. It gets the mailbox back that this one had.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         conversation: Option<String>,
+        /// The process that only shows this session now, if it has moved to the background. It gets the
+        /// mailbox that this one has. A node that does not know this refuses it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<Process>,
     },
     /// All of it is done, or nothing. Asked again with the same ids, it sends nothing again.
     Send {
@@ -158,6 +162,11 @@ impl Request {
         {
             return Some(older);
         }
+        if let Self::Enter { window, .. } = &mut older
+            && window.take().is_some()
+        {
+            return Some(older);
+        }
         let (Self::Enter { conversation, .. } | Self::Wait { conversation, .. }) = &mut older
         else {
             return None;
@@ -229,6 +238,8 @@ impl fmt::Debug for PairingCode {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
     Entered(SessionName),
+    /// The same, for a session that got the mailbox of its window just now.
+    WentOn(SessionName),
     Who {
         name: SessionName,
         /// Every other mailbox.
@@ -374,6 +385,9 @@ pub struct Unread {
     /// What became of pairings that the session has not listed yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairings: Vec<(Change, MachineName)>,
+    /// The session moved to the background with its mailbox, and has not heard it yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went_on: bool,
 }
 
 fn is_zero(number: &usize) -> bool {

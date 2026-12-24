@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
@@ -26,7 +27,7 @@ use tokio::sync::Mutex;
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
 use super::{Failure, Session};
-use crate::words::{self, ago};
+use crate::words::{self, WENT_ON, ago};
 
 /// Claude Code cuts this at 4096 characters.
 const INSTRUCTIONS: &str = "\
@@ -55,14 +56,19 @@ const EVERYBODY: &str = "*";
 /// Claude Code does not wake a session through a server that accepts a newer revision.
 const NEWEST: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 
-pub async fn serve(session: Arc<Mutex<Session>>) -> Result<(), Box<dyn std::error::Error>> {
-    let server = Server { session }.serve(rmcp::transport::stdio()).await?;
+pub async fn serve(
+    session: Arc<Mutex<Session>>,
+    went_on: Arc<AtomicBool>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = Server { session, went_on };
+    let server = server.serve(rmcp::transport::stdio()).await?;
     server.waiting().await?;
     Ok(())
 }
 
 struct Server {
     session: Arc<Mutex<Session>>,
+    went_on: Arc<AtomicBool>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -130,7 +136,7 @@ impl Server {
         Parameters(send): Parameters<ToSend>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        result(self.try_send(send, &context).await)
+        self.result(self.try_send(send, &context).await)
     }
 
     /// Lists the messages that wait for you, oldest first, and notices about messages of yours that
@@ -142,7 +148,7 @@ impl Server {
         Parameters(Inbox { after }): Parameters<Inbox>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        result(match self.ask(&Request::Inbox { after }, &context).await {
+        self.result(match self.ask(&Request::Inbox { after }, &context).await {
             Ok(Reply::Inbox {
                 machine,
                 page,
@@ -167,14 +173,14 @@ impl Server {
         Parameters(Ack { ids }): Parameters<Ack>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        result(self.try_ack(&ids, &context).await)
+        self.result(self.try_ack(&ids, &context).await)
     }
 
     /// Shows your name, which other agents write to, and the names that you can write to, here and on
     /// paired machines.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn who(&self, context: RequestContext<RoleServer>) -> CallToolResult {
-        result(self.try_who(&context).await)
+        self.result(self.try_who(&context).await)
     }
 
     /// Gives your mailbox another name. Its messages stay in it, and the old name goes on working for
@@ -189,7 +195,7 @@ impl Server {
         Parameters(Rename { name }): Parameters<Rename>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        result(self.try_rename(&name, &context).await)
+        self.result(self.try_rename(&name, &context).await)
     }
 }
 
@@ -217,6 +223,19 @@ impl Server {
             }
             reply => Ok(reply),
         }
+    }
+
+    fn result(&self, answer: Answer) -> CallToolResult {
+        let mut result = match answer {
+            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
+        };
+        if self.went_on.swap(false, Ordering::Relaxed) {
+            // The agent sees both parts in one line otherwise.
+            let news = format!("\n{WENT_ON}");
+            result.content.push(ContentBlock::text(news));
+        }
+        result
     }
 
     async fn try_who(&self, context: &RequestContext<RoleServer>) -> Answer {
@@ -387,13 +406,6 @@ impl ServerHandler for Server {
 /// Otherwise Claude Code hides a tool until the agent searches for it.
 fn upfront() -> MetaObject {
     MetaObject(object(json!({"anthropic/alwaysLoad": true})))
-}
-
-fn result(answer: Answer) -> CallToolResult {
-    match answer {
-        Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
-        Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
-    }
 }
 
 fn unexpected(asked: Asked) -> String {

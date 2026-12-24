@@ -1,6 +1,7 @@
 //! Waiting for a process, against a deadline: a test that hangs does not say what is wrong.
 
-use std::io::Read;
+use std::io::{Read, Write as _};
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -10,6 +11,25 @@ use crate::wait::INTERVAL;
 /// How long a test waits for a process: for its end, for a line or for an answer. Long enough for one
 /// that has a pause of its own, on a busy machine.
 pub const LIMIT: Duration = Duration::from_secs(20);
+
+/// Writes a program that the test starts later. Another process does it: whatever the tests beside it
+/// start at that moment would keep the file open, and Linux starts no file that somebody writes to.
+#[track_caller]
+pub fn write_program(to: &Path, text: &str) {
+    let mut sh = Command::new("sh");
+    sh.args(["-c", r#"cat > "$0" && chmod 755 "$0""#]).arg(to);
+    let mut sh = sh.stdin(Stdio::piped()).spawn().unwrap();
+    let stdin = sh.stdin.as_mut().unwrap();
+    stdin.write_all(text.as_bytes()).unwrap();
+    assert!(ended(&mut sh).success(), "{}", to.display());
+}
+
+/// The same with a copy.
+#[track_caller]
+pub fn copy_program(from: &Path, to: &Path) {
+    let copied = run(Command::new("cp").args([from, to]));
+    assert!(copied.status.success(), "{}", to.display());
+}
 
 /// [`Command::output`], but not for ever.
 #[track_caller]

@@ -143,6 +143,8 @@ impl Store {
                 ..track(&row, steps)?
             });
         }
+        // Sorting leaves those of one moment as they are, and up to here the newest is first.
+        tracks.reverse();
         tracks.sort_by_key(|track| track.steps.first().map(|(time, _)| *time));
         let extra = tracks.len().saturating_sub(at_most);
         Ok(tracks.split_off(extra))

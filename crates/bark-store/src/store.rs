@@ -164,6 +164,11 @@ ALTER TABLE inbox ADD COLUMN in_reply_to TEXT",
     "DROP INDEX outbox_notices;
 CREATE INDEX outbox_notices ON outbox (from_mailbox)
     WHERE (state = 'refused' OR state = 'expired') AND broadcast IS NULL AND notice <> 2",
+    // Each conversation that ever came, because it can move away from its window only once. An older bark
+    // knew only those that still have a mailbox. They stay for good: a few bytes each, and nothing says when
+    // the last window of one is closed.
+    "CREATE TABLE conversations (id TEXT PRIMARY KEY);
+INSERT INTO conversations SELECT DISTINCT conversation FROM mailboxes WHERE conversation IS NOT NULL",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.

@@ -1,11 +1,11 @@
 //! Two nodes in one line, with a stand-in for `bark` that only waits.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use bark_testkit::network::Weather;
 use bark_testkit::nodes::Two;
+use bark_testkit::process::write_program;
 
 /// Notes where it runs, by the folders it was given, and waits.
 fn stand_in(folder: &Path) -> PathBuf {
@@ -14,8 +14,7 @@ fn stand_in(folder: &Path) -> PathBuf {
         mkdir -p \"$BARK_DATA_DIR\"\n\
         echo \"$BARK_CONFIG_DIR $BARK_DATA_DIR $BARK_RUNTIME_DIR\" >> \"$BARK_DATA_DIR/started\"\n\
         exec sleep 600\n";
-    fs::write(&program, script).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    write_program(&program, script);
     program
 }
 

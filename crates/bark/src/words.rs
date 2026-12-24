@@ -12,6 +12,11 @@ pub fn unexpected(reply: Reply) -> ClientError {
     }
 }
 
+/// For the agent, before its next prompt and in the answer to its next call, whichever comes first or both:
+/// nothing else tells it that its process is another one. Without the name, which may change in between.
+pub const WENT_ON: &str =
+    "bark: your session moved to the background, and its mailbox went along, with all its mail.";
+
 pub fn refused(reason: Option<Reason>) -> &'static str {
     match reason {
         Some(Reason::Unpaired) => "the pairing with its machine was ended here",

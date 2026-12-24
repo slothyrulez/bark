@@ -640,6 +640,62 @@ async fn a_mailbox_in_use_is_not_given_away_and_stays_that_of_its_conversation()
     );
 }
 
+/// It gets the mailbox of its window only then, so this has to outlive the node and the mailbox.
+#[tokio::test]
+async fn a_conversation_comes_for_the_first_time_only_once() {
+    let mut node = Node::new().await;
+    assert!(!node.store.has_come("one").await.unwrap());
+    node.store.comes("one", Some("1"), None).await.unwrap();
+    node.store.comes("one", Some("1"), None).await.unwrap();
+    node = node.reopen().await;
+    assert!(node.store.has_come("one").await.unwrap());
+    assert!(!node.store.has_come("two").await.unwrap());
+}
+
+/// The node may die right after it. Then the session does not come for the first time any more, and neither
+/// the window nor a new session may be faster.
+#[tokio::test]
+async fn a_conversation_comes_together_with_the_mailbox_that_it_left_behind() {
+    let mut node = Node::new().await;
+    let (web, folder) = (name("web"), Path::new("/src/web"));
+    let window = node.store.enter_one_of(folder, &[], &[], Some("window"));
+    assert_eq!(window.await.unwrap(), web);
+    let comes = node.store.comes("one", Some("background"), Some(&web));
+    comes.await.unwrap();
+    assert_eq!(
+        node.store.mailboxes().await.unwrap(),
+        [(web.clone(), false)]
+    );
+    node = node.reopen().await;
+    assert!(node.store.has_come("one").await.unwrap());
+    let its = node.store.mailbox_of(folder, "one").await.unwrap();
+    assert_eq!(its, Some(web.clone()));
+    let processes = node.store.processes().await.unwrap();
+    assert_eq!(processes, [(web, "background".to_owned())]);
+}
+
+/// Its mailbox may be somebody else's by the time that it comes back.
+#[tokio::test]
+async fn a_conversation_of_an_older_bark_does_not_come_for_the_first_time() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("bark.db");
+    let key = StoreKey::from_bytes(&[7; 32]);
+    let all = Store::migrations();
+    let made = all
+        .iter()
+        .position(|step| step.contains("CREATE TABLE conversations"));
+    let older = &all[..made.unwrap()];
+    let mut store = Store::open_with(&path, &key, older).await.unwrap();
+    for folder in ["/src/web", "/src/api"] {
+        store.enter(Path::new(folder), None).await.unwrap();
+    }
+    store.remember(&name("web"), "one").await.unwrap();
+    store.close().await.unwrap();
+    let store = Store::open(&path, &key).await.unwrap();
+    assert!(store.has_come("one").await.unwrap());
+    assert!(!store.has_come("two").await.unwrap());
+}
+
 /// As after `/clear`, or when somebody resumes another conversation inside a session.
 #[tokio::test]
 async fn a_mailbox_follows_its_session_to_another_conversation() {
@@ -759,23 +815,26 @@ async fn the_process_of_a_mailbox_is_that_of_its_last_session() {
     let mut node = Node::new().await;
     let web = name("web");
     assert_eq!(node.store.process_of(&web).await.unwrap(), None);
-    node.enter("/src/web").await;
-    node.store
-        .set_process(&web, Some("1".into()))
-        .await
-        .unwrap();
+    let folder = Path::new("/src/web");
+    let entered = node.store.enter_one_of(folder, &[], &[], Some("1")).await;
+    assert_eq!(entered.unwrap(), web);
     assert_eq!(node.rename("web", "front").await, Renamed::Done);
     node = node.reopen().await;
     for its in ["web", "front"] {
         let process = node.store.process_of(&name(its)).await.unwrap();
         assert_eq!(process.as_deref(), Some("1"), "{its}");
     }
-    node.come_back("/src/web", "front").await;
-    assert_eq!(
-        node.store.process_of(&web).await.unwrap(),
-        None,
-        "not said yet"
-    );
+    // From the same step on, because the node may die right after it.
+    for (process, front) in [(Some("2"), name("front")), (None, name("web"))] {
+        node.leave("front").await;
+        let entered = node
+            .store
+            .enter_one_of(folder, &[&front], &[], process)
+            .await;
+        assert_eq!(entered.unwrap(), name("front"));
+        let its = node.store.process_of(&web).await.unwrap();
+        assert_eq!(its.as_deref(), process);
+    }
 }
 
 #[test]
@@ -860,8 +919,8 @@ async fn a_mailbox_that_is_held_is_not_free() {
     node.leave("web").await;
     let (web, folder) = (name("web"), Path::new("/src/web"));
     let held = [web.clone()];
-    let other = node.store.enter_one_of(folder, &[&web], &held).await;
+    let other = node.store.enter_one_of(folder, &[&web], &held, None).await;
     assert_eq!(other.unwrap(), name("web-2"));
-    let own = node.store.enter_one_of(folder, &[&web], &[]).await;
+    let own = node.store.enter_one_of(folder, &[&web], &[], None).await;
     assert_eq!(own.unwrap(), web);
 }

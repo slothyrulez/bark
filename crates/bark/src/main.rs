@@ -1,3 +1,4 @@
+mod background;
 mod bug_report;
 mod hook;
 mod json;

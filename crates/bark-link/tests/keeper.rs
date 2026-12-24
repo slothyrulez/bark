@@ -238,11 +238,12 @@ async fn it_does_not_go_back_to_a_dial_that_nobody_asked_about() {
     if large.key().as_bytes() < small.key().as_bytes() {
         (small, large) = (large, small);
     }
-    assert!(
-        timeout(Duration::from_millis(1), small.next())
-            .await
-            .is_err()
-    );
+    // Asked once, it only begins to dial.
+    tokio::select! {
+        biased;
+        event = small.next() => panic!("{event:?}"),
+        () = std::future::ready(()) => {}
+    }
     sleep(QUIET).await;
     large.start_over();
     let mut dialled = connection(timeout(SOON, large.next()).await.unwrap());
