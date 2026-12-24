@@ -108,7 +108,7 @@ enum Command {
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// Show how the node would run as a systemd user service, from the start of the computer on, and set
+    /// Show how the node would run as a systemd user service, from your login on, and set
     /// that up only when asked.
     Service {
         /// Set it up.
