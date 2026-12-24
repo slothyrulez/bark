@@ -5,6 +5,10 @@
 [build]
 rustc-wrapper = "kache"
 
+# kache may hand over a test that was built in another checkout. insta would look for its snapshots there.
+[env]
+INSTA_WORKSPACE_ROOT = { value = ".", relative = true }
+
 # Dependency cooldown (Cargo 1.100): when Cargo.lock is resolved, a version
 # published less than a week ago isn't picked. `cargo install` ignores it: the
 # tools are pinned by version instead (`make doctor`). A fix needed sooner:
