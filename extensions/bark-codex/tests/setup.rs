@@ -514,7 +514,7 @@ fn what_it_does_not_understand_is_left_alone() {
 }
 
 /// Such as a configuration that Codex cannot read. That is not the same as "bark is not there": after a wrong
-/// "not there", an entry would be replaced. So only the very sentence of Codex counts.
+/// "not there", an entry would be replaced. So only the very sentence of Codex counts, as the last thing it says.
 #[test]
 fn a_codex_that_fails_is_not_taken_for_one_without_bark() {
     for says in [
@@ -522,7 +522,8 @@ fn a_codex_that_fails_is_not_taken_for_one_without_bark() {
         "Error: No MCP server named 'barker' found.",
         "Error: No MCP server named 'bark' found. Did you mean 'barks'?",
         "Error: failed to load bootstrap configuration\n\nCaused by:\n    No MCP server named 'bark' found.",
-        "Error: something else\nError: No MCP server named 'bark' found.",
+        "Error: No MCP server named 'bark' found.\nError: something else",
+        "Error: No MCP server named 'bark' found.\n",
     ] {
         let text = format!(
             "#!/bin/sh\necho \"$*\" >> \"$HOME/.codex/calls\"\ncat >&2 <<'END'\n{says}\nEND\nexit 1\n"
@@ -535,6 +536,19 @@ fn a_codex_that_fails_is_not_taken_for_one_without_bark() {
         }
         assert_eq!(home.calls(), GET.repeat(3), "{says}");
     }
+}
+
+/// Codex 0.180.0 writes one when its folder is below the system's folder for temporary files.
+#[test]
+fn a_warning_of_codex_before_its_answer_hides_nothing() {
+    let warns = "echo 'WARNING: proceeding, even though we could not create PATH aliases' >&2\n";
+    let home = Home::with_codex(&CODEX.replacen('\n', &format!("\n{warns}"), 1));
+    assert!(home.works(&[]).contains("Nothing has changed yet"));
+    let done = home.works(&["--write"]);
+    assert!(done.contains("bark is in Codex now"), "{done}");
+    assert!(home.works(&[]).contains("already in Codex"));
+    let gone = home.works(&["--remove"]);
+    assert!(gone.contains("no longer in Codex"), "{gone}");
 }
 
 #[test]

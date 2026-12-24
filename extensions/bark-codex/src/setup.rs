@@ -11,9 +11,9 @@ use crate::Result;
 
 /// Not `mcp list`: that one asks every server of the user that is reached over the network, and waits for it.
 const GET: [&str; 4] = ["mcp", "get", "bark", "--json"];
-/// All that `codex mcp get` writes when there is no such server, as Codex 0.180.0 does. Nothing else counts as
-/// "no bark": after a wrong one, `add` would replace an entry.
-const NO_SERVER: &[u8] = b"Error: No MCP server named 'bark' found.\n";
+/// The last line that `codex mcp get` writes when there is no such server, as Codex 0.180.0 does. A warning may
+/// come before it. Nothing else counts as "no bark": after a wrong one, `add` would replace an entry.
+const NO_SERVER: &str = "Error: No MCP server named 'bark' found.";
 const REMOVE: [&str; 3] = ["mcp", "remove", "bark"];
 
 /// Codex gives a server only a few variables, and not this one. So an entry names the place of a Codex
@@ -229,7 +229,8 @@ fn is_bark(path: &str) -> bool {
 /// Asks Codex, which may keep its servers in more than one file.
 fn server(program: &str, place: Option<&str>) -> Result<Server> {
     let ran = ran(&GET)?;
-    if !ran.status.success() && ran.stderr == NO_SERVER {
+    let wrote = String::from_utf8_lossy(&ran.stderr);
+    if !ran.status.success() && wrote.lines().next_back() == Some(NO_SERVER) {
         return Ok(Server::Missing);
     }
     let said = printed(&GET, &ran)?;
