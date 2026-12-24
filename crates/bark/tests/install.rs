@@ -7,8 +7,6 @@ use std::process::{Command, Output, Stdio};
 
 use bark_testkit::process::{run, write_program};
 
-const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/install.sh");
-
 /// A folder with a release, and an empty home folder.
 struct Place {
     root: tempfile::TempDir,
@@ -22,7 +20,8 @@ impl Place {
         for folder in ["release", "home"] {
             fs::create_dir(place.path(folder)).unwrap();
         }
-        fs::copy(SCRIPT, place.path("release/install.sh")).unwrap();
+        let script = bark_testkit::repository().join("scripts/install.sh");
+        fs::copy(script, place.path("release/install.sh")).unwrap();
         place
     }
 

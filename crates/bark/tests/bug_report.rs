@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::Instant;
 
@@ -334,7 +334,7 @@ fn it_leaves_no_process_behind() {
 #[test]
 fn only_places_in_bark_are_shown() {
     let user = User::new();
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let crates = bark_testkit::repository().join("crates");
     let mut places = vec!["crates/bark/src/mcp/tools.rs:12:5".to_owned()];
     for name in ["bark", "bark-proto", "bark-store", "bark-link", "bark-node"] {
         for file in fs::read_dir(crates.join(name).join("src")).unwrap() {
@@ -401,7 +401,7 @@ fn each_report_is_a_file_of_its_own() {
 /// Otherwise a new error text would be all stars.
 #[test]
 fn it_knows_the_words_of_all_errors_of_bark() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let crates = bark_testkit::repository().join("crates");
     let mut texts = Vec::new();
     for name in ["bark-proto", "bark-store", "bark-link", "bark-node"] {
         for file in fs::read_dir(crates.join(name).join("src")).unwrap() {
