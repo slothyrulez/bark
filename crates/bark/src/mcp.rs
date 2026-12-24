@@ -82,12 +82,26 @@ async fn stay(session: Arc<Mutex<Session>>) {
 const HELP: &str = "You can call it again. If it keeps failing, ask your user to run `bark status`. \
 It names the log of the node. If none runs, `bark node` in a terminal shows why.";
 
+/// For the user, because no agent can do it.
+const RECONNECT: &str = "Ask your user to reconnect bark's MCP server in this session (in Claude Code: \
+`/mcp reconnect bark`)";
+
+fn why(error: &ClientError) -> String {
+    match error {
+        ClientError::OtherVersion => format!(
+            "the node and the bark tools of this session are different versions. No message is lost. \
+            {RECONNECT}. If that does not help, the node is the older one: it has to be started again"
+        ),
+        error => format!("{error}. {HELP}"),
+    }
+}
+
 /// Why a request has no answer.
 #[derive(Debug, thiserror::Error)]
 enum Failure {
-    #[error("Nothing was done: {0}. {HELP}")]
+    #[error("Nothing was done: {}", why(.0))]
     Undone(ClientError),
-    #[error("It is not certain whether this was done: {0}. {HELP}")]
+    #[error("It is not certain whether this was done: {}", why(.0))]
     Uncertain(ClientError),
     #[error("The call was cancelled, and nothing was done.")]
     Cancelled,
@@ -142,15 +156,17 @@ impl Session {
     ) -> Result<Reply, Failure> {
         let mut asked = false;
         // Not in `self` meanwhile, so that after a failure or a cancelled call it is closed.
-        if let Some(mut client) = self.client.take() {
+        if let Some(client) = self.client.take() {
             if cancelled() {
                 self.client = Some(client);
                 return Err(Failure::Cancelled);
             }
-            if let Ok(reply) = client.ask(request).await {
-                return Ok(self.answered(client, request, reply));
+            match self.ask_over(client, request).await {
+                Ok(reply) => return Ok(reply),
+                // It would say the same again.
+                Err(error @ ClientError::OtherVersion) => return Err(Failure::Uncertain(error)),
+                Err(_) => asked = true,
             }
-            asked = true;
         }
         let failed = |error| match asked {
             true => Failure::Uncertain(error),
@@ -173,12 +189,21 @@ impl Session {
             self.client = Some(client);
             return Err(Failure::Moved { to: name, asked });
         }
-        let reply = client.ask(request).await.map_err(Failure::Uncertain)?;
-        Ok(self.answered(client, request, reply))
+        let asked = self.ask_over(client, request).await;
+        asked.map_err(Failure::Uncertain)
     }
 
-    fn answered(&mut self, client: Client, request: &Request, reply: Reply) -> Reply {
-        self.client = Some(client);
+    /// Goes on with this connection, unless it is lost.
+    async fn ask_over(
+        &mut self,
+        mut client: Client,
+        request: &Request,
+    ) -> Result<Reply, ClientError> {
+        let asked = client.ask(request).await;
+        if let Ok(_) | Err(ClientError::OtherVersion) = asked {
+            self.client = Some(client);
+        }
+        let reply = asked?;
         // The old name would find the mailbox too, but only for some days.
         if let (Request::Rename(name), Reply::Renamed(Renamed::Done)) = (request, &reply) {
             self.name = Some(name.clone());
@@ -187,7 +212,7 @@ impl Session {
         if let Reply::Who { name, .. } = &reply {
             self.name = Some(name.clone());
         }
-        reply
+        Ok(reply)
     }
 
     async fn enter(&mut self) -> Result<(Client, SessionName), ClientError> {

@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use bark_store::Waiting;
+use serde::Deserialize;
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
@@ -130,9 +133,11 @@ impl Client {
         if reply.last() != Some(&b'\n') {
             return Err(io::Error::from(ErrorKind::UnexpectedEof).into());
         }
-        let reply = serde_json::from_slice(&reply).map_err(|_| ClientError::OtherVersion)?;
+        // It was all read, so the connection goes on, whatever it says.
         self.waiting = false;
-        Ok(reply)
+        let understood = serde_json::from_slice(&reply).ok();
+        let understood = understood.or_else(|| without_newer(&reply));
+        understood.ok_or(ClientError::OtherVersion)
     }
 
     /// Ready when the node is gone.
@@ -140,6 +145,27 @@ impl Client {
         let mut rest = Vec::new();
         let _ = self.stream.read_to_end(&mut rest).await;
     }
+}
+
+/// An `Inbox` without the messages that this version cannot read, so that they do not hide the others.
+/// Only their positions are kept. With an id, somebody could end a message that nobody has read.
+fn without_newer(reply: &[u8]) -> Option<Reply> {
+    let mut reply: Value = serde_json::from_slice(reply).ok()?;
+    let messages = reply.pointer_mut("/inbox/page/messages")?.as_array_mut()?;
+    let mut unknown = Vec::new();
+    messages.retain(|waiting| {
+        let is_known = Waiting::deserialize(waiting).is_ok();
+        if !is_known {
+            unknown.push(waiting["position"].as_i64());
+        }
+        is_known
+    });
+    let unknown = unknown.into_iter().collect::<Option<Vec<_>>>()?;
+    let mut reply = serde_json::from_value(reply).ok()?;
+    if let Reply::Inbox { newer, .. } = &mut reply {
+        *newer = unknown;
+    }
+    Some(reply)
 }
 
 /// Why a node stopped.
