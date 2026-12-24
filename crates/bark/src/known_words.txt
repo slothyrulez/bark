@@ -354,6 +354,7 @@ signed
 since
 sleep
 slept
+slow
 so
 socket
 some

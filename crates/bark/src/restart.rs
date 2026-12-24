@@ -3,7 +3,10 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use bark_node::{Client, ClientError, Folders, Process, Reply, Request, VERSION};
+use bark_node::{
+    Client, ClientError, Config, Folders, NOT_KNOWN, Process, Reply, Request, VERSION, is_in_use,
+    signing_key,
+};
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::time::{sleep, timeout};
 
@@ -16,43 +19,55 @@ const STOPS: Duration = Duration::from_secs(10);
 
 const STARTS: Duration = Duration::from_secs(10);
 
+/// For a question that is not worth more. A node that hangs should be restarted too.
+const ANSWERS: Duration = Duration::from_secs(2);
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn restart() -> Done {
     let folders = Folders::locate(|name| std::env::var_os(name))?;
     let before = match Client::connect(&folders).await {
-        Ok(client) => Some(
-            client
-                .node()
-                .ok_or("cannot tell which process the node is")?,
-        ),
+        Ok(client) => {
+            let node = client.node();
+            let node = node.ok_or("cannot tell which process the node is, so nothing changed")?;
+            fits(&folders, client).await?;
+            Some(node)
+        }
         Err(ClientError::NotRunning) => None,
         Err(error) => return Err(error.into()),
     };
+    let until = Instant::now() + STOPS;
+    service::restart(&folders, until);
     if let Some(node) = before {
-        service::restart(&folders, Instant::now() + STOPS);
         // Unless systemd did it.
-        stop(node).await?;
+        stop(node, until).await?;
     }
     // A session may start it first. That is as good.
     let program = std::env::current_exe()?;
     let mut node = Client::connect_or_start(&folders, &program, STARTS).await?;
-    let version = match timeout(STARTS, node.ask(&Request::Version)).await?? {
-        Reply::Version(version) => version,
+    let late = "the new node runs, but it does not answer yet. `bark status` shows when it does";
+    let version = timeout(STARTS, node.ask(&Request::Version)).await;
+    let version = match version.map_err(|_| late)?? {
+        Reply::Version(version) => format!("bark {version}"),
+        Reply::Failed(why) if why.starts_with(NOT_KNOWN) => "an older bark".into(),
         other => return Err(unexpected(other).into()),
     };
-    if version != *VERSION {
+    if version != format!("bark {}", *VERSION) {
         return Err(format!(
-            "the node that started is bark {version}, and this command is bark {}. Another program of bark \
+            "the node that started is {version}, and this command is bark {}. Another program of bark \
             started it: a session, or the service. `bark service` shows which one the service starts",
             *VERSION
         )
         .into());
     }
     let mut said = match before {
-        Some(_) => format!("The node was restarted. It is bark {version} now.\n"),
-        None => format!("No node ran. Now one does: bark {version}.\n"),
+        Some(_) => format!("The node was restarted. It is {version} now.\n"),
+        None => format!("No node ran. Now one does: {version}.\n"),
     };
-    if let Reply::Status(status) = timeout(STARTS, node.ask(&Request::Status)).await??
+    if service::misses_node(&folders, Instant::now() + ANSWERS) {
+        said.push_str("The service does not run it. `bark service` says more.\n");
+    }
+    let status = timeout(STARTS, node.ask(&Request::Status)).await;
+    if let Reply::Status(status) = status.map_err(|_| late)??
         && let Some(link) = link(&status)
     {
         said.push_str(&link);
@@ -61,9 +76,38 @@ pub async fn restart() -> Done {
     print(&said)
 }
 
-/// Asks it to, and waits until it has. It is not killed: what it still writes would be lost.
-async fn stop(node: Process) -> Result<(), Box<dyn Error>> {
-    let until = Instant::now() + STOPS;
+/// Whether a node for these folders can take over from the one that runs. Otherwise the sessions would come
+/// back to an empty mailbox, or to no node.
+async fn fits(folders: &Folders, mut node: Client) -> Result<(), Box<dyn Error>> {
+    let others = || {
+        format!(
+            "the node that runs is for other folders than {} and {}, so nothing changed. Run this with the \
+            BARK_* settings that it was started with",
+            folders.data.display(),
+            folders.config.display()
+        )
+    };
+    if !is_in_use(folders) {
+        return Err(others().into());
+    }
+    let unchanged = |why: &dyn Error| format!("{why}, so nothing changed");
+    Config::load(&folders.config.join("config.toml")).map_err(|why| unchanged(&why))?;
+    // The unit names its folders, and systemd may give it keys that are in none of them.
+    if service::has_node(folders, Instant::now() + ANSWERS) {
+        return Ok(());
+    }
+    let own = signing_key(folders, None).map_err(|why| unchanged(&why))?;
+    match timeout(ANSWERS, node.ask(&Request::Status)).await {
+        Ok(Ok(Reply::Status(status))) if status.machine != own.machine_key() => {
+            Err(others().into())
+        }
+        // Without its answer, what was looked at has to be enough.
+        _ => Ok(()),
+    }
+}
+
+/// Asks it to, and waits until it has. Bark never kills it: it may be writing.
+async fn stop(node: Process, until: Instant) -> Result<(), Box<dyn Error>> {
     if node.runs()
         && let Some(pid) = Pid::from_raw(node.pid)
     {
@@ -77,7 +121,7 @@ async fn stop(node: Process) -> Result<(), Box<dyn Error>> {
         if Instant::now() >= until {
             return Err(format!(
                 "the node (process {}) was asked to stop, but it has not stopped yet. It may wait for a slow \
-                disk. Try again in a moment",
+                disk. The next session starts another once it has, and so does this command",
                 node.pid
             )
             .into());

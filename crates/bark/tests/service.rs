@@ -17,7 +17,8 @@ use tempfile::TempDir;
 /// there, or cannot reach systemd if the file `nobus` is there. `is-enabled` and `is-active` say what the files `enabled` and `active` hold. `start` and
 /// `enable --now` start the node as the unit would, or fail if the file `broken` is there. The service is
 /// then active, unless the file `taken` says that another node runs, or the file `idle` that it starts
-/// nothing. `restart` ends the node that this started, and starts another. `start` takes two and a half seconds if the file `slow` is there.
+/// nothing. `restart` ends the node that this started, and starts another. If the file `limited`
+/// is there, none of them starts anything until `reset-failed`. `start` takes two and a half seconds if the file `slow` is there.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$HOME/calls"
 echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"
@@ -26,8 +27,10 @@ echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"
 case "$2" in
     is-enabled) cat "$HOME/enabled" 2>/dev/null || { echo disabled; exit 1; } ;;
     is-active) cat "$HOME/active" 2>/dev/null || { echo inactive; exit 3; } ;;
+    reset-failed) rm -f "$HOME/limited" ;;
     start|enable)
         [ ! -e "$HOME/broken" ] || exit 1
+        [ ! -e "$HOME/limited" ] || exit 1
         [ "$2" = start ] || echo enabled > "$HOME/enabled"
     [ "$2" != start ] || [ ! -e "$HOME/slow" ] || sleep 2.5
         [ ! -e "$HOME/idle" ] || exit 0
@@ -644,16 +647,30 @@ fn restart_hands_over_to_a_service_that_waits() {
     assert!(said.contains("bark restart"), "{said}");
     fs::remove_file(home.path("taken")).unwrap();
     let before = home.place.the_node();
-    home.works(&["restart"]);
+    // After too many starts, systemd starts nothing for some minutes.
+    fs::write(home.path("limited"), "").unwrap();
+    let said = home.works(&["restart"]);
+    assert!(!said.contains("bark service"), "{said}");
     assert_ne!(home.place.the_node(), before);
-    assert!(
-        home.calls().ends_with("--user start bark.service\n"),
-        "{}",
-        home.calls()
-    );
+    let calls = home.calls();
+    assert!(calls.contains("--user start bark.service\n"), "{calls}");
     let own = fs::read_to_string(home.path("node")).unwrap();
     assert_eq!(
         own.trim(),
         home.place.the_node().as_raw_nonzero().to_string()
+    );
+}
+
+#[test]
+fn restart_says_when_the_service_does_not_run_the_node() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    fs::remove_file(home.path("active")).unwrap();
+    fs::write(home.path("broken"), "").unwrap();
+    let said = home.works(&["restart"]);
+    assert!(said.starts_with("The node was restarted"), "{said}");
+    assert!(
+        said.contains("The service does not run it. `bark service` says more."),
+        "{said}"
     );
 }

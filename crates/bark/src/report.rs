@@ -122,8 +122,8 @@ pub fn test(name: &SessionName) -> Done {
     }
 }
 
-const TOO_OLD: &str = "the node is an older bark, which knows no test. Stop it, and the next session \
-    starts the new one";
+const TOO_OLD: &str = "the node is an older bark, which knows no test. `bark restart` starts the \
+    new one";
 
 /// `None` if its hook has not said in time that it has heard it, or is gone.
 #[tokio::main(flavor = "current_thread")]
@@ -163,9 +163,10 @@ pub async fn ask_if_running(
     };
     match timeout(PATIENCE, node.ask(request)).await {
         Ok(reply) => Ok(Some(reply?)),
-        Err(_) => {
-            Err("the node does not answer. Stop it, and the next session starts another.".into())
-        }
+        Err(_) => Err(
+            "the node does not answer. It may wait for a slow disk. `bark restart` starts another."
+                .into(),
+        ),
     }
 }
 

@@ -58,6 +58,9 @@ const LISTED_BYTES: usize = 30_000;
 
 const RECIPIENTS: usize = 100;
 
+/// The file that a node holds locked in its data folder, and in the one of its socket.
+const LOCK: &str = "bark.lock";
+
 /// The most sessions that a quiet broadcast reaches.
 pub const BROADCAST_MAX: usize = 100;
 
@@ -2167,8 +2170,14 @@ async fn skip_line(read: &mut (impl AsyncBufRead + Unpin)) -> bool {
     }
 }
 
+/// Whether a node works with the data of these folders, also one of another version.
+pub fn is_in_use(folders: &Folders) -> bool {
+    let lock = File::open(folders.data.join(LOCK));
+    lock.is_ok_and(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
 fn lock(folder: &Path) -> Result<File, NodeError> {
-    let path = folder.join("bark.lock");
+    let path = folder.join(LOCK);
     let failed = |source| NodeError::Io {
         path: path.clone(),
         source,

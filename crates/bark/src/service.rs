@@ -180,16 +180,34 @@ fn now(folders: &Folders) -> Now {
 const HAND_OVER: &str = "A node runs already, which a session started. The service takes over when it \
     stops. To have that now:\n  bark restart\n";
 
+/// Whether systemd runs the node of these folders.
+pub fn has_node(folders: &Folders, until: Instant) -> bool {
+    is_ours(folders) && state("is-active", Some(until)).is_ok_and(|it| it == "active")
+}
+
+/// Whether systemd should run the node of these folders, but does not.
+pub fn misses_node(folders: &Folders, until: Instant) -> bool {
+    let is = |question, expected| state(question, Some(until)).is_ok_and(|it| it == expected);
+    is_ours(folders) && is("is-enabled", "enabled") && !is("is-active", "active")
+}
+
 /// If systemd runs the node of these folders, it starts it again, once the old one has ended. Whoever calls
 /// this looks at what became of the old node, so it tells of no error.
 pub fn restart(folders: &Folders, until: Instant) {
-    let unit = path().ok().and_then(|path| read(&path).ok()?);
-    let until = Some(until);
-    if unit.is_some_and(|unit| is_for(&unit, folders))
-        && state("is-active", until).is_ok_and(|it| it == "active")
-    {
-        let _ = output(&["restart", UNIT], until);
+    if !is_ours(folders) {
+        return;
     }
+    // After too many starts, also by hand, systemd starts it no more for some minutes.
+    let _ = output(&["reset-failed", UNIT], Some(until));
+    if has_node(folders, until) {
+        let _ = output(&["restart", UNIT], Some(until));
+    }
+}
+
+/// Whether there is a unit for these folders.
+fn is_ours(folders: &Folders) -> bool {
+    let unit = path().ok().and_then(|path| read(&path).ok()?);
+    unit.is_some_and(|unit| is_for(&unit, folders))
 }
 
 /// Whether systemd started a node for these folders, by `until`. Cheap when there is no unit: each client
