@@ -65,17 +65,19 @@ pub fn service(change: Change) -> Result<ExitCode> {
                     .and_then(program_of)
                     .map(|it| format!("{} runs {it} now. ", path.display())),
             };
-            let now = now.or_else(|| match without_file(&folders) {
-                Ok(WithoutFile::Gone) => None,
-                Ok(_) => Some(format!(
-                    "systemd still runs {UNIT}, but {} is missing. `bark service --remove` ends it, unless it is \
-                    for other folders. ",
+            let now = match before.is_none().then(|| without_file(&folders)) {
+                None | Some(Ok(WithoutFile::Gone)) => now,
+                Some(Ok(WithoutFile::Others)) => {
+                    return say(&format!("{}\n", may_be_for_others(&path)));
+                }
+                Some(Ok(WithoutFile::Ours)) => Some(format!(
+                    "systemd still runs {UNIT}, but {} is missing. `bark service --remove` ends it. ",
                     path.display()
                 )),
-                Err(why) => Some(format!(
+                Some(Err(why)) => Some(format!(
                     "bark could not ask systemd whether it runs {UNIT}: {why}\n"
                 )),
-            });
+            };
             format!(
                 "{}bark would write {}:\n\n{unit}\nand run:\n  systemctl --user daemon-reload\n  \
                 systemctl --user enable --now {UNIT}\n\n`bark service --write` does that.\n",

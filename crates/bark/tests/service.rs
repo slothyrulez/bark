@@ -255,6 +255,17 @@ fn a_service_whose_unit_was_deleted_still_runs_the_node() {
     assert!(!said.contains("A node runs already"), "{said}");
 }
 
+/// systemd takes more forms of a unit than bark writes.
+#[test]
+fn a_unit_that_somebody_edited_is_not_called_missing() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let unit = fs::read_to_string(home.unit()).unwrap();
+    fs::write(home.unit(), unit.replace("ExecStart=", "ExecStart = ")).unwrap();
+    let said = home.works(&["service"]);
+    assert!(!said.contains("missing"), "{said}");
+}
+
 /// Also one that is not enabled: systemd does not disable what has neither a file nor a link.
 #[test]
 fn a_service_whose_unit_was_deleted_is_shown_and_taken_out() {
@@ -292,6 +303,9 @@ async fn a_service_without_its_unit_that_may_be_for_other_folders_is_left_alone(
     for (active, node) in [("activating", "0"), ("active", "1")] {
         fs::write(home.path("active"), active).unwrap();
         fs::write(home.path("node"), node).unwrap();
+        let shown = home.works(&["service"]);
+        assert!(shown.contains("other folders"), "{shown}");
+        assert!(!shown.contains("--write"), "{shown}");
         let ran = run(&mut home.command(&["service", "--write"]));
         let refused = String::from_utf8_lossy(&ran.stderr);
         assert!(refused.contains("other folders"), "{ran:?}");
