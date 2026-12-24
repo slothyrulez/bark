@@ -3,12 +3,14 @@
 mod place;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use bark_node::{Request, VERSION};
 use bark_testkit::process::run;
+use bark_testkit::wait::poll_until;
 use place::{BARK, Place, ask};
 use rustix::process::{Signal, kill_process};
 
@@ -77,6 +79,42 @@ async fn it_leaves_a_node_for_other_folders_alone() {
     }
 }
 
+/// The other one holds its folder as this one does, and has the same keys.
+#[tokio::test]
+async fn it_leaves_a_node_alone_whose_data_is_elsewhere_than_that_of_another_one() {
+    let place = Place::new();
+    let _web = place.session("/src/web").await;
+    let node = place.the_node();
+    let other = Place::new();
+    let mut trial = other.command();
+    trial.env("BARK_CONFIG_DIR", &place.folders.config);
+    let mut trial = trial.spawn().unwrap();
+    poll_until("the other one runs", || other.folders.socket().exists());
+    let (worked, said) = restart_with(&place, &[("BARK_DATA_DIR", &other.folders.data)]);
+    assert!(!worked, "{said}");
+    assert!(said.contains("so nothing changed"), "{said}");
+    assert_eq!(place.the_node(), node);
+    trial.kill().unwrap();
+    trial.wait().unwrap();
+}
+
+/// The next node could not start either.
+#[tokio::test]
+async fn it_finds_what_would_keep_the_next_node_from_starting() {
+    let place = Place::new();
+    let _web = place.session("/src/web").await;
+    let node = place.the_node();
+    let config = &place.folders.config;
+    fs::set_permissions(config, fs::Permissions::from_mode(0o775)).unwrap();
+    let (worked, said) = restart(&place);
+    assert!(!worked && said.contains("so nothing changed"), "{said}");
+    fs::set_permissions(config, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_file(config.join("store.key")).unwrap();
+    let (worked, said) = restart(&place);
+    assert!(!worked && said.contains("store.key"), "{said}");
+    assert_eq!(place.the_node(), node);
+}
+
 #[tokio::test]
 async fn it_finds_a_wrong_configuration_before_it_stops_the_node() {
     let place = Place::new();
@@ -99,5 +137,7 @@ async fn it_does_not_kill_a_node_that_does_not_stop() {
     let (worked, said) = restart(&place);
     assert!(!worked, "{said}");
     assert!(said.contains("has not stopped yet"), "{said}");
+    // What helps if it never does.
+    assert!(said.contains("kill -KILL"), "{said}");
     assert_eq!(place.the_node(), node);
 }

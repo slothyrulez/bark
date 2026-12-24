@@ -1,11 +1,12 @@
 //! `bark restart`: the installed node takes over from the one that runs.
 
 use std::error::Error;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use bark_node::{
     Client, ClientError, Config, Folders, NOT_KNOWN, Process, Reply, Request, VERSION, is_in_use,
-    signing_key,
+    signing_key, store_key,
 };
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::time::{sleep, timeout};
@@ -35,11 +36,10 @@ pub async fn restart() -> Done {
         Err(ClientError::NotRunning) => None,
         Err(error) => return Err(error.into()),
     };
-    let until = Instant::now() + STOPS;
-    service::restart(&folders, until);
+    service::restart(&folders, STOPS);
     if let Some(node) = before {
         // Unless systemd did it.
-        stop(node, until).await?;
+        stop(node).await?;
     }
     // A session may start it first. That is as good.
     let program = std::env::current_exe()?;
@@ -63,9 +63,7 @@ pub async fn restart() -> Done {
         Some(_) => format!("The node was restarted. It is {version} now.\n"),
         None => format!("No node ran. Now one does: {version}.\n"),
     };
-    if service::misses_node(&folders, Instant::now() + ANSWERS) {
-        said.push_str("The service does not run it. `bark service` says more.\n");
-    }
+    said.extend(service::misses_node(&folders));
     let status = timeout(STARTS, node.ask(&Request::Status)).await;
     if let Reply::Status(status) = status.map_err(|_| late)??
         && let Some(link) = link(&status)
@@ -87,27 +85,45 @@ async fn fits(folders: &Folders, mut node: Client) -> Result<(), Box<dyn Error>>
             folders.config.display()
         )
     };
-    if !is_in_use(folders) {
+    if !is_in_use(folders) || !folders.config.is_dir() {
+        return Err(others().into());
+    }
+    // Without its answer, what else is looked at has to be enough.
+    let status = match timeout(ANSWERS, node.ask(&Request::Status)).await {
+        Ok(Ok(Reply::Status(status))) => Some(status),
+        _ => None,
+    };
+    // The lock may be that of a third node. One in the background says where its log is.
+    let log = status
+        .as_ref()
+        .and_then(|it| it.log.as_ref()?.as_ref().ok());
+    if log.is_some_and(|log| !is_same(Path::new(log), &folders.log())) {
         return Err(others().into());
     }
     let unchanged = |why: &dyn Error| format!("{why}, so nothing changed");
+    folders.prepare().map_err(|why| unchanged(&why))?;
     Config::load(&folders.config.join("config.toml")).map_err(|why| unchanged(&why))?;
     // The unit names its folders, and systemd may give it keys that are in none of them.
-    if service::has_node(folders, Instant::now() + ANSWERS) {
+    if service::has_node(folders) != Some(false) {
         return Ok(());
     }
+    store_key(folders, None).map_err(|why| unchanged(&why))?;
     let own = signing_key(folders, None).map_err(|why| unchanged(&why))?;
-    match timeout(ANSWERS, node.ask(&Request::Status)).await {
-        Ok(Ok(Reply::Status(status))) if status.machine != own.machine_key() => {
-            Err(others().into())
-        }
-        // Without its answer, what was looked at has to be enough.
+    match status {
+        Some(status) if status.machine != own.machine_key() => Err(others().into()),
         _ => Ok(()),
     }
 }
 
+/// Also if a link leads there.
+fn is_same(one: &Path, other: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().ok();
+    one == other || real(one).is_some_and(|one| Some(one) == real(other))
+}
+
 /// Asks it to, and waits until it has. Bark never kills it: it may be writing.
-async fn stop(node: Process, until: Instant) -> Result<(), Box<dyn Error>> {
+async fn stop(node: Process) -> Result<(), Box<dyn Error>> {
+    let until = Instant::now() + STOPS;
     if node.runs()
         && let Some(pid) = Pid::from_raw(node.pid)
     {
@@ -120,8 +136,8 @@ async fn stop(node: Process, until: Instant) -> Result<(), Box<dyn Error>> {
     while node.runs() {
         if Instant::now() >= until {
             return Err(format!(
-                "the node (process {}) was asked to stop, but it has not stopped yet. It may wait for a slow \
-                disk. The next session starts another once it has, and so does this command",
+                "the node (process {0}) was asked to stop, but it has not stopped yet. It may wait for a slow \
+                disk. If it stays like that, `kill -KILL {0}` ends it, and the next session starts another",
                 node.pid
             )
             .into());

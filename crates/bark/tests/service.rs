@@ -669,8 +669,41 @@ fn restart_says_when_the_service_does_not_run_the_node() {
     fs::write(home.path("broken"), "").unwrap();
     let said = home.works(&["restart"]);
     assert!(said.starts_with("The node was restarted"), "{said}");
-    assert!(
-        said.contains("The service does not run it. `bark service` says more."),
-        "{said}"
-    );
+    assert!(said.contains("The service does not run it."), "{said}");
+    assert!(said.contains("journalctl --user -u bark.service"), "{said}");
+}
+
+/// The node is replaced, also if systemd says nothing at all.
+#[test]
+fn restart_works_when_systemd_hangs() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let before = home.place.the_node();
+    fs::write(home.path("hang"), "").unwrap();
+    let said = home.works(&["restart"]);
+    assert!(said.starts_with("The node was restarted"), "{said}");
+    // It did not say that it does not run the node.
+    assert!(!said.contains("does not run it"), "{said}");
+    assert_ne!(home.place.the_node(), before);
+}
+
+/// Then they are in none of the folders.
+#[test]
+fn restart_asks_for_no_keys_that_systemd_has() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let before = home.place.the_node();
+    let credentials = home.path("credentials");
+    fs::create_dir(&credentials).unwrap();
+    let config = &home.place.folders.config;
+    for (file, name) in [
+        ("store.key", "bark-key"),
+        ("signing.key", "bark-signing-key"),
+    ] {
+        fs::rename(config.join(file), credentials.join(name)).unwrap();
+    }
+    // The node that `systemctl` starts here has them from this.
+    let mut restart = home.command(&["restart"]);
+    said(run(restart.env("CREDENTIALS_DIRECTORY", &credentials)));
+    assert_ne!(home.place.the_node(), before);
 }

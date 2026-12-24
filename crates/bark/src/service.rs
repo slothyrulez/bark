@@ -180,27 +180,41 @@ fn now(folders: &Folders) -> Now {
 const HAND_OVER: &str = "A node runs already, which a session started. The service takes over when it \
     stops. To have that now:\n  bark restart\n";
 
-/// Whether systemd runs the node of these folders.
-pub fn has_node(folders: &Folders, until: Instant) -> bool {
-    is_ours(folders) && state("is-active", Some(until)).is_ok_and(|it| it == "active")
+/// For a question to systemd. It may hang.
+const ANSWERS: Duration = Duration::from_secs(2);
+
+/// Whether systemd runs the node of these folders. `None` if it does not say so in time.
+pub fn has_node(folders: &Folders) -> Option<bool> {
+    if !is_ours(folders) {
+        return Some(false);
+    }
+    let state = state("is-active", Some(Instant::now() + ANSWERS));
+    state.ok().map(|it| it == "active")
 }
 
-/// Whether systemd should run the node of these folders, but does not.
-pub fn misses_node(folders: &Folders, until: Instant) -> bool {
-    let is = |question, expected| state(question, Some(until)).is_ok_and(|it| it == expected);
-    is_ours(folders) && is("is-enabled", "enabled") && !is("is-active", "active")
+/// If systemd should run the node of these folders, but says that it does not: where it says why.
+pub fn misses_node(folders: &Folders) -> Option<String> {
+    let until = Some(Instant::now() + ANSWERS);
+    let enabled = is_ours(folders) && state("is-enabled", until).ok()? == "enabled";
+    let missing = enabled && !has_node(folders)?;
+    missing.then(|| {
+        format!(
+            "The service does not run it. `journalctl --user -u {UNIT}` says why, or the end of {}.\n",
+            folders.log().display()
+        )
+    })
 }
 
 /// If systemd runs the node of these folders, it starts it again, once the old one has ended. Whoever calls
 /// this looks at what became of the old node, so it tells of no error.
-pub fn restart(folders: &Folders, until: Instant) {
+pub fn restart(folders: &Folders, patience: Duration) {
     if !is_ours(folders) {
         return;
     }
     // After too many starts, also by hand, systemd starts it no more for some minutes.
-    let _ = output(&["reset-failed", UNIT], Some(until));
-    if has_node(folders, until) {
-        let _ = output(&["restart", UNIT], Some(until));
+    let _ = output(&["reset-failed", UNIT], Some(Instant::now() + ANSWERS));
+    if has_node(folders) == Some(true) {
+        let _ = output(&["restart", UNIT], Some(Instant::now() + patience));
     }
 }
 
