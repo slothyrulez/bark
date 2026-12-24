@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -81,7 +80,8 @@ enum Names {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ToSend {
-    /// The name of a session, or a list of names. Each gets its own copy. Or `*` for every other
+    /// The name of a session, or a list of names. Each gets its own copy, also if another name is wrong.
+    /// Or `*` for every other
     /// session that runs now, here and on paired machines: that wakes nobody.
     to: Names,
     /// The message, at most 256 KiB. The other agent sees only this, so say what it is about.
@@ -310,11 +310,23 @@ impl Server {
         }
         let mut to = Vec::new();
         let mut known = HashSet::new();
+        let mut no_names = Vec::new();
         for name in &names {
-            let name = recipient(name)?;
-            if known.insert(name.clone()) {
-                to.push((name, MessageId::random()));
+            match recipient(name) {
+                Ok(name) => {
+                    if known.insert(name.clone()) {
+                        to.push((name, MessageId::random()));
+                    }
+                }
+                // An answer goes to all or to nobody.
+                Err(why) if names.len() == 1 || send.in_reply_to.is_some() => {
+                    return Err(format!("Nothing was done: {name:?}: {why}."));
+                }
+                Err(why) => no_names.push(format!("{name:?}: refused, {why}")),
             }
+        }
+        if to.is_empty() && !no_names.is_empty() {
+            return Err(no_names.join("\n"));
         }
         let request = Request::Send {
             to: to.clone(),
@@ -331,9 +343,20 @@ impl Server {
                 too_deep,
             }) => {
                 let away = self.settled(&to, &mut outcomes, context).await;
-                sent(&to, &outcomes, &away, answered, too_deep, send.no_hurry)
+                sent(
+                    &to,
+                    &outcomes,
+                    &away,
+                    no_names,
+                    answered,
+                    too_deep,
+                    send.no_hurry,
+                )
             }
-            other => Err(unexpected(other)),
+            other => {
+                no_names.insert(0, unexpected(other));
+                Err(no_names.join("\n"))
+            }
         }
     }
 
@@ -420,12 +443,11 @@ fn id(text: &str) -> Result<MessageId, String> {
 }
 
 fn recipient(text: &str) -> Result<SessionAddress, String> {
-    let why = match text.parse() {
-        Ok(Address::Session(address)) => return Ok(address),
-        Ok(Address::Wildcard(_)) => "name the sessions, which `who` lists".into(),
-        Err(error) => error.to_string(),
-    };
-    Err(format!("Nothing was done: {text:?}: {why}."))
+    match text.parse() {
+        Ok(Address::Session(address)) => Ok(address),
+        Ok(Address::Wildcard(_)) => Err("name the sessions, which `who` lists".into()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn json_type() -> ContentType {
@@ -437,11 +459,18 @@ fn sent(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
     away: &HashSet<MachineName>,
+    no_names: Vec<String>,
     answered: Option<Acked>,
     too_deep: bool,
     no_hurry: bool,
 ) -> Answer {
+    let all_bad = outcomes.iter().all(is_bad);
+    let some_bad = !no_names.is_empty() || outcomes.iter().any(is_bad);
     let mut lines = each_became(to, outcomes, away);
+    lines.extend(no_names);
+    if some_bad && !all_bad {
+        lines.push("Do not send it to the others again.".into());
+    }
     match answered {
         None => {}
         Some(Acked::Now | Acked::Before) => {
@@ -451,7 +480,6 @@ fn sent(
             lines.push("The message you answer is not in your inbox, so nothing ended.".into());
         }
     }
-    let all_bad = outcomes.iter().all(is_bad);
     if (too_deep || no_hurry) && !all_bad {
         let why = match no_hurry {
             true => String::new(),
@@ -532,7 +560,7 @@ fn sent_to_all(
 
 /// What became of one copy. `away` is its machine, if that is not connected.
 fn became(
-    name: &impl fmt::Display,
+    name: &SessionAddress,
     away: Option<&MachineName>,
     Outcome { id, state, reason }: &Outcome,
 ) -> String {
@@ -550,7 +578,12 @@ fn became(
             };
             format!("{name}: {how}, id {id}")
         }
-        Sent::Refused => format!("{name}: refused, {}", refused(*reason)),
+        Sent::Refused => match (&name.machine, reason) {
+            (Some(machine), Some(Reason::Unpaired)) => {
+                format!("{name}: refused, no machine with the name {machine} is paired")
+            }
+            _ => format!("{name}: refused, {}", refused(*reason)),
+        },
         Sent::Expired => format!("{name}: its time ran out"),
     }
 }

@@ -576,7 +576,7 @@ async fn a_request_to_send_that_comes_twice_sends_once() {
 }
 
 #[tokio::test]
-async fn a_message_goes_to_all_its_recipients_or_to_none() {
+async fn a_wrong_list_reaches_nobody() {
     let root = tempfile::tempdir().unwrap();
     let node = start(&folders(&root));
     let (mut api, _) = node.session("/src/api").await;
@@ -606,8 +606,7 @@ async fn a_message_goes_to_all_its_recipients_or_to_none() {
     let to = [name("web"), name("db")].map(|name| (name, MessageId::random()));
     let same = [(to[0].0.clone(), to[0].1), (to[1].0.clone(), to[0].1)];
     let many = (0..101).map(|_| (name("web"), MessageId::random()));
-    let unknown = [to[0].clone(), (name("nobody"), MessageId::random())];
-    for wrong in [vec![], same.to_vec(), many.collect(), unknown.to_vec()] {
+    for wrong in [vec![], same.to_vec(), many.collect()] {
         let reply = ask(&mut api, wrong).await;
         let refused = matches!(reply, Reply::Failed(_) | Reply::Rejected(_));
         assert!(refused, "{reply:?}");
@@ -787,6 +786,56 @@ async fn an_answer_that_cannot_be_sent_ends_nothing() {
         assert_eq!(inbox(&mut web).await.len(), 1, "{why}");
         assert!(inbox(&mut api).await.is_empty(), "{why}");
     }
+}
+
+/// Also when it is asked again, because the client did not hear the answer: nobody gets a second copy.
+#[tokio::test]
+async fn a_wrong_name_in_a_list_does_not_stop_the_others() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut web, _) = node.session("/src/web").await;
+    let list = |names: &[&str], answers| Request::Send {
+        to: names
+            .iter()
+            .map(|name| (name.parse().unwrap(), MessageId::random()))
+            .collect(),
+        text: Text::from("hello"),
+        content_type: None,
+        in_reply_to: answers,
+        forward: None,
+        no_hurry: false,
+    };
+    let no_session = (Sent::Refused, Some(Refusal::UnknownRecipient.into()));
+    let no_machine = (Sent::Refused, Some(Reason::Unpaired));
+    let request = list(&["webb", "web", "web@nowhere"], None);
+    for _ in 0..2 {
+        match api.ask(&request).await.unwrap() {
+            Reply::Sent { outcomes, .. } => {
+                let of = |it: &Outcome| (it.state, it.reason);
+                let states: Vec<_> = outcomes.iter().map(of).collect();
+                assert_eq!(states, [no_session, (Sent::Delivered, None), no_machine]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(texts(&inbox(&mut web).await), ["hello"]);
+    }
+    // The answer has said it already.
+    assert_eq!(list_notices(&mut api).await, Notices::default());
+    // An answer ends the question, so it still goes to all or to nobody.
+    let question = send(&mut web, "api", "which", None).await.id;
+    inbox(&mut api).await;
+    let reply = api.ask(&list(&["web", "webb"], Some(question))).await;
+    match reply.unwrap() {
+        Reply::Rejected(why) => assert!(why.contains("webb"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(inbox(&mut api).await.len(), 1);
+    assert_eq!(inbox(&mut web).await.len(), 1);
+}
+
+async fn list_notices(client: &mut Client) -> Notices {
+    list(client, 0).await.1
 }
 
 #[tokio::test]

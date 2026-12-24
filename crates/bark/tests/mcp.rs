@@ -240,18 +240,15 @@ fn what_is_wrong_with_a_message_is_said_and_nothing_is_sent() {
     let (mut api, mut web) = two(&place);
     let id = MessageId::random().to_string();
     for (wrong, reason) in [
-        (json!({"to": ["web", "We b"], "text": "1"}), "\"We b\""),
-        (
-            json!({"to": ["web", "db@nook"], "text": "1"}),
-            "nook is paired",
-        ),
+        (json!({"to": "We b", "text": "1"}), "\"We b\""),
+        (json!({"to": "db@nook", "text": "1"}), "nook is paired"),
         (json!({"to": "web", "text": "{", "json": true}), "not JSON"),
         (
             json!({"to": "web", "text": "1", "in_reply_to": "x"}),
             "not the id",
         ),
         (json!({"to": [], "text": "1"}), "nobody"),
-        (json!({"to": ["web", "db"], "text": "1"}), "name db"),
+        (json!({"to": "db", "text": "1"}), "name db"),
         (
             json!({"to": "web", "text": "1", "in_reply_to": id}),
             "not listed",
@@ -560,7 +557,8 @@ fn a_send_whose_answer_was_lost_is_repeated_as_the_same_one() {
     });
     let said = answer(&mut web);
     let expected = format!(
-        "api: on its way, bark keeps trying, id {}\ndb: refused, its mailbox is full",
+        "api: on its way, bark keeps trying, id {}\ndb: refused, its mailbox is full\n\
+        Do not send it to the others again.",
         to[0].1
     );
     assert_eq!(said, expected);
@@ -1905,4 +1903,40 @@ async fn has_left(place: &Place, name: &str) {
         assert!(Instant::now() < until, "{name} is still there");
         tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
     }
+}
+
+/// Otherwise the agent looks for the wrong one and sends all again.
+#[test]
+fn a_wrong_name_in_a_list_is_named_and_the_others_get_theirs() {
+    let place = Place::new();
+    let mut web = apart(&place, "/src/web", "sdk-ts");
+    let mut api = apart(&place, "/src/api", "sdk-ts");
+    assert_eq!(web.name(), "web");
+    let to = ["webb", "web", "web@nowhere", "We b"];
+    let said = api.works("send", json!({"to": to, "text": "hello"}));
+    let lines: Vec<_> = said.lines().collect();
+    let expected = [
+        "webb: refused, no session has this name (`who` lists them)",
+        "web: delivered, id ",
+        "web@nowhere: refused, no machine with the name nowhere is paired",
+        "\"We b\": refused, ",
+        "Do not send it to the others again.",
+    ];
+    assert_eq!(lines.len(), expected.len(), "{said}");
+    for (line, expected) in lines.iter().zip(expected) {
+        assert!(line.starts_with(expected), "{line}\n{expected}");
+    }
+    assert_eq!(web.inbox()["messages"].as_array().unwrap().len(), 1);
+    // Nobody got it, so the call failed.
+    let said = api.fails("send", json!({"to": ["webb", "We b"], "text": "hello"}));
+    assert_eq!(said.lines().count(), 2, "{said}");
+    // An answer goes to all or to nobody.
+    web.works("send", json!({"to": "api", "text": "which"}));
+    let id = api.inbox()["messages"][0]["id"].clone();
+    for wrong in ["webb", "We b"] {
+        let answer = json!({"to": ["web", wrong], "text": "this", "in_reply_to": id});
+        let said = api.fails("send", answer);
+        assert!(said.starts_with("Nothing was done: "), "{said}");
+    }
+    assert_eq!(api.inbox()["messages"].as_array().unwrap().len(), 1);
 }

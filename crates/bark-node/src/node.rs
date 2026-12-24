@@ -16,7 +16,7 @@ use bark_proto::{
 };
 use bark_store::{
     Acked, Break, Checked, Held, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
-    Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Unended,
+    Reason, Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -1029,10 +1029,10 @@ impl Node {
             no_hurry,
         } = what;
         // Asked again: the client did not hear the answer.
-        let known = match to.first() {
-            Some((_, first)) => self.store.fate(name, *first).await?.is_some(),
-            None => false,
-        };
+        let mut known = false;
+        for (_, id) in &to {
+            known = known || self.store.fate(name, *id).await?.is_some();
+        }
         let held = match forward {
             Some(id) if !known => match self.held(name, id, in_reply_to).await? {
                 Ok(held) => Some(held),
@@ -1056,21 +1056,31 @@ impl Node {
         let mut copies: Vec<(Target, MachineKey, SessionName, MessageId)> = Vec::new();
         let mut ids = Vec::new();
         for (to, id) in to {
-            let (copy, machine) = match &to.machine {
-                None => (Target::Here(self.store.leads_to(&to.session).await?), own),
-                Some(label) => match paired.iter().find(|it| it.label == *label) {
-                    Some(it) => (
-                        Target::There(it.partner.machine, to.session.clone()),
-                        it.partner.machine,
-                    ),
-                    // Unpaired since it was sent.
-                    None => (Target::Gone(id), own),
-                },
+            let found = match &to.machine {
+                None => {
+                    let mailbox = self.store.leads_to(&to.session).await?;
+                    mailbox.map(|it| (Target::Here(it), own))
+                }
+                Some(label) => paired.iter().find(|it| it.label == *label).map(|it| {
+                    let machine = it.partner.machine;
+                    (
+                        Target::There(Box::new((machine, to.session.clone()))),
+                        machine,
+                    )
+                }),
+            };
+            let nowhere = match to.machine {
+                None => Refusal::UnknownRecipient.into(),
+                Some(_) => Reason::Unpaired,
+            };
+            let Some((copy, machine)) = found else {
+                ids.push((id, nowhere));
+                continue;
             };
             match copies.iter().find(|(other, ..)| *other == copy) {
-                Some((.., id)) => ids.push(*id),
+                Some((.., id)) => ids.push((*id, nowhere)),
                 None => {
-                    ids.push(id);
+                    ids.push((id, nowhere));
                     copies.push((copy, machine, to.session, id));
                 }
             }
@@ -1116,8 +1126,8 @@ impl Node {
         // From here on they are kept, so a failure must not say that nothing was done.
         self.deliver_or_log().await;
         let mut outcomes = Vec::new();
-        for id in ids {
-            outcomes.push(self.outcome(name, id).await);
+        for (id, nowhere) in ids {
+            outcomes.push(self.outcome(name, id, nowhere).await);
         }
         Ok(Reply::Sent {
             outcomes,
@@ -1302,7 +1312,8 @@ impl Node {
         self.deliver_or_log().await;
         let mut outcomes = Vec::new();
         for (machine, to, id) in copies {
-            outcomes.push((machine, to, self.outcome(name, id).await));
+            let nowhere = Refusal::UnknownRecipient.into();
+            outcomes.push((machine, to, self.outcome(name, id, nowhere).await));
         }
         Ok(Ok(outcomes))
     }
@@ -1317,12 +1328,16 @@ impl Node {
         self.too_long(text.as_str().len())
     }
 
-    async fn outcome(&mut self, from: &SessionName, id: MessageId) -> Outcome {
-        let fate = self.store.fate(from, id).await.unwrap_or_else(|error| {
-            log(&error.to_string());
-            None
-        });
-        let (state, reason) = fate.unwrap_or((Sent::Queued, None));
+    /// If there is no such message, it was not sent because its name led `nowhere`.
+    async fn outcome(&mut self, from: &SessionName, id: MessageId, nowhere: Reason) -> Outcome {
+        let (state, reason) = match self.store.fate(from, id).await {
+            Ok(fate) => fate.unwrap_or((Sent::Refused, Some(nowhere))),
+            // It may have been sent.
+            Err(error) => {
+                log(&error.to_string());
+                (Sent::Queued, None)
+            }
+        };
         Outcome { id, state, reason }
     }
 
@@ -1397,7 +1412,10 @@ impl Node {
             return Ok(Some(reason));
         }
         let paired = self.store.machines().await?;
-        for (to, _) in to {
+        // In a list, a name that leads nowhere does not stop the others. But an answer ends the question,
+        // so it goes to all or to nobody.
+        let must_exist = to.len() == 1 || in_reply_to.is_some();
+        for (to, _) in to.iter().filter(|_| must_exist) {
             match &to.machine {
                 None if self.store.leads_to(&to.session).await?.is_none() => {
                     return Ok(Some(format!("no session has the name {to}")));
@@ -2022,10 +2040,8 @@ fn too_many(count: usize) -> Option<String> {
 /// Where the copies of a message go. Two names may lead to one mailbox here.
 #[derive(PartialEq, Eq)]
 enum Target {
-    Here(Option<i64>),
-    There(MachineKey, SessionName),
-    /// To a machine that was unpaired since. Only asked again, so it is not sent.
-    Gone(MessageId),
+    Here(i64),
+    There(Box<(MachineKey, SessionName)>),
 }
 
 /// The best of what acknowledging did.
