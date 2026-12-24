@@ -427,6 +427,7 @@ const MARK: &str = "xyzzy";
 /// Through every way a text can take, also the wrong ones.
 #[test]
 fn no_text_is_in_any_output_or_log() {
+    place::extension();
     let place = Place::new();
     configure(
         &place,

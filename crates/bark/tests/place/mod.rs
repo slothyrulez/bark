@@ -23,15 +23,30 @@ pub fn extension() -> PathBuf {
     let program = Path::new(BARK).with_file_name("bark-claude");
     let changed = |file: &Path| fs::metadata(file).and_then(|it| it.modified());
     let built = changed(&program).unwrap_or_else(|_| panic!("bark-claude is not built: {why}"));
-    let source = bark_testkit::repository().join("extensions/bark-claude/src");
-    for file in fs::read_dir(source).unwrap() {
-        let file = file.unwrap().path();
-        let newer = changed(&file).unwrap() > built;
-        assert!(
-            !newer,
-            "bark-claude is older than {}: {why}",
-            file.display()
-        );
+    // Its own source, and that of what it is made of.
+    let made_of = [
+        "extensions/bark-claude",
+        "crates/bark-client",
+        "crates/bark-proto",
+    ];
+    let mut folders: Vec<_> = made_of
+        .iter()
+        .map(|it| bark_testkit::repository().join(it).join("src"))
+        .collect();
+    while let Some(folder) = folders.pop() {
+        for file in fs::read_dir(folder).unwrap() {
+            let file = file.unwrap().path();
+            if file.is_dir() {
+                folders.push(file);
+            } else if file.extension().is_some_and(|it| it == "rs") {
+                let newer = changed(&file).unwrap() > built;
+                assert!(
+                    !newer,
+                    "bark-claude is older than {}: {why}",
+                    file.display()
+                );
+            }
+        }
     }
     program
 }

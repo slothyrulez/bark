@@ -512,7 +512,8 @@ fn without_its_second_program_it_says_so_and_no_prompt_is_rejected() {
         let why = String::from_utf8(ran.stderr).unwrap();
         assert!(why.contains("`bark-claude` is missing"), "{why}");
         // Where, and what brings it.
-        assert!(why.contains(home.root.path().to_str().unwrap()), "{why}");
+        let folder = home.root.path().canonicalize().unwrap();
+        assert!(why.contains(folder.to_str().unwrap()), "{why}");
         assert!(
             why.contains("install.sh") && why.contains("make install"),
             "{why}"

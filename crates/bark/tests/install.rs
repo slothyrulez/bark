@@ -110,6 +110,7 @@ fn it_installs_and_says_what_comes_next() {
     let said = said(&ran);
     assert!(said.contains("bark 1.0.0"), "{said}");
     assert!(said.contains("bark setup --write"), "{said}");
+    assert!(!said.contains("Run this again"), "{said}");
     // It is not in this PATH.
     assert!(said.contains("is not in your PATH"), "{said}");
     let left: Vec<_> = fs::read_dir(place.path("home/.local/bin"))
