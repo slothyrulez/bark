@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
     MachineKey, MachineName, Message, MessageId, Missed, NOT_KNOWN, Notices, Outcome, Page,
-    PairingNews, Presence, Reason, Refusal, Renamed, Reply, Request, Sent, SessionAddress,
-    SessionName, Text, Waiting,
+    PairingNews, Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent,
+    SessionAddress, SessionName, Text, Waiting,
 };
 use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
@@ -325,6 +325,12 @@ impl Server {
                 Err(why) => no_names.push(format!("{name:?}: refused, {why}")),
             }
         }
+        // The node counts the others.
+        if names.len() > RECIPIENTS && !no_names.is_empty() {
+            return Err(format!(
+                "Nothing was done: a message goes to at most {RECIPIENTS} sessions at once."
+            ));
+        }
         if to.is_empty() && !no_names.is_empty() {
             return Err(no_names.join("\n"));
         }
@@ -578,12 +584,7 @@ fn became(
             };
             format!("{name}: {how}, id {id}")
         }
-        Sent::Refused => match (&name.machine, reason) {
-            (Some(machine), Some(Reason::Unpaired)) => {
-                format!("{name}: refused, no machine with the name {machine} is paired")
-            }
-            _ => format!("{name}: refused, {}", refused(*reason)),
-        },
+        Sent::Refused => format!("{name}: refused, {}", refused(*reason)),
         Sent::Expired => format!("{name}: its time ran out"),
     }
 }

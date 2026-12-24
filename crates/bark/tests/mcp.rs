@@ -1918,7 +1918,7 @@ fn a_wrong_name_in_a_list_is_named_and_the_others_get_theirs() {
     let expected = [
         "webb: refused, no session has this name (`who` lists them)",
         "web: delivered, id ",
-        "web@nowhere: refused, no machine with the name nowhere is paired",
+        "web@nowhere: refused, no session has this name (`who` lists them)",
         "\"We b\": refused, ",
         "Do not send it to the others again.",
     ];
@@ -1926,6 +1926,12 @@ fn a_wrong_name_in_a_list_is_named_and_the_others_get_theirs() {
     for (line, expected) in lines.iter().zip(expected) {
         assert!(line.starts_with(expected), "{line}\n{expected}");
     }
+    assert_eq!(web.inbox()["messages"].as_array().unwrap().len(), 1);
+    // Also those that are no names count.
+    let many: Vec<_> = (0..100).map(|number| format!("We b {number}")).collect();
+    let many = [vec!["web".to_owned()], many].concat();
+    let said = api.fails("send", json!({"to": many, "text": "hello"}));
+    assert!(said.contains("at most 100"), "{said}");
     assert_eq!(web.inbox()["messages"].as_array().unwrap().len(), 1);
     // Nobody got it, so the call failed.
     let said = api.fails("send", json!({"to": ["webb", "We b"], "text": "hello"}));

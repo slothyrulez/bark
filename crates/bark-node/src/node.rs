@@ -16,7 +16,7 @@ use bark_proto::{
 };
 use bark_store::{
     Acked, Break, Checked, Held, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
-    Reason, Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Unended,
+    Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -56,7 +56,7 @@ const LISTED: usize = 20;
 const QUIET: Duration = Duration::from_secs(60);
 const LISTED_BYTES: usize = 30_000;
 
-const RECIPIENTS: usize = 100;
+pub const RECIPIENTS: usize = 100;
 
 /// The most sessions that a quiet broadcast reaches.
 pub const BROADCAST_MAX: usize = 100;
@@ -1069,18 +1069,14 @@ impl Node {
                     )
                 }),
             };
-            let nowhere = match to.machine {
-                None => Refusal::UnknownRecipient.into(),
-                Some(_) => Reason::Unpaired,
-            };
             let Some((copy, machine)) = found else {
-                ids.push((id, nowhere));
+                ids.push([id, id]);
                 continue;
             };
             match copies.iter().find(|(other, ..)| *other == copy) {
-                Some((.., id)) => ids.push((*id, nowhere)),
+                Some((.., same)) => ids.push([id, *same]),
                 None => {
-                    ids.push((id, nowhere));
+                    ids.push([id, id]);
                     copies.push((copy, machine, to.session, id));
                 }
             }
@@ -1126,8 +1122,8 @@ impl Node {
         // From here on they are kept, so a failure must not say that nothing was done.
         self.deliver_or_log().await;
         let mut outcomes = Vec::new();
-        for (id, nowhere) in ids {
-            outcomes.push(self.outcome(name, id, nowhere).await);
+        for ids in ids {
+            outcomes.push(self.outcome(name, ids).await);
         }
         Ok(Reply::Sent {
             outcomes,
@@ -1312,8 +1308,7 @@ impl Node {
         self.deliver_or_log().await;
         let mut outcomes = Vec::new();
         for (machine, to, id) in copies {
-            let nowhere = Refusal::UnknownRecipient.into();
-            outcomes.push((machine, to, self.outcome(name, id, nowhere).await));
+            outcomes.push((machine, to, self.outcome(name, [id, id]).await));
         }
         Ok(Ok(outcomes))
     }
@@ -1328,17 +1323,27 @@ impl Node {
         self.too_long(text.as_str().len())
     }
 
-    /// If there is no such message, it was not sent because its name led `nowhere`.
-    async fn outcome(&mut self, from: &SessionName, id: MessageId, nowhere: Reason) -> Outcome {
-        let (state, reason) = match self.store.fate(from, id).await {
-            Ok(fate) => fate.unwrap_or((Sent::Refused, Some(nowhere))),
-            // It may have been sent.
-            Err(error) => {
-                log(&error.to_string());
-                (Sent::Queued, None)
-            }
-        };
-        Outcome { id, state, reason }
+    /// Of the first that was sent: its own copy, or the one it shares with another name of the mailbox. When
+    /// it is asked again, the names may lead elsewhere than they did.
+    async fn outcome(&mut self, from: &SessionName, ids: [MessageId; 2]) -> Outcome {
+        for id in ids {
+            let (state, reason) = match self.store.fate(from, id).await {
+                Ok(Some(fate)) => fate,
+                Ok(None) => continue,
+                // It may have been sent.
+                Err(error) => {
+                    log(&error.to_string());
+                    (Sent::Queued, None)
+                }
+            };
+            return Outcome { id, state, reason };
+        }
+        // Its name led nowhere.
+        Outcome {
+            id: ids[0],
+            state: Sent::Refused,
+            reason: Some(Refusal::UnknownRecipient.into()),
+        }
     }
 
     fn too_long(&self, length: usize) -> Option<String> {
