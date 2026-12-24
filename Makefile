@@ -24,10 +24,12 @@ doctor: ## Check the tools the build and gates need
 build: ## Build the whole workspace
 	cargo build --workspace
 
-# bark comes last, because it needs the other.
+# bark comes last, because it needs the other. With --force, because Cargo does not replace a program that
+# install.sh put there.
+install: export BARK_COMMIT = $(shell git describe --always --dirty --exclude '*')
 install: ## Install bark for this user, in ~/.cargo/bin
-	cargo install --locked --path extensions/bark-claude
-	BARK_COMMIT=$$(git describe --always --dirty --exclude '*') cargo install --locked --path crates/bark
+	cargo install --locked --force --path extensions/bark-claude
+	cargo install --locked --force --path crates/bark
 
 test: ## Run all tests (nextest)
 	cargo nextest run --workspace

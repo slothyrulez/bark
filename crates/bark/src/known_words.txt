@@ -129,6 +129,7 @@ expected
 expired
 expiry
 failed
+fails
 fe
 field
 fields
@@ -175,6 +176,7 @@ index
 input
 inside
 install
+install.sh
 instead
 interrupted
 into
@@ -225,6 +227,7 @@ machine
 machines
 mailbox
 main
+make
 makes
 malformed
 many
@@ -318,6 +321,7 @@ raspi
 reach
 read
 refused
+release
 remove
 reply
 report

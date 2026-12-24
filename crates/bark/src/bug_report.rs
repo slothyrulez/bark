@@ -150,6 +150,7 @@ fn versions(node: &str) -> Lines {
     if !node.is_empty() {
         lines.push(format!("Node: {node}"));
     }
+    lines.push(format!("bark-claude: {}", claude::version()));
     lines.push(format!("Claude Code: {}", claude()));
     let release = uname();
     let release = version(&release.release().to_string_lossy());

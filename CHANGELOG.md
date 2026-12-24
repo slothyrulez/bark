@@ -12,7 +12,8 @@ wait.
 that, so there is no way back to 0.2.0.
 
 - **bark is two programs now**, `bark` and `bark-claude`, the part for Claude Code. The installer and `make install` put both in
-  place. If you copy bark by hand, copy both. What `bark setup` wrote stays as it is
+  place. **Update with the `install.sh` of this release:** an older one installs only `bark`, and says nothing. If you copy
+  bark by hand, copy both. What `bark setup` wrote stays as it is
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear

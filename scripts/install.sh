@@ -46,7 +46,8 @@ archive=bark-$target.tar.gz
 
 work=$(mktemp -d)
 new=
-trap 'rm -rf "$work"; [ -z "$new" ] || rm -f "$new"-*' EXIT
+half=
+trap 'rm -rf "$work"; [ -z "$new" ] || rm -f "$new"-*; [ -z "$half" ] || echo "install.sh: $half" >&2' EXIT
 trap 'exit 1' HUP INT TERM
 
 for file in SHA256SUMS "$archive"; do
@@ -102,9 +103,10 @@ for program in bark-claude bark; do
     cp "$work/$program" "$new-$program" || fail "cannot write to $to. Nothing was installed"
     chmod 755 "$new-$program"
 done
-for program in bark-claude bark; do
-    mv -f "$new-$program" "$to/$program"
-done
+mv -f "$new-bark-claude" "$to/bark-claude" || fail "cannot write to $to. Nothing was installed"
+half="$to has the new bark-claude, but not the new bark. Run this again"
+mv -f "$new-bark" "$to/bark"
+half=
 new=
 
 if [ -n "$old" ]; then

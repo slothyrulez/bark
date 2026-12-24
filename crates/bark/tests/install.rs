@@ -187,6 +187,32 @@ fn another_program_with_the_name_of_the_second_one_stops_it_too() {
     assert!(!folder.join("bark").exists());
 }
 
+/// The two are replaced one after the other. In between, the folder has a new one and an old one.
+#[test]
+fn a_swap_that_stops_half_way_says_what_is_left() {
+    let place = Place::new();
+    place.release("1.0.0");
+    assert!(place.install(&[]).status.success());
+    place.release("2.0.0");
+    let tools = place.path("tools");
+    fs::create_dir(&tools).unwrap();
+    // The second one fails.
+    let twice = "#!/bin/sh\n[ ! -e \"$COUNT\" ] || exit 1\n: > \"$COUNT\"\nexec /bin/mv \"$@\"\n";
+    write_program(&tools.join("mv"), twice);
+    let mut command = Command::new("sh");
+    command.arg(place.path("release/install.sh"));
+    command.env_clear().env("COUNT", place.path("count"));
+    command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+    command.env("HOME", place.path("home")).stdin(Stdio::null());
+    let ran = run(&mut command);
+    fails(&ran, "has the new bark-claude, but not the new bark");
+    fails(&ran, "Run this again");
+    let read = |name: &str| fs::read_to_string(place.installed().with_file_name(name)).unwrap();
+    assert!(read("bark").contains("1.0.0") && read("bark-claude").contains("2.0.0"));
+    let left = fs::read_dir(place.path("home/.local/bin")).unwrap().count();
+    assert_eq!(left, 2, "nothing half written stays");
+}
+
 #[test]
 fn a_folder_with_that_name_stays_as_it_is() {
     let place = Place::new();

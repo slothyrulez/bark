@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use server::{Server, as_claude};
 
 fn hook(place: &Place, what: &str) -> Command {
+    place::extension();
     let mut command = Command::new(BARK);
     command
         .args(["hook", what])

@@ -57,6 +57,7 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
+        place::extension();
         let home = Self {
             place: Place::new(),
             root: tempfile::tempdir().unwrap(),
@@ -123,11 +124,7 @@ impl Home {
 /// bark, and next to it what it hands over to.
 fn copy(program: &Path) {
     copy_program(Path::new(BARK), program);
-    let extension = "bark-claude";
-    copy_program(
-        &Path::new(BARK).with_file_name(extension),
-        &program.with_file_name(extension),
-    );
+    copy_program(&place::extension(), &program.with_file_name("bark-claude"));
 }
 
 fn said(ran: Output) -> String {
@@ -514,5 +511,24 @@ fn without_its_second_program_it_says_so_and_no_prompt_is_rejected() {
         assert_eq!(ran.status.code(), Some(1), "{args:?}");
         let why = String::from_utf8(ran.stderr).unwrap();
         assert!(why.contains("`bark-claude` is missing"), "{why}");
+        // Where, and what brings it.
+        assert!(why.contains(home.root.path().to_str().unwrap()), "{why}");
+        assert!(
+            why.contains("install.sh") && why.contains("make install"),
+            "{why}"
+        );
     }
+}
+
+/// On a Mac a program that was started through a link is named by the link, on Linux by the file behind it.
+#[test]
+fn through_a_link_in_another_folder_it_finds_its_second_program() {
+    let home = Home::new();
+    let folder = home.path("programs");
+    fs::create_dir(&folder).unwrap();
+    copy(&folder.join("bark"));
+    let link = home.path("bark");
+    symlink(folder.join("bark"), &link).unwrap();
+    let said = said(run(&mut home.command(&link, &[])));
+    assert!(said.contains("Nothing has changed yet"), "{said}");
 }

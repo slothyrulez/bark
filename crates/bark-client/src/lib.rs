@@ -5,6 +5,7 @@ mod client;
 mod folders;
 mod local;
 mod process;
+mod version;
 mod words;
 
 pub use client::{Client, ClientError, launch};
@@ -14,6 +15,7 @@ pub use local::{
     PairingCode, Reply, Request, Status, Unread, admit, check, line,
 };
 pub use process::{Process, started_by};
+pub use version::VERSION;
 pub use words::{WENT_ON, unexpected};
 
 // Parts of requests and replies.

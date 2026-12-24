@@ -1,7 +1,6 @@
 //! A place for a node of its own, for the tests that run the real program.
 #![allow(dead_code, reason = "each test file uses a part of it")]
 
-#[cfg(target_os = "linux")]
 use std::fs;
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
@@ -16,6 +15,26 @@ use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
 
 pub const BARK: &str = env!("CARGO_BIN_EXE_bark");
+
+/// What bark hands over to, next to it. Cargo builds it only with `--workspace`, and otherwise leaves an old one
+/// there, which would hide a mistake.
+pub fn extension() -> PathBuf {
+    let why = "run the tests with --workspace";
+    let program = Path::new(BARK).with_file_name("bark-claude");
+    let changed = |file: &Path| fs::metadata(file).and_then(|it| it.modified());
+    let built = changed(&program).unwrap_or_else(|_| panic!("bark-claude is not built: {why}"));
+    let source = bark_testkit::repository().join("extensions/bark-claude/src");
+    for file in fs::read_dir(source).unwrap() {
+        let file = file.unwrap().path();
+        let newer = changed(&file).unwrap() > built;
+        assert!(
+            !newer,
+            "bark-claude is older than {}: {why}",
+            file.display()
+        );
+    }
+    program
+}
 
 /// Ends the node it finds there when the test is over, whoever started it.
 pub struct Place {
