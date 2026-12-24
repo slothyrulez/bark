@@ -629,11 +629,9 @@ fn restart_leaves_a_service_to_systemd() {
     let said = home.works(&["restart"]);
     assert!(said.starts_with("The node was restarted"), "{said}");
     assert_ne!(home.place.the_node(), before);
-    assert!(
-        home.calls().ends_with("--user restart bark.service\n"),
-        "{}",
-        home.calls()
-    );
+    // It may ask for a start after that, if the new node cannot be reached yet.
+    let calls = home.calls();
+    assert!(calls.contains("--user restart bark.service\n"), "{calls}");
 }
 
 /// The node of a session gives way to the service.
