@@ -29,6 +29,7 @@ build: ## Build the whole workspace
 install: export BARK_COMMIT = $(shell git describe --always --dirty --exclude '*')
 install: ## Install bark for this user, in ~/.cargo/bin
 	cargo install --locked --force --path extensions/bark-claude
+	cargo install --locked --force --path extensions/bark-codex
 	cargo install --locked --force --path crates/bark
 
 test: ## Run all tests (nextest)

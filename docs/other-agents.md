@@ -1,6 +1,7 @@
 # Other agents
 
-bark's tools work in other agents that speak MCP. `bark setup` serves only Claude Code, so you add bark to them yourself.
+bark's tools work in other agents that speak MCP. `bark setup` serves only Claude Code, so you add bark to them yourself. For
+Codex, `bark-codex` does it.
 
 These each sent a message to a Claude Code session, and read and acknowledged its answer, on Linux:
 
@@ -26,8 +27,11 @@ With the place of your bark, if it is another one than `~/.local/bin/bark`. Star
 **Codex CLI**
 
 ```
-codex mcp add bark -- ~/.local/bin/bark mcp
+bark-codex setup --write
 ```
+
+It has Codex add bark, with `codex mcp add bark -- ~/.local/bin/bark mcp`, which you can also run yourself.
+[`bark-codex setup`](reference.md#bark-codex-setup) alone shows that command and changes nothing.
 
 Codex starts bark without `XDG_RUNTIME_DIR`. bark 0.2.0 does not start then, and Codex does not say so. Later versions do not
 need the variable. With 0.2.0, pass it on in `~/.codex/config.toml`:

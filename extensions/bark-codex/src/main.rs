@@ -1,0 +1,86 @@
+//! What bark needs in Codex: its entry among the servers there. Codex keeps that entry itself, so this
+//! asks `codex` for every change.
+
+mod setup;
+
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use bark_client::VERSION;
+use clap::{Parser, Subcommand};
+
+use setup::Change;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// The part of bark that belongs to Codex.
+#[derive(Parser)]
+#[command(version = VERSION.as_str(), arg_required_else_help = true)]
+struct Cli {
+    /// The bark that Codex shall start. Without it, the one next to this program.
+    #[arg(long, value_name = "PATH", global = true)]
+    bark: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Show what bark needs in Codex, and add it only when asked.
+    Setup {
+        /// Add bark's server to Codex.
+        #[arg(long)]
+        write: bool,
+        /// Take it out again.
+        #[arg(long, conflicts_with = "write")]
+        remove: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    let Cli { bark, command } = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            let _ = error.print();
+            // Not clap's 2, as in the part for Claude Code: what starts this may take 2 for something else.
+            return ExitCode::from(u8::from(error.use_stderr()));
+        }
+    };
+    let Command::Setup { write, remove } = command;
+    let change = match (write, remove) {
+        (true, _) => Change::Write,
+        (_, true) => Change::Remove,
+        _ => Change::Show,
+    };
+    let done = bark.map_or_else(beside, Ok).and_then(|bark| {
+        let said = setup::setup(change, &bark)?;
+        Ok(io::stdout().write_all(said.as_bytes())?)
+    });
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "bark: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The bark that lies next to this program, where the installer puts both.
+fn beside() -> Result<PathBuf> {
+    let own = std::env::current_exe()?;
+    let beside = |own: &Path| own.with_file_name("bark");
+    let mut bark = beside(&own);
+    if !bark.exists() {
+        // On a Mac, a program that was started through a link is named by the link.
+        bark = own.canonicalize().map_or(bark, |real| beside(&real));
+    }
+    if bark.exists() {
+        return Ok(bark);
+    }
+    let missing = bark.display();
+    Err(
+        format!("there is no bark next to this program: {missing}. Name yours with `--bark`")
+            .into(),
+    )
+}

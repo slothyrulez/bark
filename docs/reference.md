@@ -123,6 +123,31 @@ Shows what bark needs in Claude Code: one server and some hooks. It changes noth
 - `bark setup --write` adds it
 - `bark setup --remove` takes it out again
 
+### `bark-codex setup`
+
+The part for Codex is a program of its own, next to `bark`. It shows what bark needs in Codex: one server. It changes nothing
+without an option, and each change is made by `codex mcp` itself, so the rest of Codex's settings stays as it is.
+
+- `bark-codex setup --write` adds it
+- `bark-codex setup --remove` takes it out again
+- `--bark PATH` names the bark that Codex shall start, if it is not the one next to `bark-codex`
+
+```
+$ bark-codex setup
+bark needs a server in Codex. Nothing has changed yet.
+
+The server:
+
+codex mcp add bark -- /home/you/.local/bin/bark mcp
+
+Codex keeps it in /home/you/.codex/config.toml.
+`setup --write` adds it, and `setup --remove` takes it out again.
+```
+
+It leaves a server `bark` alone that is not bark's, and one that has variables of its own (`env`). If you keep Codex somewhere
+else, with `CODEX_HOME`, the entry names that place. bark does not wake a Codex session yet: see [other agents](other-agents.md).
+`bark-codex --version` says which one this is.
+
 ### `bark service`
 
 Shows how bark would run as a systemd user service, from your login on, or

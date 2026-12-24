@@ -24,7 +24,7 @@ trap 'rm -rf "$work"' EXIT
 cp LICENSE "$work/"
 # cargo-about knows only packages. Rust's standard library is in every program, and musl in those for Linux.
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/RUST-NOTICES.html"
-programs="bark bark-claude"
+programs="bark bark-claude bark-codex"
 files="$programs LICENSE THIRD-PARTY-NOTICES RUST-NOTICES.html"
 
 case "$*" in
@@ -41,7 +41,7 @@ for target in "$@"; do
     *-linux-musl) cargo auditable zigbuild --release --locked $(printf ' -p %s' $programs) --target "$target" ;;
     *) cargo auditable build --release --locked $(printf ' -p %s' $programs) --target "$target" ;;
     esac
-    # bark-claude has no library that bark does not have.
+    # The extensions have no library that bark does not have.
     cargo about generate --locked --fail --target "$target" -m crates/bark/Cargo.toml about.hbs \
         -o "$work/THIRD-PARTY-NOTICES"
     case $target in

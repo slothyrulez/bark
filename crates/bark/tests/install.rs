@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 
 use bark_testkit::process::{run, write_program};
 
-const PROGRAMS: [&str; 2] = ["bark", "bark-claude"];
+const PROGRAMS: [&str; 3] = ["bark", "bark-claude", "bark-codex"];
 
 /// A folder with a release, and an empty home folder.
 struct Place {
@@ -31,7 +31,7 @@ impl Place {
         self.root.path().join(name)
     }
 
-    /// Instead of bark and bark-claude, scripts that say their version.
+    /// Instead of the programs, scripts that say their version.
     fn release(&self, version: &str) {
         self.release_of(&PROGRAMS, version);
     }
@@ -131,7 +131,7 @@ fn it_installs_and_says_what_comes_next() {
     let left: Vec<_> = fs::read_dir(place.path("home/.local/bin"))
         .unwrap()
         .collect();
-    assert_eq!(left.len(), 2, "{left:?}");
+    assert_eq!(left.len(), PROGRAMS.len(), "{left:?}");
 }
 
 /// Claude Code's settings name the program by its place, and the old node still runs from it.
