@@ -833,7 +833,8 @@ fn list(
             id: id.to_string(),
             verified: format!(
                 "not known: it needs a newer version of bark than the tools of this session, so nothing \
-                else of it is shown. It waits here until you acknowledge it, so do not do that yet. \
+                else of it is shown. It waits here until its time runs out, or until you acknowledge it, \
+                so do not do that yet. \
                 {RECONNECT}, then call `inbox` again"
             ),
             ..OneMessage::default()

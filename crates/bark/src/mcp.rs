@@ -156,18 +156,15 @@ impl Session {
     ) -> Result<Reply, Failure> {
         let mut asked = false;
         // Not in `self` meanwhile, so that after a failure or a cancelled call it is closed.
-        if let Some(mut client) = self.client.take() {
+        if let Some(client) = self.client.take() {
             if cancelled() {
                 self.client = Some(client);
                 return Err(Failure::Cancelled);
             }
-            match client.ask(request).await {
-                Ok(reply) => return Ok(self.answered(client, request, reply)),
+            match self.ask_over(client, request).await {
+                Ok(reply) => return Ok(reply),
                 // It would say the same again.
-                Err(error @ ClientError::OtherVersion) => {
-                    self.client = Some(client);
-                    return Err(Failure::Uncertain(error));
-                }
+                Err(error @ ClientError::OtherVersion) => return Err(Failure::Uncertain(error)),
                 Err(_) => asked = true,
             }
         }
@@ -192,12 +189,21 @@ impl Session {
             self.client = Some(client);
             return Err(Failure::Moved { to: name, asked });
         }
-        let reply = client.ask(request).await.map_err(Failure::Uncertain)?;
-        Ok(self.answered(client, request, reply))
+        let asked = self.ask_over(client, request).await;
+        asked.map_err(Failure::Uncertain)
     }
 
-    fn answered(&mut self, client: Client, request: &Request, reply: Reply) -> Reply {
-        self.client = Some(client);
+    /// Goes on with this connection, unless it is lost.
+    async fn ask_over(
+        &mut self,
+        mut client: Client,
+        request: &Request,
+    ) -> Result<Reply, ClientError> {
+        let asked = client.ask(request).await;
+        if let Ok(_) | Err(ClientError::OtherVersion) = asked {
+            self.client = Some(client);
+        }
+        let reply = asked?;
         // The old name would find the mailbox too, but only for some days.
         if let (Request::Rename(name), Reply::Renamed(Renamed::Done)) = (request, &reply) {
             self.name = Some(name.clone());
@@ -206,7 +212,7 @@ impl Session {
         if let Reply::Who { name, .. } = &reply {
             self.name = Some(name.clone());
         }
-        reply
+        Ok(reply)
     }
 
     async fn enter(&mut self) -> Result<(Client, SessionName), ClientError> {

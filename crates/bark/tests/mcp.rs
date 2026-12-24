@@ -994,6 +994,53 @@ fn an_answer_from_a_newer_bark_says_who_can_help() {
     }
 }
 
+/// Also if it is the first thing that the session hears.
+#[test]
+fn a_session_stays_after_its_first_answer_from_a_newer_bark() {
+    let place = Place::new();
+    let stub = Stub::new(&place);
+    let mut command = Command::new(BARK);
+    command.arg("mcp").envs(place.environment());
+    as_claude(&mut command, "sdk-ts", "/src/web");
+    let mut web = Server::session(command);
+    let call = r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inbox"}}"#;
+    web.write(call);
+    let (mut line, _) = stub.enter("web");
+    for _ in 0..2 {
+        assert_eq!(line.hear(), Request::Inbox { after: 0 });
+        line.say_json(&json!({"weather": "fine"}));
+        assert!(answer(&mut web).contains("/mcp reconnect bark"));
+        web.write(call);
+    }
+}
+
+#[test]
+fn an_inbox_with_only_newer_messages_is_not_empty() {
+    let place = Place::new();
+    let (_stub, mut web, mut line) = entered(&place);
+    web.write(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inbox"}}"#);
+    assert_eq!(line.hear(), Request::Inbox { after: 0 });
+    let mut message = serde_json::to_value(signed(1, "only")).unwrap();
+    message["mood"] = json!("good");
+    let mut reply = serde_json::to_value(Reply::Inbox {
+        machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
+        page: Page::default(),
+        notices: Notices::default(),
+        pairings: vec![],
+        labels: vec![],
+        newer: vec![],
+    })
+    .unwrap();
+    reply["inbox"]["page"]["messages"] =
+        json!([{"position": 5, "message": message, "seen": false}]);
+    line.say_json(&reply);
+    let said: Value = serde_json::from_str(&answer(&mut web)).unwrap();
+    assert_eq!(said["messages"][0]["id"], message["id"], "{said}");
+    let why = said["messages"][0]["verified"].as_str().unwrap();
+    // It does not wait for ever.
+    assert!(why.contains("until its time runs out"), "{said}");
+}
+
 /// So that nobody answers to all, or takes it for a question to this session alone.
 #[test]
 fn the_inbox_says_that_a_message_is_a_broadcast() {

@@ -33,8 +33,8 @@ that, so there is no way back to 0.2.0.
   show it
 - **A session whose mailbox is somebody else's now hears what to do**: what became of the messages, and whether to call the tool
   again
-- **After later updates, a session that stayed open can still read its messages.** If one of them needs a newer version, the inbox
-  shows the others and says what to do: `/mcp reconnect bark` in that session. **For this update, do that once in each open
+- **After an update, one message that a session's older tools cannot read no longer hides the others.** The inbox shows those, and
+  says what to do: `/mcp reconnect bark` in that session. This helps from the next update on. **For this update, do that once in each open
   session,** because the bark they still run cannot do it yet: one message with `no_hurry` closes the whole inbox to them
 - **`bark status` names a paired machine by its label** in the list of what is queued, as everywhere else. It showed the long key
 - **`bark service --write` no longer says that the service runs the node** while a node that a session started still does
