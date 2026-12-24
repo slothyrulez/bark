@@ -90,7 +90,8 @@ pub fn service(change: Change) -> Result<ExitCode> {
         }
         (Change::Write, None) => {
             let runs = runs(&folders, Duration::ZERO);
-            let was_active = before.is_some() && is_active();
+            // systemd may run it on after somebody deleted its file.
+            let was_active = (before.is_some() || runs) && is_active();
             fs::create_dir_all(path.parent().ok_or("the unit has no folder")?)?;
             let new = path.with_extension("service.new");
             fs::write(&new, &unit)?;

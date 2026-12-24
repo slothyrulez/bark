@@ -156,6 +156,8 @@ struct Session {
     went_on: bool,
     /// The news of pairings that its hook has named, of those that it has not listed yet.
     named: Vec<PairingNews>,
+    /// The conversation that has heard them.
+    conversation: Option<String>,
 }
 
 /// Claude Code's are UUIDs. In bytes.
@@ -478,7 +480,15 @@ impl Node {
         if let Some(old) = self.waiting.insert(process, Waiting { number, reply }) {
             let _ = old.reply.send(Reply::Replaced);
         }
-        if let Some(mailbox) = self.mailbox(process).cloned() {
+        let conversation = conversation.filter(|it| is_conversation(it));
+        let newest = self.newest(process);
+        if let Some(its) = newest.and_then(|number| self.sessions.get_mut(&number)) {
+            // After a `/clear` the agent knows nothing of what its hook has named.
+            if conversation.is_some() && its.conversation != conversation {
+                its.named.clear();
+                its.conversation.clone_from(&conversation);
+            }
+            let mailbox = its.mailbox.clone();
             self.remember(&mailbox, conversation).await;
         }
         self.wake().await;
@@ -853,7 +863,7 @@ impl Node {
             let is_back = its_own.is_some() && its_own == mailbox;
             // It says what it was started with. Its hooks may have told a newer one since.
             if !is_back {
-                self.remember(&name, conversation).await;
+                self.remember(&name, conversation.clone()).await;
             }
             let session = Session {
                 mailbox: name.clone(),
@@ -861,6 +871,7 @@ impl Node {
                 is_back,
                 went_on,
                 named: Vec::new(),
+                conversation,
             };
             self.sessions.insert(number, session);
             self.wake().await;

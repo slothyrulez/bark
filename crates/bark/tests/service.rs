@@ -231,6 +231,17 @@ async fn a_service_that_only_seems_to_run_the_node_is_not_said_to_run_it() {
     node.kill().unwrap();
 }
 
+/// systemd runs it on without its file.
+#[test]
+fn a_service_whose_unit_was_deleted_still_runs_the_node() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    fs::remove_file(home.unit()).unwrap();
+    let said = home.works(&["service", "--write"]);
+    assert!(said.contains("runs as a service now"), "{said}");
+    assert!(!said.contains("pkill"), "{said}");
+}
+
 #[tokio::test]
 async fn a_session_starts_the_node_through_the_service() {
     let home = Home::new();

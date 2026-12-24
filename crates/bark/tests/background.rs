@@ -176,7 +176,11 @@ async fn a_session_that_moves_to_the_background_keeps_its_name_and_its_mail() {
         ),
         "{said}"
     );
-    assert!(said.ends_with("Otherwise call the tool again."), "{said}");
+    assert!(
+        said.ends_with("Otherwise call the tool again.")
+            && said.contains("cannot answer or acknowledge"),
+        "{said}"
+    );
     assert_eq!(new.name(), "front");
     // That one has a mailbox of its own now, and its file still says the same.
     new.end();

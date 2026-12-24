@@ -91,11 +91,11 @@ enum Failure {
     Uncertain(ClientError),
     #[error("The call was cancelled, and nothing was done.")]
     Cancelled,
-    #[error("Another session has your mailbox now, with the messages in it. You are {to}. {}", match asked {
+    #[error("Another session has your mailbox now, with the messages in it. You are {to}, and cannot answer or \
+        acknowledge what you listed before. {}", match asked {
         true => "It is not certain whether this was done. If you were sending a message, it may have \
             arrived, and another call could send it twice. Otherwise call the tool again.",
-        false => "Nothing was done. Call the tool again if you still want it. You cannot answer or \
-            acknowledge what you listed before.",
+        false => "Nothing was done. Call the tool again if you still want it.",
     })]
     Moved { to: SessionName, asked: bool },
 }
