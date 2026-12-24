@@ -12,6 +12,9 @@ make boxes    # machines in Docker send messages while some are killed and cut o
 
 To run `cargo` itself, install `kache`, which keeps what was built, or set `RUSTC_WRAPPER=` to go without it. `make` finds out.
 
+On Linux, one test of the installer makes the Turkish language with `localedef`, and fails where it cannot: on Debian and
+Ubuntu that needs the package `locales`.
+
 **`crates/` is bark, `extensions/` holds programs of their own** for one agent each. An extension uses only `bark-client`, and a test
 checks that. `bark` starts `bark-claude`, which lies next to it, so run bark's tests with `--workspace`. With `-p bark` alone,
 Cargo does not build the other one, or leaves an old one there, and the tests that need it say so.

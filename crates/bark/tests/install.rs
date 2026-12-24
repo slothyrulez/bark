@@ -421,7 +421,10 @@ fn the_language_of_the_user_drops_no_program() {
     let mut make = Command::new("localedef");
     make.args(["-i", "tr_TR", "-f", "UTF-8"]);
     let _ = make.arg(languages.join("tr_TR.UTF-8")).output();
+    // With the `PATH` of the installer, so that the `grep` asked here is the one it runs.
+    let path = "/usr/bin:/bin:/usr/sbin:/sbin";
     let turkish = [
+        ("PATH", path.into()),
         ("LC_ALL", "tr_TR.UTF-8".into()),
         ("LOCPATH", languages.into_os_string()),
     ];
@@ -438,7 +441,7 @@ fn the_language_of_the_user_drops_no_program() {
         "0",
         "this test needs `localedef` and the language `tr_TR`: on Debian and Ubuntu, the package `locales`"
     );
-    let mut installer = place.installer("/usr/bin:/bin:/usr/sbin:/sbin");
+    let mut installer = place.installer(path);
     installer.envs(turkish);
     let ran = run(&mut installer);
     assert!(ran.status.success(), "{}", said(&ran));
