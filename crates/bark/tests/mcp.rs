@@ -398,7 +398,12 @@ impl Line {
     }
 
     fn say(&mut self, reply: &Reply) {
-        let line = serde_json::to_string(reply).unwrap() + "\n";
+        self.say_json(&serde_json::to_value(reply).unwrap());
+    }
+
+    /// Also what this version of bark cannot say.
+    fn say_json(&mut self, reply: &Value) {
+        let line = format!("{reply}\n");
         self.0.get_mut().write_all(line.as_bytes()).unwrap();
     }
 
@@ -927,6 +932,114 @@ fn a_star_stands_alone_and_answers_nothing() {
     }
 }
 
+/// After an update the node is newer than the tools of a session that was open before.
+#[test]
+fn a_message_from_a_newer_bark_hides_no_other() {
+    for newer in [1, 2] {
+        let place = Place::new();
+        let (_stub, mut web, mut line) = entered(&place);
+        web.write(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inbox"}}"#);
+        assert_eq!(line.hear(), Request::Inbox { after: 0 });
+        let messages = ["first", "second", "third"].map(|text| signed(1, text));
+        let id = messages[newer].id.to_string();
+        let waiting = |(position, message)| Waiting {
+            position,
+            message,
+            seen: false,
+        };
+        let mut reply = serde_json::to_value(Reply::Inbox {
+            machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
+            page: Page {
+                messages: (1..).zip(messages).map(waiting).collect(),
+                more: 4,
+            },
+            notices: Notices::default(),
+            pairings: vec![],
+            labels: vec![],
+            newer: vec![],
+        })
+        .unwrap();
+        reply["inbox"]["page"]["messages"][newer]["message"]["mood"] = json!("good");
+        line.say_json(&reply);
+        let said = answer(&mut web);
+        // With it, the agent could end a message that nobody has read.
+        assert!(!said.contains(&id), "{said}");
+        let said: Value = serde_json::from_str(&said).unwrap();
+        let shown = said["messages"].as_array().unwrap().iter();
+        let shown: Vec<_> = shown.map(|it| it["text"].as_str().unwrap()).collect();
+        let mut others = vec!["first", "second", "third"];
+        others.remove(newer);
+        assert_eq!(shown, others, "{said}");
+        let why = said["not_shown"].as_str().unwrap();
+        assert!(why.starts_with("1 more message is here"), "{said}");
+        assert!(why.contains("/mcp reconnect bark"), "{said}");
+        assert_eq!(said["more"], json!({"count": 4, "next": 3}), "{said}");
+    }
+}
+
+/// Another start of the node would not help, and the session stays in its mailbox.
+#[test]
+fn an_answer_from_a_newer_bark_says_who_can_help() {
+    let place = Place::new();
+    let (_stub, mut web, mut line) = entered(&place);
+    for _ in 0..2 {
+        web.write(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inbox"}}"#);
+        assert_eq!(line.hear(), Request::Inbox { after: 0 });
+        line.say_json(&json!({"weather": "fine"}));
+        let said = answer(&mut web);
+        assert!(said.contains("not certain"), "{said}");
+        assert!(said.contains("/mcp reconnect bark"), "{said}");
+        assert!(!said.contains("restart it"), "{said}");
+    }
+}
+
+/// Also if it is the first thing that the session hears.
+#[test]
+fn a_session_stays_after_its_first_answer_from_a_newer_bark() {
+    let place = Place::new();
+    let stub = Stub::new(&place);
+    let mut command = Command::new(BARK);
+    command.arg("mcp").envs(place.environment());
+    as_claude(&mut command, "sdk-ts", "/src/web");
+    let mut web = Server::session(command);
+    let call = r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inbox"}}"#;
+    web.write(call);
+    let (mut line, _) = stub.enter("web");
+    for _ in 0..2 {
+        assert_eq!(line.hear(), Request::Inbox { after: 0 });
+        line.say_json(&json!({"weather": "fine"}));
+        assert!(answer(&mut web).contains("/mcp reconnect bark"));
+        web.write(call);
+    }
+}
+
+#[test]
+fn an_inbox_with_only_newer_messages_is_not_empty() {
+    let place = Place::new();
+    let (_stub, mut web, mut line) = entered(&place);
+    web.write(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inbox"}}"#);
+    assert_eq!(line.hear(), Request::Inbox { after: 0 });
+    let mut message = serde_json::to_value(signed(1, "only")).unwrap();
+    message["mood"] = json!("good");
+    let mut reply = serde_json::to_value(Reply::Inbox {
+        machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
+        page: Page::default(),
+        notices: Notices::default(),
+        pairings: vec![],
+        labels: vec![],
+        newer: vec![],
+    })
+    .unwrap();
+    reply["inbox"]["page"]["messages"] =
+        json!([{"position": 5, "message": message, "seen": false}]);
+    line.say_json(&reply);
+    let said: Value = serde_json::from_str(&answer(&mut web)).unwrap();
+    assert_eq!(said["messages"], json!([]), "{said}");
+    let why = said["not_shown"].as_str().unwrap();
+    // They do not wait for ever.
+    assert!(why.contains("until their time runs out"), "{said}");
+}
+
 /// So that nobody answers to all, or takes it for a question to this session alone.
 #[test]
 fn the_inbox_says_that_a_message_is_a_broadcast() {
@@ -952,6 +1065,7 @@ fn the_inbox_says_that_a_message_is_a_broadcast() {
         notices: Notices::default(),
         pairings: vec![],
         labels: vec![],
+        newer: vec![],
     });
     let said: Value = serde_json::from_str(&answer(&mut web)).unwrap();
     let broadcast = said["messages"][0]["broadcast"].as_str().unwrap();
@@ -1083,6 +1197,7 @@ fn a_session_on_another_machine_is_shown_by_the_label_of_its_machine() {
         },
         pairings: vec![],
         labels: vec![(key(2), "laptop".parse().unwrap())],
+        newer: vec![],
     });
     let said: Value = serde_json::from_str(&answer(&mut web)).unwrap();
     let [laptop, unpaired] = [&said["messages"][0], &said["messages"][1]];
@@ -1123,6 +1238,7 @@ fn a_message_another_machine_refused_as_wrongly_signed_says_who_answered() {
         },
         pairings: vec![],
         labels: vec![(key(2), "laptop".parse().unwrap())],
+        newer: vec![],
     });
     let said: Value = serde_json::from_str(&answer(&mut web)).unwrap();
     let there = said["notices"][0]["what"].as_str().unwrap();
@@ -1181,6 +1297,7 @@ fn a_send_is_not_repeated_from_another_mailbox() {
         },
         pairings: vec![],
         labels: vec![],
+        newer: vec![],
     });
     let said: Value = serde_json::from_str(&answer(&mut web)).unwrap();
     let late = "your message ran out of time before anybody acknowledged it";
@@ -1346,6 +1463,7 @@ fn the_text_of_a_message_that_was_changed_is_not_shown() {
             notices: Notices::default(),
             pairings: vec![],
             labels: vec![],
+            newer: vec![],
         });
         (stub, web, asked)
     };
@@ -1410,6 +1528,7 @@ fn inbox_with(place: &Place, messages: Vec<Message>, pairings: Vec<PairingNews>)
         notices: Notices::default(),
         pairings,
         labels: vec![],
+        newer: vec![],
     });
     serde_json::from_str(&answer(&mut web)).unwrap()
 }
@@ -1560,6 +1679,7 @@ fn what_a_chain_holds_from_an_unknown_machine_is_not_verified() {
         notices: Notices::default(),
         pairings: vec![],
         labels: vec![(key(2).machine_key(), "laptop".parse().unwrap())],
+        newer: vec![],
     });
     let said: Value = serde_json::from_str(&answer(&mut web)).unwrap();
     let got = &said["messages"][0];

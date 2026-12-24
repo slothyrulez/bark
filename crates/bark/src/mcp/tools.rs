@@ -10,7 +10,7 @@ use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
     MachineKey, MachineName, Message, MessageId, Missed, NOT_KNOWN, Notices, Outcome, Page,
     PairingNews, Presence, Reason, Refusal, Renamed, Reply, Request, Sent, SessionAddress,
-    SessionName, Text,
+    SessionName, Text, Waiting,
 };
 use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
@@ -26,7 +26,7 @@ use tokio::sync::Mutex;
 
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
-use super::{Failure, Session};
+use super::{Failure, RECONNECT, Session};
 use crate::words::{self, WENT_ON, ago};
 
 /// Claude Code cuts this at 4096 characters.
@@ -155,12 +155,13 @@ impl Server {
                 notices,
                 pairings,
                 labels,
+                newer,
             }) => {
                 let machines = Machines {
                     own: machine,
                     labels,
                 };
-                Ok(list(after, &machines, page, &notices, &pairings))
+                Ok(list(after, &machines, page, newer, &notices, &pairings))
             }
             other => Err(unexpected(other)),
         })
@@ -632,6 +633,8 @@ struct Listed {
     note: Option<&'static str>,
     messages: Vec<OneMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    not_shown: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     more: Option<More>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     notices: Vec<OneNotice>,
@@ -766,66 +769,85 @@ impl Machines {
     }
 }
 
+fn one_message(machines: &Machines, waiting: Waiting) -> OneMessage {
+    let id = waiting.message.id.to_string();
+    // The node did this too, before it kept the message.
+    let Ok(verified) = waiting.message.verify() else {
+        return OneMessage {
+            id,
+            verified: "no: the signature is wrong, so nothing else of it is shown".into(),
+            ..OneMessage::default()
+        };
+    };
+    let message = verified.message();
+    let (text, invisible_characters_removed) = clean(message.text.as_str());
+    let (name, machine) = (&message.from, &message.from_machine);
+    let from = machines.address(name, machine);
+    // What another machine calls its sessions is only its word.
+    let label = machines.labels.iter().find(|(key, _)| key == machine);
+    let verified = match (*machine == machines.own, label) {
+        (true, _) => format!("from {name} on this machine, unchanged on the way"),
+        (false, Some((_, label))) => format!(
+            "from the machine you call {label}, unchanged on the way. It calls the session {name}: \
+            that is only its word"
+        ),
+        (false, None) => format!(
+            "from machine {machine}, unchanged on the way. It is not paired any more, so an \
+            answer cannot reach it. It called the session {name}"
+        ),
+    };
+    OneMessage {
+        id,
+        from,
+        verified,
+        broadcast: message.broadcast.map(|Broadcast::Quiet| TO_ALL),
+        sent: Some(ago(message.sent_at_ms)),
+        listed_before: waiting.seen,
+        in_reply_to: message.in_reply_to.map(|id| id.to_string()),
+        content_type: message.content_type.as_ref().map(ContentType::to_string),
+        invisible_characters_removed,
+        text: Some(text),
+        forwarded: machines.hops(message),
+    }
+}
+
 fn list(
     after: i64,
     machines: &Machines,
     page: Page,
+    newer: Vec<i64>,
     notices: &Notices,
     pairings: &[PairingNews],
 ) -> String {
-    if page.messages.is_empty() && notices.notices.is_empty() && pairings.is_empty() {
+    if page.messages.is_empty()
+        && newer.is_empty()
+        && notices.notices.is_empty()
+        && pairings.is_empty()
+    {
         return match after {
             0 => "Nothing waits for you.".into(),
             _ => "Nothing waits after that. Without `after` it starts from the oldest.".into(),
         };
     }
-    let last = page.messages.last().filter(|_| page.more > 0);
-    let more = last.map(|last| More {
-        count: page.more,
-        next: last.position,
-    });
     let note = page.messages.first().map(|_| NOTE);
-    let messages = page.messages.into_iter().map(|waiting| {
-        let id = waiting.message.id.to_string();
-        // The node did this too, before it kept the message.
-        let Ok(verified) = waiting.message.verify() else {
-            return OneMessage {
-                id,
-                verified: "no: the signature is wrong, so nothing else of it is shown".into(),
-                ..OneMessage::default()
-            };
-        };
-        let message = verified.message();
-        let (text, invisible_characters_removed) = clean(message.text.as_str());
-        let (name, machine) = (&message.from, &message.from_machine);
-        let from = machines.address(name, machine);
-        // What another machine calls its sessions is only its word.
-        let label = machines.labels.iter().find(|(key, _)| key == machine);
-        let verified = match (*machine == machines.own, label) {
-            (true, _) => format!("from {name} on this machine, unchanged on the way"),
-            (false, Some((_, label))) => format!(
-                "from the machine you call {label}, unchanged on the way. It calls the session {name}: \
-                that is only its word"
-            ),
-            (false, None) => format!(
-                "from machine {machine}, unchanged on the way. It is not paired any more, so an \
-                answer cannot reach it. It called the session {name}"
-            ),
-        };
-        OneMessage {
-            id,
-            from,
-            verified,
-            broadcast: message.broadcast.map(|Broadcast::Quiet| TO_ALL),
-            sent: Some(ago(message.sent_at_ms)),
-            listed_before: waiting.seen,
-            in_reply_to: message.in_reply_to.map(|id| id.to_string()),
-            content_type: message.content_type.as_ref().map(ContentType::to_string),
-            invisible_characters_removed,
-            text: Some(text),
-            forwarded: machines.hops(message),
-        }
+    let positions = page.messages.iter().map(|waiting| waiting.position);
+    let last = positions.chain(newer.iter().copied()).max();
+    let more = last.filter(|_| page.more > 0).map(|next| More {
+        count: page.more,
+        next,
     });
+    let not_shown = (!newer.is_empty()).then(|| {
+        format!(
+            "{} here, but only a newer version of bark than the tools of this session can show \
+            them. They wait until their time runs out. {RECONNECT}, then call `inbox` again",
+            match newer.len() {
+                1 => "1 more message is".into(),
+                count => format!("{count} more messages are"),
+            }
+        )
+    });
+    let messages = page.messages.into_iter();
+    let messages = messages.map(|waiting| one_message(machines, waiting));
     let told = notices.notices.iter().map(|notice| OneNotice {
         id: notice.id.to_string(),
         to: machines
@@ -880,6 +902,7 @@ fn list(
     let listed = Listed {
         note,
         messages: messages.collect(),
+        not_shown,
         more,
         notices: told.collect(),
         more_notices: notices.more,

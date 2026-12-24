@@ -279,6 +279,10 @@ pub enum Reply {
         /// What the user calls the paired machines that the messages and notices name.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         labels: Vec<(MachineKey, MachineName)>,
+        /// The positions of those that only a newer version of bark can read. The client finds them, the
+        /// node does not send this.
+        #[serde(skip)]
+        newer: Vec<i64>,
     },
     /// One for each id, in the same order.
     Acked(Vec<Acked>),
