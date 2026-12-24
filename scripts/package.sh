@@ -24,7 +24,12 @@ trap 'rm -rf "$work"' EXIT
 cp LICENSE "$work/"
 # cargo-about knows only packages. Rust's standard library is in every program, and musl in those for Linux.
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/RUST-NOTICES.html"
-programs="bark bark-claude bark-codex"
+# Each folder in extensions/ is a program, with the name of its folder.
+programs=bark
+for extension in extensions/*/; do
+    [ -f "${extension}Cargo.toml" ] || { echo "package.sh: $extension has no Cargo.toml" >&2; exit 1; }
+    programs="$programs $(basename "$extension")"
+done
 files="$programs LICENSE THIRD-PARTY-NOTICES RUST-NOTICES.html"
 
 case "$*" in

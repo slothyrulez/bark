@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 
 use bark_testkit::process::{run, write_program};
 
-const PROGRAMS: [&str; 3] = ["bark", "bark-claude", "bark-codex"];
+const PROGRAMS: [&str; 2] = ["bark", "bark-claude"];
 
 /// A folder with a release, and an empty home folder.
 struct Place {
@@ -31,7 +31,7 @@ impl Place {
         self.root.path().join(name)
     }
 
-    /// Instead of the programs, scripts that say their version.
+    /// Instead of bark and bark-claude, scripts that say their version.
     fn release(&self, version: &str) {
         self.release_of(&PROGRAMS, version);
     }
