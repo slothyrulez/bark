@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use bark_node::Client;
 use bark_testkit::process::{run, write_program};
+use bark_testkit::wait::poll_for;
 use place::{BARK, Place};
 use tempfile::TempDir;
 
@@ -164,7 +165,9 @@ fn it_puts_the_service_in_and_takes_it_out() {
     assert!(shown.contains(&unit), "{unit}\n{shown}");
     assert_eq!(
         home.calls(),
-        format!("{ASKED}{ASKED}--user daemon-reload\n--user enable --now bark.service\n")
+        format!(
+            "{ASKED}{ASKED}--user daemon-reload\n--user reset-failed bark.service\n--user enable --now bark.service\n"
+        )
     );
     let again = home.works(&["service"]);
     assert!(again.contains("runs as a service already"), "{again}");
@@ -253,6 +256,35 @@ fn a_service_whose_unit_was_deleted_still_runs_the_node() {
     let said = home.works(&["service", "--write"]);
     assert!(said.contains("runs as a service now"), "{said}");
     assert!(!said.contains("A node runs already"), "{said}");
+}
+
+/// After too many starts systemd starts it no more for some minutes, also when the reason is gone.
+#[tokio::test]
+async fn a_service_that_gave_up_says_where_the_reason_is_and_starts_again() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let node = fs::read_to_string(home.path("node")).unwrap();
+    assert!(run(Command::new("kill").arg(node.trim())).status.success());
+    poll_for("the end of the node", || {
+        home.place.nodes().is_empty().then_some(())
+    });
+    fs::write(home.path("active"), "failed").unwrap();
+    fs::write(home.path("limited"), "").unwrap();
+    let shows_it = || {
+        let said = home.works(&["service"]);
+        for part in ["journalctl --user -u bark.service", "bark restart"] {
+            assert!(said.contains(part), "{said}");
+        }
+        assert!(!said.contains("takes over"), "{said}");
+    };
+    shows_it();
+    // A session needed a node, and started one itself.
+    let mut node = home.place.node().await;
+    shows_it();
+    node.kill().unwrap();
+    node.wait().unwrap();
+    let said = home.works(&["service", "--write"]);
+    assert!(said.contains("runs as a service now"), "{said}");
 }
 
 /// systemd takes more forms of a unit than bark writes.

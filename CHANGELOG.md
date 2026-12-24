@@ -46,6 +46,7 @@ that, so there is no way back to 0.2.0.
   session,** because the bark they still run cannot do it yet: one message with `no_hurry` closes the whole inbox to them
 - **`bark status` names a paired machine by its label** in the list of what is queued, as everywhere else. It showed the long key
 - **`bark service --write` no longer says that the service runs the node** while a node that a session started still does
+- **`bark service --write` starts a service again that systemd gave up on**, and `bark service` says where the reason is
 - **`bark service --remove` also ends a service whose file somebody deleted.** It said that bark does not run as a service.
   `bark service` tells about it too
 - **`bark log` keeps the order of messages from the same millisecond.** They were the wrong way round
