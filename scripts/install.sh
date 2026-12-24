@@ -14,7 +14,7 @@ fail() {
 version_of() {
     said=$("$1" --version 2>/dev/null </dev/null) || return 1
     case $said in
-    "bark "[0-9]*) echo "$said" ;;
+    "bark "[0-9]* | "bark-claude "[0-9]*) echo "$said" ;;
     *) return 1 ;;
     esac
 }
@@ -46,7 +46,7 @@ archive=bark-$target.tar.gz
 
 work=$(mktemp -d)
 new=
-trap 'rm -rf "$work"; [ -z "$new" ] || rm -f "$new"' EXIT
+trap 'rm -rf "$work"; [ -z "$new" ] || rm -f "$new"-*' EXIT
 trap 'exit 1' HUP INT TERM
 
 for file in SHA256SUMS "$archive"; do
@@ -70,7 +70,7 @@ found=${found%% *}
 [ -n "$expected" ] && [ "$expected" = "$found" ] ||
     fail "the checksum of $archive is not the one in SHA256SUMS. Nothing was installed"
 
-tar -xzf "$work/$archive" -C "$work" bark
+tar -xzf "$work/$archive" -C "$work" bark bark-claude
 version=$("$work/bark" --version) || fail "this bark does not run on this computer. Nothing was installed"
 
 before=$(command -v bark || true)
@@ -81,20 +81,28 @@ if [ -z "$to" ]; then
     esac
 fi
 old=
-if [ -d "$to/bark" ]; then
-    fail "$to/bark is a folder. Nothing was installed"
-elif [ -e "$to/bark" ]; then
-    old=$(version_of "$to/bark") ||
-        fail "$to/bark is another program, or does not run. Nothing was installed. Remove it, or use --to FOLDER"
-fi
+for program in bark-claude bark; do
+    old=
+    if [ -d "$to/$program" ]; then
+        fail "$to/$program is a folder. Nothing was installed"
+    elif [ -e "$to/$program" ]; then
+        old=$(version_of "$to/$program") ||
+            fail "$to/$program is another program, or does not run. Nothing was installed. Remove it, or use --to FOLDER"
+    fi
+done
 
 mkdir -p "$to" || fail "cannot make $to. Nothing was installed"
 to=$(cd -- "$to" && pwd) || fail "cannot open $to. Nothing was installed"
-# In one step, so there is always a whole bark, and a running one keeps its file.
+# Each in one step, so there is always a whole one, and one that runs keeps its file. bark comes last,
+# because it needs the other.
 new=$to/.bark-new-$$
-cp "$work/bark" "$new" || fail "cannot write to $to. Nothing was installed"
-chmod 755 "$new"
-mv -f "$new" "$to/bark"
+for program in bark-claude bark; do
+    cp "$work/$program" "$new-$program" || fail "cannot write to $to. Nothing was installed"
+    chmod 755 "$new-$program"
+done
+for program in bark-claude bark; do
+    mv -f "$new-$program" "$to/$program"
+done
 new=
 
 if [ -n "$old" ]; then

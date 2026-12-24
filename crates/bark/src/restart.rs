@@ -6,14 +6,13 @@ use std::time::{Duration, Instant};
 
 use bark_node::{
     Client, ClientError, Config, Folders, NOT_KNOWN, Process, Reply, Request, VERSION, is_in_use,
-    link_secret, signing_key, store_key,
+    link_secret, signing_key, store_key, unexpected,
 };
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::time::{sleep, timeout};
 
 use crate::report::{Done, link, print};
 use crate::service;
-use crate::words::unexpected;
 
 /// A node says goodbye to other machines, for up to a second, and may wait for a slow disk.
 const STOPS: Duration = Duration::from_secs(10);

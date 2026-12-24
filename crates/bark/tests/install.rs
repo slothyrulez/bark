@@ -7,6 +7,8 @@ use std::process::{Command, Output, Stdio};
 
 use bark_testkit::process::{run, write_program};
 
+const PROGRAMS: [&str; 2] = ["bark", "bark-claude"];
+
 /// A folder with a release, and an empty home folder.
 struct Place {
     root: tempfile::TempDir,
@@ -29,21 +31,23 @@ impl Place {
         self.root.path().join(name)
     }
 
-    /// Instead of bark, a script that says its version.
+    /// Instead of bark and bark-claude, scripts that say their version.
     fn release(&self, version: &str) {
-        self.packed(&format!("#!/bin/sh\necho bark {version}\n"));
+        self.packed(&format!("#!/bin/sh\necho $(basename $0) {version}\n"));
     }
 
     fn packed(&self, program: &str) {
         let packed = self.path("packed");
         let _ = fs::remove_dir_all(&packed);
         fs::create_dir(&packed).unwrap();
-        write_program(&packed.join("bark"), program);
+        for name in PROGRAMS {
+            write_program(&packed.join(name), program);
+        }
         fs::write(packed.join("LICENSE"), "the license").unwrap();
         let archive = self.archive();
         let mut tar = Command::new("tar");
         tar.arg("-czf").arg(&archive).arg("-C").arg(&packed);
-        assert!(run(tar.args(["bark", "LICENSE"])).status.success());
+        assert!(run(tar.args(PROGRAMS).arg("LICENSE")).status.success());
         self.sums();
     }
 
@@ -98,8 +102,11 @@ fn it_installs_and_says_what_comes_next() {
     place.release("1.0.0");
     let ran = place.install(&[]);
     assert!(ran.status.success(), "{}", said(&ran));
-    let mode = fs::metadata(place.installed()).unwrap().permissions();
-    assert_eq!(mode.mode() & 0o777, 0o755);
+    for name in PROGRAMS {
+        let program = place.installed().with_file_name(name);
+        let mode = fs::metadata(program).unwrap().permissions();
+        assert_eq!(mode.mode() & 0o777, 0o755);
+    }
     let said = said(&ran);
     assert!(said.contains("bark 1.0.0"), "{said}");
     assert!(said.contains("bark setup --write"), "{said}");
@@ -108,7 +115,7 @@ fn it_installs_and_says_what_comes_next() {
     let left: Vec<_> = fs::read_dir(place.path("home/.local/bin"))
         .unwrap()
         .collect();
-    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left.len(), 2, "{left:?}");
 }
 
 /// Claude Code's settings name the program by its place, and the old node still runs from it.
@@ -125,6 +132,7 @@ fn an_update_goes_where_bark_is_and_replaces_the_file() {
     let ran = place.install_with(&[], &format!("{}:/usr/bin:/bin", folder.display()));
     assert!(ran.status.success(), "{}", said(&ran));
     assert!(fs::read_to_string(&old).unwrap().contains("2.0.0"));
+    assert!(folder.join("bark-claude").exists());
     // Who has the old file open keeps it.
     assert!(fs::read_to_string(kept).unwrap().contains("1.0.0"));
     assert!(!place.installed().exists());
@@ -161,6 +169,22 @@ fn another_program_of_that_name_is_not_replaced() {
     );
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     assert!(!place.installed().exists());
+}
+
+/// Not even bark alone: without the other one no session is woken.
+#[test]
+fn another_program_with_the_name_of_the_second_one_stops_it_too() {
+    let place = Place::new();
+    place.release("1.0.0");
+    let folder = place.path("other");
+    fs::create_dir(&folder).unwrap();
+    let text = "#!/bin/sh\necho something else\n";
+    write_program(&folder.join("bark-claude"), text);
+    let to = ["--to", folder.to_str().unwrap()];
+    fails(&place.install(&to), "bark-claude is another program");
+    let left = fs::read_to_string(folder.join("bark-claude")).unwrap();
+    assert_eq!(left, text);
+    assert!(!folder.join("bark").exists());
 }
 
 #[test]

@@ -11,6 +11,8 @@ wait.
 **The link between machines changes.** Update all paired machines together. An older bark cannot open the database any more after
 that, so there is no way back to 0.2.0.
 
+- **bark is two programs now**, `bark` and `bark-claude`, the part for Claude Code. The installer and `make install` put both in
+  place. If you copy bark by hand, copy both. What `bark setup` wrote stays as it is
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear

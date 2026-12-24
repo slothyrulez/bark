@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use bark_node::{Client, Folders, Process, runtime_in};
 use rustix::process::{Pid, Signal, kill_process_group};
 
-use crate::setup::Change;
+use crate::Change;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 

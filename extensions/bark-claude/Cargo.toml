@@ -1,0 +1,18 @@
+[package]
+name = "bark-claude"
+description = "Puts bark into Claude Code, and wakes its sessions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bark-client.workspace = true
+clap.workspace = true
+serde.workspace = true
+# In order, because `bark setup` writes the settings of Claude Code back.
+serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["sync", "time"] }

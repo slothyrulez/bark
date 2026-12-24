@@ -20,9 +20,9 @@ use jiff::Timestamp;
 use rustix::process::{Pid, Signal, kill_process_group};
 use rustix::system::uname;
 
+use crate::claude;
 use crate::private::{HIDDEN, Names, version};
 use crate::report::{Done, ask_if_running, print};
-use crate::setup;
 use crate::words::refused;
 
 /// How long Claude Code may need to say its version.
@@ -38,7 +38,7 @@ pub fn write() -> Done {
     let (node, status, log) = ask(&mut names);
     let parts = [
         ("Versions", versions(&node)),
-        ("Claude Code", setup::state(&mut names)),
+        ("Claude Code", claude::state(&mut names)),
         ("Settings", settings(&folders, &mut names)),
         ("Status", status),
         (&format!("The newest {MESSAGES} messages"), log),

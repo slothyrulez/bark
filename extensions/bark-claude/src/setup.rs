@@ -8,11 +8,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use bark_node::{Client, Folders};
+use bark_client::{Client, Folders};
 use serde_json::{Map, Value, json};
 
-use crate::mcp::PATIENCE;
-use crate::private::Names;
+use crate::PATIENCE;
 
 /// In seconds, 7 days. Claude Code ends a hook after that.
 const WAIT: u32 = 604_800;
@@ -43,9 +42,8 @@ enum Server {
     Current,
 }
 
-pub fn setup(change: Change) -> Result<ExitCode> {
+pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
     let (servers, settings) = files()?;
-    let program = std::env::current_exe()?;
     let program = program.to_str().ok_or("the path of bark is not UTF-8")?;
     if !is_bark(program) {
         // It would not know its own entries again.
@@ -118,7 +116,7 @@ fn files() -> Result<(PathBuf, PathBuf)> {
 }
 
 /// Where Claude Code keeps the rest.
-pub fn claude_folder() -> Option<PathBuf> {
+fn claude_folder() -> Option<PathBuf> {
     own_folder().or_else(|| Some(std::env::home_dir()?.join(".claude")))
 }
 
@@ -127,24 +125,23 @@ fn own_folder() -> Option<PathBuf> {
     own.map(PathBuf::from)
 }
 
-/// For a bug report.
-pub fn state(names: &mut Names) -> Vec<String> {
-    let (servers, settings, program) = match (files(), std::env::current_exe()) {
-        (Ok((servers, settings)), Ok(program)) => (servers, settings, program),
-        (Err(error), _) => return vec![names.text(&error.to_string())],
-        (_, Err(error)) => return vec![names.text(&error.to_string())],
+/// For a bug report. bark takes out what is private.
+pub fn state(program: &Path) -> Vec<String> {
+    let (servers, settings) = match files() {
+        Ok(files) => files,
+        Err(error) => return vec![error.to_string()],
     };
     let program = program.to_string_lossy();
     let server = match server(&servers, &program) {
         Ok(Server::Missing) => "missing".into(),
         Ok(Server::Old { .. }) => "starts another bark than this one".into(),
         Ok(Server::Current) => "starts this bark".into(),
-        Err(error) => names.text(&error.to_string()),
+        Err(error) => error.to_string(),
     };
     let hooks = match changed(&settings, &hooks(&program)) {
         Ok(None) => "as `bark setup` makes them".into(),
         Ok(Some(_)) => "not as `bark setup` makes them".into(),
-        Err(error) => names.text(&error.to_string()),
+        Err(error) => error.to_string(),
     };
     let mut lines = vec![format!("Server: {server}"), format!("Hooks: {hooks}")];
     if read(&settings).is_ok_and(|all| is_off(&all.unwrap_or_default())) {

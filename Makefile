@@ -24,7 +24,9 @@ doctor: ## Check the tools the build and gates need
 build: ## Build the whole workspace
 	cargo build --workspace
 
+# bark comes last, because it needs the other.
 install: ## Install bark for this user, in ~/.cargo/bin
+	cargo install --locked --path extensions/bark-claude
 	BARK_COMMIT=$$(git describe --always --dirty --exclude '*') cargo install --locked --path crates/bark
 
 test: ## Run all tests (nextest)
