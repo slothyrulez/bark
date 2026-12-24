@@ -9,11 +9,8 @@ fn it_uses_no_part_of_bark_but_the_library_for_extensions() {
     tree.args(["tree", "--package", "bark-claude", "--target", "all"]);
     tree.args(["--edges", "normal,build", "--no-dedupe"]);
     tree.args([
-        "--prefix",
-        "none",
-        "--format",
-        "{p}",
-        "--offline",
+        "--prefix", "none", "--format", "{p}",
+        // Not offline: for every target, Cargo also wants crates that no build here has fetched.
         "--locked",
     ]);
     let ran = tree.output().unwrap();
