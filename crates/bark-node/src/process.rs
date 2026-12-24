@@ -13,6 +13,10 @@ pub struct Process {
 }
 
 impl Process {
+    pub fn with(pid: i32) -> Option<Self> {
+        look(pid).map(|(process, _)| process)
+    }
+
     /// Claude Code starts the MCP server itself.
     pub fn parent(of: i32) -> Option<Self> {
         let (_, parent) = look(of)?;

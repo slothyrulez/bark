@@ -247,7 +247,7 @@ fn it_works_when_the_node_is_silent() {
     let began = Instant::now();
     has(
         &user.report(),
-        "the node does not answer. Stop it, and the next session starts another.",
+        "the node does not answer. It may wait for a slow disk. `bark restart` starts another.",
     );
     assert!(began.elapsed().as_secs() < 12, "it asks only once");
 }

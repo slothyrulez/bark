@@ -12,7 +12,7 @@ use tokio::process::{Child, Command};
 use tokio::time::{Instant, sleep};
 
 use crate::local::{ALREADY_RUNNING, NOT_KNOWN, check, line};
-use crate::{Folders, Reply, Request};
+use crate::{Folders, Process, Reply, Request};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -138,6 +138,12 @@ impl Client {
         let understood = serde_json::from_slice(&reply).ok();
         let understood = understood.or_else(|| without_newer(&reply));
         understood.ok_or(ClientError::OtherVersion)
+    }
+
+    /// The node itself, as the system knows it. An older one says no more of itself.
+    pub fn node(&self) -> Option<Process> {
+        let peer = self.stream.get_ref().peer_cred().ok()?;
+        Process::with(peer.pid()?)
     }
 
     /// Ready when the node is gone.

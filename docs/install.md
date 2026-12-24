@@ -56,14 +56,10 @@ It starts when you log in and stops when you log out. To have it run from the st
 
 Run the same script or `make install` again.
 
-The old one runs on until its node stops. `bark status` says so. Stop it with this, with the place of your bark, and the next
-session starts the new one. No message is lost:
+The node of the old one runs on, and `bark status` says so. `bark restart` stops it and starts the new one, also if it runs as a
+service. The sessions connect again by themselves, and no message is lost.
 
-```
-pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
-```
-
-If it runs as a service: `systemctl --user restart bark`. If you moved bark, run `bark service --write` first, and then that.
+If it runs as a service and you moved bark, run `bark service --write` first.
 
 Update all paired machines together if the release says that the link has changed.
 
