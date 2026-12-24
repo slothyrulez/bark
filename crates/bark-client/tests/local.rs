@@ -14,6 +14,7 @@ use bark_client::{
 use bark_proto::{Draft, SigningKey};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 fn id(number: u8) -> MessageId {
     format!("00000000-0000-4000-8000-0000000000{number:02x}")
@@ -503,4 +504,130 @@ fn what_a_client_asks_keeps_its_form() {
 #[test]
 fn what_the_node_answers_keeps_its_form() {
     insta::assert_snapshot!(lines(replies()));
+}
+
+/// So a node never does half of what a newer session asked, such as waking somebody after all.
+#[test]
+fn a_request_with_a_field_that_is_not_known_is_refused() {
+    let mut tried = 0;
+    for request in requests() {
+        let mut request = serde_json::to_value(request).unwrap();
+        // Those with fields that have names.
+        let Some(fields) = request
+            .as_object_mut()
+            .and_then(|it| it.values_mut().next()?.as_object_mut())
+        else {
+            continue;
+        };
+        fields.insert("zebra".into(), true.into());
+        assert!(
+            serde_json::from_value::<Request>(request.clone()).is_err(),
+            "{request}"
+        );
+        tried += 1;
+    }
+    assert!(tried > 10, "{tried}");
+}
+
+/// What a node always says, but an older one did not know. The rest that it may leave out is in the lines
+/// above, once with it and once without.
+#[test]
+fn an_answer_of_an_older_node_is_understood() {
+    for field in ["delivered", "machines", "history", "link"] {
+        let mut tried = 0;
+        for reply in replies() {
+            let mut reply = serde_json::to_value(reply).unwrap();
+            if remove(&mut reply, field) {
+                let read = serde_json::from_value::<Reply>(reply);
+                assert!(read.is_ok(), "without {field}: {read:?}");
+                tried += 1;
+            }
+        }
+        assert!(tried > 0, "{field}");
+    }
+}
+
+/// Wherever it is. Whether it was anywhere.
+fn remove(value: &mut Value, field: &str) -> bool {
+    let mut found = false;
+    match value {
+        Value::Object(fields) => {
+            found = fields.remove(field).is_some();
+            for it in fields.values_mut() {
+                found |= remove(it, field);
+            }
+        }
+        Value::Array(values) => {
+            for it in values {
+                found |= remove(it, field);
+            }
+        }
+        _ => {}
+    }
+    found
+}
+
+/// An older session cannot read an answer with a word that it does not know. So this does not compile with
+/// a new one: think about that first, then put it here and in the samples above.
+#[allow(dead_code)]
+fn words_in_an_answer() {
+    let _ = |it: Step| match it {
+        Step::Queued
+        | Step::HeldBack(_)
+        | Step::Delivered
+        | Step::Arrived
+        | Step::Listed
+        | Step::Acked
+        | Step::Expired
+        | Step::Refused(_) => {}
+    };
+    let _ = |it: Refusal| match it {
+        Refusal::MailboxFull
+        | Refusal::UnknownRecipient
+        | Refusal::TooLarge
+        | Refusal::BadSignature
+        | Refusal::TooDeep
+        | Refusal::NotTheirs => {}
+    };
+    let _ = |it: Reason| match it {
+        Reason::Unpaired | Reason::Refused(_) => {}
+    };
+    let _ = |it: Sent| match it {
+        Sent::Queued | Sent::Delivered | Sent::Acked | Sent::Refused | Sent::Expired => {}
+    };
+    let _ = |it: Missed| match it {
+        Missed::NotConnected
+        | Missed::Silent
+        | Missed::NoSession
+        | Missed::TooMany
+        | Missed::JustConnected
+        | Missed::Unknown => {}
+    };
+    let _ = |it: Elsewhere| match it {
+        Elsewhere::NotConnected | Elsewhere::Silent | Elsewhere::Sessions { .. } => {}
+    };
+    let _ = |it: LinkState| match it {
+        LinkState::Off | LinkState::Open(_) | LinkState::Closed(_) => {}
+    };
+    let _ = |it: Presence| match it {
+        Presence::Listening | Presence::Running | Presence::Away => {}
+    };
+    let _ = |it: End| match it {
+        End::Acked | End::Refused | End::Expired => {}
+    };
+    let _ = |it: Change| match it {
+        Change::Paired | Change::Again | Change::Unpaired => {}
+    };
+    let _ = |it: Why| match it {
+        Why::Changed | Why::Missing | Why::Extra | Why::Last => {}
+    };
+    let _ = |it: Acked| match it {
+        Acked::Now | Acked::Before | Acked::Unknown => {}
+    };
+    let _ = |it: Renamed| match it {
+        Renamed::Done | Renamed::Taken | Renamed::Unknown => {}
+    };
+    let _ = |it: Broadcast| match it {
+        Broadcast::Quiet => {}
+    };
 }

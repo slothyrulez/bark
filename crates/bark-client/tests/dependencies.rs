@@ -6,12 +6,21 @@ use std::process::Command;
 fn it_brings_along_neither_the_node_nor_the_database_nor_the_network() {
     let cargo = std::env::var_os("CARGO").unwrap_or("cargo".into());
     let ran = Command::new(cargo)
-        .args(["tree", "--package", "bark-client", "--edges", "normal"])
+        .args([
+            "tree",
+            "--package",
+            "bark-client",
+            "--edges",
+            "normal,build",
+            "--target",
+            "all",
+        ])
         .args([
             "--prefix",
             "none",
             "--format",
             "{lib}",
+            "--no-dedupe",
             "--offline",
             "--locked",
         ])
