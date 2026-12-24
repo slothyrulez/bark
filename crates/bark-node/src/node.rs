@@ -1028,6 +1028,15 @@ impl Node {
             forward,
             no_hurry,
         } = what;
+        // First, because each of them is looked up.
+        if to.len() > RECIPIENTS {
+            let reason = format!("a message goes to at most {RECIPIENTS} sessions at once");
+            return Ok(Reply::Rejected(reason));
+        }
+        let ids: HashSet<_> = to.iter().map(|(_, id)| id).collect();
+        if ids.len() < to.len() {
+            return Ok(Reply::Rejected("two of its names have the same id".into()));
+        }
         // Asked again: the client did not hear the answer.
         let mut known = false;
         for (_, id) in &to {
@@ -1408,10 +1417,6 @@ impl Node {
     ) -> Result<Option<String>, StoreError> {
         if to.is_empty() {
             return Ok(Some("it is for nobody".into()));
-        }
-        if to.len() > RECIPIENTS {
-            let reason = format!("a message goes to at most {RECIPIENTS} sessions at once");
-            return Ok(Some(reason));
         }
         if let Some(reason) = self.too_long(bytes) {
             return Ok(Some(reason));

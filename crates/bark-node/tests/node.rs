@@ -606,7 +606,8 @@ async fn a_wrong_list_reaches_nobody() {
     let to = [name("web"), name("db")].map(|name| (name, MessageId::random()));
     let same = [(to[0].0.clone(), to[0].1), (to[1].0.clone(), to[0].1)];
     let many = (0..101).map(|_| (name("web"), MessageId::random()));
-    for wrong in [vec![], same.to_vec(), many.collect()] {
+    let unknown = [(name("nobody"), to[0].1), to[0].clone()];
+    for wrong in [vec![], same.to_vec(), unknown.to_vec(), many.collect()] {
         let reply = ask(&mut api, wrong).await;
         let refused = matches!(reply, Reply::Failed(_) | Reply::Rejected(_));
         assert!(refused, "{reply:?}");
