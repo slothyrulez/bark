@@ -961,19 +961,18 @@ fn a_message_from_a_newer_bark_hides_no_other() {
         .unwrap();
         reply["inbox"]["page"]["messages"][newer]["message"]["mood"] = json!("good");
         line.say_json(&reply);
-        let said: Value = serde_json::from_str(&answer(&mut web)).unwrap();
-        for (number, text) in ["first", "second", "third"].into_iter().enumerate() {
-            let shown = &said["messages"][number];
-            if number == newer {
-                let keys: Vec<_> = shown.as_object().unwrap().keys().collect();
-                assert_eq!(keys, ["id", "verified"], "{said}");
-                assert_eq!(shown["id"], *id, "{said}");
-                let why = shown["verified"].as_str().unwrap();
-                assert!(why.contains("/mcp reconnect bark"), "{said}");
-            } else {
-                assert_eq!(shown["text"], text, "{said}");
-            }
-        }
+        let said = answer(&mut web);
+        // With it, the agent could end a message that nobody has read.
+        assert!(!said.contains(&id), "{said}");
+        let said: Value = serde_json::from_str(&said).unwrap();
+        let shown = said["messages"].as_array().unwrap().iter();
+        let shown: Vec<_> = shown.map(|it| it["text"].as_str().unwrap()).collect();
+        let mut others = vec!["first", "second", "third"];
+        others.remove(newer);
+        assert_eq!(shown, others, "{said}");
+        let why = said["not_shown"].as_str().unwrap();
+        assert!(why.starts_with("1 more message is here"), "{said}");
+        assert!(why.contains("/mcp reconnect bark"), "{said}");
         assert_eq!(said["more"], json!({"count": 4, "next": 3}), "{said}");
     }
 }
@@ -1035,10 +1034,10 @@ fn an_inbox_with_only_newer_messages_is_not_empty() {
         json!([{"position": 5, "message": message, "seen": false}]);
     line.say_json(&reply);
     let said: Value = serde_json::from_str(&answer(&mut web)).unwrap();
-    assert_eq!(said["messages"][0]["id"], message["id"], "{said}");
-    let why = said["messages"][0]["verified"].as_str().unwrap();
-    // It does not wait for ever.
-    assert!(why.contains("until its time runs out"), "{said}");
+    assert_eq!(said["messages"], json!([]), "{said}");
+    let why = said["not_shown"].as_str().unwrap();
+    // They do not wait for ever.
+    assert!(why.contains("until their time runs out"), "{said}");
 }
 
 /// So that nobody answers to all, or takes it for a question to this session alone.

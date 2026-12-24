@@ -633,6 +633,8 @@ struct Listed {
     note: Option<&'static str>,
     messages: Vec<OneMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    not_shown: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     more: Option<More>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     notices: Vec<OneNotice>,
@@ -813,7 +815,7 @@ fn list(
     after: i64,
     machines: &Machines,
     page: Page,
-    newer: Vec<(i64, MessageId)>,
+    newer: Vec<i64>,
     notices: &Notices,
     pairings: &[PairingNews],
 ) -> String {
@@ -828,30 +830,24 @@ fn list(
         };
     }
     let note = page.messages.first().map(|_| NOTE);
-    let newer = newer.into_iter().map(|(position, id)| {
-        let message = OneMessage {
-            id: id.to_string(),
-            verified: format!(
-                "not known: it needs a newer version of bark than the tools of this session, so nothing \
-                else of it is shown. It waits here until its time runs out, or until you acknowledge it, \
-                so do not do that yet. \
-                {RECONNECT}, then call `inbox` again"
-            ),
-            ..OneMessage::default()
-        };
-        (position, message)
-    });
-    let known = page.messages.into_iter().map(|waiting| {
-        let position = waiting.position;
-        (position, one_message(machines, waiting))
-    });
-    let mut messages: Vec<_> = known.chain(newer).collect();
-    messages.sort_by_key(|(position, _)| *position);
-    let last = messages.last().filter(|_| page.more > 0);
-    let more = last.map(|(position, _)| More {
+    let positions = page.messages.iter().map(|waiting| waiting.position);
+    let last = positions.chain(newer.iter().copied()).max();
+    let more = last.filter(|_| page.more > 0).map(|next| More {
         count: page.more,
-        next: *position,
+        next,
     });
+    let not_shown = (!newer.is_empty()).then(|| {
+        format!(
+            "{} here, but only a newer version of bark than the tools of this session can show \
+            them. They wait until their time runs out. {RECONNECT}, then call `inbox` again",
+            match newer.len() {
+                1 => "1 more message is".into(),
+                count => format!("{count} more messages are"),
+            }
+        )
+    });
+    let messages = page.messages.into_iter();
+    let messages = messages.map(|waiting| one_message(machines, waiting));
     let told = notices.notices.iter().map(|notice| OneNotice {
         id: notice.id.to_string(),
         to: machines
@@ -905,7 +901,8 @@ fn list(
     });
     let listed = Listed {
         note,
-        messages: messages.into_iter().map(|(_, message)| message).collect(),
+        messages: messages.collect(),
+        not_shown,
         more,
         notices: told.collect(),
         more_notices: notices.more,
