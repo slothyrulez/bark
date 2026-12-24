@@ -65,16 +65,16 @@ pub fn service(change: Change) -> Result<ExitCode> {
                     .and_then(program_of)
                     .map(|it| format!("{} runs {it} now. ", path.display())),
             };
-            let still_runs = before.is_none()
-                && !matches!(without_file(&folders), Ok(WithoutFile::Gone) | Err(_));
-            let now = now.or_else(|| {
-                still_runs.then(|| {
-                    format!(
-                        "systemd still runs {UNIT}, but {} was deleted. `bark service --remove` ends it, unless it is \
-                        for other folders. ",
-                        path.display()
-                    )
-                })
+            let now = now.or_else(|| match without_file(&folders) {
+                Ok(WithoutFile::Gone) => None,
+                Ok(_) => Some(format!(
+                    "systemd still runs {UNIT}, but {} is missing. `bark service --remove` ends it, unless it is \
+                    for other folders. ",
+                    path.display()
+                )),
+                Err(why) => Some(format!(
+                    "bark could not ask systemd whether it runs {UNIT}: {why}\n"
+                )),
             });
             format!(
                 "{}bark would write {}:\n\n{unit}\nand run:\n  systemctl --user daemon-reload\n  \
@@ -100,6 +100,9 @@ pub fn service(change: Change) -> Result<ExitCode> {
             .into());
         }
         (Change::Write, None) => {
+            if before.is_none() && matches!(without_file(&folders)?, WithoutFile::Others) {
+                return Err(may_be_for_others(&path).into());
+            }
             let runs = runs(&folders, Duration::ZERO);
             // systemd may run it on after somebody deleted its file.
             let was_active = (before.is_some() || runs) && is_active();
@@ -139,11 +142,7 @@ pub fn service(change: Change) -> Result<ExitCode> {
                 None => match without_file(&folders)? {
                     WithoutFile::Gone => return say("bark does not run as a service.\n"),
                     WithoutFile::Others => {
-                        return say(&format!(
-                            "systemd still runs {UNIT}, but {} was deleted. It may be for other folders, so \
-                            nothing changed. To end it:\n  systemctl --user stop {UNIT}\n",
-                            path.display()
-                        ));
+                        return say(&format!("{}\n", may_be_for_others(&path)));
                     }
                     WithoutFile::Ours => {
                         systemctl(&["stop", UNIT])?;
@@ -212,6 +211,14 @@ enum WithoutFile {
     Ours,
     /// Or it has no node at the moment.
     Others,
+}
+
+fn may_be_for_others(path: &Path) -> String {
+    format!(
+        "systemd still runs {UNIT}, but {} is missing. It may be for other folders, so nothing changed. \
+        To end it:\n  systemctl --user stop {UNIT}",
+        path.display()
+    )
 }
 
 fn without_file(folders: &Folders) -> Result<WithoutFile> {

@@ -164,7 +164,7 @@ fn it_puts_the_service_in_and_takes_it_out() {
     assert!(shown.contains(&unit), "{unit}\n{shown}");
     assert_eq!(
         home.calls(),
-        format!("{ASKED}--user daemon-reload\n--user enable --now bark.service\n")
+        format!("{ASKED}{ASKED}--user daemon-reload\n--user enable --now bark.service\n")
     );
     let again = home.works(&["service"]);
     assert!(again.contains("runs as a service already"), "{again}");
@@ -266,12 +266,20 @@ fn a_service_whose_unit_was_deleted_is_shown_and_taken_out() {
             fs::remove_file(home.path("enabled")).unwrap();
         }
         let said = home.works(&["service"]);
-        assert!(said.contains("was deleted"), "{said}");
+        assert!(said.contains("is missing"), "{said}");
         let said = home.works(&["service", "--remove"]);
         assert!(said.contains("no longer runs as a service"), "{said}");
         assert!(!home.path("active").exists(), "{}", home.calls());
         assert!(!home.path("enabled").exists(), "{}", home.calls());
     }
+}
+
+#[test]
+fn a_service_without_its_unit_that_failed_is_none() {
+    let home = Home::new();
+    fs::write(home.path("active"), "failed").unwrap();
+    let said = home.works(&["service", "--remove"]);
+    assert!(said.contains("does not run as a service"), "{said}");
 }
 
 /// Without the file nobody knows whose it is, and it may be the service of the user's other folders.
@@ -284,6 +292,10 @@ async fn a_service_without_its_unit_that_may_be_for_other_folders_is_left_alone(
     for (active, node) in [("activating", "0"), ("active", "1")] {
         fs::write(home.path("active"), active).unwrap();
         fs::write(home.path("node"), node).unwrap();
+        let ran = run(&mut home.command(&["service", "--write"]));
+        let refused = String::from_utf8_lossy(&ran.stderr);
+        assert!(refused.contains("other folders"), "{ran:?}");
+        assert!(!ran.status.success() && !home.unit().exists(), "{ran:?}");
         let said = home.works(&["service", "--remove"]);
         assert!(said.contains("other folders"), "{said}");
         assert!(
@@ -302,6 +314,12 @@ fn it_does_not_say_that_there_is_no_service_when_systemd_does_not_answer() {
         let ran = run(&mut home.command(&["service", "--remove"]));
         let said = String::from_utf8_lossy(&ran.stderr);
         assert!(!ran.status.success() && said.contains(why), "{ran:?}");
+        let shown = home.works(&["service"]);
+        assert!(shown.contains("could not ask systemd"), "{shown}");
+        assert!(
+            shown.contains(why) && !shown.contains("still runs"),
+            "{shown}"
+        );
     }
 }
 
