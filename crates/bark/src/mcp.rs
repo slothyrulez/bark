@@ -261,12 +261,9 @@ fn known(reply: Reply, asked: bool) -> Result<Reply, Failure> {
     }
 }
 
-/// `Inbox` too: that a message was listed is only said the next time.
+/// Not `Inbox`: it notes what it has listed.
 fn only_reads(request: &Request) -> bool {
-    matches!(
-        request,
-        Request::Who | Request::Elsewhere | Request::Inbox { .. }
-    )
+    matches!(request, Request::Who | Request::Elsewhere)
 }
 
 async fn moved_to() -> Option<String> {

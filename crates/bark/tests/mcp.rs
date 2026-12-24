@@ -767,6 +767,7 @@ fn a_send_in_no_hurry_is_not_sent_through_an_older_node() {
     let said = answer(&mut web);
     assert!(said.starts_with("Nothing was sent"), "{said}");
     assert!(said.contains("without `no_hurry`"), "{said}");
+    assert!(said.contains("`bark restart`"), "{said}");
 }
 
 /// Whatever else went wrong, it may have been sent.
@@ -824,7 +825,8 @@ fn a_call_that_two_nodes_heard_may_have_been_done_although_the_second_one_is_old
             json!({"to": "api", "text": "hello", "no_hurry": true}),
             "It is not certain",
         ),
-        ("inbox", json!({}), "Nothing was done: "),
+        ("inbox", json!({}), "It is not certain"),
+        ("who", json!({}), "Nothing was done: "),
     ] {
         let place = Place::new();
         let (stub, mut web, first) =
@@ -840,18 +842,16 @@ fn a_call_that_two_nodes_heard_may_have_been_done_although_the_second_one_is_old
 
 #[test]
 fn a_call_that_only_reads_never_says_that_something_may_have_been_done() {
-    for tool in ["who", "inbox"] {
-        let place = Place::new();
-        let (_stub, mut web, mut line) = entered(&place);
-        let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
-            "params": {"name": tool, "arguments": {}}});
-        web.write(&call.to_string());
-        line.hear();
-        line.say(&Reply::Failed("the disk is full".into()));
-        let said = answer(&mut web);
-        assert!(said.starts_with("Nothing was done: "), "{said}");
-        assert!(said.contains("the disk is full"), "{said}");
-    }
+    let place = Place::new();
+    let (_stub, mut web, mut line) = entered(&place);
+    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
+        "params": {"name": "who", "arguments": {}}});
+    web.write(&call.to_string());
+    line.hear();
+    line.say(&Reply::Failed("the disk is full".into()));
+    let said = answer(&mut web);
+    assert!(said.starts_with("Nothing was done: "), "{said}");
+    assert!(said.contains("the disk is full"), "{said}");
 }
 
 /// Also when the first answer was lost: then it asks for the same broadcast again.
@@ -1053,9 +1053,10 @@ fn an_answer_from_a_newer_bark_says_who_can_help() {
         assert_eq!(line.hear(), Request::Inbox { after: 0 });
         line.say_json(&json!({"weather": "fine"}));
         let said = answer(&mut web);
-        // It only reads.
-        assert!(said.starts_with("Nothing was done: "), "{said}");
+        // The node has noted that it listed the messages.
+        assert!(said.contains("not certain"), "{said}");
         assert!(said.contains("/mcp reconnect bark"), "{said}");
+        assert!(!said.contains("restart it"), "{said}");
     }
 }
 

@@ -218,7 +218,8 @@ impl Server {
             {
                 Err(
                     "Nothing was sent: the node is older than this session, and every message to a name \
-                     wakes there. Send it again without `no_hurry`, if it may do that."
+                     wakes there. Send it again without `no_hurry`, if it may do that. \
+                     Or ask your user to run `bark restart`: then it works."
                         .into(),
                 )
             }
