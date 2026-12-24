@@ -4,7 +4,6 @@ mod place;
 mod server;
 
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 
 use bark_node::{Reason, Refusal, Step};
@@ -14,7 +13,7 @@ use serde_json::{Value, json};
 use server::Server;
 
 fn page() -> String {
-    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference.md");
+    let page = bark_testkit::repository().join("docs/reference.md");
     fs::read_to_string(page).unwrap()
 }
 
