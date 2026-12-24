@@ -841,7 +841,10 @@ async fn a_repeated_list_says_what_became_of_it_although_a_name_leads_elsewhere_
     let node = start(&folders(&root));
     let (mut api, _) = node.session("/src/api").await;
     let (mut web, _) = node.session("/src/web").await;
-    let to = ["front", "web"].map(|name| (name.parse().unwrap(), MessageId::random()));
+    // Both names lead to it.
+    let site = Request::Rename("site".parse().unwrap());
+    web.ask(&site).await.unwrap();
+    let to = ["front", "site", "web"].map(|name| (name.parse().unwrap(), MessageId::random()));
     let request = Request::Send {
         to: to.to_vec(),
         text: Text::from("hello"),
@@ -854,7 +857,7 @@ async fn a_repeated_list_says_what_became_of_it_although_a_name_leads_elsewhere_
     match &first {
         Reply::Sent { outcomes, .. } => {
             let states: Vec<_> = outcomes.iter().map(|it| it.state).collect();
-            assert_eq!(states, [Sent::Refused, Sent::Delivered]);
+            assert_eq!(states, [Sent::Refused, Sent::Delivered, Sent::Delivered]);
         }
         other => panic!("{other:?}"),
     }

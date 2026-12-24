@@ -1927,12 +1927,16 @@ fn a_wrong_name_in_a_list_is_named_and_the_others_get_theirs() {
         assert!(line.starts_with(expected), "{line}\n{expected}");
     }
     assert_eq!(web.inbox()["messages"].as_array().unwrap().len(), 1);
-    // Also those that are no names count.
     let many: Vec<_> = (0..100).map(|number| format!("We b {number}")).collect();
     let many = [vec!["web".to_owned()], many].concat();
     let said = api.fails("send", json!({"to": many, "text": "hello"}));
     assert!(said.contains("at most 100"), "{said}");
     assert_eq!(web.inbox()["messages"].as_array().unwrap().len(), 1);
+    // Also those that are no names, but each once.
+    let again = [vec!["web"; 100], vec!["We b"]].concat();
+    let said = api.works("send", json!({"to": again, "text": "again"}));
+    assert!(said.starts_with("web: delivered"), "{said}");
+    assert_eq!(web.inbox()["messages"].as_array().unwrap().len(), 2);
     // Nobody got it, so the call failed.
     let said = api.fails("send", json!({"to": ["webb", "We b"], "text": "hello"}));
     assert_eq!(said.lines().count(), 2, "{said}");

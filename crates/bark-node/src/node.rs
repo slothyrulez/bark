@@ -1038,10 +1038,13 @@ impl Node {
             return Ok(Reply::Rejected("two of its names have the same id".into()));
         }
         // Asked again: the client did not hear the answer.
-        let mut known = false;
+        let mut sent = HashSet::new();
         for (_, id) in &to {
-            known = known || self.store.fate(name, *id).await?.is_some();
+            if self.store.fate(name, *id).await?.is_some() {
+                sent.insert(*id);
+            }
         }
+        let known = !sent.is_empty();
         let held = match forward {
             Some(id) if !known => match self.held(name, id, in_reply_to).await? {
                 Ok(held) => Some(held),
@@ -1084,6 +1087,8 @@ impl Node {
             };
             match copies.iter().find(|(other, ..)| *other == copy) {
                 Some((.., same)) => ids.push([id, *same]),
+                // Its name led nowhere, or to the mailbox of another copy.
+                None if known && !sent.contains(&id) => ids.push([id, id]),
                 None => {
                     ids.push([id, id]);
                     copies.push((copy, machine, to.session, id));

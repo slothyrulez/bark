@@ -325,8 +325,8 @@ impl Server {
                 Err(why) => no_names.push(format!("{name:?}: refused, {why}")),
             }
         }
-        // The node counts the others.
-        if names.len() > RECIPIENTS && !no_names.is_empty() {
+        // The node does not hear of those.
+        if to.len() + no_names.len() > RECIPIENTS && !no_names.is_empty() {
             return Err(format!(
                 "Nothing was done: a message goes to at most {RECIPIENTS} sessions at once."
             ));
