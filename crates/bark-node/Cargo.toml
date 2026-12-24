@@ -28,6 +28,7 @@ sysinfo.workspace = true
 
 [dev-dependencies]
 bark-testkit.workspace = true
+insta.workspace = true
 iroh.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

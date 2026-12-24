@@ -1,0 +1,31 @@
+---
+source: crates/bark-node/tests/local.rs
+expression: lines(requests())
+---
+{"enter":{"folder":{"Unix":[47,104,111,109,101,47,109,101]},"before":null}}
+{"enter":{"folder":{"Unix":[47,104,111,109,101,47,109,101]},"before":"web","conversation":"c1","window":{"pid":42,"started":1234}}}
+{"send":{"to":[["api","00000000-0000-4000-8000-000000000001"]],"text":"Ready?","content_type":null,"in_reply_to":null}}
+{"send":{"to":[["api@nook","00000000-0000-4000-8000-000000000001"]],"text":"Ready?","content_type":"application/json","in_reply_to":"00000000-0000-4000-8000-000000000002","forward":"00000000-0000-4000-8000-000000000003","no_hurry":true}}
+{"to_all":{"id":"00000000-0000-4000-8000-000000000001","text":"Ready?","content_type":null}}
+{"broadcast":{"id":"00000000-0000-4000-8000-000000000001","text":"Ready?","content_type":null}}
+"who"
+"elsewhere"
+{"inbox":{"after":7}}
+{"ack":["00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002"]}
+{"rename":"api"}
+{"wait":{"session":42}}
+{"wait":{"session":42,"conversation":"c1","says_heard":true}}
+"heard"
+{"unread":{"session":42}}
+{"titled":{"session":42,"title":"Web"}}
+"is_back"
+"status"
+"processes"
+"version"
+{"log":{"id":"00000000-0000-4000-8000-000000000001","at_most":20}}
+"check"
+{"test":"api"}
+{"invite":"nook"}
+"invited"
+{"join":{"code":"code","label":"nook"}}
+{"unpair":"nook"}

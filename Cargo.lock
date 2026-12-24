@@ -298,6 +298,7 @@ dependencies = [
  "bark-proto",
  "bark-store",
  "bark-testkit",
+ "insta",
  "iroh",
  "jiff",
  "rustix 1.1.6",
