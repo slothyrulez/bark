@@ -15,8 +15,8 @@ use bark_proto::{
     Unverified, Verified,
 };
 use bark_store::{
-    Acked, Break, Checked, Held, Load, Notices, Paired, Pairing, Part, Partner, Receipt, Received,
-    Renamed, Sender, Sent, Store, StoreError, Unended,
+    Acked, Break, Checked, Held, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
+    Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -127,6 +127,8 @@ pub struct Node {
     woken: HashMap<Process, Instant>,
     /// Whom each connection that is still open was told to wake, and for which mailbox.
     told: HashMap<u64, (Process, SessionName)>,
+    /// The news of pairings in the answer to each hook that has not said yet that it heard them.
+    naming: HashMap<u64, (Process, Vec<PairingNews>)>,
     /// Who tests each connection of a hook, and waits until that has heard it.
     tests: HashMap<u64, oneshot::Sender<Reply>>,
     /// When a session may be woken that was woken just before.
@@ -154,6 +156,10 @@ struct Session {
     is_back: bool,
     /// It has the mailbox of its window, and has not heard so.
     went_on: bool,
+    /// The news of pairings that its hook has named, of those that it has not listed yet.
+    named: Vec<PairingNews>,
+    /// The conversation that has heard them.
+    conversation: Option<String>,
 }
 
 /// Claude Code's are UUIDs. In bytes.
@@ -247,6 +253,7 @@ impl Node {
             waiting: HashMap::new(),
             woken: HashMap::new(),
             told: HashMap::new(),
+            naming: HashMap::new(),
             tests: HashMap::new(),
             wake_at: None,
             settled: Instant::now() + SETTLING,
@@ -432,6 +439,7 @@ impl Node {
             }
             Event::Gone(number, is_unheard) => {
                 self.ended.remove(&number);
+                self.naming.remove(&number);
                 if let Some(machines) = &mut self.machines
                     && machines.is_taken_back(number)
                 {
@@ -476,7 +484,14 @@ impl Node {
         if let Some(old) = self.waiting.insert(process, Waiting { number, reply }) {
             let _ = old.reply.send(Reply::Replaced);
         }
-        if let Some(mailbox) = self.mailbox(process).cloned() {
+        let conversation = conversation.filter(|it| is_conversation(it));
+        if let Some(its) = self.newest_session(process) {
+            // After a `/clear` the agent knows nothing of what its hook has named.
+            if conversation.is_some() && its.conversation != conversation {
+                its.named.clear();
+                its.conversation.clone_from(&conversation);
+            }
+            let mailbox = its.mailbox.clone();
             self.remember(&mailbox, conversation).await;
         }
         self.wake().await;
@@ -589,12 +604,35 @@ impl Node {
         sessions.any(|its| its.process == Some(process) && std::mem::take(&mut its.went_on))
     }
 
-    /// Of the newest connection, because an MCP server may be started again.
+    /// The hook on this connection names each pairing once, and says `Heard` when it has done so.
+    fn not_named_yet(
+        &mut self,
+        number: u64,
+        process: Process,
+        mut news: Vec<PairingNews>,
+    ) -> Vec<PairingNews> {
+        self.naming.insert(number, (process, news.clone()));
+        if let Some(session) = self.newest_session(process) {
+            news.retain(|it| !session.named.contains(it));
+        }
+        news
+    }
+
+    fn newest_session(&mut self, of: Process) -> Option<&mut Session> {
+        let number = self.newest(of)?;
+        self.sessions.get_mut(&number)
+    }
+
     fn mailbox(&self, of: Process) -> Option<&SessionName> {
-        let sessions = self.sessions.iter();
-        let its = sessions.filter(|(_, session)| session.process == Some(of));
-        let newest = its.max_by_key(|(number, _)| **number);
-        newest.map(|(_, session)| &session.mailbox)
+        let session = self.sessions.get(&self.newest(of)?)?;
+        Some(&session.mailbox)
+    }
+
+    /// Its newest connection, because an MCP server may be started again.
+    fn newest(&self, of: Process) -> Option<u64> {
+        let its = self.sessions.iter();
+        let its = its.filter(|(_, session)| session.process == Some(of));
+        its.map(|(number, _)| *number).max()
     }
 
     /// Tells the hooks about mail that their sessions have not been told about.
@@ -679,7 +717,9 @@ impl Node {
                 return Ok(Reply::Unread(Unread::default()));
             };
             let unread = self.store.unread(&mailbox).await?;
-            let pairings = unread.pairings.into_iter();
+            let pairings = self
+                .not_named_yet(number, process, unread.pairings)
+                .into_iter();
             return Ok(Reply::Unread(Unread {
                 from: self.named(Ok(unread.from)).await?,
                 notices: unread.notices,
@@ -723,6 +763,11 @@ impl Node {
         if let Request::Heard = request {
             if let Some(test) = self.tests.remove(&number) {
                 let _ = test.send(Reply::Noted);
+            }
+            if let Some((process, news)) = self.naming.remove(&number)
+                && let Some(session) = self.newest_session(process)
+            {
+                session.named = news;
             }
             return Ok(Reply::Noted);
         }
@@ -837,13 +882,15 @@ impl Node {
             let is_back = its_own.is_some() && its_own == mailbox;
             // It says what it was started with. Its hooks may have told a newer one since.
             if !is_back {
-                self.remember(&name, conversation).await;
+                self.remember(&name, conversation.clone()).await;
             }
             let session = Session {
                 mailbox: name.clone(),
                 process,
                 is_back,
                 went_on,
+                named: Vec::new(),
+                conversation,
             };
             self.sessions.insert(number, session);
             self.wake().await;

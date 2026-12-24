@@ -1143,9 +1143,11 @@ fn a_send_is_not_repeated_from_another_mailbox() {
     line.is_another_mailbox();
     let said = answer(&mut web);
     assert!(
-        said.contains("you are web-2") && said.contains("not certain"),
+        said.contains("You are web-2") && said.contains("not certain"),
         "{said}"
     );
+    // It may have arrived. Another call makes another message.
+    assert!(said.contains("could send it twice"), "{said}");
     web.write(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inbox"}}"#);
     assert_eq!(
         line.hear(),
@@ -1275,7 +1277,7 @@ fn an_idle_session_that_lost_its_mailbox_hears_it_with_its_next_call() {
     web.write(call);
     let said = answer(&mut web);
     assert!(
-        said.contains("you are web-2") && said.contains("Nothing was done"),
+        said.contains("You are web-2") && said.contains("Nothing was done. Call the tool again"),
         "{said}"
     );
     web.write(call);

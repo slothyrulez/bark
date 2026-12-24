@@ -195,6 +195,7 @@ async fn a_node_that_runs_already_is_left_alone_and_named() {
     fs::write(home.path("taken"), "").unwrap();
     let said = home.works(&["service", "--write"]);
     assert!(said.contains("A node runs already"), "{said}");
+    assert!(!said.contains("runs as a service now"), "{said}");
     // How to stop it, so that the service can take over.
     assert!(said.contains("pkill"), "{said}");
     // Shown again later: the same, and not that a `--write` would change it.
@@ -215,6 +216,30 @@ async fn a_node_that_runs_already_is_left_alone_and_named() {
     }
     assert!(node.try_wait().unwrap().is_none());
     node.kill().unwrap();
+}
+
+/// The unit is active for a moment, until its node has seen that another one runs.
+#[tokio::test]
+async fn a_service_that_only_seems_to_run_the_node_is_not_said_to_run_it() {
+    let home = Home::new();
+    let mut node = home.place.node().await;
+    let said = home.works(&["service", "--write"]);
+    assert!(home.path("active").exists());
+    assert!(!said.contains("runs as a service now"), "{said}");
+    assert!(said.contains("A node runs already"), "{said}");
+    assert!(node.try_wait().unwrap().is_none());
+    node.kill().unwrap();
+}
+
+/// systemd runs it on without its file.
+#[test]
+fn a_service_whose_unit_was_deleted_still_runs_the_node() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    fs::remove_file(home.unit()).unwrap();
+    let said = home.works(&["service", "--write"]);
+    assert!(said.contains("runs as a service now"), "{said}");
+    assert!(!said.contains("pkill"), "{said}");
 }
 
 #[tokio::test]

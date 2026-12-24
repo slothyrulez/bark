@@ -1453,6 +1453,59 @@ async fn a_machine_that_hands_on_messages_leaves_one_line_in_the_log() {
     assert_eq!(lines(), 1);
 }
 
+/// A hook names each pairing once, or an agent that never opens its inbox hears it with every prompt. The
+/// inbox still has them all.
+#[tokio::test]
+async fn a_hook_names_each_pairing_once_and_the_inbox_keeps_it() {
+    let (one, other) = two().await;
+    let mut web = one.session("/src/web").await;
+    let (code, mut inviting) = one.invite("laptop").await;
+    other.join(&code, "desk").await;
+    ask(&mut inviting, Request::Invited).await;
+    let session = std::os::unix::process::parent_id().cast_signed();
+    let hears = async |says_heard: bool| {
+        let mut hook = one.client().await;
+        let pairings = match ask(&mut hook, Request::Unread { session }).await {
+            Reply::Unread(Unread { pairings, .. }) => pairings,
+            other => panic!("{other:?}"),
+        };
+        if says_heard {
+            assert_eq!(ask(&mut hook, Request::Heard).await, Reply::Noted);
+        }
+        pairings
+    };
+    let named = async || hears(true).await;
+    let laptop: bark_node::MachineName = "laptop".parse().unwrap();
+    // Without a word that the answer came, it may have been lost.
+    assert_eq!(hears(false).await, [(Change::Paired, laptop.clone())]);
+    assert_eq!(named().await, [(Change::Paired, laptop.clone())]);
+    assert_eq!(named().await, []);
+    let unpair = Request::Unpair(laptop.clone());
+    assert_eq!(one.ask(unpair).await, Reply::Unpaired);
+    assert_eq!(named().await, [(Change::Unpaired, laptop.clone())]);
+    assert_eq!(named().await, []);
+    // After a `/clear` the agent knows nothing of it any more. Its hooks tell the new conversation.
+    let all = [(Change::Paired, laptop.clone()), (Change::Unpaired, laptop)];
+    for (conversation, expected) in [("two", &all[..]), ("two", &[]), ("three", &all[..])] {
+        let wait = Request::Wait {
+            session,
+            conversation: Some(conversation.into()),
+            says_heard: false,
+        };
+        let mut hook = one.client().await;
+        // Nothing wakes it.
+        let waits = timeout(Duration::from_millis(200), hook.ask(&wait)).await;
+        assert!(waits.is_err(), "{waits:?}");
+        assert_eq!(named().await, expected, "{conversation}");
+        assert_eq!(named().await, []);
+    }
+    let Reply::Inbox { pairings, .. } = ask(&mut web, Request::Inbox { after: 0 }).await else {
+        panic!("not an inbox");
+    };
+    let changes: Vec<_> = pairings.iter().map(|news| news.change).collect();
+    assert_eq!(changes, [Change::Paired, Change::Unpaired]);
+}
+
 /// What a hook of the test's session hears now.
 async fn unread(computer: &Computer) -> Vec<(String, usize)> {
     let session = std::os::unix::process::parent_id().cast_signed();
