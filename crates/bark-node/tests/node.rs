@@ -867,6 +867,29 @@ async fn a_repeated_list_says_what_became_of_it_although_a_name_leads_elsewhere_
     assert_eq!(texts(&inbox(&mut web).await), ["hello"]);
 }
 
+#[tokio::test]
+async fn an_id_that_another_session_used_is_refused_with_that_reason() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut db, _) = node.session("/src/db").await;
+    let (mut web, _) = node.session("/src/web").await;
+    let used = send(&mut api, "web", "one", None).await.id;
+    let request = Request::Send {
+        to: vec![("web".parse().unwrap(), used)],
+        text: Text::from("two"),
+        content_type: None,
+        in_reply_to: None,
+        forward: None,
+        no_hurry: false,
+    };
+    match db.ask(&request).await.unwrap() {
+        Reply::Rejected(why) => assert!(why.contains("id was used"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(texts(&inbox(&mut web).await), ["one"]);
+}
+
 async fn list_notices(client: &mut Client) -> Notices {
     list(client, 0).await.1
 }

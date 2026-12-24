@@ -151,6 +151,11 @@ impl Store {
             let mut answered = None;
             for message in messages {
                 let message = message.message();
+                let id = message.id.to_string();
+                let sql = "SELECT 1 FROM outbox WHERE id = ?1";
+                if step.query(sql, (id,)).await?.next().await?.is_some() {
+                    return Err(StoreError::IdUsed);
+                }
                 if let Some(id) = message.in_reply_to {
                     let (by, to) = (&message.from, &message.to_machine);
                     let acked = answer(step, now, by, to, id).await?;

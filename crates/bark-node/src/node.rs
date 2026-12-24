@@ -1128,7 +1128,10 @@ impl Node {
             };
             let messages: Vec<_> = copies.into_iter().map(sign).collect();
             let expires_in = self.config.message_ttl;
-            let answered = self.store.queue(&messages, expires_in).await?;
+            let answered = match self.store.queue(&messages, expires_in).await {
+                Err(used @ StoreError::IdUsed) => return Ok(Reply::Rejected(used.to_string())),
+                queued => queued?,
+            };
             if let Some(machines) = &self.machines {
                 for message in &messages {
                     machines.nudge(&message.message().to_machine);
