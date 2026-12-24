@@ -3,82 +3,23 @@
 mod place;
 mod server;
 
-use std::fs;
-use std::process::Command;
+use std::path::Path;
 
 use bark_node::{Reason, Refusal, Step};
-use bark_testkit::process::run;
+use bark_testkit::reference::{has_command, help, listed, page, part};
 use place::{BARK, Place};
 use serde_json::{Value, json};
 use server::Server;
 
-fn page() -> String {
-    let page = bark_testkit::repository().join("docs/reference.md");
-    fs::read_to_string(page).unwrap()
-}
-
-/// From one heading to the next one of the same depth, or a higher one.
-fn part<'a>(page: &'a str, heading: &str) -> &'a str {
-    let start = page.find(&format!("\n{heading}\n"));
-    let start = start.unwrap_or_else(|| panic!("the page has no part {heading:?}")) + 1;
-    let depth = heading.bytes().take_while(|byte| *byte == b'#').count();
-    let rest = &page[start + heading.len()..];
-    let ends = (1..=depth).filter_map(|depth| rest.find(&format!("\n{} ", "#".repeat(depth))));
-    &rest[..ends.min().unwrap_or(rest.len())]
-}
-
-/// The short one: the long one has descriptions between the names.
-fn help(args: &[&str]) -> String {
-    let ran = run(Command::new(BARK).args(args).arg("-h"));
-    assert!(ran.status.success(), "{ran:?}");
-    String::from_utf8(ran.stdout).unwrap()
-}
-
-/// The names in the lines below `title`.
-fn listed(help: &str, title: &str) -> Vec<String> {
-    let lines = help.lines().skip_while(|line| *line != title).skip(1);
-    let lines = lines.take_while(|line| !line.is_empty());
-    // A short name of an option comes first, as in `-h, --help`.
-    let names = lines.filter_map(|line| line.split_whitespace().find(|word| !word.ends_with(',')));
-    names
-        .map(|name| name.trim_matches(['<', '>', '[', ']']).into())
-        .filter(|name: &String| !["help", "--help"].contains(&name.as_str()))
-        .collect()
-}
-
-/// As a word of its own: `--re` is not in `--remove`.
-fn has(part: &str, name: &str) -> bool {
-    let inside = |it: char| it.is_alphanumeric() || ['-', '_'].contains(&it);
-    part.match_indices(name).any(|(at, _)| {
-        !part[..at].ends_with(inside) && !part[at + name.len()..].starts_with(inside)
-    })
-}
-
-fn has_command(part: &str, command: &[&str]) {
-    let (help, name) = (help(command), command.join(" "));
-    for title in ["Arguments:", "Options:"] {
-        for it in listed(&help, title) {
-            assert!(
-                has(part, &it),
-                "`bark {name}` has {it}, but the page does not"
-            );
-        }
-    }
-    for below in listed(&help, "Commands:") {
-        let command = [command, &[&below]].concat();
-        let named = part.contains(&format!("`bark {name} {below}`"));
-        assert!(named, "`bark {name}` has {below}, but the page does not");
-        has_command(part, &command);
-    }
-}
-
 #[test]
 fn it_has_each_command_with_its_options() {
     let page = page();
-    let commands = listed(&help(&[]), "Commands:");
+    let bark = Path::new(BARK);
+    let commands = listed(&help(bark, &[]), "Commands:");
     assert!(commands.len() > 10, "{commands:?}");
     for command in &commands {
-        has_command(part(&page, &format!("### `bark {command}`")), &[command]);
+        let part = part(&page, &format!("### `bark {command}`"));
+        has_command(part, bark, &[command]);
     }
 }
 

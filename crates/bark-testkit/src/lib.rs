@@ -3,6 +3,7 @@
 pub mod network;
 pub mod nodes;
 pub mod process;
+pub mod reference;
 pub mod wait;
 
 /// The folder of the repository whose tests run. Not from `env!`: working copies that share a target folder run
