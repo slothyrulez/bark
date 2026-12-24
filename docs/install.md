@@ -58,6 +58,9 @@ It starts when you log in and stops when you log out. To have it run from the st
 Run `make install` again, or the script **of the new release**: take `install.sh` with the archive each time. A script from
 before `bark-claude` existed installs only `bark`, and then no session is woken until you run the new one.
 
+A link to `bark` in another folder works. A hard link does not, because bark looks for `bark-claude` next to its own file:
+link both then.
+
 The node of the old one runs on, and `bark status` says so. `bark restart` stops it and starts the new one, also if it runs as a
 service. The sessions connect again by themselves, and no message is lost.
 

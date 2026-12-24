@@ -36,9 +36,10 @@ case "$*" in
 esac
 
 for target in "$@"; do
+    # shellcheck disable=SC2046 # One word for each program.
     case $target in
-    *-linux-musl) cargo auditable zigbuild --release --locked -p bark -p bark-claude --target "$target" ;;
-    *) cargo auditable build --release --locked -p bark -p bark-claude --target "$target" ;;
+    *-linux-musl) cargo auditable zigbuild --release --locked $(printf ' -p %s' $programs) --target "$target" ;;
+    *) cargo auditable build --release --locked $(printf ' -p %s' $programs) --target "$target" ;;
     esac
     # bark-claude has no library that bark does not have.
     cargo about generate --locked --fail --target "$target" -m crates/bark/Cargo.toml about.hbs \

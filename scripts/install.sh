@@ -14,7 +14,7 @@ fail() {
 version_of() {
     said=$("$1" --version 2>/dev/null </dev/null) || return 1
     case $said in
-    "bark "[0-9]* | "bark-claude "[0-9]*) echo "$said" ;;
+    "${1##*/} "[0-9]*) echo "$said" ;;
     *) return 1 ;;
     esac
 }
@@ -71,10 +71,19 @@ found=${found%% *}
 [ -n "$expected" ] && [ "$expected" = "$found" ] ||
     fail "the checksum of $archive is not the one in SHA256SUMS. Nothing was installed"
 
-tar -xzf "$work/$archive" -C "$work" bark bark-claude 2>/dev/null ||
-    fail "$archive is of another version than this script: take both from the same release. Nothing was installed"
-version=$("$work/bark" --version) && "$work/bark-claude" --version >/dev/null ||
-    fail "this bark does not run on this computer. Nothing was installed"
+# The archive says which programs it brings: bark, and one for each kind of agent. bark comes last,
+# because it needs the others.
+programs=$(tar -tzf "$work/$archive" 2>/dev/null | grep -E '^bark(-[a-z0-9]+)*$' | sort -r | tr '\n' ' ')
+case $programs in
+*" bark " | "bark ") ;;
+*) fail "$archive has no bark in it. Nothing was installed" ;;
+esac
+# shellcheck disable=SC2086 # Each name is one word.
+tar -xzf "$work/$archive" -C "$work" $programs || fail "cannot unpack $archive. Nothing was installed"
+for program in $programs; do
+    version=$("$work/$program" --version) ||
+        fail "this bark does not run on this computer. Nothing was installed"
+done
 
 before=$(command -v bark || true)
 if [ -z "$to" ]; then
@@ -83,8 +92,7 @@ if [ -z "$to" ]; then
     *) to=$HOME/.local/bin ;;
     esac
 fi
-old=
-for program in bark-claude bark; do
+for program in $programs; do
     old=
     if [ -d "$to/$program" ]; then
         fail "$to/$program is a folder. Nothing was installed"
@@ -96,16 +104,19 @@ done
 
 mkdir -p "$to" || fail "cannot make $to. Nothing was installed"
 to=$(cd -- "$to" && pwd) || fail "cannot open $to. Nothing was installed"
-# Each in one step, so there is always a whole one, and one that runs keeps its file. bark comes last,
-# because it needs the other.
+# Each in one step, so there is always a whole one, and one that runs keeps its file.
 new=$to/.bark-new-$$
-for program in bark-claude bark; do
+for program in $programs; do
     cp "$work/$program" "$new-$program" || fail "cannot write to $to. Nothing was installed"
     chmod 755 "$new-$program"
 done
-mv -f "$new-bark-claude" "$to/bark-claude" || fail "cannot write to $to. Nothing was installed"
-half="$to has the new bark-claude, but not the new bark. Run this again"
-mv -f "$new-bark" "$to/bark"
+for program in $programs; do
+    if ! mv -f "$new-$program" "$to/$program"; then
+        [ -n "$half" ] || echo "install.sh: cannot write to $to. Nothing was installed" >&2
+        exit 1
+    fi
+    [ "$program" = bark ] || half="$to has the new $program, but not the new bark. Run this again"
+done
 half=
 new=
 

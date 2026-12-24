@@ -44,10 +44,15 @@ impl Place {
             write_program(&packed.join(name), program);
         }
         fs::write(packed.join("LICENSE"), "the license").unwrap();
-        let archive = self.archive();
+        self.pack(&PROGRAMS);
+    }
+
+    /// The archive with these programs out of the folder `packed`, and its checksum.
+    fn pack(&self, programs: &[&str]) {
         let mut tar = Command::new("tar");
-        tar.arg("-czf").arg(&archive).arg("-C").arg(&packed);
-        assert!(run(tar.args(PROGRAMS).arg("LICENSE")).status.success());
+        tar.arg("-czf").arg(self.archive());
+        tar.arg("-C").arg(self.path("packed"));
+        assert!(run(tar.args(programs).arg("LICENSE")).status.success());
         self.sums();
     }
 
@@ -198,14 +203,9 @@ fn a_swap_that_stops_half_way_says_what_is_left() {
     let tools = place.path("tools");
     fs::create_dir(&tools).unwrap();
     // The second one fails.
-    let twice = "#!/bin/sh\n[ ! -e \"$COUNT\" ] || exit 1\n: > \"$COUNT\"\nexec /bin/mv \"$@\"\n";
+    let twice = "#!/bin/sh\n[ ! -e \"$0.done\" ] || exit 1\n: > \"$0.done\"\nexec /bin/mv \"$@\"\n";
     write_program(&tools.join("mv"), twice);
-    let mut command = Command::new("sh");
-    command.arg(place.path("release/install.sh"));
-    command.env_clear().env("COUNT", place.path("count"));
-    command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-    command.env("HOME", place.path("home")).stdin(Stdio::null());
-    let ran = run(&mut command);
+    let ran = place.install_with(&[], &format!("{}:/usr/bin:/bin", tools.display()));
     fails(&ran, "has the new bark-claude, but not the new bark");
     fails(&ran, "Run this again");
     let read = |name: &str| fs::read_to_string(place.installed().with_file_name(name)).unwrap();
@@ -329,21 +329,54 @@ fn a_program_that_does_not_run_here_is_not_installed() {
     assert!(!place.installed().exists());
 }
 
-/// Such as the script of this release with the archive of an older one.
+/// The archive says which programs it brings, so that this script also fits an older and a later release.
 #[test]
-fn an_archive_without_the_second_program_is_refused() {
+fn an_archive_from_before_the_second_program_brings_bark_alone() {
+    let place = Place::new();
+    place.release("1.0.0");
+    place.pack(&["bark"]);
+    let ran = place.install(&[]);
+    assert!(ran.status.success(), "{}", said(&ran));
+    assert!(place.installed().exists());
+    assert!(!place.installed().with_file_name("bark-claude").exists());
+}
+
+#[test]
+fn a_later_archive_with_one_more_program_brings_that_too() {
     let place = Place::new();
     place.release("1.0.0");
     let packed = place.path("packed");
-    let mut tar = Command::new("tar");
-    tar.arg("-czf").arg(place.archive()).arg("-C").arg(&packed);
-    assert!(run(tar.args(["bark", "LICENSE"])).status.success());
-    place.sums();
-    fails(
-        &place.install(&[]),
-        "is of another version than this script",
-    );
-    assert!(!place.installed().exists());
+    fs::copy(packed.join("bark"), packed.join("bark-codex")).unwrap();
+    // Not programs of bark: a file in a folder, and one with another kind of name.
+    fs::create_dir(packed.join("more")).unwrap();
+    for other in ["more/bark-inside", "bark-notes.txt", "barking"] {
+        fs::copy(packed.join("LICENSE"), packed.join(other)).unwrap();
+    }
+    place.pack(&[
+        "bark",
+        "bark-claude",
+        "bark-codex",
+        "more",
+        "bark-notes.txt",
+        "barking",
+    ]);
+    let ran = place.install(&[]);
+    assert!(ran.status.success(), "{}", said(&ran));
+    let mut there: Vec<_> = fs::read_dir(place.path("home/.local/bin"))
+        .unwrap()
+        .map(|it| it.unwrap().file_name().into_string().unwrap())
+        .collect();
+    there.sort_unstable();
+    assert_eq!(there, ["bark", "bark-claude", "bark-codex"]);
+}
+
+#[test]
+fn an_archive_without_bark_is_refused() {
+    let place = Place::new();
+    place.release("1.0.0");
+    place.pack(&["bark-claude"]);
+    fails(&place.install(&[]), "has no bark in it");
+    assert_eq!(fs::read_dir(place.path("home")).unwrap().count(), 0);
 }
 
 /// bark would run, and no session would be woken.
@@ -353,10 +386,7 @@ fn a_second_program_that_does_not_run_here_stops_it_too() {
     place.release("1.0.0");
     let packed = place.path("packed");
     write_program(&packed.join("bark-claude"), "#!/bin/sh\nexit 1\n");
-    let mut tar = Command::new("tar");
-    tar.arg("-czf").arg(place.archive()).arg("-C").arg(&packed);
-    assert!(run(tar.args(PROGRAMS).arg("LICENSE")).status.success());
-    place.sums();
+    place.pack(&PROGRAMS);
     fails(&place.install(&[]), "does not run");
     assert!(!place.installed().exists());
 }

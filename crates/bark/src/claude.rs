@@ -5,7 +5,7 @@ use std::error::Error;
 use std::io::ErrorKind;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, Output, Stdio};
 
 use crate::private::Names;
 
@@ -19,41 +19,38 @@ pub fn run(args: &[&str]) -> Result<ExitCode, Box<dyn Error>> {
 
 /// For a bug report: an update that stopped half way leaves an older or a newer one.
 pub fn version() -> String {
-    let ran = program().and_then(|mut it| Ok(it.arg("--version").stdin(Stdio::null()).output()?));
-    match ran {
+    match ask("--version") {
         Ok(ran) if ran.status.success() => {
             let said = String::from_utf8_lossy(&ran.stdout);
             let said = said.trim().strip_prefix("bark-claude ");
             crate::private::version(said.unwrap_or("says nothing"))
         }
         Ok(_) => "fails".into(),
-        Err(error) if is_missing(&*error) => "missing".into(),
+        Err((ErrorKind::NotFound, _)) => "missing".into(),
         Err(_) => "does not start".into(),
     }
 }
 
-fn is_missing(error: &(dyn Error + 'static)) -> bool {
-    let error = error.downcast_ref::<std::io::Error>();
-    error.is_some_and(|it| it.kind() == ErrorKind::NotFound)
-}
-
 /// For a bug report.
 pub fn state(names: &mut Names) -> Vec<String> {
-    let ran = program().and_then(|mut it| {
-        let ran = it.arg("state").stdin(Stdio::null()).output();
-        ran.map_err(|error| why(&it, &error).into())
-    });
-    match ran {
+    match ask("state") {
         Ok(ran) if !ran.status.success() => vec!["bark-claude failed.".into()],
         Ok(ran) => {
             let said = String::from_utf8_lossy(&ran.stdout);
             said.lines().map(|line| names.text(line)).collect()
         }
-        Err(error) => vec![names.text(&error.to_string())],
+        Err((_, why)) => vec![names.text(&why)],
     }
 }
 
-fn program() -> Result<Command, Box<dyn Error>> {
+/// What it prints for one argument, or why it did not run.
+fn ask(argument: &str) -> Result<Output, (ErrorKind, String)> {
+    let mut program = program().map_err(|error| (error.kind(), error.to_string()))?;
+    let ran = program.arg(argument).stdin(Stdio::null()).output();
+    ran.map_err(|error| (error.kind(), why(&program, &error)))
+}
+
+fn program() -> std::io::Result<Command> {
     let bark = std::env::current_exe()?;
     let beside = |bark: &Path| bark.with_file_name("bark-claude");
     let mut extension = beside(&bark);

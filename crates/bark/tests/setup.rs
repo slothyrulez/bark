@@ -525,11 +525,8 @@ fn without_its_second_program_it_says_so_and_no_prompt_is_rejected() {
 #[test]
 fn through_a_link_in_another_folder_it_finds_its_second_program() {
     let home = Home::new();
-    let folder = home.path("programs");
-    fs::create_dir(&folder).unwrap();
-    copy(&folder.join("bark"));
     let link = home.path("bark");
-    symlink(folder.join("bark"), &link).unwrap();
+    symlink(BARK, &link).unwrap();
     let said = said(run(&mut home.command(&link, &[])));
     assert!(said.contains("Nothing has changed yet"), "{said}");
 }
