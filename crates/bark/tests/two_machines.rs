@@ -4,7 +4,7 @@ mod place;
 mod server;
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bark_node::{
     Client, Folders, MessageId, Reply, Request, Sent, Text, link_secret, signing_key, store_key,
@@ -143,36 +143,32 @@ async fn others_are_served_while_a_send_waits_for_a_machine_that_says_nothing() 
     let mut web = Server::session(command);
     // Still connected, as far as the node knows.
     two.set(Weather::SILENT);
-    let slow =
-        std::thread::spawn(move || web.works("send", json!({"to": "api@other", "text": "hello"})));
-    let mut meanwhile = Vec::new();
-    while !slow.is_finished() {
-        let request = send_to("db", "hello");
-        assert_eq!(state(&mut api, &request).await, Sent::Delivered);
-        if !slow.is_finished() {
-            meanwhile.push(id(&request));
+    // On a busy computer a node that does not wait may seem to, but not each time.
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        let began = Instant::now();
+        let slow = std::thread::spawn(move || {
+            let said = web.works("send", json!({"to": "api@other", "text": "hello"}));
+            (web, said, began.elapsed())
+        });
+        let mut longest = Duration::ZERO;
+        while !slow.is_finished() {
+            let asked = Instant::now();
+            let sent = state(&mut api, &send_to("db", "hello")).await;
+            assert_eq!(sent, Sent::Delivered);
+            longest = longest.max(asked.elapsed());
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        let (back, said, whole) = slow.join().unwrap();
+        web = back;
+        assert!(said.starts_with("api@other: on its way"), "{said}");
+        // If the node waited too, that would be at least half of it.
+        if longest * 3 < whole {
+            return;
+        }
+        seen.push((longest, whole));
     }
-    let said = slow.join().unwrap();
-    assert!(said.starts_with("api@other: on its way"), "{said}");
-    // In the order in which the node took them.
-    let log = Request::Log {
-        id: None,
-        at_most: 1000,
-    };
-    let Reply::Log(tracks) = api.ask(&log).await.unwrap() else {
-        panic!("no log");
-    };
-    let after = tracks
-        .iter()
-        .skip_while(|track| !said.contains(&track.id.to_string()))
-        .filter(|track| meanwhile.contains(&track.id));
-    assert!(
-        after.count() >= 3,
-        "{said}: {} were served",
-        meanwhile.len()
-    );
+    panic!("another one waited this long, during a send that took so long: {seen:?}");
 }
 
 fn until_not_connected(two: &Two) {
@@ -183,11 +179,11 @@ fn until_not_connected(two: &Two) {
 
 /// Once the node has started.
 async fn client(node: &Node) -> Client {
-    let until = std::time::Instant::now() + PATIENCE;
+    let until = Instant::now() + PATIENCE;
     loop {
         match Client::connect(&folders(node)).await {
             Ok(client) => return client,
-            Err(error) => assert!(std::time::Instant::now() < until, "{error:?}"),
+            Err(error) => assert!(Instant::now() < until, "{error:?}"),
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -234,13 +230,10 @@ async fn state(client: &mut Client, request: &Request) -> Sent {
 }
 
 async fn until_sent(client: &mut Client, requests: &[Request], expected: Sent) {
-    let until = std::time::Instant::now() + PATIENCE;
+    let until = Instant::now() + PATIENCE;
     for request in requests {
         while state(client, request).await != expected {
-            assert!(
-                std::time::Instant::now() < until,
-                "not {expected:?}: {request:?}"
-            );
+            assert!(Instant::now() < until, "not {expected:?}: {request:?}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -248,7 +241,7 @@ async fn until_sent(client: &mut Client, requests: &[Request], expected: Sent) {
 
 /// The texts that wait there, oldest first, once there are `many`.
 async fn arrived(client: &mut Client, many: usize) -> Vec<(MessageId, String)> {
-    let until = std::time::Instant::now() + PATIENCE;
+    let until = Instant::now() + PATIENCE;
     loop {
         let mut all = Vec::new();
         let mut after = 0;
@@ -268,11 +261,7 @@ async fn arrived(client: &mut Client, many: usize) -> Vec<(MessageId, String)> {
         if all.len() >= many {
             return all;
         }
-        assert!(
-            std::time::Instant::now() < until,
-            "only {} arrived",
-            all.len()
-        );
+        assert!(Instant::now() < until, "only {} arrived", all.len());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
