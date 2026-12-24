@@ -960,6 +960,7 @@ impl Node {
                     notices,
                     pairings,
                     labels,
+                    newer: Vec::new(),
                 })
             }
             Request::Ack(ids) => {

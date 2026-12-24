@@ -82,12 +82,26 @@ async fn stay(session: Arc<Mutex<Session>>) {
 const HELP: &str = "You can call it again. If it keeps failing, ask your user to run `bark status`. \
 It names the log of the node. If none runs, `bark node` in a terminal shows why.";
 
+/// For the user, because no agent can do it.
+const RECONNECT: &str = "Ask your user to reconnect bark's MCP server in this session (in Claude Code: \
+`/mcp reconnect bark`)";
+
+fn why(error: &ClientError) -> String {
+    match error {
+        ClientError::OtherVersion => format!(
+            "the node and the bark tools of this session are different versions. No message is lost. \
+            {RECONNECT}. If that does not help, the node is the older one: it has to be started again"
+        ),
+        error => format!("{error}. {HELP}"),
+    }
+}
+
 /// Why a request has no answer.
 #[derive(Debug, thiserror::Error)]
 enum Failure {
-    #[error("Nothing was done: {0}. {HELP}")]
+    #[error("Nothing was done: {}", why(.0))]
     Undone(ClientError),
-    #[error("It is not certain whether this was done: {0}. {HELP}")]
+    #[error("It is not certain whether this was done: {}", why(.0))]
     Uncertain(ClientError),
     #[error("The call was cancelled, and nothing was done.")]
     Cancelled,
@@ -147,10 +161,15 @@ impl Session {
                 self.client = Some(client);
                 return Err(Failure::Cancelled);
             }
-            if let Ok(reply) = client.ask(request).await {
-                return Ok(self.answered(client, request, reply));
+            match client.ask(request).await {
+                Ok(reply) => return Ok(self.answered(client, request, reply)),
+                // It would say the same again.
+                Err(error @ ClientError::OtherVersion) => {
+                    self.client = Some(client);
+                    return Err(Failure::Uncertain(error));
+                }
+                Err(_) => asked = true,
             }
-            asked = true;
         }
         let failed = |error| match asked {
             true => Failure::Uncertain(error),
