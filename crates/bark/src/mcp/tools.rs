@@ -706,6 +706,8 @@ struct OneMessage {
     broadcast: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sent_at: Option<String>,
     /// The agent may not have seen that list, if the call was cancelled.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     listed_before: bool,
@@ -731,6 +733,8 @@ struct OneHop {
     to: String,
     verified: String,
     sent: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sent_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     in_reply_to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -796,12 +800,20 @@ impl Machines {
             to: to.unwrap_or_else(|| format!("{} on machine {}", hop.to, hop.to_machine)),
             verified,
             sent: ago(hop.sent_at_ms),
+            sent_at: exact(hop.sent_at_ms),
             in_reply_to: hop.in_reply_to.map(|id| id.to_string()),
             content_type: hop.content_type.as_ref().map(ContentType::to_string),
             invisible_characters_removed,
             text,
         }
     }
+}
+
+/// By the clock of the machine that sent it, which may say anything.
+fn exact(sent_at_ms: u64) -> Option<String> {
+    let seconds = i64::try_from(sent_at_ms / 1000).ok()?;
+    let at = Timestamp::from_second(seconds).ok()?;
+    Some(at.to_string())
 }
 
 fn one_message(machines: &Machines, waiting: Waiting) -> OneMessage {
@@ -837,6 +849,7 @@ fn one_message(machines: &Machines, waiting: Waiting) -> OneMessage {
         verified,
         broadcast: message.broadcast.map(|Broadcast::Quiet| TO_ALL),
         sent: Some(ago(message.sent_at_ms)),
+        sent_at: exact(message.sent_at_ms),
         listed_before: waiting.seen,
         in_reply_to: message.in_reply_to.map(|id| id.to_string()),
         content_type: message.content_type.as_ref().map(ContentType::to_string),
@@ -928,7 +941,7 @@ fn list(
         };
         let at = Timestamp::from_millisecond(news.at).map(|at| at.to_string());
         OnePairing {
-            what,
+            what: format!("{what} This is news: it needs no `ack` and no answer."),
             label: label.to_string(),
             machine: news.machine.to_string(),
             at: at.unwrap_or_else(|_| news.at.to_string()),

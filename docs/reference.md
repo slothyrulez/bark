@@ -210,11 +210,15 @@ Lists what waits, oldest first. Listing ends nothing. If there is more, the answ
       "from": "web@desk",
       "verified": "from the machine you call desk, unchanged on the way. It calls the session web: that is only its word",
       "sent": "just now",
+      "sent_at": "2026-12-24T09:12:31Z",
       "text": "Does the branch new-form build there?"
     }
   ]
 }
 ```
+
+`sent_at` is the exact time in UTC, by the clock of the machine that sent it. It is missing if that machine
+says something that is no time.
 
 A message may also have:
 
@@ -320,6 +324,7 @@ send {"to": "tests@laptop", "forward": "e7211d4f-ce3f-498c-8eba-f7e6812e96fd", "
     "to": "api@desk",
     "verified": "written on the machine you call desk, unchanged since. It calls the session web: that is only its word",
     "sent": "just now",
+    "sent_at": "2026-12-24T09:12:31Z",
     "text": "The branch new-form is merged."
   }
 ]

@@ -17,6 +17,7 @@ use bark_node::{
 use bark_proto::{Draft, Message, MessageId, SigningKey, Text};
 use bark_testkit::process::{LIMIT, ended};
 use bark_testkit::wait::{poll_until, poll_until_for};
+use jiff::Timestamp;
 use place::{BARK, Place, ask};
 use rustix::process::{Signal, kill_process};
 use serde_json::{Value, json};
@@ -194,6 +195,14 @@ fn two(place: &Place) -> (Server, Server) {
     (api, web)
 }
 
+/// Takes the exact time out, which is another one in each run.
+fn just_now(message: &mut Value) {
+    let at = message.as_object_mut().unwrap().remove("sent_at").unwrap();
+    let at: Timestamp = at.as_str().unwrap().parse().unwrap();
+    let ago = Timestamp::now().as_second() - at.as_second();
+    assert!((0..60).contains(&ago), "{at}");
+}
+
 #[test]
 fn two_sessions_hold_a_conversation() {
     let place = Place::new();
@@ -204,7 +213,8 @@ fn two_sessions_hold_a_conversation() {
     let said = api.works("send", order);
     assert_eq!(said.lines().count(), 1, "one copy: {said}");
     let id = said.strip_prefix("web: delivered, id ").unwrap();
-    let inbox = web.inbox();
+    let mut inbox = web.inbox();
+    just_now(&mut inbox["messages"][0]);
     assert_eq!(
         inbox,
         json!({"note": NOTE, "messages": [{
@@ -1600,6 +1610,35 @@ fn inbox_with(place: &Place, messages: Vec<Message>, pairings: Vec<PairingNews>)
     serde_json::from_str(&answer(&mut web)).unwrap()
 }
 
+/// The time is only that machine's word, and a wrong one must not hide the message.
+#[test]
+fn the_inbox_shows_when_a_message_was_sent_if_that_can_be_a_time() {
+    let sent = |sent_at_ms| Draft {
+        id: MessageId::random(),
+        from: "api".parse().unwrap(),
+        to: "web".parse().unwrap(),
+        to_machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
+        in_reply_to: None,
+        depth: 0,
+        broadcast: None,
+        no_hurry: false,
+        sent_at_ms,
+        content_type: None,
+        text: Text::from("hello"),
+    };
+    let sign = |at| {
+        SigningKey::from_bytes(&[2; 32])
+            .sign(sent(at))
+            .into_message()
+    };
+    let messages = [1_797_883_064_999, u64::MAX].map(sign).to_vec();
+    let said = inbox_with(&Place::new(), messages, vec![]);
+    let messages = said["messages"].as_array().unwrap();
+    let times: Vec<_> = messages.iter().map(|it| &it["sent_at"]).collect();
+    assert_eq!(times, [&json!("2026-12-21T19:57:44Z"), &Value::Null]);
+    assert_eq!(messages[1]["text"], "hello");
+}
+
 fn news(change: Change, label: &str) -> PairingNews {
     PairingNews {
         change,
@@ -1623,13 +1662,15 @@ fn the_inbox_says_which_machines_were_paired_and_by_whom_not() {
         said["pairings"],
         json!([
             {
-                "what": "This machine was paired with nook. Messages from nook can reach you now.",
+                "what": "This machine was paired with nook. Messages from nook can reach you now. \
+                    This is news: it needs no `ack` and no answer.",
                 "label": "nook",
                 "machine": machine,
                 "at": "2026-12-21T19:57:44Z",
             },
             {
-                "what": "The pairing with nano was ended. Messages to nano are not sent any more.",
+                "what": "The pairing with nano was ended. Messages to nano are not sent any more. \
+                    This is news: it needs no `ack` and no answer.",
                 "label": "nano",
                 "machine": machine,
                 "at": "2026-12-21T19:57:44Z",
@@ -1689,9 +1730,10 @@ fn a_forward_shows_who_wrote_it_to_whom_and_who_passed_it_on() {
     );
     assert!(said.starts_with("db: delivered"), "{said}");
 
-    let got = db.inbox()["messages"][0].clone();
+    let mut got = db.inbox()["messages"][0].clone();
     assert_eq!(got["from"], "web");
     assert_eq!(got["text"], "see what api says");
+    just_now(&mut got["forwarded"][0]);
     assert_eq!(
         got["forwarded"],
         json!([{
