@@ -170,7 +170,7 @@ fn it_puts_the_service_in_and_takes_it_out() {
     fs::remove_file(home.path("calls")).unwrap();
     let said = home.works(&["service", "--remove"]);
     assert!(said.contains("does not run as a service"), "{said}");
-    assert_eq!(home.calls(), "");
+    assert_eq!(home.calls(), "--user is-active bark.service\n");
 }
 
 #[test]
@@ -243,6 +243,30 @@ fn a_service_whose_unit_was_deleted_still_runs_the_node() {
     let said = home.works(&["service", "--write"]);
     assert!(said.contains("runs as a service now"), "{said}");
     assert!(!said.contains("A node runs already"), "{said}");
+
+    fs::remove_file(home.unit()).unwrap();
+    fs::remove_file(home.path("calls")).unwrap();
+    let said = home.works(&["service", "--remove"]);
+    assert!(said.contains("no longer runs as a service"), "{said}");
+    assert!(
+        home.calls().contains("disable --now bark.service"),
+        "{}",
+        home.calls()
+    );
+}
+
+/// Without the file nobody knows whose it is, and it may be the service of the user's other folders.
+#[test]
+fn a_service_without_its_unit_that_runs_no_node_of_these_folders_is_left_alone() {
+    let home = Home::new();
+    fs::write(home.path("active"), "active").unwrap();
+    let said = home.works(&["service", "--remove"]);
+    assert!(said.contains("other folders"), "{said}");
+    assert!(
+        said.contains("systemctl --user disable --now bark.service"),
+        "{said}"
+    );
+    assert!(!home.calls().contains("disable"), "{}", home.calls());
 }
 
 #[tokio::test]

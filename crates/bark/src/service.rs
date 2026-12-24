@@ -117,13 +117,26 @@ pub fn service(change: Change) -> Result<ExitCode> {
             }
             said
         }
-        (Change::Remove, None) if before.is_none() => {
-            return say("bark does not run as a service.\n");
-        }
         (Change::Remove, None) => {
             let was_active = is_active();
+            if before.is_none() {
+                if !was_active {
+                    return say("bark does not run as a service.\n");
+                }
+                // systemd runs it on after somebody deleted its file, which said for which folders it is.
+                if !runs(&folders, Duration::ZERO) {
+                    return say(&format!(
+                        "systemd still runs {UNIT}, but {} was deleted. No node runs for these folders, so \
+                        it may be for other folders, and nothing changed. To end it:\n  \
+                        systemctl --user disable --now {UNIT}\n",
+                        path.display()
+                    ));
+                }
+            }
             systemctl(&["disable", "--now", UNIT])?;
-            fs::remove_file(&path)?;
+            if before.is_some() {
+                fs::remove_file(&path)?;
+            }
             systemctl(&["daemon-reload"])?;
             return say(if was_active {
                 "bark no longer runs as a service. Its node stopped, and the next session starts it again.\n"
