@@ -45,7 +45,14 @@ case "$2" in
         while kill -0 "$(cat "$HOME/node")" 2>/dev/null; do sleep 0.02; done
         setsid "$BARK" node --background </dev/null >/dev/null 2>&1 &
         echo $! > "$HOME/node" ;;
-    disable) rm -f "$HOME/enabled" "$HOME/active" ;;
+    show)
+        echo "MainPID=$(cat "$HOME/node" 2>/dev/null || echo 0)"
+        echo "ActiveState=$(cat "$HOME/active" 2>/dev/null || echo inactive)" ;;
+    stop) rm -f "$HOME/active" ;;
+    disable)
+        [ -e "$HOME/enabled" ] || [ -e "$HOME/config/systemd/user/bark.service" ] ||
+            { echo "Unit bark.service does not exist" >&2; exit 1; }
+        rm -f "$HOME/enabled" "$HOME/active" ;;
 esac
 "#;
 
@@ -53,6 +60,9 @@ esac
 const LOGINCTL: &str = r#"#!/bin/sh
 cat "$HOME/linger" 2>/dev/null || echo no
 "#;
+
+/// The question whether systemd runs a service whose file is gone.
+const ASKED: &str = "--user show --property=ActiveState,MainPID bark.service\n";
 
 struct Home {
     place: Place,
@@ -141,7 +151,7 @@ fn it_shows_the_unit_and_changes_nothing() {
     }
     assert!(!shown.contains("WatchdogSec"), "{shown}");
     assert!(!home.unit().exists());
-    assert_eq!(home.calls(), "");
+    assert_eq!(home.calls(), ASKED);
 }
 
 #[test]
@@ -154,7 +164,7 @@ fn it_puts_the_service_in_and_takes_it_out() {
     assert!(shown.contains(&unit), "{unit}\n{shown}");
     assert_eq!(
         home.calls(),
-        "--user daemon-reload\n--user enable --now bark.service\n"
+        format!("{ASKED}--user daemon-reload\n--user enable --now bark.service\n")
     );
     let again = home.works(&["service"]);
     assert!(again.contains("runs as a service already"), "{again}");
@@ -170,7 +180,7 @@ fn it_puts_the_service_in_and_takes_it_out() {
     fs::remove_file(home.path("calls")).unwrap();
     let said = home.works(&["service", "--remove"]);
     assert!(said.contains("does not run as a service"), "{said}");
-    assert_eq!(home.calls(), "--user is-active bark.service\n");
+    assert_eq!(home.calls(), ASKED);
 }
 
 #[test]
@@ -243,30 +253,56 @@ fn a_service_whose_unit_was_deleted_still_runs_the_node() {
     let said = home.works(&["service", "--write"]);
     assert!(said.contains("runs as a service now"), "{said}");
     assert!(!said.contains("A node runs already"), "{said}");
+}
 
-    fs::remove_file(home.unit()).unwrap();
-    fs::remove_file(home.path("calls")).unwrap();
-    let said = home.works(&["service", "--remove"]);
-    assert!(said.contains("no longer runs as a service"), "{said}");
-    assert!(
-        home.calls().contains("disable --now bark.service"),
-        "{}",
-        home.calls()
-    );
+/// Also one that is not enabled: systemd does not disable what has neither a file nor a link.
+#[test]
+fn a_service_whose_unit_was_deleted_is_shown_and_taken_out() {
+    for is_enabled in [true, false] {
+        let home = Home::new();
+        home.works(&["service", "--write"]);
+        fs::remove_file(home.unit()).unwrap();
+        if !is_enabled {
+            fs::remove_file(home.path("enabled")).unwrap();
+        }
+        let said = home.works(&["service"]);
+        assert!(said.contains("was deleted"), "{said}");
+        let said = home.works(&["service", "--remove"]);
+        assert!(said.contains("no longer runs as a service"), "{said}");
+        assert!(!home.path("active").exists(), "{}", home.calls());
+        assert!(!home.path("enabled").exists(), "{}", home.calls());
+    }
 }
 
 /// Without the file nobody knows whose it is, and it may be the service of the user's other folders.
-#[test]
-fn a_service_without_its_unit_that_runs_no_node_of_these_folders_is_left_alone() {
+#[tokio::test]
+async fn a_service_without_its_unit_that_may_be_for_other_folders_is_left_alone() {
     let home = Home::new();
-    fs::write(home.path("active"), "active").unwrap();
-    let said = home.works(&["service", "--remove"]);
-    assert!(said.contains("other folders"), "{said}");
-    assert!(
-        said.contains("systemctl --user disable --now bark.service"),
-        "{said}"
-    );
-    assert!(!home.calls().contains("disable"), "{}", home.calls());
+    // The node that a session started for these folders is not the one of the service.
+    let _started = home.place.node().await;
+    // systemd starts its node again in a moment. Then one runs that is not from these folders.
+    for (active, node) in [("activating", "0"), ("active", "1")] {
+        fs::write(home.path("active"), active).unwrap();
+        fs::write(home.path("node"), node).unwrap();
+        let said = home.works(&["service", "--remove"]);
+        assert!(said.contains("other folders"), "{said}");
+        assert!(
+            said.contains("systemctl --user stop bark.service"),
+            "{said}"
+        );
+        assert!(home.path("active").exists(), "{}", home.calls());
+    }
+}
+
+#[test]
+fn it_does_not_say_that_there_is_no_service_when_systemd_does_not_answer() {
+    for (file, why) in [("nobus", "user scope bus"), ("hang", "in time")] {
+        let home = Home::new();
+        fs::write(home.path(file), "").unwrap();
+        let ran = run(&mut home.command(&["service", "--remove"]));
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(!ran.status.success() && said.contains(why), "{ran:?}");
+    }
 }
 
 #[tokio::test]

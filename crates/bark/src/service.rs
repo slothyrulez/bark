@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use bark_node::{Client, Folders, runtime_in};
+use bark_node::{Client, Folders, Process, runtime_in};
 use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::setup::Change;
@@ -65,6 +65,17 @@ pub fn service(change: Change) -> Result<ExitCode> {
                     .and_then(program_of)
                     .map(|it| format!("{} runs {it} now. ", path.display())),
             };
+            let still_runs = before.is_none()
+                && !matches!(without_file(&folders), Ok(WithoutFile::Gone) | Err(_));
+            let now = now.or_else(|| {
+                still_runs.then(|| {
+                    format!(
+                        "systemd still runs {UNIT}, but {} was deleted. `bark service --remove` ends it, unless it is \
+                        for other folders. ",
+                        path.display()
+                    )
+                })
+            });
             format!(
                 "{}bark would write {}:\n\n{unit}\nand run:\n  systemctl --user daemon-reload\n  \
                 systemctl --user enable --now {UNIT}\n\n`bark service --write` does that.\n",
@@ -118,25 +129,30 @@ pub fn service(change: Change) -> Result<ExitCode> {
             said
         }
         (Change::Remove, None) => {
-            let was_active = is_active();
-            if before.is_none() {
-                if !was_active {
-                    return say("bark does not run as a service.\n");
+            let was_active = match before {
+                Some(_) => {
+                    let was_active = is_active();
+                    systemctl(&["disable", "--now", UNIT])?;
+                    fs::remove_file(&path)?;
+                    was_active
                 }
-                // systemd runs it on after somebody deleted its file, which said for which folders it is.
-                if !runs(&folders, Duration::ZERO) {
-                    return say(&format!(
-                        "systemd still runs {UNIT}, but {} was deleted. No node runs for these folders, so \
-                        it may be for other folders, and nothing changed. To end it:\n  \
-                        systemctl --user disable --now {UNIT}\n",
-                        path.display()
-                    ));
-                }
-            }
-            systemctl(&["disable", "--now", UNIT])?;
-            if before.is_some() {
-                fs::remove_file(&path)?;
-            }
+                None => match without_file(&folders)? {
+                    WithoutFile::Gone => return say("bark does not run as a service.\n"),
+                    WithoutFile::Others => {
+                        return say(&format!(
+                            "systemd still runs {UNIT}, but {} was deleted. It may be for other folders, so \
+                            nothing changed. To end it:\n  systemctl --user stop {UNIT}\n",
+                            path.display()
+                        ));
+                    }
+                    WithoutFile::Ours => {
+                        systemctl(&["stop", UNIT])?;
+                        // It fails if the service was not enabled, and then there is nothing to do.
+                        let _ = systemctl(&["disable", UNIT]);
+                        true
+                    }
+                },
+            };
             systemctl(&["daemon-reload"])?;
             return say(if was_active {
                 "bark no longer runs as a service. Its node stopped, and the next session starts it again.\n"
@@ -187,6 +203,32 @@ fn now(folders: &Folders) -> Now {
         (_, "active") => Now::NotEnabled(enabled),
         _ => Now::Stopped { enabled, active },
     }
+}
+
+/// What systemd still runs after somebody deleted the unit's file, which said for which folders it is.
+enum WithoutFile {
+    Gone,
+    /// Its node is the one of these folders.
+    Ours,
+    /// Or it has no node at the moment.
+    Others,
+}
+
+fn without_file(folders: &Folders) -> Result<WithoutFile> {
+    let asked = ["show", "--property=ActiveState,MainPID", UNIT];
+    let said = output(&asked, Some(Instant::now() + ANSWERS))?;
+    let value = |name: &str| {
+        let line = said.lines().find_map(|line| line.strip_prefix(name));
+        line.ok_or(format!("systemctl --user show {UNIT} did not say {name}"))
+    };
+    if ["inactive", "failed"].contains(&value("ActiveState=")?) {
+        return Ok(WithoutFile::Gone);
+    }
+    let its = value("MainPID=")?.parse().ok();
+    Ok(match node(folders) {
+        Some(node) if Some(node.pid) == its => WithoutFile::Ours,
+        _ => WithoutFile::Others,
+    })
 }
 
 /// How a node that a session started gives way to the service.
@@ -382,6 +424,12 @@ fn program_of(unit: &str) -> Option<String> {
             .unwrap_or(line)
             .into(),
     )
+}
+
+/// The one that answers for these folders.
+#[tokio::main(flavor = "current_thread")]
+async fn node(folders: &Folders) -> Option<Process> {
+    Client::connect(folders).await.ok()?.node()
 }
 
 /// Whether a node can be reached within `patience`.
