@@ -17,6 +17,8 @@ that, so there is no way back to 0.2.0.
   that something may have been done, and to try again
 - **`bark restart` stops the node and starts the installed one**, after an update or a change of the configuration. It says which
   version runs then, and whether the link is open. It also restarts the service, and hands a node that a session started over to it
+- **`inbox` shows the exact time of each message** as `sent_at`, next to "5 h ago", and says that the news of a pairing needs no
+  `ack`
 - **A wrong name in a list no longer stops the message to the others.** `send` says for each name what became of it. An answer to a
   message still goes to all or to nobody, because it also ends the question
 - **A message to everybody reaches the sessions on all paired machines.** `send` to `*` was for one machine only. It still wakes
