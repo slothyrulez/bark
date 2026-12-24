@@ -17,7 +17,7 @@ use tempfile::TempDir;
 /// there, or cannot reach systemd if the file `nobus` is there. `is-enabled` and `is-active` say what the files `enabled` and `active` hold. `start` and
 /// `enable --now` start the node as the unit would, or fail if the file `broken` is there. The service is
 /// then active, unless the file `taken` says that another node runs, or the file `idle` that it starts
-/// nothing. `start` takes two and a half seconds if the file `slow` is there.
+/// nothing. `restart` ends the node that this started, and starts another. `start` takes two and a half seconds if the file `slow` is there.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$HOME/calls"
 echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"
@@ -32,7 +32,13 @@ case "$2" in
     [ "$2" != start ] || [ ! -e "$HOME/slow" ] || sleep 2.5
         [ ! -e "$HOME/idle" ] || exit 0
         [ -e "$HOME/taken" ] || echo active > "$HOME/active"
-        setsid "$BARK" node --background </dev/null >/dev/null 2>&1 & ;;
+        setsid "$BARK" node --background </dev/null >/dev/null 2>&1 &
+        echo $! > "$HOME/node" ;;
+    restart)
+        kill "$(cat "$HOME/node")"
+        while kill -0 "$(cat "$HOME/node")" 2>/dev/null; do sleep 0.02; done
+        setsid "$BARK" node --background </dev/null >/dev/null 2>&1 &
+        echo $! > "$HOME/node" ;;
     disable) rm -f "$HOME/enabled" "$HOME/active" ;;
 esac
 "#;
@@ -197,23 +203,14 @@ async fn a_node_that_runs_already_is_left_alone_and_named() {
     assert!(said.contains("A node runs already"), "{said}");
     assert!(!said.contains("runs as a service now"), "{said}");
     // How to stop it, so that the service can take over.
-    assert!(said.contains("pkill"), "{said}");
+    assert!(said.contains("bark restart"), "{said}");
     // Shown again later: the same, and not that a `--write` would change it.
     let shown = home.works(&["service"]);
     assert!(
-        shown.contains("A node runs already") && shown.contains("pkill"),
+        shown.contains("A node runs already") && shown.contains("bark restart"),
         "{shown}"
     );
     assert!(!shown.contains("finishes"), "{shown}");
-    // The old node says goodbye to other machines for up to a second, and holds its lock meanwhile. A
-    // node that systemd starts before then ends at once, and is not tried again. Not run here: `pkill`
-    // would stop the nodes of all the tests that run now.
-    for said in [said, shown] {
-        let lines: Vec<_> = said.lines().map(str::trim).collect();
-        let at = |line: &str| lines.iter().position(|it| it.starts_with(line));
-        let (stop, wait, start) = (at("pkill "), at("sleep 2"), at("systemctl --user start"));
-        assert!(stop < wait && wait < start && stop.is_some(), "{said}");
-    }
     assert!(node.try_wait().unwrap().is_none());
     node.kill().unwrap();
 }
@@ -239,7 +236,7 @@ fn a_service_whose_unit_was_deleted_still_runs_the_node() {
     fs::remove_file(home.unit()).unwrap();
     let said = home.works(&["service", "--write"]);
     assert!(said.contains("runs as a service now"), "{said}");
-    assert!(!said.contains("pkill"), "{said}");
+    assert!(!said.contains("A node runs already"), "{said}");
 }
 
 #[tokio::test]
@@ -368,10 +365,7 @@ fn it_says_when_a_running_service_must_be_restarted() {
     assert!(!said.contains("restart"), "{said}");
     home.change(BARK, "/elsewhere/bark");
     let said = home.works(&["service", "--write"]);
-    assert!(
-        said.contains("systemctl --user restart bark.service"),
-        "{said}"
-    );
+    assert!(said.contains("bark restart"), "{said}");
 }
 
 /// For example from a shell with the folders of a trial.
@@ -624,5 +618,44 @@ fn showing_waits_for_systemd_only_a_moment() {
     assert!(
         said.contains("could not ask systemd") && said.contains("in time"),
         "{said}"
+    );
+}
+
+#[test]
+fn restart_leaves_a_service_to_systemd() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let before = home.place.the_node();
+    let said = home.works(&["restart"]);
+    assert!(said.starts_with("The node was restarted"), "{said}");
+    assert_ne!(home.place.the_node(), before);
+    assert!(
+        home.calls().ends_with("--user restart bark.service\n"),
+        "{}",
+        home.calls()
+    );
+}
+
+/// The node of a session gives way to the service.
+#[test]
+fn restart_hands_over_to_a_service_that_waits() {
+    let home = Home::new();
+    home.works(&["start-node"]);
+    fs::write(home.path("taken"), "").unwrap();
+    let said = home.works(&["service", "--write"]);
+    assert!(said.contains("bark restart"), "{said}");
+    fs::remove_file(home.path("taken")).unwrap();
+    let before = home.place.the_node();
+    home.works(&["restart"]);
+    assert_ne!(home.place.the_node(), before);
+    assert!(
+        home.calls().ends_with("--user start bark.service\n"),
+        "{}",
+        home.calls()
+    );
+    let own = fs::read_to_string(home.path("node")).unwrap();
+    assert_eq!(
+        own.trim(),
+        home.place.the_node().as_raw_nonzero().to_string()
     );
 }

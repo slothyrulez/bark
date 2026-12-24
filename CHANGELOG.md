@@ -13,6 +13,8 @@ that, so there is no way back to 0.2.0.
 
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for
+- **`bark restart` stops the node and starts the installed one**, after an update or a change of the configuration. It says which
+  version runs then, and whether the link is open. It also restarts the service, and hands a node that a session started over to it
 - **A message to everybody reaches the sessions on all paired machines.** `send` to `*` was for one machine only. It still wakes
   nobody, and says which machines it did not reach
 - **A message to everybody never comes back as a notice.** If you ended a pairing, its sender got one for each session of that

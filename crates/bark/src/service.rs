@@ -40,7 +40,7 @@ pub fn service(change: Change) -> Result<ExitCode> {
                     `journalctl --user -u {UNIT}` says why it ended, or the end of {}.\n",
                     folders.log().display()
                 ),
-                Now::Outside => format!("{path} is written and enabled. {}", hand_over(&program)),
+                Now::Outside => format!("{path} is written and enabled. {HAND_OVER}"),
                 Now::NotEnabled(enabled) => format!(
                     "systemd runs it, but {path} is {enabled}, so it does not start when you log in. \
                     `bark service --write` finishes that.\n"
@@ -107,15 +107,13 @@ pub fn service(change: Change) -> Result<ExitCode> {
             }
             // The unit may seem active until its node has seen that another one runs, so this does not ask again.
             let mut said = match runs && !was_active {
-                true => format!("The service is set up. {}", hand_over(&program)),
+                true => format!("The service is set up. {HAND_OVER}"),
                 false => "The node runs as a service now: systemd starts it again after a crash.\n"
                     .to_owned(),
             };
             if was_active && before.as_deref() != Some(&unit) {
                 // `enable --now` leaves a service that runs as it is.
-                said.push_str(&format!(
-                    "It still runs as it was set up before. To use the new setup:\n  systemctl --user restart {UNIT}\n"
-                ));
+                said.push_str("It still runs as it was set up before. To use the new setup:\n  bark restart\n");
             }
             said
         }
@@ -178,15 +176,20 @@ fn now(folders: &Folders) -> Now {
     }
 }
 
-/// How a node that a session started gives way to the service. The old node holds its lock while it says
-/// goodbye to other machines, for up to a second. A node that systemd starts before then ends at once, and
-/// is not tried again.
-fn hand_over(program: &Path) -> String {
-    format!(
-        "A node runs already, which a session started. The service takes over when it stops. To stop it \
-        now:\n  pkill -u \"$USER\" -fx \"{} node --background\"\n  sleep 2\n  systemctl --user start {UNIT}\n",
-        program.display()
-    )
+/// How a node that a session started gives way to the service.
+const HAND_OVER: &str = "A node runs already, which a session started. The service takes over when it \
+    stops. To have that now:\n  bark restart\n";
+
+/// If systemd runs the node of these folders, it starts it again, once the old one has ended. Whoever calls
+/// this looks at what became of the old node, so it tells of no error.
+pub fn restart(folders: &Folders, until: Instant) {
+    let unit = path().ok().and_then(|path| read(&path).ok()?);
+    let until = Some(until);
+    if unit.is_some_and(|unit| is_for(&unit, folders))
+        && state("is-active", until).is_ok_and(|it| it == "active")
+    {
+        let _ = output(&["restart", UNIT], until);
+    }
 }
 
 /// Whether systemd started a node for these folders, by `until`. Cheap when there is no unit: each client

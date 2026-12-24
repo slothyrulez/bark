@@ -21,13 +21,7 @@ sequenceDiagram
 
 1. Name the address that others reach each machine at in its `~/.config/bark/config.toml`, such as
    `listen = "192.168.1.5"`. An address of a VPN is a good choice.
-2. Restart its node, so that it reads this. Stop it with the command below, with the place of your bark. The sessions
-   start it again by themselves, and no message is lost:
-
-   ```
-   pkill -u "$USER" -fx "$HOME/.cargo/bin/bark node --background"
-   ```
-
+2. Run `bark restart`, so that its node reads this. The sessions connect again by themselves, and no message is lost.
 3. Let UDP ports 7710 and 7711 through the firewall, or the port that you gave and the one after it. The second one is
    open only while an invite is.
 4. Pair them:

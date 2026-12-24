@@ -1513,7 +1513,7 @@ impl Node {
     fn no_link(&self) -> Reply {
         Reply::Rejected(format!(
             "this machine does not listen to others yet. Name the address that they reach it at in {}, \
-             such as `listen = \"192.168.1.5\"`, and restart the node",
+             such as `listen = \"192.168.1.5\"`, and run `bark restart`",
             self.config_file.display()
         ))
     }
