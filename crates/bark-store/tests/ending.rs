@@ -9,7 +9,9 @@ use std::time::{Duration, SystemTime};
 use bark_proto::{
     Draft, EXPIRY_MAX, End, MachineKey, MessageId, Refusal, SessionName, SigningKey, Text, Verified,
 };
-use bark_store::{Acked, Limits, Notice, Part, Receipt, Received, Sent, Store, StoreKey};
+use bark_store::{
+    Acked, Limits, Notice, Part, Receipt, Received, Sent, Store, StoreError, StoreKey,
+};
 use tempfile::TempDir;
 use turso::{Builder, EncryptionOpts};
 
@@ -725,6 +727,35 @@ async fn what_ended_is_forgotten_after_30_days() {
         assert_eq!(here.sent(&message).await.is_some(), left == 1);
         assert_eq!(here.notices().await.len() as i64, left);
     }
+}
+
+/// Its first message is still kept, and only one can have the id.
+#[tokio::test]
+async fn an_id_that_another_mailbox_used_is_named_as_the_reason() {
+    let (mut here, there) = (Machine::new(1).await, Machine::new(2).await);
+    let question = there.message(&here);
+    here.handed(&question, HOUR).await;
+    let first = here.queue(&there, HOUR).await;
+    here.store.accepted(&there.key(), id(&first)).await.unwrap();
+    let again = here.key.sign(Draft {
+        id: id(&first),
+        from: web(),
+        in_reply_to: Some(id(&question)),
+        ..here.draft(&there)
+    });
+    let queued = here.store.queue(from_ref(&again), HOUR).await;
+    assert!(matches!(queued, Err(StoreError::IdUsed)), "{queued:?}");
+    assert_eq!(here.waiting().await, 1, "the question is not answered");
+
+    // The mailbox is forgotten, and its session comes back.
+    here.store.leave(&api()).await.unwrap();
+    here.wait(DAY * 31);
+    here.store.sweep().await.unwrap();
+    here.store.enter(Path::new("/api"), None).await.unwrap();
+    let fate = here.store.fate(&api(), id(&first)).await.unwrap();
+    assert_eq!(fate, None);
+    let queued = here.store.queue(from_ref(&first), HOUR).await;
+    assert!(matches!(queued, Err(StoreError::IdUsed)), "{queued:?}");
 }
 
 /// Its sender would never learn how it ended (D12), or it would come back as new (D2).

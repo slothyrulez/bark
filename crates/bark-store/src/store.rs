@@ -200,6 +200,9 @@ pub enum StoreError {
     Newer { found: i64, known: i64 },
     #[error("a text has at most {TEXT_MAX} bytes")]
     TooLong,
+    /// Asked again from the same mailbox, it is found with [`Store::fate`].
+    #[error("the id was used for another message")]
+    IdUsed,
     #[error("cannot open the database: {0}")]
     Io(#[from] io::Error),
     #[error("the database failed: {0}")]
