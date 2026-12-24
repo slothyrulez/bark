@@ -6,10 +6,8 @@ use std::net::SocketAddr;
 use std::{fmt, io};
 
 use bark_proto::{
-    ContentType, MachineKey, MachineName, MessageId, Presence, SessionAddress, SessionName, Text,
-};
-use bark_store::{
-    Acked, Break, Change, Checked, Load, Notices, Page, PairingNews, Queue, Reason, Renamed, Sent,
+    Acked, Break, Change, Checked, ContentType, Load, MachineKey, MachineName, MessageId, Notices,
+    Page, PairingNews, Presence, Queue, Reason, Renamed, Sent, SessionAddress, SessionName, Text,
     Track,
 };
 use serde::{Deserialize, Serialize};
@@ -176,7 +174,7 @@ impl Request {
     }
 
     /// Whether it is about which machines are paired.
-    pub(crate) fn pairs(&self) -> bool {
+    pub fn pairs(&self) -> bool {
         matches!(
             self,
             Self::Invite(_) | Self::Invited | Self::Join { .. } | Self::Unpair(_)

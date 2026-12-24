@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bark-client.workspace = true
 bark-link.workspace = true
 bark-proto.workspace = true
 bark-store.workspace = true
@@ -21,10 +22,6 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "process", "sync", "time"] }
 toml.workspace = true
 zeroize.workspace = true
-
-# Linux has /proc for this.
-[target.'cfg(target_os = "macos")'.dependencies]
-sysinfo.workspace = true
 
 [dev-dependencies]
 bark-testkit.workspace = true

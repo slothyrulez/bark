@@ -1,0 +1,26 @@
+[package]
+name = "bark-client"
+description = "What a program needs to talk to the node of its machine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bark-proto.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "process", "time"] }
+
+# Linux has /proc for this.
+[target.'cfg(target_os = "macos")'.dependencies]
+sysinfo.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+tempfile.workspace = true

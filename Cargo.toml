@@ -11,9 +11,10 @@ publish = false
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# Our own crates join this list with their first user: proto <- store, link <- node <- bark.
+# Our own crates join this list with their first user: proto <- client, store, link <- node <- bark.
 # Pre-1.0 crates are pinned exactly and upgraded deliberately.
 [workspace.dependencies]
+bark-client = { path = "crates/bark-client" }
 bark-link = { path = "crates/bark-link" }
 bark-node = { path = "crates/bark-node" }
 bark-proto = { path = "crates/bark-proto" }

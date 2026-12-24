@@ -336,7 +336,14 @@ fn only_places_in_bark_are_shown() {
     let user = User::new();
     let crates = bark_testkit::repository().join("crates");
     let mut places = vec!["crates/bark/src/mcp/tools.rs:12:5".to_owned()];
-    for name in ["bark", "bark-proto", "bark-store", "bark-link", "bark-node"] {
+    for name in [
+        "bark",
+        "bark-client",
+        "bark-proto",
+        "bark-store",
+        "bark-link",
+        "bark-node",
+    ] {
         for file in fs::read_dir(crates.join(name).join("src")).unwrap() {
             let file = file.unwrap().file_name().into_string().unwrap();
             if file.ends_with(".rs") {
@@ -403,7 +410,13 @@ fn each_report_is_a_file_of_its_own() {
 fn it_knows_the_words_of_all_errors_of_bark() {
     let crates = bark_testkit::repository().join("crates");
     let mut texts = Vec::new();
-    for name in ["bark-proto", "bark-store", "bark-link", "bark-node"] {
+    for name in [
+        "bark-client",
+        "bark-proto",
+        "bark-store",
+        "bark-link",
+        "bark-node",
+    ] {
         for file in fs::read_dir(crates.join(name).join("src")).unwrap() {
             let source = fs::read_to_string(file.unwrap().path()).unwrap();
             for text in source.split("#[error(\"").skip(1) {

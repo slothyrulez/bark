@@ -1,16 +1,15 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use bark_proto::{MachineKey, MachineName, SessionName};
+use bark_proto::{Change, MachineKey, MachineName, PairingNews, Reason, Sent, SessionName, Step};
 use data_encoding::HEXLOWER;
-use serde::{Deserialize, Serialize};
 use turso::{Connection, Row};
 
 use crate::history::{self, Subject, Way, change};
 use crate::outbox::expire_queued;
 use crate::store::whole;
 use crate::values::{milliseconds, parsed, unreadable, word};
-use crate::{Reason, Sent, Step, Store, StoreError};
+use crate::{Store, StoreError};
 
 /// How long an invite can be used.
 pub const INVITED: Duration = Duration::from_secs(10 * 60);
@@ -56,26 +55,6 @@ pub enum Pairing {
     /// Another machine has this label or this link key. The label of that one is in it: the user has
     /// to end that pairing first.
     Taken(MachineName),
-}
-
-/// What became of a pairing. Every mailbox hears it once.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairingNews {
-    pub change: Change,
-    /// What the user calls that machine.
-    pub label: MachineName,
-    pub machine: MachineKey,
-    /// In milliseconds since 1970, by this machine's clock.
-    pub at: i64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Change {
-    Paired,
-    /// It was paired before, and has another name or link key now.
-    Again,
-    Unpaired,
 }
 
 /// The paired machines, and the invite. There is at most one, and it does not outlive the node: its

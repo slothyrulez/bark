@@ -1,13 +1,11 @@
 //! Every step of every message, in rows that are only added. Each row has the hash of the one before
 //! in its own, so a row that is changed, removed or put in shows.
 
-use std::fmt;
-
-use serde::{Deserialize, Serialize};
+use bark_proto::{Break, Checked, Step, Why};
 use turso::{Connection, IntoParams, Row};
 
 use crate::values::{count, first, size, unreadable, word};
-use crate::{Step, Store, StoreError};
+use crate::{Store, StoreError};
 
 /// Of the digest of a row. A change of the form needs another label.
 const LABEL: &[u8] = b"bark history 1\0";
@@ -40,48 +38,6 @@ pub struct Entry {
     pub to: String,
     pub digest: Hash,
     pub hash: Hash,
-}
-
-/// What a check of the history found.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Checked {
-    /// How many rows there are.
-    pub steps: usize,
-    /// When the oldest was written, in milliseconds since 1970.
-    pub since: Option<i64>,
-    /// The first place where the chain does not fit.
-    pub broken: Option<Break>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Break {
-    /// The number of the row.
-    pub position: i64,
-    pub why: Why,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Why {
-    /// It is not as it was written, or does not follow from the one before.
-    Changed,
-    Missing,
-    /// It is older than all that are kept, or newer than the last one that was written.
-    Extra,
-    /// The last row has another hash than the one that was noted beside the table.
-    Last,
-}
-
-impl fmt::Display for Break {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let what = match self.why {
-            Why::Changed => "was changed, or does not follow from the one before",
-            Why::Missing => "is missing",
-            Why::Extra => "is not from bark",
-            Why::Last => "is not the one that bark wrote last",
-        };
-        write!(f, "step {} {what}", self.position)
-    }
 }
 
 /// What a row is about.

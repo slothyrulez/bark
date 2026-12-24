@@ -10,11 +10,17 @@ mod store;
 mod tracks;
 mod values;
 
-pub use history::{Break, Checked, Entry, Why};
+pub use history::Entry;
 pub use key::StoreKey;
-pub use machines::{Change, INVITED, Paired, Pairing, PairingNews, Partner};
-pub use mailbox::{Acked, Held, Limits, Page, Part, Receipt, Received, Sender, Unread, Waiting};
-pub use names::{Renamed, title_name};
-pub use outbox::{Notice, Notices, Offer, Reason, Sent};
+pub use machines::{INVITED, Paired, Pairing, Partner};
+pub use mailbox::{Held, Limits, Part, Receipt, Received, Sender, Unread};
+pub use names::title_name;
+pub use outbox::Offer;
 pub use store::{Store, StoreError};
-pub use tracks::{Load, Queue, Step, Track, Unended};
+pub use tracks::Unended;
+
+// What it answers with, and the node passes on.
+pub use bark_proto::{
+    Acked, Break, Change, Checked, Load, Notice, Notices, Page, PairingNews, Queue, Reason,
+    Renamed, Sent, Step, Track, Waiting, Why,
+};

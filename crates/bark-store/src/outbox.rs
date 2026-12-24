@@ -1,19 +1,19 @@
 use std::time::Duration;
 
 use bark_proto::{
-    EXPIRY_MAX, End, MachineKey, Message, MessageId, Refusal, SessionName, TEXT_MAX, Verified,
+    Acked, EXPIRY_MAX, End, MachineKey, Message, MessageId, Notice, Notices, Reason, Refusal, Sent,
+    SessionName, Step, TEXT_MAX, Verified,
 };
-use serde::{Deserialize, Serialize};
 use turso::Connection;
 
 use crate::history::{Way, change};
-use crate::mailbox::{Acked, Receipt, answer};
+use crate::mailbox::{Receipt, answer};
 use crate::store::whole;
 use crate::values::{
     first, from_json, from_word, length, milliseconds, parsed, read_messages, to_json, unreadable,
     word,
 };
-use crate::{Step, Store, StoreError};
+use crate::{Store, StoreError};
 
 /// Notices that nobody has seen, and those that `inbox` has listed but nobody has acknowledged.
 pub const NOTICE_NEW: i64 = 0;
@@ -25,59 +25,6 @@ pub const NOTICES: &str =
 
 /// The turn behind all others. `max(turn)` would read all of them each time.
 const LAST: &str = "coalesce((SELECT turn FROM outbox ORDER BY turn DESC LIMIT 1), 0) + 1";
-
-/// How far a message that was sent from here has come.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Sent {
-    /// It waits here, and is offered to the other side until that one has it.
-    Queued,
-    /// The other side has it on disk.
-    Delivered,
-    Acked,
-    Refused,
-    Expired,
-}
-
-/// Why a message was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Reason {
-    /// The user of this machine ended the pairing with the other one. No machine ever says this about
-    /// a message, so it is not a `Refusal`.
-    Unpaired,
-    /// The other machine said so.
-    #[serde(untagged)]
-    Refused(Refusal),
-}
-
-impl From<Refusal> for Reason {
-    fn from(refusal: Refusal) -> Self {
-        Self::Refused(refusal)
-    }
-}
-
-/// Tells a session that a message it sent was refused for good, or that its time ran out.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Notice {
-    pub id: MessageId,
-    pub to: SessionName,
-    pub to_machine: MachineKey,
-    pub end: End,
-    /// Why it was refused, or why it was still here when its time ran out. `None` if that is not
-    /// known.
-    pub reason: Option<Reason>,
-    /// The other machine said that it has it, so it may have been read. An older node leaves this out.
-    #[serde(default)]
-    pub delivered: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Notices {
-    pub notices: Vec<Notice>,
-    /// How many there are after these.
-    pub more: usize,
-}
 
 /// A message to send now.
 #[derive(Debug, Clone, PartialEq, Eq)]

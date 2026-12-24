@@ -1,58 +1,14 @@
 //! Where messages are and what happened to them, for the user. Nothing here holds what a message
 //! says, and looking changes nothing.
 
-use bark_proto::{End, MachineKey, MessageId, Refusal, SessionName};
+use bark_proto::{End, Load, MachineKey, MessageId, Queue, Refusal, Sent, Step, Track};
 use serde::{Deserialize, Serialize};
 use turso::Row;
 
 use crate::mailbox::State;
 use crate::names::resolve;
 use crate::values::{from_word, parsed, size, word};
-use crate::{Reason, Sent, Store, StoreError};
-
-/// What happened to a message, as far as this machine knows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Track {
-    pub id: MessageId,
-    pub from: SessionName,
-    pub from_machine: MachineKey,
-    pub to: SessionName,
-    pub to_machine: MachineKey,
-    /// The length of its text.
-    pub bytes: usize,
-    /// With the time of each, in milliseconds since 1970 by this machine's clock.
-    pub steps: Vec<(i64, Step)>,
-    /// Why the message before it was not taken. This one waits for that, which keeps their order.
-    pub behind: Option<Refusal>,
-    /// The mailbox here that it is from. `None` for another machine's, and from an older node.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from_mailbox: Option<i64>,
-    /// The mailbox here that it is in, or would get to now. `None` for another machine's, if there
-    /// is none, and from an older node.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to_mailbox: Option<i64>,
-    /// The message that it answers. `None` also from an older node, and for an older message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub in_reply_to: Option<MessageId>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Step {
-    /// A session here sent it.
-    Queued,
-    /// Its machine did not take it, and is asked again. Only the last time is known.
-    HeldBack(Refusal),
-    /// Its machine has it on disk.
-    Delivered,
-    /// It came from another machine.
-    Arrived,
-    /// Its session got it for the first time.
-    Listed,
-    Acked,
-    Expired,
-    Refused(Option<Reason>),
-}
+use crate::{Store, StoreError};
 
 /// What has not ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,33 +16,6 @@ pub struct Unended {
     /// All mailboxes, by name.
     pub mailboxes: Vec<Load>,
     pub queues: Vec<Queue>,
-}
-
-/// How much is in a mailbox.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Load {
-    pub name: SessionName,
-    pub unread: usize,
-    /// For an acknowledgement, also the unread ones.
-    pub waiting: usize,
-    /// Stays the same when the name changes, and is never used again. `None` from an older node.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mailbox: Option<i64>,
-    /// Of its last session, which only said so. `None` also from an older node.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation: Option<String>,
-}
-
-/// The messages that a session has not got yet.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Queue {
-    pub to: SessionName,
-    pub to_machine: MachineKey,
-    pub messages: usize,
-    /// When the oldest was sent, in milliseconds since 1970.
-    pub since: i64,
-    /// Why one of them was not taken, if that was only for now.
-    pub held_back: Option<Refusal>,
 }
 
 impl Store {

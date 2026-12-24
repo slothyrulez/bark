@@ -273,6 +273,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bark-client"
+version = "0.2.0"
+dependencies = [
+ "bark-proto",
+ "insta",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "bark-link"
 version = "0.2.0"
 dependencies = [
@@ -294,6 +309,7 @@ dependencies = [
 name = "bark-node"
 version = "0.2.0"
 dependencies = [
+ "bark-client",
  "bark-link",
  "bark-proto",
  "bark-store",
@@ -303,7 +319,6 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
- "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

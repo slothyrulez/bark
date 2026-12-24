@@ -1,0 +1,23 @@
+//! What a program needs to talk to the node of its machine: where that is, what one can ask it, and a
+//! connection. It knows neither the database nor the network.
+
+mod client;
+mod folders;
+mod local;
+mod process;
+
+pub use client::{Client, ClientError, launch};
+pub use folders::{Exposed, FolderError, Folders, open_private, runtime_in};
+pub use local::{
+    ALREADY_RUNNING, Elsewhere, History, LinkState, Machine, Missed, NOT_KNOWN, Outcome,
+    PairingCode, Reply, Request, Status, Unread, admit, check, line,
+};
+pub use process::{Process, started_by};
+
+// Parts of requests and replies.
+pub use bark_proto::{
+    Acked, Address, Break, Broadcast, Change, Checked, ContentType, DEPTH_MAX, End, Load,
+    MachineKey, MachineName, Message, MessageId, Notice, Notices, Page, PairingNews, Presence,
+    Queue, Reason, Refusal, Renamed, Sent, SessionAddress, SessionName, Step, Text, Track, Waiting,
+    Why,
+};
