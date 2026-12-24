@@ -15,6 +15,9 @@ To run `cargo` itself, install `kache`, which keeps what was built, or set `RUST
 Tests named `d01_…` to `d21_…` hold a promise about messages, such as that a message is stored once even if it arrives twice. The
 number is the same for all tests of one promise.
 
+**A new command, tool, option or reason goes into [the reference](docs/reference.md)** with an example that you ran. A test fails
+until its name is there. Whether the text and the examples are still right, only you can see.
+
 **A new decoder gets a fuzz target:**
 
 1. Add `fuzz/fuzz_targets/<name>.rs` and its `[[bin]]` in `fuzz/Cargo.toml`. Assert what must hold, not only that nothing

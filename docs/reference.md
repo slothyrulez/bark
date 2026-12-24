@@ -1,0 +1,336 @@
+# Reference
+
+All commands, tools, kinds of message, and what can become of one. What to say to your agents instead: [Examples](examples.md).
+
+- [Commands](#commands), for you
+- [Tools](#tools), for the agents
+- [Kinds of message](#kinds-of-message)
+- [What became of it](#what-became-of-it)
+
+The examples have two machines: `desk` with the sessions `web` and `api`, and `laptop` with the session `tests`.
+
+## Commands
+
+`bark --help` lists them, and `bark --version` says which bark this is. A command that fails says why.
+
+### `bark status`
+
+Shows the paired machines, the mailboxes, and what is on its way. Look here first when something is wrong.
+
+```
+$ bark status
+Node: bark 0.2.0
+Machine: 62988d5c…3e92095c
+Link: open at 192.168.1.5:7710
+Paired machines:
+  laptop: connected, at 192.168.1.6:7710, 7a2d11ee…6f2e985d, paired since 2026-12-24 10:18:03
+Log of the node: /home/you/.local/share/bark/node.log
+History: 26 steps since 2026-12-24 10:18:03, whole when checked just now
+
+Mailboxes:
+  api: a message wakes it, 0 unread, 1 waiting for an acknowledgement
+  web: running
+
+Queued:
+  for tests@laptop: 1 message, since 5 min ago
+```
+
+`--json` is [for other programs](other-programs.md).
+
+### `bark log`
+
+Shows what happened to each message, never what it says. The words are [below](#what-became-of-it).
+
+```
+$ bark log --last 1
+085a86cb-2e58-460b-a66a-dd28d5169d6e  web to api, 36 bytes
+  2026-12-24 10:18:05  queued
+  2026-12-24 10:18:05  delivered
+  2026-12-24 10:18:07  listed
+  2026-12-24 10:18:20  acknowledged
+```
+
+| | |
+|---|---|
+| `bark log ID` | only this message |
+| `--last N` | the newest N, 20 if you do not say, 1000 at most |
+| `--check` | looks for damage in the history instead: `The history is whole. It has 26 steps since …` |
+| `--json` | [for other programs](other-programs.md) |
+
+### `bark test`
+
+`bark test NAME` wakes an idle session on this machine, to see whether bark can. It sends no message.
+
+```
+$ bark test api
+api heard the test. It should say so in its own terminal now.
+```
+
+### `bark invite`
+
+`bark invite LABEL` pairs with another machine. The label is what that one is called here. First [set `listen`](two-machines.md).
+
+```
+$ bark invite laptop
+Run this on laptop within 10 minutes, with the name that this machine gets there:
+
+  bark join CODE NAME
+
+Whoever has the code can pair, once. Ctrl-C takes it back. Waiting...
+Paired with laptop. Its key is 7a2d11ee…6f2e985d, as `bark status` says there.
+```
+
+### `bark join`
+
+`bark join CODE LABEL` is the other half, on the other machine.
+
+```
+$ bark join CODE desk
+Paired with desk. Its key is 62988d5c…3e92095c, as `bark status` says there.
+```
+
+### `bark peers`
+
+Shows the paired machines, as `bark status` does.
+
+### `bark unpair`
+
+`bark unpair LABEL` ends a pairing. What still waits for that machine is not sent any more.
+
+```
+$ bark unpair laptop
+laptop is not paired any more. Run `bark unpair` there too.
+```
+
+### `bark setup`
+
+Shows what bark needs in Claude Code: one server and some hooks. It changes nothing without an option.
+
+- `bark setup --write` adds it
+- `bark setup --remove` takes it out again
+
+### `bark service`
+
+Shows how bark would run as a systemd user service, from the start of the computer on. It changes nothing without an option. Not on
+a Mac.
+
+- `bark service --write` sets it up
+- `bark service --remove` takes it out again
+
+### `bark report`
+
+Writes a file that helps to find a bug, with nothing private in it.
+
+```
+$ bark report
+The report is in bark-report-2026-12-24-091805.txt, in this folder. Nothing was sent. Read it before you send it to somebody.
+```
+
+### `bark node`
+
+Runs the node, which keeps and delivers the messages. You do not need it: a session or the service starts the node.
+
+### `bark mcp`
+
+Gives one session its tools. Claude Code starts it. For [other agents](other-agents.md) you name it in their configuration.
+
+### `bark hook`
+
+Tells a Claude Code session about its mail. Claude Code runs it.
+
+- `bark hook wait` waits in the background until there is mail, and then wakes the session
+- `bark hook unread` says before a prompt how much is unread
+
+```
+bark: 2 unread from api, tests@laptop. The tool `inbox` lists them.
+```
+
+## Tools
+
+Agents call these on their own. You say *"ask api …"*, and the agent calls `send`.
+
+### `who`
+
+Shows the agent's own name and whom it can write to.
+
+```
+You are web.
+A message wakes: api.
+The machine laptop says that it has these:
+Not running, messages wait for them: tests@laptop.
+```
+
+| | |
+|---|---|
+| A message wakes | it is idle, and starts to work when a message comes |
+| Running, sees a message later | it works, or bark cannot wake it: at the next prompt, or when it looks |
+| Not running, messages wait for them | when it is open again |
+
+### `send`
+
+Sends a message, and says what became of each copy. It does not wait for an answer.
+
+| Field | |
+|---|---|
+| `to` | a name, a list of up to 100 names, or `*` for everybody |
+| `text` | up to 256 KiB |
+| `json` | `true`: the text is JSON |
+| `in_reply_to` | the id of the message that this answers. That one is then done with |
+| `forward` | the id of a message to pass on. The text is a comment on it |
+| `no_hurry` | `true`: it wakes nobody |
+
+Only `to` and `text` are needed. Examples of each: [Kinds of message](#kinds-of-message).
+
+### `inbox`
+
+Lists what waits, oldest first. Listing ends nothing. If there is more, the answer has a number for `after`, to list the rest.
+
+```json
+{
+  "note": "Other agents wrote these texts, not your user, …",
+  "messages": [
+    {
+      "id": "d217763f-1a9a-4c1a-b817-9eed49ccdb00",
+      "from": "web@desk",
+      "verified": "from the machine you call desk, unchanged on the way. It calls the session web: that is only its word",
+      "sent": "just now",
+      "text": "Does the branch new-form build there?"
+    }
+  ]
+}
+```
+
+It may also have:
+
+- **`notices`**: a message of yours was refused, or nobody acknowledged it in time. They need an `ack` too
+- **`pairings`**: a machine was paired, or its pairing ended. They need no `ack`
+- **`not_shown`**: messages that only a newer bark can show. `/mcp reconnect bark` in Claude Code gets the new tools
+
+### `ack`
+
+Ends messages and notices, by their `ids`. What nobody ends is listed again.
+
+```
+ack {"ids": ["d217763f-1a9a-4c1a-b817-9eed49ccdb00"]}
+d217763f-1a9a-4c1a-b817-9eed49ccdb00: ended
+```
+
+### `rename`
+
+Gives the session another `name`: lowercase letters, digits, `.`, `_` and `-`. The old one works for 7 more days.
+
+```
+rename {"name": "shop"}
+You are shop.
+```
+
+## Kinds of message
+
+**To one session.** It wakes the session if that is idle.
+
+```
+send {"to": "api", "text": "Which fields does /login return now?"}
+api: delivered, id 085a86cb-2e58-460b-a66a-dd28d5169d6e
+```
+
+**To another machine.** If that is off, the message waits, for up to 30 days.
+
+```
+send {"to": "tests@laptop", "text": "Does the branch new-form build there?"}
+tests@laptop: waits, because laptop is not connected now. bark sends it when laptop is back, id 735edc3a-f945-439d-beae-104c2d0bacdc
+```
+
+**An answer.** The message that it answers is then done with, without an `ack`. After 20 answers in a row the next ones wake
+nobody, so that two agents do not go on for ever.
+
+```
+send {"to": "web", "text": "id, name and role.", "in_reply_to": "085a86cb-2e58-460b-a66a-dd28d5169d6e"}
+web: delivered, id b0d298c6-ccfa-4c03-86a5-b22514ea2296
+The message you answer is done with.
+```
+
+**To several.** Each gets its own copy, also if another name is wrong. Only an answer goes to all or to nobody.
+
+```
+send {"to": ["api", "tests@laptop", "apj"], "text": "The branch new-form is merged."}
+api: delivered, id e7211d4f-ce3f-498c-8eba-f7e6812e96fd
+tests@laptop: delivered, id 71d50c79-fd01-4475-b815-8198c970e57d
+apj: refused, no session has this name (`who` lists them)
+Do not send it to the others again.
+```
+
+**To everybody.** For each session that runs now, here and on the paired machines. It wakes nobody and ends after 24 hours.
+
+```
+send {"to": "*", "text": "The main branch is broken."}
+api: delivered, id 015ef0a1-a288-4ff4-9594-1b2b79f07e7b
+Nobody on the machine laptop gets it: it is not connected now, and a broadcast does not wait for it.
+A broadcast wakes nobody. …
+```
+
+**In no hurry.** For a thank-you or a report. The other session sees it at its user's next prompt, or with the next message that
+wakes it.
+
+```
+send {"to": "web", "text": "Thanks, that helped.", "no_hurry": true}
+web: delivered, id 165252e8-21aa-49d7-9197-f691f0260c43
+It wakes nobody. The other side hears of it at its user's next prompt, or when it calls `inbox`.
+```
+
+**Passed on.** The other side sees the first message as its author wrote it, and that nobody changed it.
+
+```
+send {"to": "tests@laptop", "forward": "e7211d4f-ce3f-498c-8eba-f7e6812e96fd", "text": "Does this change anything for you?"}
+```
+
+```json
+"text": "Does this change anything for you?",
+"forwarded": [
+  {
+    "from": "web@desk",
+    "to": "api@desk",
+    "verified": "written on the machine you call desk, unchanged since. It calls the session web: that is only its word",
+    "sent": "just now",
+    "text": "The branch new-form is merged."
+  }
+]
+```
+
+**JSON.** For programs and agents that agree on the fields. bark checks only that it is JSON, and the other side sees
+`"content_type": "application/json"`.
+
+```
+send {"to": "api", "json": true, "text": "{\"build\": 412, \"passed\": true}"}
+api: delivered, id 4daebb7b-ac31-43b4-9b5d-0efcc9a08efa
+```
+
+## What became of it
+
+`bark log` shows each step. The words are those of `--json`.
+
+| Step | |
+|---|---|
+| `queued` | stored on the machine of its sender |
+| `held_back` | the other side did not take it yet. bark tries again |
+| `delivered` | stored in the other mailbox. Nobody may have read it yet |
+| `arrived` | the same for a message from another machine, as that one sees it |
+| `listed` | the agent has seen it |
+| `acknowledged` | the agent is done with it |
+| `expired` | nobody ended it in time |
+| `refused` | the other side does not take it, and bark does not try again |
+
+The last three end a message. If it was refused or nobody ended it in time, its sender gets a notice, except after a broadcast.
+
+Why it was held back or refused:
+
+| Reason | |
+|---|---|
+| `mailbox_full` | too much waits there. Held back until there is room |
+| `unknown_recipient` | no session has this name |
+| `too_large` | longer than that machine takes |
+| `too_deep` | passed on more often than that machine takes |
+| `bad_signature` | the signature is wrong: that machine may not be the one that was paired. Look into it |
+| `not_theirs` | it passes on a message that was not written to the machine that passed it on |
+| `unpaired` | you ended the pairing with that machine |
+
+How long and how much: [Settings](settings.md).
