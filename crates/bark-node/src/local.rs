@@ -97,7 +97,8 @@ pub enum Request {
         says_heard: bool,
     },
     Heard,
-    /// From a hook too. This changes nothing.
+    /// From a hook too. This changes nothing. The news of pairings in the answer come again until it says
+    /// `Heard`.
     Unread {
         session: i32,
     },

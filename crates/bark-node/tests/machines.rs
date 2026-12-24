@@ -1463,11 +1463,21 @@ async fn a_hook_names_each_pairing_once_and_the_inbox_keeps_it() {
     other.join(&code, "desk").await;
     ask(&mut inviting, Request::Invited).await;
     let session = std::os::unix::process::parent_id().cast_signed();
-    let named = async || match one.ask(Request::Unread { session }).await {
-        Reply::Unread(Unread { pairings, .. }) => pairings,
-        other => panic!("{other:?}"),
+    let hears = async |says_heard: bool| {
+        let mut hook = one.client().await;
+        let pairings = match ask(&mut hook, Request::Unread { session }).await {
+            Reply::Unread(Unread { pairings, .. }) => pairings,
+            other => panic!("{other:?}"),
+        };
+        if says_heard {
+            assert_eq!(ask(&mut hook, Request::Heard).await, Reply::Noted);
+        }
+        pairings
     };
+    let named = async || hears(true).await;
     let laptop: bark_node::MachineName = "laptop".parse().unwrap();
+    // Without a word that the answer came, it may have been lost.
+    assert_eq!(hears(false).await, [(Change::Paired, laptop.clone())]);
     assert_eq!(named().await, [(Change::Paired, laptop.clone())]);
     assert_eq!(named().await, []);
     let unpair = Request::Unpair(laptop.clone());

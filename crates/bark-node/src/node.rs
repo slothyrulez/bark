@@ -127,6 +127,8 @@ pub struct Node {
     woken: HashMap<Process, Instant>,
     /// Whom each connection that is still open was told to wake, and for which mailbox.
     told: HashMap<u64, (Process, SessionName)>,
+    /// The news of pairings in the answer to each hook that has not said yet that it heard them.
+    naming: HashMap<u64, (Process, Vec<PairingNews>)>,
     /// Who tests each connection of a hook, and waits until that has heard it.
     tests: HashMap<u64, oneshot::Sender<Reply>>,
     /// When a session may be woken that was woken just before.
@@ -251,6 +253,7 @@ impl Node {
             waiting: HashMap::new(),
             woken: HashMap::new(),
             told: HashMap::new(),
+            naming: HashMap::new(),
             tests: HashMap::new(),
             wake_at: None,
             settled: Instant::now() + SETTLING,
@@ -436,6 +439,7 @@ impl Node {
             }
             Event::Gone(number, is_unheard) => {
                 self.ended.remove(&number);
+                self.naming.remove(&number);
                 if let Some(machines) = &mut self.machines
                     && machines.is_taken_back(number)
                 {
@@ -481,8 +485,7 @@ impl Node {
             let _ = old.reply.send(Reply::Replaced);
         }
         let conversation = conversation.filter(|it| is_conversation(it));
-        let newest = self.newest(process);
-        if let Some(its) = newest.and_then(|number| self.sessions.get_mut(&number)) {
+        if let Some(its) = self.newest_session(process) {
             // After a `/clear` the agent knows nothing of what its hook has named.
             if conversation.is_some() && its.conversation != conversation {
                 its.named.clear();
@@ -601,14 +604,23 @@ impl Node {
         sessions.any(|its| its.process == Some(process) && std::mem::take(&mut its.went_on))
     }
 
-    /// A hook names each pairing once. If that gets lost, the inbox still has it, and `bark status`.
-    fn not_named_yet(&mut self, process: Process, news: Vec<PairingNews>) -> Vec<PairingNews> {
-        let newest = self.newest(process);
-        let Some(session) = newest.and_then(|number| self.sessions.get_mut(&number)) else {
-            return news;
-        };
-        let named = std::mem::replace(&mut session.named, news.clone());
-        news.into_iter().filter(|it| !named.contains(it)).collect()
+    /// The hook on this connection names each pairing once, and says `Heard` when it has done so.
+    fn not_named_yet(
+        &mut self,
+        number: u64,
+        process: Process,
+        mut news: Vec<PairingNews>,
+    ) -> Vec<PairingNews> {
+        self.naming.insert(number, (process, news.clone()));
+        if let Some(session) = self.newest_session(process) {
+            news.retain(|it| !session.named.contains(it));
+        }
+        news
+    }
+
+    fn newest_session(&mut self, of: Process) -> Option<&mut Session> {
+        let number = self.newest(of)?;
+        self.sessions.get_mut(&number)
     }
 
     fn mailbox(&self, of: Process) -> Option<&SessionName> {
@@ -705,7 +717,9 @@ impl Node {
                 return Ok(Reply::Unread(Unread::default()));
             };
             let unread = self.store.unread(&mailbox).await?;
-            let pairings = self.not_named_yet(process, unread.pairings).into_iter();
+            let pairings = self
+                .not_named_yet(number, process, unread.pairings)
+                .into_iter();
             return Ok(Reply::Unread(Unread {
                 from: self.named(Ok(unread.from)).await?,
                 notices: unread.notices,
@@ -749,6 +763,11 @@ impl Node {
         if let Request::Heard = request {
             if let Some(test) = self.tests.remove(&number) {
                 let _ = test.send(Reply::Noted);
+            }
+            if let Some((process, news)) = self.naming.remove(&number)
+                && let Some(session) = self.newest_session(process)
+            {
+                session.named = news;
             }
             return Ok(Reply::Noted);
         }

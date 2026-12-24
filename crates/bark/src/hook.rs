@@ -91,14 +91,15 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 println!("bark: you are {name} now, after the name of your session.");
             }
         }
-        node.ask(&Request::Unread { session }).await
+        let reply = node.ask(&Request::Unread { session }).await?;
+        Ok((node, reply))
     };
     let Ok(asked) = tokio::time::timeout(Duration::from_secs(2), asked).await else {
         // The computer is busy. The mail is there at the next prompt too.
         return Ok(ExitCode::SUCCESS);
     };
     match asked {
-        Ok(Reply::Unread(unread)) => {
+        Ok((mut node, Reply::Unread(unread))) => {
             if unread.went_on {
                 println!("{WENT_ON}");
             }
@@ -127,10 +128,15 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
             if !parts.is_empty() {
                 println!("bark: {}. The tool `inbox` lists them.", parts.join(", "));
             }
+            if !unread.pairings.is_empty() {
+                // If this fails, the next prompt names them again.
+                let heard = node.ask(&Request::Heard);
+                let _ = tokio::time::timeout(Duration::from_secs(1), heard).await;
+            }
             Ok(ExitCode::SUCCESS)
         }
         Err(ClientError::NotRunning) => Ok(ExitCode::SUCCESS),
-        Ok(other) => Err(unexpected(other).into()),
+        Ok((_, other)) => Err(unexpected(other).into()),
         Err(error) => Err(error.into()),
     }
 }
