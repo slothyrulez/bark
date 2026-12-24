@@ -28,15 +28,13 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until};
 use crate::address::has_address;
 use crate::asking::{Asked, Asking, Other, ToAll, What};
 use crate::line::AT_ONCE;
-use crate::local::{NOT_KNOWN, check, line};
 use crate::log::{self, log};
 use crate::machines::{self, Machines};
-use crate::process::Process;
 use crate::sleep::{Clocks, Sleep};
 use crate::{
     Config, ConfigError, Elsewhere, Exposed, FolderError, Folders, History, KeyError, LinkState,
-    Machine, Missed, Outcome, PairingCode, Reply, Request, Status, Unread, link_secret,
-    open_private, signing_key, store_key,
+    Machine, Missed, NOT_KNOWN, Outcome, PairingCode, Process, Reply, Request, Status, Unread,
+    check, line, link_secret, open_private, signing_key, store_key,
 };
 
 /// The most messages in one answer to `Request::Log`.

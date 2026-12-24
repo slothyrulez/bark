@@ -1,7 +1,10 @@
 use std::time::Duration;
 
-use bark_proto::{EXPIRY_MAX, End, MachineKey, Message, MessageId, Refusal, SessionName, Verified};
-use serde::{Deserialize, Serialize};
+use bark_proto::{
+    Acked, EXPIRY_MAX, End, MachineKey, Message, MessageId, Page, PairingNews, Refusal,
+    SessionName, Step, Verified, Waiting,
+};
+use serde::Serialize;
 use turso::Connection;
 
 use crate::history::{Way, change};
@@ -13,7 +16,7 @@ use crate::values::{
     count, first, from_json, from_word, length, milliseconds, parsed, read_messages, to_json,
     unreadable, word,
 };
-use crate::{PairingNews, Step, Store, StoreError};
+use crate::{Store, StoreError};
 
 /// Whether a session was woken for a message. One that wakes nobody is not announced by itself, but it
 /// counts when another one wakes the session, because `inbox` lists both.
@@ -51,16 +54,6 @@ pub enum Held {
     Several,
 }
 
-/// A message that waits in a mailbox.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Waiting {
-    /// Its place in the order of arrival, to list what came after it.
-    pub position: i64,
-    pub message: Message,
-    /// It was in a list before.
-    pub seen: bool,
-}
-
 /// Which part of a mailbox to list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Part {
@@ -77,13 +70,6 @@ impl Part {
         at_most: usize::MAX,
         bytes: usize::MAX,
     };
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Page {
-    pub messages: Vec<Waiting>,
-    /// How many wait after these.
-    pub more: usize,
 }
 
 /// What a mailbox has to be reminded of.
@@ -113,18 +99,6 @@ impl Sender {
             session: message.from,
         }
     }
-}
-
-/// What an acknowledgement did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Acked {
-    /// The message has ended now.
-    Now,
-    /// It had ended already.
-    Before,
-    /// There is no such message in this mailbox.
-    Unknown,
 }
 
 /// Tells the sender's machine how a message ended.

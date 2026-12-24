@@ -4,8 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
-use bark_proto::{NAME_MAX, SessionName};
-use serde::{Deserialize, Serialize};
+use bark_proto::{NAME_MAX, Renamed, SessionName};
 use turso::Connection;
 
 use crate::history::{self, Subject};
@@ -15,17 +14,6 @@ use crate::{Store, StoreError};
 
 /// How long an old name leads to the new one.
 pub const FORWARDED: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-
-/// What a renaming did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Renamed {
-    Done,
-    /// Another mailbox has that name, or had it and still gets its mail.
-    Taken,
-    /// There is no such mailbox.
-    Unknown,
-}
 
 /// Who has which mailbox. A mailbox outlives its session, and belongs to the folder where that
 /// session started. After a start of the node no session is live until it comes back.

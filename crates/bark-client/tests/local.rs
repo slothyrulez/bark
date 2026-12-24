@@ -5,14 +5,13 @@
 use std::fmt::Debug;
 use std::net::SocketAddr;
 
-use bark_node::{
+use bark_client::{
     Acked, Break, Broadcast, Change, Checked, Elsewhere, End, History, LinkState, Load, Machine,
     MachineKey, MachineName, Message, MessageId, Missed, Notice, Notices, Outcome, Page,
     PairingCode, PairingNews, Presence, Process, Queue, Reason, Refusal, Renamed, Reply, Request,
-    Sent, SessionAddress, SessionName, Status, Step, Text, Track, Unread, Waiting,
+    Sent, SessionAddress, SessionName, Status, Step, Text, Track, Unread, Waiting, Why,
 };
 use bark_proto::{Draft, SigningKey};
-use bark_store::Why;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 

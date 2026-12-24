@@ -1,5 +1,5 @@
 ---
-source: crates/bark-node/tests/local.rs
+source: crates/bark-client/tests/local.rs
 expression: lines(requests())
 ---
 {"enter":{"folder":{"Unix":[47,104,111,109,101,47,109,101]},"before":null}}

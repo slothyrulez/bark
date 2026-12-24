@@ -8,6 +8,7 @@ mod message;
 mod message_id;
 mod name;
 mod pairing;
+mod state;
 mod text;
 
 pub use address::{Address, AddressError, SessionAddress, Wildcard};
@@ -22,6 +23,10 @@ pub use message_id::{MessageId, MessageIdError};
 pub use name::{MachineName, NAME_MAX, NameError, SessionName};
 pub use pairing::{
     Introduction, PAIRING_ALPN, PAIRING_MAX, PairingError, PairingRequest, PairingSecret,
+};
+pub use state::{
+    Acked, Break, Change, Checked, Load, Notice, Notices, Page, PairingNews, Queue, Reason,
+    Renamed, Sent, Step, Track, Waiting, Why,
 };
 pub use text::{TEXT_MAX, Text};
 

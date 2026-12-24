@@ -3,7 +3,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
-use bark_node::{Exposed, FolderError, Folders, open_private, runtime_in};
+use bark_client::{Exposed, FolderError, Folders, open_private, runtime_in};
 
 fn locate(variables: &[(&str, &str)]) -> Result<Folders, FolderError> {
     Folders::locate(|name| {

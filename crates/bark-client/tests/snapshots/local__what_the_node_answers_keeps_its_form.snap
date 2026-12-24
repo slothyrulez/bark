@@ -1,5 +1,5 @@
 ---
-source: crates/bark-node/tests/local.rs
+source: crates/bark-client/tests/local.rs
 expression: lines(replies())
 ---
 {"entered":"web"}
