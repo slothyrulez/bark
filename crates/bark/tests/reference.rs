@@ -28,18 +28,49 @@ fn part<'a>(page: &'a str, heading: &str) -> &'a str {
     &rest[..ends.min().unwrap_or(rest.len())]
 }
 
+/// The short one: the long one has descriptions between the names.
 fn help(args: &[&str]) -> String {
-    let ran = run(Command::new(BARK).args(args).arg("--help"));
+    let ran = run(Command::new(BARK).args(args).arg("-h"));
     assert!(ran.status.success(), "{ran:?}");
     String::from_utf8(ran.stdout).unwrap()
 }
 
-/// The first words of the lines below `title`.
+/// The names in the lines below `title`.
 fn listed(help: &str, title: &str) -> Vec<String> {
     let lines = help.lines().skip_while(|line| *line != title).skip(1);
     let lines = lines.take_while(|line| !line.is_empty());
-    let words = lines.filter_map(|line| line.split_whitespace().find(|word| *word != "-h,"));
-    words.map(Into::into).collect()
+    // A short name of an option comes first, as in `-h, --help`.
+    let names = lines.filter_map(|line| line.split_whitespace().find(|word| !word.ends_with(',')));
+    names
+        .map(|name| name.trim_matches(['<', '>', '[', ']']).into())
+        .filter(|name: &String| !["help", "--help"].contains(&name.as_str()))
+        .collect()
+}
+
+/// As a word of its own: `--re` is not in `--remove`.
+fn has(part: &str, name: &str) -> bool {
+    let inside = |it: char| it.is_alphanumeric() || ['-', '_'].contains(&it);
+    part.match_indices(name).any(|(at, _)| {
+        !part[..at].ends_with(inside) && !part[at + name.len()..].starts_with(inside)
+    })
+}
+
+fn has_command(part: &str, command: &[&str]) {
+    let (help, name) = (help(command), command.join(" "));
+    for title in ["Arguments:", "Options:"] {
+        for it in listed(&help, title) {
+            assert!(
+                has(part, &it),
+                "`bark {name}` has {it}, but the page does not"
+            );
+        }
+    }
+    for below in listed(&help, "Commands:") {
+        let command = [command, &[&below]].concat();
+        let named = part.contains(&format!("`bark {name} {below}`"));
+        assert!(named, "`bark {name}` has {below}, but the page does not");
+        has_command(part, &command);
+    }
 }
 
 #[test]
@@ -47,19 +78,8 @@ fn it_has_each_command_with_its_options() {
     let page = page();
     let commands = listed(&help(&[]), "Commands:");
     assert!(commands.len() > 10, "{commands:?}");
-    for command in commands.iter().filter(|it| *it != "help") {
-        let help = help(&[command]);
-        let part = part(&page, &format!("### `bark {command}`"));
-        let has = [
-            listed(&help, "Commands:"),
-            listed(&help, "Arguments:"),
-            listed(&help, "Options:"),
-        ];
-        for has in has.concat() {
-            let has = has.trim_matches(['<', '>', '[', ']']);
-            let known = ["help", "--help"].contains(&has) || part.contains(has);
-            assert!(known, "`bark {command}` has {has}, but the page does not");
-        }
+    for command in &commands {
+        has_command(part(&page, &format!("### `bark {command}`")), &[command]);
     }
 }
 
@@ -81,7 +101,8 @@ fn it_has_each_tool_with_its_fields() {
     }
 }
 
-/// The word that `bark log --json` has for it, and the next one. The compiler finds one that is missing.
+/// The next one, and its word in `bark log --json`, which is written here a second time. The compiler finds a
+/// step that is missing.
 fn next_step(step: Option<Step>) -> Option<(&'static str, Step)> {
     Some(match step {
         None => ("queued", Step::Queued),
