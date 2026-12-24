@@ -5,7 +5,7 @@ use std::path::Path;
 use bark_proto::{Frame, FrameReader, Introduction, PairingRequest};
 
 fn seeds(target: &str) -> Vec<(String, Vec<u8>)> {
-    // Not from `env!`: a cache of builds may hand over a test that was built in another working copy.
+    // Not from `env!`: a test that was built in another working copy, into the same target folder, would look there.
     let own = std::env::var_os("CARGO_MANIFEST_DIR").unwrap();
     let folder = Path::new(&own).join("../../fuzz/seeds").join(target);
     let seeds: Vec<_> = std::fs::read_dir(folder)

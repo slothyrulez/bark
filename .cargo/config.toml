@@ -5,7 +5,7 @@
 [build]
 rustc-wrapper = "kache"
 
-# kache may hand over a test that was built in another checkout. insta would look for its snapshots there.
+# Checkouts that share a target folder run each other's tests. insta would look for its snapshots in the other one.
 [env]
 INSTA_WORKSPACE_ROOT = { value = ".", relative = true }
 

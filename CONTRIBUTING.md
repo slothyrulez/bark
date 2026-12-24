@@ -12,6 +12,8 @@ make boxes    # machines in Docker send messages while some are killed and cut o
 
 To run `cargo` itself, install `kache`, which keeps what was built, or set `RUSTC_WRAPPER=` to go without it. `make` finds out.
 
+**Give each working copy its own target folder.** In a shared one, Cargo may run the tests or the `bark` of the other copy.
+
 Tests named `d01_…` to `d21_…` hold a promise about messages, such as that a message is stored once even if it arrives twice. The
 number is the same for all tests of one promise.
 
