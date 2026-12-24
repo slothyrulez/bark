@@ -27,6 +27,7 @@ struct User {
 
 impl User {
     fn new() -> Self {
+        place::extension();
         let user = Self {
             place: Place::new(),
             root: tempfile::tempdir().unwrap(),
@@ -174,6 +175,7 @@ fn nothing_private_is_in_it() {
 
     for line in [
         "Claude Code: 2.1.7",
+        concat!("bark-claude: ", env!("CARGO_PKG_VERSION")),
         "Node: 9.9.9 (***)",
         "listen: set, port 7000",
         "message_ttl: 43200 s",

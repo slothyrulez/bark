@@ -3,11 +3,12 @@
 
 use std::time::Duration;
 
-use bark_node::{Client, Folders, MachineKey, MachineName, PairingCode, Reply, Request};
+use bark_node::{
+    Client, Folders, MachineKey, MachineName, PairingCode, Reply, Request, unexpected,
+};
 use tokio::time::timeout;
 
 use crate::report::{Done, ask, print};
-use crate::words::unexpected;
 
 /// How long to wait for the node, which may still have to start.
 const PATIENCE: Duration = Duration::from_secs(10);

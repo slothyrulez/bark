@@ -21,7 +21,7 @@ fn it_brings_along_neither_the_node_nor_the_database_nor_the_network() {
             "--format",
             "{lib}",
             "--no-dedupe",
-            "--offline",
+            // Not offline: for every target, Cargo also wants crates that no build here has fetched.
             "--locked",
         ])
         .output()

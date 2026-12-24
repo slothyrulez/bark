@@ -2,16 +2,17 @@
 //! it starts a turn, but from the hook of a prompt it rejects what the user wrote.
 
 use std::io::IsTerminal as _;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use bark_node::{
-    Change, Client, ClientError, Folders, MachineName, Reply, Request, Unread, started_by,
+use bark_client::{
+    Change, Client, ClientError, Folders, MachineName, Reply, Request, Unread, WENT_ON, started_by,
+    unexpected,
 };
 use tokio::time::sleep;
 
-use crate::mcp::PATIENCE;
-use crate::words::{WENT_ON, unexpected};
+use crate::PATIENCE;
 
 const WAKE: u8 = 2;
 
@@ -20,23 +21,22 @@ const NAMED: usize = 5;
 
 /// Whether somebody uses this session. `claude -p` would not end before a hook that waits does, and
 /// others that nobody has tried may do the same.
-pub fn is_interactive() -> bool {
+fn is_interactive() -> bool {
     std::env::var_os("CLAUDE_CODE_ENTRYPOINT").is_some_and(|entry| entry == "cli")
 }
 
 /// In the background. It ends when there is mail for its session.
 #[tokio::main(flavor = "current_thread")]
-pub async fn wait() -> Result<ExitCode, Box<dyn std::error::Error>> {
+pub async fn wait(program: &Path) -> Result<ExitCode, Box<dyn std::error::Error>> {
     if !is_interactive() {
         return Ok(ExitCode::SUCCESS);
     }
     let folders = Folders::locate(|name| std::env::var_os(name))?;
-    let program = std::env::current_exe()?;
     let session = session()?;
     let mut pause = Duration::from_secs(1);
     // Nobody else waits for this session, so whatever is wrong with the node, it goes on.
     while started_by(session) {
-        let asked = match Client::connect_or_start(&folders, &program, PATIENCE).await {
+        let asked = match Client::connect_or_start(&folders, program, PATIENCE).await {
             Ok(mut node) => {
                 let conversation = conversation();
                 let wait = Request::Wait {
@@ -160,7 +160,7 @@ async fn title() -> Option<String> {
 }
 
 /// Claude Code tells it to hooks and MCP servers. `claude --resume` goes on with the same one.
-pub fn conversation() -> Option<String> {
+fn conversation() -> Option<String> {
     std::env::var("CLAUDE_CODE_SESSION_ID").ok()
 }
 

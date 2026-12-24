@@ -24,7 +24,8 @@ trap 'rm -rf "$work"' EXIT
 cp LICENSE "$work/"
 # cargo-about knows only packages. Rust's standard library is in every program, and musl in those for Linux.
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/RUST-NOTICES.html"
-files="bark LICENSE THIRD-PARTY-NOTICES RUST-NOTICES.html"
+programs="bark bark-claude"
+files="$programs LICENSE THIRD-PARTY-NOTICES RUST-NOTICES.html"
 
 case "$*" in
 *-linux-musl*)
@@ -35,10 +36,12 @@ case "$*" in
 esac
 
 for target in "$@"; do
+    # shellcheck disable=SC2046 # One word for each program.
     case $target in
-    *-linux-musl) cargo auditable zigbuild --release --locked -p bark --target "$target" ;;
-    *) cargo auditable build --release --locked -p bark --target "$target" ;;
+    *-linux-musl) cargo auditable zigbuild --release --locked $(printf ' -p %s' $programs) --target "$target" ;;
+    *) cargo auditable build --release --locked $(printf ' -p %s' $programs) --target "$target" ;;
     esac
+    # bark-claude has no library that bark does not have.
     cargo about generate --locked --fail --target "$target" -m crates/bark/Cargo.toml about.hbs \
         -o "$work/THIRD-PARTY-NOTICES"
     case $target in
@@ -47,16 +50,18 @@ for target in "$@"; do
         cat "$musl" >>"$work/THIRD-PARTY-NOTICES"
         ;;
     esac
-    cp "$out/$target/release/bark" "$work/bark"
-    if LC_ALL=C grep -aqF "$HOME/" "$work/bark"; then
-        echo "package.sh: the program for $target names $HOME" >&2
-        exit 1
-    fi
-    # `cargo audit bin` reads it, to find known holes in a bark that is installed somewhere.
-    if ! LC_ALL=C grep -aqF .dep-v0 "$work/bark"; then
-        echo "package.sh: the program for $target has no list of its libraries" >&2
-        exit 1
-    fi
+    for program in $programs; do
+        cp "$out/$target/release/$program" "$work/$program"
+        if LC_ALL=C grep -aqF "$HOME/" "$work/$program"; then
+            echo "package.sh: $program for $target names $HOME" >&2
+            exit 1
+        fi
+        # `cargo audit bin` reads it, to find known holes in a bark that is installed somewhere.
+        if ! LC_ALL=C grep -aqF .dep-v0 "$work/$program"; then
+            echo "package.sh: $program for $target has no list of its libraries" >&2
+            exit 1
+        fi
+    done
     # Root owns the files in it, not whoever builds this. GNU's tar and that of macOS say it differently.
     if tar --version | grep -q GNU; then
         tar --owner=root:0 --group=root:0 -czf "dist/bark-$target.tar.gz" -C "$work" $files

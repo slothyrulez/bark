@@ -11,7 +11,7 @@
 `bark report` writes a file into the folder that you are in. It works without a node too. bark sends it nowhere: read it, and send
 it yourself.
 
-- **In it:** the versions of bark, Claude Code and the system, whether bark is in Claude Code as it should be, the settings, how the
+- **In it:** the versions of bark, `bark-claude`, Claude Code and the system, whether bark is in Claude Code as it should be, the settings, how the
   node stands, what became of the newest 50 messages and when, how long they are, and the end of the log.
 - **Never in it:** the text of a message, a key, an address, or the name of a session, a machine or a folder. They have numbers,
   such as `session-1`. In the log and in errors only words stay that bark knows, and `***` stands for each other one.

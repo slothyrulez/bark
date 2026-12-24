@@ -1,6 +1,6 @@
 mod background;
 mod bug_report;
-mod hook;
+mod claude;
 mod json;
 mod mcp;
 mod pair;
@@ -8,7 +8,6 @@ mod private;
 mod report;
 mod restart;
 mod service;
-mod setup;
 mod words;
 
 use std::io::{self, Write as _};
@@ -23,7 +22,13 @@ use bark_node::{
 use clap::{Parser, Subcommand};
 use tokio::signal::unix::{SignalKind, signal};
 
-use setup::Change;
+/// What `bark service` does.
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    Show,
+    Write,
+    Remove,
+}
 
 /// A secure transport for agents.
 #[derive(Parser)]
@@ -141,8 +146,8 @@ fn main() -> ExitCode {
         Command::Node { background } => node(background).map(|()| ExitCode::SUCCESS),
         Command::StartNode => start_node(),
         Command::Mcp => mcp::serve().map(|()| ExitCode::SUCCESS),
-        Command::Hook(Hook::Wait) => hook::wait(),
-        Command::Hook(Hook::Unread) => hook::unread(),
+        Command::Hook(Hook::Wait) => claude::run(&["hook", "wait"]),
+        Command::Hook(Hook::Unread) => claude::run(&["hook", "unread"]),
         Command::Status { json: true } => json::status(),
         Command::Status { json: false } => report::status(),
         Command::Peers => report::peers(),
@@ -160,10 +165,10 @@ fn main() -> ExitCode {
         Command::Restart => restart::restart(),
         Command::Test { name } => report::test(&name),
         Command::Report => bug_report::write(),
-        Command::Setup { write, remove } => setup::setup(match (write, remove) {
-            (true, _) => Change::Write,
-            (_, true) => Change::Remove,
-            _ => Change::Show,
+        Command::Setup { write, remove } => claude::run(match (write, remove) {
+            (true, _) => &["setup", "--write"],
+            (_, true) => &["setup", "--remove"],
+            _ => &["setup"],
         }),
         Command::Service { write, remove } => service::service(match (write, remove) {
             (true, _) => Change::Write,

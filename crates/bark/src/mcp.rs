@@ -5,20 +5,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bark_node::{Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName};
+use bark_node::{
+    Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName, unexpected,
+};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
 use crate::background::{self, window};
-use crate::hook::{conversation, is_interactive};
-use crate::words::unexpected;
+use crate::claude::{conversation, is_interactive};
 
 mod arrival;
 mod shown;
 mod tools;
 
 /// How long the node may take to start.
-pub const PATIENCE: Duration = Duration::from_secs(10);
+const PATIENCE: Duration = Duration::from_secs(10);
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {

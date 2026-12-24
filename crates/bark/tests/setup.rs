@@ -57,6 +57,7 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
+        place::extension();
         let home = Self {
             place: Place::new(),
             root: tempfile::tempdir().unwrap(),
@@ -118,6 +119,12 @@ impl Home {
         assert_eq!(ran.status.code(), Some(1), "{ran:?}");
         String::from_utf8(ran.stderr).unwrap()
     }
+}
+
+/// bark, and next to it what it hands over to.
+fn copy(program: &Path) {
+    copy_program(Path::new(BARK), program);
+    copy_program(&place::extension(), &program.with_file_name("bark-claude"));
 }
 
 fn said(ran: Output) -> String {
@@ -361,7 +368,7 @@ fn a_path_with_a_space_or_a_quote_works() {
     let folder = home.path("it's a dir");
     fs::create_dir(&folder).unwrap();
     let program = folder.join("bark");
-    copy_program(Path::new(BARK), &program);
+    copy(&program);
     said(run(&mut home.command(&program, &["--write"])));
     let written: Value = serde_json::from_str(&home.read()).unwrap();
     let hook = &written["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"];
@@ -415,7 +422,7 @@ fn a_longer_command_of_the_user_stays_and_is_named() {
 fn a_program_with_another_name_is_refused() {
     let home = Home::with(SETTINGS);
     let program = home.path("bark-0.2.0");
-    copy_program(Path::new(BARK), &program);
+    copy(&program);
     let link = home.path("bark");
     symlink(&program, &link).unwrap();
     // Only on Linux a program that is started through a link has the name of the file behind it.
@@ -491,4 +498,35 @@ fn its_hook_in_a_group_with_a_matcher_is_put_right() {
     fs::write(home.settings(), settings.to_string()).unwrap();
     home.works(&["--write"]);
     assert_eq!(home.read(), right);
+}
+
+/// Somebody copied only bark. With exit code 2, Claude Code would reject every prompt of the user.
+#[test]
+fn without_its_second_program_it_says_so_and_no_prompt_is_rejected() {
+    let home = Home::new();
+    let program = home.path("bark");
+    copy_program(Path::new(BARK), &program);
+    for args in [&["hook", "unread"][..], &["hook", "wait"], &["setup"]] {
+        let ran = run(Command::new(&program).args(args));
+        assert_eq!(ran.status.code(), Some(1), "{args:?}");
+        let why = String::from_utf8(ran.stderr).unwrap();
+        assert!(why.contains("`bark-claude` is missing"), "{why}");
+        // Where, and what brings it.
+        let folder = home.root.path().canonicalize().unwrap();
+        assert!(why.contains(folder.to_str().unwrap()), "{why}");
+        assert!(
+            why.contains("install.sh") && why.contains("make install"),
+            "{why}"
+        );
+    }
+}
+
+/// On a Mac a program that was started through a link is named by the link, on Linux by the file behind it.
+#[test]
+fn through_a_link_in_another_folder_it_finds_its_second_program() {
+    let home = Home::new();
+    let link = home.path("bark");
+    symlink(BARK, &link).unwrap();
+    let said = said(run(&mut home.command(&link, &[])));
+    assert!(said.contains("Nothing has changed yet"), "{said}");
 }

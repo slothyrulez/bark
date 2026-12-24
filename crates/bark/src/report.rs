@@ -8,12 +8,13 @@ use std::time::Duration;
 use bark_node::{
     Client, ClientError, Folders, History, LinkState, Load, Machine, MachineKey, MessageId,
     NOT_KNOWN, Presence, Queue, Reply, Request, SessionName, Status, Step, Track, VERSION,
+    unexpected,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use tokio::time::timeout;
 
-use crate::words::{ago, refused, unexpected};
+use crate::words::{ago, refused};
 
 /// How long to wait for the node.
 const PATIENCE: Duration = Duration::from_secs(5);

@@ -4,13 +4,12 @@
 
 use bark_node::{
     MachineKey, MessageId, Presence, Process, Reason, Reply, Request, SessionName, Status, Step,
-    Track,
+    Track, unexpected,
 };
 use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::report::{Done, ask_if_running, print, version};
-use crate::words::unexpected;
 
 const VERSION: u32 = 1;
 

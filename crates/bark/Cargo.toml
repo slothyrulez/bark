@@ -16,7 +16,7 @@ jiff.workspace = true
 rmcp.workspace = true
 rustix.workspace = true
 serde.workspace = true
-# In order, because `bark setup` writes the settings of Claude Code back.
+# JSON comes out in the order in which it was written.
 serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "signal", "sync", "time"] }

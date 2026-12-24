@@ -16,7 +16,8 @@ sh install.sh
 ```
 
 It checks that the archive is whole, tries the program, and puts it where you have a bark already, or in `~/.local/bin`.
-`--to FOLDER` puts it somewhere else. It does not replace another program that is also called `bark`.
+`--to FOLDER` puts it somewhere else. Next to `bark` it puts `bark-claude`, the part for Claude Code, which bark starts by
+itself. It does not replace another program that has one of these names.
 Then [set it up](../README.md#start).
 
 **It does not prove who made the archive.** The checksum lies next to it, so it only shows that nothing broke on the way. Take
@@ -54,7 +55,13 @@ It starts when you log in and stops when you log out. To have it run from the st
 
 ## Update
 
-Run the same script or `make install` again.
+Run `make install` again, or the script **of the new release**: take `install.sh` with the archive each time. A script from
+before `bark-claude` existed installs only `bark`, and then no session is woken until you run the new one.
+
+The script updates the folder of the `bark` that your `PATH` finds. If that one is a link, name the folder of the real file
+with `--to`. A hard link to `bark` alone does not work, because bark looks for `bark-claude` next to its own file: link both.
+
+An older release has fewer programs. The script leaves those that it does not bring: remove them yourself.
 
 The node of the old one runs on, and `bark status` says so. `bark restart` stops it and starts the new one, also if it runs as a
 service. The sessions connect again by themselves, and no message is lost.
@@ -71,7 +78,7 @@ With the place of your bark, if it is another one:
 bark setup --remove          # out of Claude Code
 bark service --remove        # if it runs as a service
 pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
-rm ~/.local/bin/bark         # the program
+rm ~/.local/bin/bark ~/.local/bin/bark-claude
 ```
 
 Your messages and keys stay in `~/.local/share/bark` and `~/.config/bark`. Remove those folders too if you want them gone. The

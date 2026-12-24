@@ -9,7 +9,7 @@ use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
     MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page, PairingNews,
     Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent, SessionAddress,
-    SessionName, Text, Waiting,
+    SessionName, Text, WENT_ON, Waiting,
 };
 use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
@@ -26,7 +26,7 @@ use tokio::sync::Mutex;
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
 use super::{Failure, RECONNECT, Session, failed, only_reads};
-use crate::words::{self, WENT_ON, ago};
+use crate::words::{self, ago};
 
 /// Claude Code cuts this at 4096 characters.
 const INSTRUCTIONS: &str = "\

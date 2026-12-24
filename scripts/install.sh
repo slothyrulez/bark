@@ -3,7 +3,8 @@
 # Without --from it takes the archive that lies next to this script. Without --to it goes where bark is
 # already, or to ~/.local/bin.
 set -eu
-unset CDPATH
+# What the user set for a shell, for tar and for grep must not change what they do here.
+unset CDPATH TAR_OPTIONS GREP_OPTIONS
 
 fail() {
     echo "install.sh: $*" >&2
@@ -14,7 +15,7 @@ fail() {
 version_of() {
     said=$("$1" --version 2>/dev/null </dev/null) || return 1
     case $said in
-    "bark "[0-9]*) echo "$said" ;;
+    "${1##*/} "[0-9]*) echo "$said" ;;
     *) return 1 ;;
     esac
 }
@@ -46,7 +47,8 @@ archive=bark-$target.tar.gz
 
 work=$(mktemp -d)
 new=
-trap 'rm -rf "$work"; [ -z "$new" ] || rm -f "$new"' EXIT
+half=
+trap 'rm -rf "$work"; [ -z "$new" ] || rm -f "$new"-*; [ -z "$half" ] || echo "install.sh: $half" >&2' EXIT
 trap 'exit 1' HUP INT TERM
 
 for file in SHA256SUMS "$archive"; do
@@ -70,8 +72,21 @@ found=${found%% *}
 [ -n "$expected" ] && [ "$expected" = "$found" ] ||
     fail "the checksum of $archive is not the one in SHA256SUMS. Nothing was installed"
 
-tar -xzf "$work/$archive" -C "$work" bark
-version=$("$work/bark" --version) || fail "this bark does not run on this computer. Nothing was installed"
+# The archive says which programs it brings: bark, and one for each kind of agent. bark comes last,
+# because it needs the others.
+# In C, because in some languages a letter is not between a and z, and the order is another one.
+programs=$(tar -tzf "$work/$archive" 2>/dev/null | LC_ALL=C grep -E '^bark(-[a-z0-9]+)*$' | LC_ALL=C sort -ru |
+    tr '\n' ' ')
+case $programs in
+*" bark " | "bark ") ;;
+*) fail "$archive has no bark in it. Nothing was installed" ;;
+esac
+# shellcheck disable=SC2086 # Each name is one word.
+tar -xzf "$work/$archive" -C "$work" $programs || fail "cannot unpack $archive. Nothing was installed"
+for program in $programs; do
+    version=$(version_of "$work/$program") ||
+        fail "this bark does not run on this computer. Nothing was installed"
+done
 
 before=$(command -v bark || true)
 if [ -z "$to" ]; then
@@ -80,21 +95,32 @@ if [ -z "$to" ]; then
     *) to=$HOME/.local/bin ;;
     esac
 fi
-old=
-if [ -d "$to/bark" ]; then
-    fail "$to/bark is a folder. Nothing was installed"
-elif [ -e "$to/bark" ]; then
-    old=$(version_of "$to/bark") ||
-        fail "$to/bark is another program, or does not run. Nothing was installed. Remove it, or use --to FOLDER"
-fi
+for program in $programs; do
+    old=
+    if [ -d "$to/$program" ]; then
+        fail "$to/$program is a folder. Nothing was installed"
+    elif [ -e "$to/$program" ]; then
+        old=$(version_of "$to/$program") ||
+            fail "$to/$program is another program, or does not run. Nothing was installed. Remove it, or use --to FOLDER"
+    fi
+done
 
 mkdir -p "$to" || fail "cannot make $to. Nothing was installed"
 to=$(cd -- "$to" && pwd) || fail "cannot open $to. Nothing was installed"
-# In one step, so there is always a whole bark, and a running one keeps its file.
+# Each in one step, so there is always a whole one, and one that runs keeps its file.
 new=$to/.bark-new-$$
-cp "$work/bark" "$new" || fail "cannot write to $to. Nothing was installed"
-chmod 755 "$new"
-mv -f "$new" "$to/bark"
+for program in $programs; do
+    cp "$work/$program" "$new-$program" || fail "cannot write to $to. Nothing was installed"
+    chmod 755 "$new-$program"
+done
+for program in $programs; do
+    if ! mv -f "$new-$program" "$to/$program"; then
+        [ -n "$half" ] || echo "install.sh: cannot write to $to. Nothing was installed" >&2
+        exit 1
+    fi
+    [ "$program" = bark ] || half="$to has the new $program, but not the new bark. Run this again"
+done
+half=
 new=
 
 if [ -n "$old" ]; then

@@ -9,8 +9,7 @@ use std::path::{Path, PathBuf};
 use bark_node::Process;
 use serde::Deserialize;
 
-use crate::hook::conversation;
-use crate::setup::claude_folder;
+use crate::claude::conversation;
 
 /// More than such a file has.
 const FILE_MAX: u64 = 64 * 1024;
@@ -49,6 +48,12 @@ pub fn window() -> Option<Process> {
 pub fn moved_to() -> Option<String> {
     let file = format!("sessions/{}.json", std::os::unix::process::parent_id());
     Some(read(&claude_folder()?.join(file))?.parked_job_id)
+}
+
+fn claude_folder() -> Option<PathBuf> {
+    let own = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|folder| !folder.is_empty());
+    own.map(PathBuf::from)
+        .or_else(|| Some(std::env::home_dir()?.join(".claude")))
 }
 
 /// `None` also for a session that is no window.
