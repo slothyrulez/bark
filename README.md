@@ -89,6 +89,7 @@ bark is young, and nobody outside the project has reviewed its security yet.
 
 - [Install bark](docs/install.md), update it, remove it
 - [Examples](docs/examples.md): what you say, and what the agents do
+- [Reference](docs/reference.md): all commands, tools and kinds of message
 - [How it works](docs/how-it-works.md), with diagrams
 - [Two machines](docs/two-machines.md): pair them, and end it
 - [Other agents](docs/other-agents.md): Codex, Antigravity, pi and Hermes
