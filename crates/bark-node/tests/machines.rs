@@ -1453,6 +1453,34 @@ async fn a_machine_that_hands_on_messages_leaves_one_line_in_the_log() {
     assert_eq!(lines(), 1);
 }
 
+/// A hook names each pairing once, or an agent that never opens its inbox hears it with every prompt. The
+/// inbox still has them all.
+#[tokio::test]
+async fn a_hook_names_each_pairing_once_and_the_inbox_keeps_it() {
+    let (one, other) = two().await;
+    let mut web = one.session("/src/web").await;
+    let (code, mut inviting) = one.invite("laptop").await;
+    other.join(&code, "desk").await;
+    ask(&mut inviting, Request::Invited).await;
+    let session = std::os::unix::process::parent_id().cast_signed();
+    let named = async || match one.ask(Request::Unread { session }).await {
+        Reply::Unread(Unread { pairings, .. }) => pairings,
+        other => panic!("{other:?}"),
+    };
+    let laptop: bark_node::MachineName = "laptop".parse().unwrap();
+    assert_eq!(named().await, [(Change::Paired, laptop.clone())]);
+    assert_eq!(named().await, []);
+    let unpair = Request::Unpair(laptop.clone());
+    assert_eq!(one.ask(unpair).await, Reply::Unpaired);
+    assert_eq!(named().await, [(Change::Unpaired, laptop)]);
+    assert_eq!(named().await, []);
+    let Reply::Inbox { pairings, .. } = ask(&mut web, Request::Inbox { after: 0 }).await else {
+        panic!("not an inbox");
+    };
+    let changes: Vec<_> = pairings.iter().map(|news| news.change).collect();
+    assert_eq!(changes, [Change::Paired, Change::Unpaired]);
+}
+
 /// What a hook of the test's session hears now.
 async fn unread(computer: &Computer) -> Vec<(String, usize)> {
     let session = std::os::unix::process::parent_id().cast_signed();

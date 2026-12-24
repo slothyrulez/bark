@@ -29,6 +29,12 @@ that, so there is no way back to 0.2.0.
   has to take its old name with `rename`. So does a session that you moved before this update, once its old terminal is closed
 - **Sessions that run keep their mailboxes when the node starts again.** Before, two sessions of one folder with default names could
   come back in each other's
+- **A new pairing is announced once**, not with every prompt until the agent opens its inbox. The inbox and `bark status` still
+  show it
+- **A session whose mailbox is somebody else's now hears what to do**: what became of the messages, and whether to call the tool
+  again
+- **`bark status` names a paired machine by its label** in the list of what is queued, as everywhere else. It showed the long key
+- **`bark service --write` no longer says that the service runs the node** while a node that a session started still does
 - **`bark log` keeps the order of messages from the same millisecond.** They were the wrong way round
 - **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on
   and the next one shows the mail

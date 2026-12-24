@@ -15,8 +15,8 @@ use bark_proto::{
     Unverified, Verified,
 };
 use bark_store::{
-    Acked, Break, Checked, Held, Load, Notices, Paired, Pairing, Part, Partner, Receipt, Received,
-    Renamed, Sender, Sent, Store, StoreError, Unended,
+    Acked, Break, Checked, Held, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
+    Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -154,6 +154,8 @@ struct Session {
     is_back: bool,
     /// It has the mailbox of its window, and has not heard so.
     went_on: bool,
+    /// The news of pairings that its hook has named, of those that it has not listed yet.
+    named: Vec<PairingNews>,
 }
 
 /// Claude Code's are UUIDs. In bytes.
@@ -589,12 +591,26 @@ impl Node {
         sessions.any(|its| its.process == Some(process) && std::mem::take(&mut its.went_on))
     }
 
-    /// Of the newest connection, because an MCP server may be started again.
+    /// A hook names each pairing once. If that gets lost, the inbox still has it, and `bark status`.
+    fn not_named_yet(&mut self, process: Process, news: Vec<PairingNews>) -> Vec<PairingNews> {
+        let newest = self.newest(process);
+        let Some(session) = newest.and_then(|number| self.sessions.get_mut(&number)) else {
+            return news;
+        };
+        let named = std::mem::replace(&mut session.named, news.clone());
+        news.into_iter().filter(|it| !named.contains(it)).collect()
+    }
+
     fn mailbox(&self, of: Process) -> Option<&SessionName> {
-        let sessions = self.sessions.iter();
-        let its = sessions.filter(|(_, session)| session.process == Some(of));
-        let newest = its.max_by_key(|(number, _)| **number);
-        newest.map(|(_, session)| &session.mailbox)
+        let session = self.sessions.get(&self.newest(of)?)?;
+        Some(&session.mailbox)
+    }
+
+    /// Its newest connection, because an MCP server may be started again.
+    fn newest(&self, of: Process) -> Option<u64> {
+        let its = self.sessions.iter();
+        let its = its.filter(|(_, session)| session.process == Some(of));
+        its.map(|(number, _)| *number).max()
     }
 
     /// Tells the hooks about mail that their sessions have not been told about.
@@ -679,7 +695,7 @@ impl Node {
                 return Ok(Reply::Unread(Unread::default()));
             };
             let unread = self.store.unread(&mailbox).await?;
-            let pairings = unread.pairings.into_iter();
+            let pairings = self.not_named_yet(process, unread.pairings).into_iter();
             return Ok(Reply::Unread(Unread {
                 from: self.named(Ok(unread.from)).await?,
                 notices: unread.notices,
@@ -844,6 +860,7 @@ impl Node {
                 process,
                 is_back,
                 went_on,
+                named: Vec::new(),
             };
             self.sessions.insert(number, session);
             self.wake().await;

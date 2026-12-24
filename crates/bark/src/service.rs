@@ -104,16 +104,17 @@ pub fn service(change: Change) -> Result<ExitCode> {
                 )
                 .into());
             }
-            let mut said =
-                "The node runs as a service now: systemd starts it again after a crash.\n"
-                    .to_owned();
+            // The unit may seem active until its node has seen that another one runs, so this does not ask again.
+            let mut said = match runs && !was_active {
+                true => format!("The service is set up. {}", hand_over(&program)),
+                false => "The node runs as a service now: systemd starts it again after a crash.\n"
+                    .to_owned(),
+            };
             if was_active && before.as_deref() != Some(&unit) {
                 // `enable --now` leaves a service that runs as it is.
                 said.push_str(&format!(
                     "It still runs as it was set up before. To use the new setup:\n  systemctl --user restart {UNIT}\n"
                 ));
-            } else if runs && !was_active && !is_active() {
-                said.push_str(&hand_over(&program));
             }
             said
         }

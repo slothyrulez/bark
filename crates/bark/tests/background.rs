@@ -171,9 +171,12 @@ async fn a_session_that_moves_to_the_background_keeps_its_name_and_its_mail() {
     // Nobody works in the old one any more. Should somebody do, it is another session.
     let said = old.fails("who", json!({}));
     assert!(
-        said.starts_with("Another session has your mailbox now, and you are web"),
+        said.starts_with(
+            "Another session has your mailbox now, with the messages in it. You are web"
+        ),
         "{said}"
     );
+    assert!(said.ends_with("Otherwise call the tool again."), "{said}");
     assert_eq!(new.name(), "front");
     // That one has a mailbox of its own now, and its file still says the same.
     new.end();

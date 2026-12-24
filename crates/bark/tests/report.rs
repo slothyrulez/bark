@@ -709,6 +709,40 @@ fn status_says_which_version_the_node_is() {
     );
 }
 
+/// As everywhere else: the label, and the key only for a machine that is not paired any more.
+#[test]
+fn what_is_queued_names_the_machine_by_its_label() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let listener = UnixListener::bind(place.folders.socket()).unwrap();
+    let key = |by: u8| bark_proto::SigningKey::from_bytes(&[by; 32]).machine_key();
+    let queue = |to: &str, by| json!({"to": to, "to_machine": key(by), "messages": 2, "since": 0, "held_back": null});
+    let status = json!({"status": {
+        "machine": key(1), "log": null, "history": null, "link": null, "mailboxes": [],
+        "queues": [queue("api", 1), queue("db", 2), queue("old", 3)],
+        "machines": [{"label": "laptop", "key": key(2), "address": "192.0.2.7:7710",
+            "is_connected": false, "why": null}],
+    }});
+    let node = std::thread::spawn(move || {
+        for reply in [&status, &json!({"version": "9.9.9"})] {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(client.try_clone().unwrap());
+            lines.read_line(&mut String::new()).unwrap();
+            writeln!(client, "{reply}").unwrap();
+        }
+    });
+    let said = works(&place, &["status"]);
+    let old = format!("  for old on machine {}: 2 messages, ", key(3));
+    for line in [
+        "  for api: 2 messages, ",
+        "  for db@laptop: 2 messages, ",
+        &old,
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    node.join().unwrap();
+}
+
 /// An update puts the new program in place, and the old node runs on.
 #[test]
 fn a_node_of_another_version_is_said_to_need_a_restart() {

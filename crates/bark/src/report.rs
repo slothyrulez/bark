@@ -207,7 +207,7 @@ fn now(status: &Status) -> String {
         [] => lines.push("Queued: nothing".into()),
         queues => {
             lines.push("Queued:".into());
-            lines.extend(queues.iter().map(|queue| queued(queue, own)));
+            lines.extend(queues.iter().map(|queue| queued(queue, status)));
         }
     }
     lines.join("\n") + "\n"
@@ -297,11 +297,9 @@ fn mailbox((load, presence): &(Load, Presence)) -> String {
     }
 }
 
-fn queued(queue: &Queue, own: &MachineKey) -> String {
-    let machine = match queue.to_machine == *own {
-        true => String::new(),
-        false => format!(" on {}", queue.to_machine),
-    };
+fn queued(queue: &Queue, status: &Status) -> String {
+    let own = Some(status.machine);
+    let to = address(&queue.to, &queue.to_machine, own, &status.machines);
     let messages = match queue.messages {
         1 => "1 message".into(),
         number => format!("{number} messages"),
@@ -309,10 +307,7 @@ fn queued(queue: &Queue, own: &MachineKey) -> String {
     let since = ago(u64::try_from(queue.since).unwrap_or(0));
     let why = queue.held_back.map(|reason| step(Step::HeldBack(reason)));
     let why = why.map(|why| format!(", {why}")).unwrap_or_default();
-    format!(
-        "  for {}{machine}: {messages}, since {since}{why}",
-        queue.to
-    )
+    format!("  for {to}: {messages}, since {since}{why}")
 }
 
 fn past(track: &Track, status: Option<&Status>) -> String {

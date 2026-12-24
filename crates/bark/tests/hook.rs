@@ -465,6 +465,8 @@ async fn before_a_prompt_it_says_that_a_machine_was_paired() {
     let expected = "bark: 2 new pairings (nook, nano), 1 ended pairing (nano). \
         The tool `inbox` lists them.\n";
     assert_eq!(unread(), (Some(0), expected.into(), String::new()));
+    // Once is enough: it is no mail. The inbox still has them.
+    assert_eq!(unread(), (Some(0), String::new(), String::new()));
     assert_eq!(web.inbox()["pairings"].as_array().unwrap().len(), 3);
     assert_eq!(unread(), (Some(0), String::new(), String::new()));
 }
