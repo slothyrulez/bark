@@ -4,7 +4,7 @@
 mod setup;
 
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bark_client::VERSION;
@@ -53,11 +53,7 @@ fn main() -> ExitCode {
         (_, true) => Change::Remove,
         _ => Change::Show,
     };
-    let done = bark.map_or_else(beside, Ok).and_then(|bark| {
-        let said = setup::setup(change, &bark)?;
-        Ok(io::stdout().write_all(said.as_bytes())?)
-    });
-    match done {
+    match run(bark, change) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = writeln!(io::stderr(), "bark: {error}");
@@ -66,14 +62,24 @@ fn main() -> ExitCode {
     }
 }
 
+fn run(bark: Option<PathBuf>, change: Change) -> Result<()> {
+    let bark = match bark {
+        Some(bark) => bark,
+        None => beside()?,
+    };
+    let said = setup::setup(change, &bark)?;
+    Ok(io::stdout().write_all(said.as_bytes())?)
+}
+
 /// The bark that lies next to this program, where the installer puts both.
 fn beside() -> Result<PathBuf> {
     let own = std::env::current_exe()?;
-    let beside = |own: &Path| own.with_file_name("bark");
-    let mut bark = beside(&own);
+    let mut bark = own.with_file_name("bark");
     if !bark.exists() {
         // On a Mac, a program that was started through a link is named by the link.
-        bark = own.canonicalize().map_or(bark, |real| beside(&real));
+        bark = own
+            .canonicalize()
+            .map_or(bark, |real| real.with_file_name("bark"));
     }
     if bark.exists() {
         return Ok(bark);

@@ -13,6 +13,7 @@ workspace = true
 bark-client.workspace = true
 clap.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 bark-testkit.workspace = true
