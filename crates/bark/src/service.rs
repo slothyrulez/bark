@@ -45,6 +45,12 @@ pub fn service(change: Change) -> Result<ExitCode> {
                     "systemd runs it, but {path} is {enabled}, so it does not start when you log in. \
                     `bark service --write` finishes that.\n"
                 ),
+                Now::GaveUp => format!(
+                    "{path} is written, but its node failed, and systemd does not start it any more. \
+                    `journalctl --user -u {UNIT}` says why, or the end of {}. When that is \
+                    repaired, `bark restart` starts it again.\n",
+                    folders.log().display()
+                ),
                 Now::Stopped { enabled, active } => format!(
                     "{path} is written, but systemd does not run it: it is {enabled} and {active}. \
                     `bark service --write` finishes that.\n"
@@ -113,6 +119,7 @@ pub fn service(change: Change) -> Result<ExitCode> {
             fs::write(&new, &unit)?;
             fs::rename(&new, &path)?;
             systemctl(&["daemon-reload"])?;
+            forgive(&folders);
             systemctl(&["enable", "--now", UNIT])?;
             if !runs && !self::runs(&folders, Duration::from_secs(5)) {
                 return Err(format!(
@@ -177,6 +184,8 @@ enum Now {
     Runs,
     /// systemd starts its node again, after it ended.
     Restarts,
+    /// Its node failed too often. Maybe one that a session started runs instead.
+    GaveUp,
     /// A node that a session started runs instead. The service takes over when it stops.
     Outside,
     /// systemd runs its node, but does not start it when the user logs in.
@@ -200,6 +209,7 @@ fn now(folders: &Folders) -> Now {
         ("enabled", "active") => Now::Runs,
         // Until RestartSec has passed.
         ("enabled", "activating") => Now::Restarts,
+        ("enabled", "failed") => Now::GaveUp,
         ("enabled", _) if runs(folders, Duration::ZERO) => Now::Outside,
         (_, "active") => Now::NotEnabled(enabled),
         _ => Now::Stopped { enabled, active },
