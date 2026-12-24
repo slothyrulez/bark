@@ -13,26 +13,38 @@ use bark_testkit::process::{run, write_program};
 use place::{BARK, Place};
 use tempfile::TempDir;
 
+/// Takes over two seconds if the file `late` is there, and cannot restart anything if the file `stuck` is.
 /// Notes how it was called and which `XDG_RUNTIME_DIR` it was given, and hangs if the file `hang` is
 /// there, or cannot reach systemd if the file `nobus` is there. `is-enabled` and `is-active` say what the files `enabled` and `active` hold. `start` and
 /// `enable --now` start the node as the unit would, or fail if the file `broken` is there. The service is
 /// then active, unless the file `taken` says that another node runs, or the file `idle` that it starts
-/// nothing. `start` takes two and a half seconds if the file `slow` is there.
+/// nothing. `restart` ends the node that this started, and starts another. If the file `limited`
+/// is there, none of them starts anything until `reset-failed`. `start` takes two and a half seconds if the file `slow` is there.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$HOME/calls"
 echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"
 [ ! -e "$HOME/hang" ] || sleep 30
+[ ! -e "$HOME/late" ] || sleep 2.2
 [ ! -e "$HOME/nobus" ] || { echo "Failed to connect to user scope bus" >&2; exit 1; }
 case "$2" in
     is-enabled) cat "$HOME/enabled" 2>/dev/null || { echo disabled; exit 1; } ;;
     is-active) cat "$HOME/active" 2>/dev/null || { echo inactive; exit 3; } ;;
+    reset-failed) rm -f "$HOME/limited" ;;
     start|enable)
         [ ! -e "$HOME/broken" ] || exit 1
+        [ ! -e "$HOME/limited" ] || exit 1
         [ "$2" = start ] || echo enabled > "$HOME/enabled"
     [ "$2" != start ] || [ ! -e "$HOME/slow" ] || sleep 2.5
         [ ! -e "$HOME/idle" ] || exit 0
         [ -e "$HOME/taken" ] || echo active > "$HOME/active"
-        setsid "$BARK" node --background </dev/null >/dev/null 2>&1 & ;;
+        setsid "$BARK" node --background </dev/null >/dev/null 2>&1 &
+        echo $! > "$HOME/node" ;;
+    restart)
+        [ ! -e "$HOME/stuck" ] || { echo "Job failed" >&2; exit 1; }
+        kill "$(cat "$HOME/node")"
+        while kill -0 "$(cat "$HOME/node")" 2>/dev/null; do sleep 0.02; done
+        setsid "$BARK" node --background </dev/null >/dev/null 2>&1 &
+        echo $! > "$HOME/node" ;;
     disable) rm -f "$HOME/enabled" "$HOME/active" ;;
 esac
 "#;
@@ -197,23 +209,14 @@ async fn a_node_that_runs_already_is_left_alone_and_named() {
     assert!(said.contains("A node runs already"), "{said}");
     assert!(!said.contains("runs as a service now"), "{said}");
     // How to stop it, so that the service can take over.
-    assert!(said.contains("pkill"), "{said}");
+    assert!(said.contains("bark restart"), "{said}");
     // Shown again later: the same, and not that a `--write` would change it.
     let shown = home.works(&["service"]);
     assert!(
-        shown.contains("A node runs already") && shown.contains("pkill"),
+        shown.contains("A node runs already") && shown.contains("bark restart"),
         "{shown}"
     );
     assert!(!shown.contains("finishes"), "{shown}");
-    // The old node says goodbye to other machines for up to a second, and holds its lock meanwhile. A
-    // node that systemd starts before then ends at once, and is not tried again. Not run here: `pkill`
-    // would stop the nodes of all the tests that run now.
-    for said in [said, shown] {
-        let lines: Vec<_> = said.lines().map(str::trim).collect();
-        let at = |line: &str| lines.iter().position(|it| it.starts_with(line));
-        let (stop, wait, start) = (at("pkill "), at("sleep 2"), at("systemctl --user start"));
-        assert!(stop < wait && wait < start && stop.is_some(), "{said}");
-    }
     assert!(node.try_wait().unwrap().is_none());
     node.kill().unwrap();
 }
@@ -239,7 +242,7 @@ fn a_service_whose_unit_was_deleted_still_runs_the_node() {
     fs::remove_file(home.unit()).unwrap();
     let said = home.works(&["service", "--write"]);
     assert!(said.contains("runs as a service now"), "{said}");
-    assert!(!said.contains("pkill"), "{said}");
+    assert!(!said.contains("A node runs already"), "{said}");
 }
 
 #[tokio::test]
@@ -368,10 +371,7 @@ fn it_says_when_a_running_service_must_be_restarted() {
     assert!(!said.contains("restart"), "{said}");
     home.change(BARK, "/elsewhere/bark");
     let said = home.works(&["service", "--write"]);
-    assert!(
-        said.contains("systemctl --user restart bark.service"),
-        "{said}"
-    );
+    assert!(said.contains("bark restart"), "{said}");
 }
 
 /// For example from a shell with the folders of a trial.
@@ -625,4 +625,123 @@ fn showing_waits_for_systemd_only_a_moment() {
         said.contains("could not ask systemd") && said.contains("in time"),
         "{said}"
     );
+}
+
+#[test]
+fn restart_leaves_a_service_to_systemd() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let before = home.place.the_node();
+    let said = home.works(&["restart"]);
+    assert!(said.starts_with("The node was restarted"), "{said}");
+    assert_ne!(home.place.the_node(), before);
+    // It may ask for a start after that, if the new node cannot be reached yet.
+    let calls = home.calls();
+    assert!(calls.contains("--user restart bark.service\n"), "{calls}");
+}
+
+/// The node of a session gives way to the service.
+#[test]
+fn restart_hands_over_to_a_service_that_waits() {
+    let home = Home::new();
+    home.works(&["start-node"]);
+    fs::write(home.path("taken"), "").unwrap();
+    let said = home.works(&["service", "--write"]);
+    assert!(said.contains("bark restart"), "{said}");
+    fs::remove_file(home.path("taken")).unwrap();
+    let before = home.place.the_node();
+    // After too many starts, systemd starts nothing for some minutes.
+    fs::write(home.path("limited"), "").unwrap();
+    let said = home.works(&["restart"]);
+    assert!(!said.contains("bark service"), "{said}");
+    assert_ne!(home.place.the_node(), before);
+    let calls = home.calls();
+    assert!(calls.contains("--user start bark.service\n"), "{calls}");
+    let own = fs::read_to_string(home.path("node")).unwrap();
+    assert_eq!(
+        own.trim(),
+        home.place.the_node().as_raw_nonzero().to_string()
+    );
+}
+
+#[test]
+fn restart_says_when_the_service_does_not_run_the_node() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    fs::remove_file(home.path("active")).unwrap();
+    fs::write(home.path("broken"), "").unwrap();
+    let said = home.works(&["restart"]);
+    assert!(said.starts_with("The node was restarted"), "{said}");
+    assert!(said.contains("The service does not run it."), "{said}");
+    assert!(said.contains("journalctl --user -u bark.service"), "{said}");
+}
+
+/// Only systemd may have the keys, and then no other node would start.
+#[test]
+fn restart_changes_nothing_when_systemd_does_not_answer() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let before = home.place.the_node();
+    for silent in ["hang", "nobus"] {
+        fs::write(home.path(silent), "").unwrap();
+        let ran = run(&mut home.command(&["restart"]));
+        let said = String::from_utf8(ran.stderr).unwrap();
+        assert!(!ran.status.success(), "{said}");
+        assert!(said.contains("so nothing changed"), "{said}");
+        // How to go on without it.
+        let stop = format!("`kill {}`", before.as_raw_nonzero());
+        assert!(said.contains(&stop), "{said}");
+        assert_eq!(home.place.the_node(), before);
+        fs::remove_file(home.path(silent)).unwrap();
+    }
+}
+
+/// A busy computer. The service still gets its node.
+#[test]
+fn restart_waits_for_a_slow_systemd() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    fs::write(home.path("late"), "").unwrap();
+    let said = home.works(&["restart"]);
+    assert!(said.starts_with("The node was restarted"), "{said}");
+    let calls = home.calls();
+    assert!(calls.contains("--user restart bark.service\n"), "{calls}");
+}
+
+/// The node still runs then, or systemd is about to start the next one.
+#[test]
+fn restart_leaves_the_node_when_systemd_cannot_restart_it() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let before = home.place.the_node();
+    fs::write(home.path("stuck"), "").unwrap();
+    let ran = run(&mut home.command(&["restart"]));
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(!ran.status.success(), "{said}");
+    assert!(
+        said.contains("systemd has not restarted the node"),
+        "{said}"
+    );
+    assert_eq!(home.place.the_node(), before);
+}
+
+/// Then they are in none of the folders.
+#[test]
+fn restart_asks_for_no_keys_that_systemd_has() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let before = home.place.the_node();
+    let credentials = home.path("credentials");
+    fs::create_dir(&credentials).unwrap();
+    let config = &home.place.folders.config;
+    for (file, name) in [
+        ("store.key", "bark-key"),
+        ("signing.key", "bark-signing-key"),
+    ] {
+        fs::rename(config.join(file), credentials.join(name)).unwrap();
+    }
+    // The node that `systemctl` starts here has them from this.
+    let mut restart = home.command(&["restart"]);
+    said(run(restart.env("CREDENTIALS_DIRECTORY", &credentials)));
+    assert_ne!(home.place.the_node(), before);
 }

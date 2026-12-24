@@ -773,8 +773,7 @@ fn a_node_of_another_version_is_said_to_need_a_restart() {
         assert_eq!(
             line,
             format!(
-                "Node: {expected}and this command is bark {this}. Stop the node, and the next \
-                session starts the new one."
+                "Node: {expected}and this command is bark {this}. `bark restart` starts this one."
             )
         );
         node.join().unwrap();

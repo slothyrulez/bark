@@ -291,7 +291,7 @@ impl Machines {
             Ok(link) if !has_address(link.address().ip()) => Some(format!(
                 "this machine does not have {} any more, the address in `listen`. The link works \
                  again once it is back. If this machine has another address now, set `listen` to it \
-                 and restart the node",
+                 and run `bark restart`",
                 link.address().ip()
             )),
             Ok(_) => None,

@@ -58,6 +58,9 @@ const LISTED_BYTES: usize = 30_000;
 
 pub const RECIPIENTS: usize = 100;
 
+/// The file that a node holds locked in its data folder, and in the one of its socket.
+const LOCK: &str = "bark.lock";
+
 /// The most sessions that a quiet broadcast reaches.
 pub const BROADCAST_MAX: usize = 100;
 
@@ -1547,7 +1550,7 @@ impl Node {
     fn no_link(&self) -> Reply {
         Reply::Rejected(format!(
             "this machine does not listen to others yet. Name the address that they reach it at in {}, \
-             such as `listen = \"192.168.1.5\"`, and restart the node",
+             such as `listen = \"192.168.1.5\"`, and run `bark restart`",
             self.config_file.display()
         ))
     }
@@ -2198,8 +2201,14 @@ async fn skip_line(read: &mut (impl AsyncBufRead + Unpin)) -> bool {
     }
 }
 
+/// Whether a node works with the data of these folders, also one of another version.
+pub fn is_in_use(folders: &Folders) -> bool {
+    let lock = File::open(folders.data.join(LOCK));
+    lock.is_ok_and(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
 fn lock(folder: &Path) -> Result<File, NodeError> {
-    let path = folder.join("bark.lock");
+    let path = folder.join(LOCK);
     let failed = |source| NodeError::Io {
         path: path.clone(),
         source,

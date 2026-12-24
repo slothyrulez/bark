@@ -6,6 +6,7 @@ mod mcp;
 mod pair;
 mod private;
 mod report;
+mod restart;
 mod service;
 mod setup;
 mod words;
@@ -88,6 +89,9 @@ enum Command {
         #[arg(long, conflicts_with = "check")]
         json: bool,
     },
+    /// Stop the node and start the installed one, such as after an update or a change of the configuration.
+    /// Sessions connect again by themselves, and no message is lost.
+    Restart,
     /// Wake an idle session on this machine, to see whether bark can. It sends no message.
     Test {
         /// Its name, as `bark status` shows it.
@@ -153,6 +157,7 @@ fn main() -> ExitCode {
             ..
         } => json::log(id, last),
         Command::Log { id, last, .. } => report::log(id, last),
+        Command::Restart => restart::restart(),
         Command::Test { name } => report::test(&name),
         Command::Report => bug_report::write(),
         Command::Setup { write, remove } => setup::setup(match (write, remove) {

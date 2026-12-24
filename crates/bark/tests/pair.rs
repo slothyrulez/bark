@@ -175,6 +175,27 @@ fn two_machines_pair_show_it_and_part() {
 
 const SILENT: &str = "  A machine that is not connected may be off or out of reach, or may have ended \
     the pairing on its side: it is silent in both cases.";
+
+/// Without it the next node would not start, because the other machine lets in only the old key.
+#[test]
+fn restart_notices_that_the_key_of_the_link_is_lost() {
+    let (one, other) = (machine(), machine());
+    let mut inviting = invite(&one, "laptop");
+    works(&other, &["join", &inviting.code, "desk"]);
+    assert!(inviting.child.wait().unwrap().success());
+    let node = one.the_node();
+    let key = one.folders.config.join("link.key");
+    let away = one.folders.config.join("away");
+    fs::rename(&key, &away).unwrap();
+    let said = fails(&one, &["restart"]);
+    assert!(said.contains("link.key"), "{said}");
+    assert!(said.contains("so nothing changed"), "{said}");
+    assert_eq!(one.the_node(), node);
+    fs::rename(&away, &key).unwrap();
+    works(&one, &["restart"]);
+    assert_ne!(one.the_node(), node);
+}
+
 /// Ctrl-C.
 #[test]
 fn a_code_that_was_taken_back_is_worth_nothing() {

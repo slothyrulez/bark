@@ -47,8 +47,7 @@ fn node() -> String {
         _ => return String::new(),
     };
     format!(
-        "Node: {node}, and this command is bark {}. Stop the node, and the next session starts \
-        the new one.\n",
+        "Node: {node}, and this command is bark {}. `bark restart` starts this one.\n",
         *VERSION
     )
 }
@@ -123,8 +122,8 @@ pub fn test(name: &SessionName) -> Done {
     }
 }
 
-const TOO_OLD: &str = "the node is an older bark, which knows no test. Stop it, and the next session \
-    starts the new one";
+const TOO_OLD: &str = "the node is an older bark, which knows no test. `bark restart` starts the \
+    new one";
 
 /// `None` if its hook has not said in time that it has heard it, or is gone.
 #[tokio::main(flavor = "current_thread")]
@@ -164,9 +163,10 @@ pub async fn ask_if_running(
     };
     match timeout(PATIENCE, node.ask(request)).await {
         Ok(reply) => Ok(Some(reply?)),
-        Err(_) => {
-            Err("the node does not answer. Stop it, and the next session starts another.".into())
-        }
+        Err(_) => Err(
+            "the node does not answer. It may wait for a slow disk. `bark restart` starts another."
+                .into(),
+        ),
     }
 }
 
@@ -178,15 +178,19 @@ pub fn print(text: &str) -> Done {
     }
 }
 
+/// `None` from an older node.
+pub fn link(status: &Status) -> Option<String> {
+    Some(match status.link.as_ref()? {
+        LinkState::Off => "Link: off, because `listen` is not configured".into(),
+        LinkState::Open(at) => format!("Link: open at {at}"),
+        LinkState::Closed(why) => format!("Link: NOT open: {why}"),
+    })
+}
+
 fn now(status: &Status) -> String {
     let own = &status.machine;
     let mut lines = vec![format!("Machine: {own}")];
-    lines.extend(match &status.link {
-        None => None,
-        Some(LinkState::Off) => Some("Link: off, because `listen` is not configured".into()),
-        Some(LinkState::Open(at)) => Some(format!("Link: open at {at}")),
-        Some(LinkState::Closed(why)) => Some(format!("Link: NOT open: {why}")),
-    });
+    lines.extend(link(status));
     lines.extend(machines(status));
     match &status.log {
         Some(Ok(path)) => lines.push(format!("Log of the node: {path}")),
