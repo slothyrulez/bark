@@ -217,7 +217,8 @@ Lists what waits, oldest first. Listing ends nothing. If there is more, the answ
 }
 ```
 
-`sent_at` is the exact time in UTC, by the clock of the machine that sent it.
+`sent_at` is the exact time in UTC, by the clock of the machine that sent it. It is missing if that machine
+says something that is no time.
 
 A message may also have:
 
