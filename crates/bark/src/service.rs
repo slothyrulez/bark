@@ -45,6 +45,12 @@ pub fn service(change: Change) -> Result<ExitCode> {
                     "systemd runs it, but {path} is {enabled}, so it does not start when you log in. \
                     `bark service --write` finishes that.\n"
                 ),
+                Now::Stopped { active, .. } if active == "failed" => format!(
+                    "{path} is written, but its node ended again and again, and systemd gave up. \
+                    `journalctl --user -u {UNIT}` says why, or the end of {}. After that, \
+                    `bark service --write` starts it again.\n",
+                    folders.log().display()
+                ),
                 Now::Stopped { enabled, active } => format!(
                     "{path} is written, but systemd does not run it: it is {enabled} and {active}. \
                     `bark service --write` finishes that.\n"
@@ -113,6 +119,7 @@ pub fn service(change: Change) -> Result<ExitCode> {
             fs::write(&new, &unit)?;
             fs::rename(&new, &path)?;
             systemctl(&["daemon-reload"])?;
+            forgive(&folders);
             systemctl(&["enable", "--now", UNIT])?;
             if !runs && !self::runs(&folders, Duration::from_secs(5)) {
                 return Err(format!(
