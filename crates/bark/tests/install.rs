@@ -302,6 +302,38 @@ fn a_program_that_does_not_run_here_is_not_installed() {
     assert!(!place.installed().exists());
 }
 
+/// Such as the script of this release with the archive of an older one.
+#[test]
+fn an_archive_without_the_second_program_is_refused() {
+    let place = Place::new();
+    place.release("1.0.0");
+    let packed = place.path("packed");
+    let mut tar = Command::new("tar");
+    tar.arg("-czf").arg(place.archive()).arg("-C").arg(&packed);
+    assert!(run(tar.args(["bark", "LICENSE"])).status.success());
+    place.sums();
+    fails(
+        &place.install(&[]),
+        "is of another version than this script",
+    );
+    assert!(!place.installed().exists());
+}
+
+/// bark would run, and no session would be woken.
+#[test]
+fn a_second_program_that_does_not_run_here_stops_it_too() {
+    let place = Place::new();
+    place.release("1.0.0");
+    let packed = place.path("packed");
+    write_program(&packed.join("bark-claude"), "#!/bin/sh\nexit 1\n");
+    let mut tar = Command::new("tar");
+    tar.arg("-czf").arg(place.archive()).arg("-C").arg(&packed);
+    assert!(run(tar.args(PROGRAMS).arg("LICENSE")).status.success());
+    place.sums();
+    fails(&place.install(&[]), "does not run");
+    assert!(!place.installed().exists());
+}
+
 #[test]
 fn a_computer_that_it_was_not_built_for_is_named() {
     let place = Place::new();

@@ -70,8 +70,10 @@ found=${found%% *}
 [ -n "$expected" ] && [ "$expected" = "$found" ] ||
     fail "the checksum of $archive is not the one in SHA256SUMS. Nothing was installed"
 
-tar -xzf "$work/$archive" -C "$work" bark bark-claude
-version=$("$work/bark" --version) || fail "this bark does not run on this computer. Nothing was installed"
+tar -xzf "$work/$archive" -C "$work" bark bark-claude 2>/dev/null ||
+    fail "$archive is of another version than this script: take both from the same release. Nothing was installed"
+version=$("$work/bark" --version) && "$work/bark-claude" --version >/dev/null ||
+    fail "this bark does not run on this computer. Nothing was installed"
 
 before=$(command -v bark || true)
 if [ -z "$to" ]; then
