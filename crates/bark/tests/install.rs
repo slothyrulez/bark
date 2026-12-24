@@ -33,18 +33,23 @@ impl Place {
 
     /// Instead of bark and bark-claude, scripts that say their version.
     fn release(&self, version: &str) {
-        self.packed(&format!("#!/bin/sh\necho $(basename $0) {version}\n"));
+        self.release_of(&PROGRAMS, version);
     }
 
-    fn packed(&self, program: &str) {
+    fn release_of(&self, programs: &[&str], version: &str) {
+        let says = format!("#!/bin/sh\necho $(basename $0) {version}\n");
+        self.packed(programs, &says);
+    }
+
+    fn packed(&self, programs: &[&str], program: &str) {
         let packed = self.path("packed");
         let _ = fs::remove_dir_all(&packed);
         fs::create_dir(&packed).unwrap();
-        for name in PROGRAMS {
+        for name in programs {
             write_program(&packed.join(name), program);
         }
         fs::write(packed.join("LICENSE"), "the license").unwrap();
-        self.pack(&PROGRAMS);
+        self.pack(programs);
     }
 
     /// The archive with these programs out of the folder `packed`, and its checksum.
@@ -184,34 +189,59 @@ fn another_program_with_the_name_of_the_second_one_stops_it_too() {
     place.release("1.0.0");
     let folder = place.path("other");
     fs::create_dir(&folder).unwrap();
-    let text = "#!/bin/sh\necho something else\n";
-    write_program(&folder.join("bark-claude"), text);
-    let to = ["--to", folder.to_str().unwrap()];
-    fails(&place.install(&to), "bark-claude is another program");
-    let left = fs::read_to_string(folder.join("bark-claude")).unwrap();
-    assert_eq!(left, text);
+    // The second one is not bark under another name.
+    for says in ["something else", "bark 9.9.9"] {
+        let text = format!("#!/bin/sh\necho {says}\n");
+        write_program(&folder.join("bark-claude"), &text);
+        let to = ["--to", folder.to_str().unwrap()];
+        fails(&place.install(&to), "bark-claude is another program");
+        let left = fs::read_to_string(folder.join("bark-claude")).unwrap();
+        assert_eq!(left, text);
+    }
     assert!(!folder.join("bark").exists());
 }
 
-/// The two are replaced one after the other. In between, the folder has a new one and an old one.
+/// They are replaced one after the other. In between, the folder has new ones and old ones.
 #[test]
 fn a_swap_that_stops_half_way_says_what_is_left() {
-    let place = Place::new();
-    place.release("1.0.0");
-    assert!(place.install(&[]).status.success());
-    place.release("2.0.0");
-    let tools = place.path("tools");
-    fs::create_dir(&tools).unwrap();
-    // The second one fails.
-    let twice = "#!/bin/sh\n[ ! -e \"$0.done\" ] || exit 1\n: > \"$0.done\"\nexec /bin/mv \"$@\"\n";
-    write_program(&tools.join("mv"), twice);
-    let ran = place.install_with(&[], &format!("{}:/usr/bin:/bin", tools.display()));
-    fails(&ran, "has the new bark-claude, but not the new bark");
-    fails(&ran, "Run this again");
-    let read = |name: &str| fs::read_to_string(place.installed().with_file_name(name)).unwrap();
-    assert!(read("bark").contains("1.0.0") && read("bark-claude").contains("2.0.0"));
-    let left = fs::read_dir(place.path("home/.local/bin")).unwrap().count();
-    assert_eq!(left, 2, "nothing half written stays");
+    // In the order of the swap: bark is last, because it needs the others.
+    let order = ["bark-open-code", "bark-claude", "bark"];
+    for stops_at in 0..order.len() {
+        let place = Place::new();
+        place.release_of(&order, "1.0.0");
+        assert!(place.install(&[]).status.success());
+        place.release_of(&order, "2.0.0");
+        let tools = place.path("tools");
+        fs::create_dir(&tools).unwrap();
+        // Each call leaves a mark, and one of them fails.
+        let mv = format!(
+            "#!/bin/sh\nn=$(($(ls \"$0\".* 2>/dev/null | wc -l)))\n: > \"$0.$n\"\n\
+            [ \"$n\" -ne {stops_at} ] || exit 1\nexec /bin/mv \"$@\"\n"
+        );
+        write_program(&tools.join("mv"), &mv);
+        let ran = place.install_with(&[], &format!("{}:/usr/bin:/bin", tools.display()));
+        let said = said(&ran);
+        assert!(!ran.status.success(), "{said}");
+        let half = "but not the new bark. Run this again";
+        match stops_at {
+            0 => assert!(
+                said.contains("Nothing was installed") && !said.contains(half),
+                "{said}"
+            ),
+            _ => {
+                let last = format!("has the new {}, {half}", order[stops_at - 1]);
+                assert!(said.contains(&last) && !said.contains("Nothing"), "{said}");
+            }
+        }
+        let folder = place.path("home/.local/bin");
+        for (at, name) in order.iter().enumerate() {
+            let version = if at < stops_at { "2.0.0" } else { "1.0.0" };
+            let there = fs::read_to_string(folder.join(name)).unwrap();
+            assert!(there.contains(version), "{name}, stopped at {stops_at}");
+        }
+        let left = fs::read_dir(&folder).unwrap().count();
+        assert_eq!(left, order.len(), "nothing half written stays");
+    }
 }
 
 #[test]
@@ -265,7 +295,8 @@ fn it_knows_the_folder_by_another_spelling() {
     }
 }
 
-/// With `CDPATH`, `cd` looks elsewhere too, and prints where it went.
+/// With `CDPATH`, `cd` looks elsewhere too, and prints where it went. The other two change what `tar` and
+/// `grep` print.
 #[test]
 fn the_shell_settings_of_the_user_do_not_lead_it_astray() {
     let place = Place::new();
@@ -278,6 +309,8 @@ fn the_shell_settings_of_the_user_do_not_lead_it_astray() {
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
     command.env("HOME", place.path("home"));
+    command.env("TAR_OPTIONS", "-v");
+    command.env("GREP_OPTIONS", "--invert-match");
     let ran = run(command.env("CDPATH", place.root.path()));
     assert!(ran.status.success(), "{}", said(&ran));
     assert!(place.path("programs/bark").exists());
@@ -324,7 +357,7 @@ fn without_a_checksum_nothing_is_installed() {
 #[test]
 fn a_program_that_does_not_run_here_is_not_installed() {
     let place = Place::new();
-    place.packed("#!/bin/sh\nexit 1\n");
+    place.packed(&PROGRAMS, "#!/bin/sh\nexit 1\n");
     fails(&place.install(&[]), "does not run");
     assert!(!place.installed().exists());
 }
@@ -368,6 +401,33 @@ fn a_later_archive_with_one_more_program_brings_that_too() {
         .collect();
     there.sort_unstable();
     assert_eq!(there, ["bark", "bark-claude", "bark-codex"]);
+}
+
+/// The next run would take it for another program, and refuse every update.
+#[test]
+fn a_program_in_the_archive_that_says_another_name_is_refused() {
+    let place = Place::new();
+    let programs = ["bark", "bark-claude", "bark-codex"];
+    place.release_of(&programs, "1.0.0");
+    let other = "#!/bin/sh\necho codex bridge 1.0.0\n";
+    write_program(&place.path("packed/bark-codex"), other);
+    place.pack(&programs);
+    fails(&place.install(&[]), "does not run");
+    assert_eq!(fs::read_dir(place.path("home")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_name_twice_in_the_archive_is_installed_once() {
+    let place = Place::new();
+    place.release("1.0.0");
+    let twice = "tar -cf all.tar bark bark-claude LICENSE && tar -rf all.tar bark && gzip -c all.tar >\"$1\"";
+    let mut pack = Command::new("sh");
+    pack.args(["-c", twice, "sh"]).arg(place.archive());
+    assert!(run(pack.current_dir(place.path("packed"))).status.success());
+    place.sums();
+    let ran = place.install(&[]);
+    assert!(ran.status.success(), "{}", said(&ran));
+    assert!(place.installed().exists());
 }
 
 #[test]

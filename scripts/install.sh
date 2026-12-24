@@ -3,7 +3,8 @@
 # Without --from it takes the archive that lies next to this script. Without --to it goes where bark is
 # already, or to ~/.local/bin.
 set -eu
-unset CDPATH
+# What the user set for a shell, for tar and for grep must not change what they do here.
+unset CDPATH TAR_OPTIONS GREP_OPTIONS
 
 fail() {
     echo "install.sh: $*" >&2
@@ -73,7 +74,7 @@ found=${found%% *}
 
 # The archive says which programs it brings: bark, and one for each kind of agent. bark comes last,
 # because it needs the others.
-programs=$(tar -tzf "$work/$archive" 2>/dev/null | grep -E '^bark(-[a-z0-9]+)*$' | sort -r | tr '\n' ' ')
+programs=$(tar -tzf "$work/$archive" 2>/dev/null | grep -E '^bark(-[a-z0-9]+)*$' | sort -ru | tr '\n' ' ')
 case $programs in
 *" bark " | "bark ") ;;
 *) fail "$archive has no bark in it. Nothing was installed" ;;
@@ -81,7 +82,7 @@ esac
 # shellcheck disable=SC2086 # Each name is one word.
 tar -xzf "$work/$archive" -C "$work" $programs || fail "cannot unpack $archive. Nothing was installed"
 for program in $programs; do
-    version=$("$work/$program" --version) ||
+    version=$(version_of "$work/$program") ||
         fail "this bark does not run on this computer. Nothing was installed"
 done
 
