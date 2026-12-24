@@ -22,7 +22,7 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 
 ## Add bark
 
-With the place of your bark, if it is another one than `~/.local/bin/bark`. Start the agent again afterwards.
+Start the agent again afterwards.
 
 **Codex CLI**
 
@@ -30,8 +30,8 @@ With the place of your bark, if it is another one than `~/.local/bin/bark`. Star
 bark-codex setup --write
 ```
 
-It has Codex add bark, with `codex mcp add bark -- ~/.local/bin/bark mcp`, which you can also run yourself.
-[`bark-codex setup`](reference.md#bark-codex-setup) alone shows that command and changes nothing.
+It has Codex add the bark that lies next to it. [`bark-codex setup`](reference.md#bark-codex-setup) alone shows the command for
+that and changes nothing.
 
 Codex starts bark without `XDG_RUNTIME_DIR`. bark 0.2.0 does not start then, and Codex does not say so. Later versions do not
 need the variable. With 0.2.0, pass it on in `~/.codex/config.toml`:
@@ -42,6 +42,8 @@ command = "/home/you/.local/bin/bark"
 args = ["mcp"]
 env_vars = ["XDG_RUNTIME_DIR"]
 ```
+
+For the others, with the place of your bark, if it is another one than `~/.local/bin/bark`.
 
 **Antigravity CLI**
 
@@ -74,4 +76,4 @@ hermes mcp add bark --command ~/.local/bin/bark --args mcp
 
 ## Take it out
 
-`codex mcp remove bark`, `agy mcp remove bark` or `hermes mcp remove bark`. For pi, delete the entry in its file.
+`bark-codex setup --remove`, `agy mcp remove bark` or `hermes mcp remove bark`. For pi, delete the entry in its file.
