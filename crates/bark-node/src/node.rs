@@ -56,7 +56,7 @@ const LISTED: usize = 20;
 const QUIET: Duration = Duration::from_secs(60);
 const LISTED_BYTES: usize = 30_000;
 
-const RECIPIENTS: usize = 100;
+pub const RECIPIENTS: usize = 100;
 
 /// The most sessions that a quiet broadcast reaches.
 pub const BROADCAST_MAX: usize = 100;
@@ -1028,11 +1028,23 @@ impl Node {
             forward,
             no_hurry,
         } = what;
+        // First, because each of them is looked up.
+        if to.len() > RECIPIENTS {
+            let reason = format!("a message goes to at most {RECIPIENTS} sessions at once");
+            return Ok(Reply::Rejected(reason));
+        }
+        let ids: HashSet<_> = to.iter().map(|(_, id)| id).collect();
+        if ids.len() < to.len() {
+            return Ok(Reply::Rejected("two of its names have the same id".into()));
+        }
         // Asked again: the client did not hear the answer.
-        let known = match to.first() {
-            Some((_, first)) => self.store.fate(name, *first).await?.is_some(),
-            None => false,
-        };
+        let mut sent = HashSet::new();
+        for (_, id) in &to {
+            if self.store.fate(name, *id).await?.is_some() {
+                sent.insert(*id);
+            }
+        }
+        let known = !sent.is_empty();
         let held = match forward {
             Some(id) if !known => match self.held(name, id, in_reply_to).await? {
                 Ok(held) => Some(held),
@@ -1056,21 +1068,29 @@ impl Node {
         let mut copies: Vec<(Target, MachineKey, SessionName, MessageId)> = Vec::new();
         let mut ids = Vec::new();
         for (to, id) in to {
-            let (copy, machine) = match &to.machine {
-                None => (Target::Here(self.store.leads_to(&to.session).await?), own),
-                Some(label) => match paired.iter().find(|it| it.label == *label) {
-                    Some(it) => (
-                        Target::There(it.partner.machine, to.session.clone()),
-                        it.partner.machine,
-                    ),
-                    // Unpaired since it was sent.
-                    None => (Target::Gone(id), own),
-                },
+            let found = match &to.machine {
+                None => {
+                    let mailbox = self.store.leads_to(&to.session).await?;
+                    mailbox.map(|it| (Target::Here(it), own))
+                }
+                Some(label) => paired.iter().find(|it| it.label == *label).map(|it| {
+                    let machine = it.partner.machine;
+                    (
+                        Target::There(Box::new((machine, to.session.clone()))),
+                        machine,
+                    )
+                }),
+            };
+            let Some((copy, machine)) = found else {
+                ids.push([id, id]);
+                continue;
             };
             match copies.iter().find(|(other, ..)| *other == copy) {
-                Some((.., id)) => ids.push(*id),
+                Some((.., same)) => ids.push([id, *same]),
+                // Its name led nowhere, or to the mailbox of another copy.
+                None if known && !sent.contains(&id) => ids.push([id, id]),
                 None => {
-                    ids.push(id);
+                    ids.push([id, id]);
                     copies.push((copy, machine, to.session, id));
                 }
             }
@@ -1116,8 +1136,8 @@ impl Node {
         // From here on they are kept, so a failure must not say that nothing was done.
         self.deliver_or_log().await;
         let mut outcomes = Vec::new();
-        for id in ids {
-            outcomes.push(self.outcome(name, id).await);
+        for ids in ids {
+            outcomes.push(self.outcome(name, ids).await);
         }
         Ok(Reply::Sent {
             outcomes,
@@ -1302,7 +1322,7 @@ impl Node {
         self.deliver_or_log().await;
         let mut outcomes = Vec::new();
         for (machine, to, id) in copies {
-            outcomes.push((machine, to, self.outcome(name, id).await));
+            outcomes.push((machine, to, self.outcome(name, [id, id]).await));
         }
         Ok(Ok(outcomes))
     }
@@ -1317,13 +1337,27 @@ impl Node {
         self.too_long(text.as_str().len())
     }
 
-    async fn outcome(&mut self, from: &SessionName, id: MessageId) -> Outcome {
-        let fate = self.store.fate(from, id).await.unwrap_or_else(|error| {
-            log(&error.to_string());
-            None
-        });
-        let (state, reason) = fate.unwrap_or((Sent::Queued, None));
-        Outcome { id, state, reason }
+    /// Of the first that was sent: its own copy, or the one it shares with another name of the mailbox. When
+    /// it is asked again, the names may lead elsewhere than they did.
+    async fn outcome(&mut self, from: &SessionName, ids: [MessageId; 2]) -> Outcome {
+        for id in ids {
+            let (state, reason) = match self.store.fate(from, id).await {
+                Ok(Some(fate)) => fate,
+                Ok(None) => continue,
+                // It may have been sent.
+                Err(error) => {
+                    log(&error.to_string());
+                    (Sent::Queued, None)
+                }
+            };
+            return Outcome { id, state, reason };
+        }
+        // Its name led nowhere.
+        Outcome {
+            id: ids[0],
+            state: Sent::Refused,
+            reason: Some(Refusal::UnknownRecipient.into()),
+        }
     }
 
     fn too_long(&self, length: usize) -> Option<String> {
@@ -1389,15 +1423,14 @@ impl Node {
         if to.is_empty() {
             return Ok(Some("it is for nobody".into()));
         }
-        if to.len() > RECIPIENTS {
-            let reason = format!("a message goes to at most {RECIPIENTS} sessions at once");
-            return Ok(Some(reason));
-        }
         if let Some(reason) = self.too_long(bytes) {
             return Ok(Some(reason));
         }
         let paired = self.store.machines().await?;
-        for (to, _) in to {
+        // In a list, a name that leads nowhere does not stop the others. But an answer ends the question,
+        // so it goes to all or to nobody.
+        let must_exist = to.len() == 1 || in_reply_to.is_some();
+        for (to, _) in to.iter().filter(|_| must_exist) {
             match &to.machine {
                 None if self.store.leads_to(&to.session).await?.is_none() => {
                     return Ok(Some(format!("no session has the name {to}")));
@@ -2022,10 +2055,8 @@ fn too_many(count: usize) -> Option<String> {
 /// Where the copies of a message go. Two names may lead to one mailbox here.
 #[derive(PartialEq, Eq)]
 enum Target {
-    Here(Option<i64>),
-    There(MachineKey, SessionName),
-    /// To a machine that was unpaired since. Only asked again, so it is not sent.
-    Gone(MessageId),
+    Here(i64),
+    There(Box<(MachineKey, SessionName)>),
 }
 
 /// The best of what acknowledging did.
