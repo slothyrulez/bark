@@ -177,7 +177,7 @@ async fn a_session_that_moves_to_the_background_keeps_its_name_and_its_mail() {
         "{said}"
     );
     assert!(
-        said.ends_with("Otherwise call the tool again.")
+        said.ends_with("Nothing was done. Call the tool again if you still want it.")
             && said.contains("cannot answer or acknowledge"),
         "{said}"
     );
