@@ -74,7 +74,9 @@ found=${found%% *}
 
 # The archive says which programs it brings: bark, and one for each kind of agent. bark comes last,
 # because it needs the others.
-programs=$(tar -tzf "$work/$archive" 2>/dev/null | grep -E '^bark(-[a-z0-9]+)*$' | sort -ru | tr '\n' ' ')
+# In C, because in some languages a letter is not between a and z, and the order is another one.
+programs=$(tar -tzf "$work/$archive" 2>/dev/null | LC_ALL=C grep -E '^bark(-[a-z0-9]+)*$' | LC_ALL=C sort -ru |
+    tr '\n' ' ')
 case $programs in
 *" bark " | "bark ") ;;
 *) fail "$archive has no bark in it. Nothing was installed" ;;

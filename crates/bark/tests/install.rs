@@ -77,11 +77,16 @@ impl Place {
     }
 
     fn install_with(&self, args: &[&str], path: &str) -> Output {
+        run(self.installer(path).args(args))
+    }
+
+    /// The script, with nothing of our own environment.
+    fn installer(&self, path: &str) -> Command {
         let mut command = Command::new("sh");
-        command.arg(self.path("release/install.sh")).args(args);
+        command.arg(self.path("release/install.sh"));
         command.env_clear().env("PATH", path);
         command.env("HOME", self.path("home")).stdin(Stdio::null());
-        run(&mut command)
+        command
     }
 
     fn installed(&self) -> PathBuf {
@@ -401,6 +406,32 @@ fn a_later_archive_with_one_more_program_brings_that_too() {
         .collect();
     there.sort_unstable();
     assert_eq!(there, ["bark", "bark-claude", "bark-codex"]);
+}
+
+/// In Turkish, `i` is not between `a` and `z` for `grep`.
+#[test]
+fn the_language_of_the_user_drops_no_program() {
+    let place = Place::new();
+    let programs = ["bark", "bark-claude", "bark-pi"];
+    place.release_of(&programs, "1.0.0");
+    // Where the computer has no such language, it is made here. Where that fails too, this shows nothing.
+    let languages = place.path("languages");
+    fs::create_dir(&languages).unwrap();
+    let mut make = Command::new("localedef");
+    make.args(["-i", "tr_TR", "-f", "UTF-8"]);
+    let _ = make.arg(languages.join("tr_TR.UTF-8")).output();
+    let mut installer = place.installer("/usr/bin:/bin:/usr/sbin:/sbin");
+    installer
+        .env("LC_ALL", "tr_TR.UTF-8")
+        .env("LOCPATH", &languages);
+    let ran = run(&mut installer);
+    assert!(ran.status.success(), "{}", said(&ran));
+    for program in programs {
+        assert!(
+            place.installed().with_file_name(program).exists(),
+            "{program}"
+        );
+    }
 }
 
 /// The next run would take it for another program, and refuse every update.
