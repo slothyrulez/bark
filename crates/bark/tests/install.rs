@@ -408,22 +408,38 @@ fn a_later_archive_with_one_more_program_brings_that_too() {
     assert_eq!(there, ["bark", "bark-claude", "bark-codex"]);
 }
 
-/// In Turkish, `i` is not between `a` and `z` for `grep`.
+/// In Turkish, `i` is not between `a` and `z` for `grep`. Only on Linux, where the test can make that language.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_language_of_the_user_drops_no_program() {
     let place = Place::new();
     let programs = ["bark", "bark-claude", "bark-pi"];
     place.release_of(&programs, "1.0.0");
-    // Where the computer has no such language, it is made here. Where that fails too, this shows nothing.
+    // The language is made here: with `LOCPATH`, the ones of the computer are not found.
     let languages = place.path("languages");
     fs::create_dir(&languages).unwrap();
     let mut make = Command::new("localedef");
     make.args(["-i", "tr_TR", "-f", "UTF-8"]);
     let _ = make.arg(languages.join("tr_TR.UTF-8")).output();
+    let turkish = [
+        ("LC_ALL", "tr_TR.UTF-8".into()),
+        ("LOCPATH", languages.into_os_string()),
+    ];
+    // Without the language, the rest would pass and show nothing.
+    let letter = place.path("letter");
+    fs::write(&letter, "i\n").unwrap();
+    let mut grep = Command::new("grep");
+    let found = grep
+        .args(["-c", "[a-z]"])
+        .arg(&letter)
+        .envs(turkish.clone());
+    assert_eq!(
+        String::from_utf8_lossy(&found.output().unwrap().stdout).trim(),
+        "0",
+        "this test needs `localedef` and the language `tr_TR`: on Debian and Ubuntu, the package `locales`"
+    );
     let mut installer = place.installer("/usr/bin:/bin:/usr/sbin:/sbin");
-    installer
-        .env("LC_ALL", "tr_TR.UTF-8")
-        .env("LOCPATH", &languages);
+    installer.envs(turkish);
     let ran = run(&mut installer);
     assert!(ran.status.success(), "{}", said(&ran));
     for program in programs {
