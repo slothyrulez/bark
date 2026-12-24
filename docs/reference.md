@@ -66,6 +66,17 @@ $ bark test api
 api heard the test. It should say so in its own terminal now.
 ```
 
+### `bark restart`
+
+Stops the node and starts the installed one: after an update, or a change of the [settings](settings.md). The sessions connect
+again by themselves, and no message is lost.
+
+```
+$ bark restart
+The node was restarted. It is bark 0.2.0 (1a2b3c4) now.
+Link: open at 192.168.1.5:7710
+```
+
 ### `bark invite`
 
 `bark invite LABEL` pairs with another machine. The label is what that one is called here. First [set `listen`](two-machines.md).
