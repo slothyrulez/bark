@@ -24,7 +24,7 @@ pub use local::{
     PairingCode, Reply, Request, Status, Unread, admit,
 };
 pub use log::log_to_file;
-pub use node::{BROADCAST_MAX, LOGGED, Node, NodeError, is_in_use};
+pub use node::{BROADCAST_MAX, LOGGED, Node, NodeError, RECIPIENTS, is_in_use};
 pub use process::{Process, started_by};
 pub use sleep::{Clocks, HELD_UP, SLEPT, Sleep};
 
