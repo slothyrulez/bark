@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
-    MachineKey, MachineName, Message, MessageId, Missed, NOT_KNOWN, Notices, Outcome, Page,
-    PairingNews, Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent,
-    SessionAddress, SessionName, Text, Waiting,
+    MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page, PairingNews,
+    Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent, SessionAddress,
+    SessionName, Text, Waiting,
 };
 use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
@@ -25,7 +25,7 @@ use tokio::sync::Mutex;
 
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
-use super::{Failure, RECONNECT, Session};
+use super::{Failure, RECONNECT, Session, failed, only_reads};
 use crate::words::{self, WENT_ON, ago};
 
 /// Claude Code cuts this at 4096 characters.
@@ -206,11 +206,15 @@ impl Server {
     async fn ask(&self, request: &Request, context: &RequestContext<RoleServer>) -> Asked {
         let mut session = self.session.lock().await;
         let asked = session.call(request, || context.ct.is_cancelled()).await;
-        match asked.map_err(|failure| failure.to_string())? {
-            Reply::Rejected(reason) => Err(format!("Nothing was done: {reason}.")),
-            Reply::Failed(reason)
-                if reason.starts_with(NOT_KNOWN)
-                    && matches!(request, Request::Send { no_hurry: true, .. }) =>
+        match asked {
+            Ok(Reply::Rejected(reason)) => Err(format!("Nothing was done: {reason}.")),
+            // A part of it may have been done before.
+            Ok(Reply::Failed(reason)) => {
+                let done = !only_reads(request);
+                Err(failed(ClientError::Refused(reason), done).to_string())
+            }
+            Err(Failure::Older { asked: false })
+                if matches!(request, Request::Send { no_hurry: true, .. }) =>
             {
                 Err(
                     "Nothing was sent: the node is older than this session, and every message to a name \
@@ -218,11 +222,7 @@ impl Server {
                         .into(),
                 )
             }
-            // A part of it may have been done before.
-            Reply::Failed(reason) => {
-                Err(Failure::Uncertain(ClientError::Refused(reason)).to_string())
-            }
-            reply => Ok(reply),
+            asked => asked.map_err(|failure| failure.to_string()),
         }
     }
 

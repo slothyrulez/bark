@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bark_node::{Client, ClientError, Folders, Renamed, Reply, Request, SessionName};
+use bark_node::{Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
@@ -90,7 +90,7 @@ fn why(error: &ClientError) -> String {
     match error {
         ClientError::OtherVersion => format!(
             "the node and the bark tools of this session are different versions. No message is lost. \
-            {RECONNECT}. If that does not help, the node is the older one: it has to be started again"
+            {RECONNECT}. If that does not help, the node is the older one, and `bark restart` starts the new one"
         ),
         error => format!("{error}. {HELP}"),
     }
@@ -103,6 +103,13 @@ enum Failure {
     Undone(ClientError),
     #[error("It is not certain whether this was done: {}", why(.0))]
     Uncertain(ClientError),
+    /// The node said that it does not know the request. `asked` if another one had heard it before.
+    #[error("{}: the node that runs is an older bark than the tools of this session, and does not know this call. \
+        Calling again does not help. Ask your user to run `bark restart`. No message is lost.", match asked {
+        true => "It is not certain whether this was done",
+        false => "Nothing was done",
+    })]
+    Older { asked: bool },
     #[error("The call was cancelled, and nothing was done.")]
     Cancelled,
     #[error("Another session has your mailbox now, with the messages in it. You are {to}, and cannot answer or \
@@ -155,6 +162,8 @@ impl Session {
         cancelled: impl Fn() -> bool,
     ) -> Result<Reply, Failure> {
         let mut asked = false;
+        // Then it does not matter whether a node has done it.
+        let reads = only_reads(request);
         // Not in `self` meanwhile, so that after a failure or a cancelled call it is closed.
         if let Some(client) = self.client.take() {
             if cancelled() {
@@ -162,18 +171,15 @@ impl Session {
                 return Err(Failure::Cancelled);
             }
             match self.ask_over(client, request).await {
-                Ok(reply) => return Ok(reply),
+                Ok(reply) => return known(reply, asked),
                 // It would say the same again.
-                Err(error @ ClientError::OtherVersion) => return Err(Failure::Uncertain(error)),
-                Err(_) => asked = true,
+                Err(error @ ClientError::OtherVersion) => return Err(failed(error, !reads)),
+                Err(_) => asked = !reads,
             }
         }
-        let failed = |error| match asked {
-            true => Failure::Uncertain(error),
-            false => Failure::Undone(error),
-        };
         let before = self.name.clone();
-        let (mut client, name) = self.enter().await.map_err(failed)?;
+        let entered = self.enter().await;
+        let (mut client, name) = entered.map_err(|error| failed(error, asked))?;
         if cancelled() {
             self.client = Some(client);
             return Err(Failure::Cancelled);
@@ -189,8 +195,10 @@ impl Session {
             self.client = Some(client);
             return Err(Failure::Moved { to: name, asked });
         }
-        let asked = self.ask_over(client, request).await;
-        asked.map_err(Failure::Uncertain)
+        match self.ask_over(client, request).await {
+            Ok(reply) => known(reply, asked),
+            Err(error) => Err(failed(error, !reads)),
+        }
     }
 
     /// Goes on with this connection, unless it is lost.
@@ -236,6 +244,29 @@ impl Session {
         self.name = Some(name.clone());
         Ok((client, name))
     }
+}
+
+/// Whether it may have been done, if it was `asked`.
+fn failed(error: ClientError, asked: bool) -> Failure {
+    match asked {
+        true => Failure::Uncertain(error),
+        false => Failure::Undone(error),
+    }
+}
+
+fn known(reply: Reply, asked: bool) -> Result<Reply, Failure> {
+    match reply {
+        Reply::Failed(why) if why.starts_with(NOT_KNOWN) => Err(Failure::Older { asked }),
+        reply => Ok(reply),
+    }
+}
+
+/// `Inbox` too: that a message was listed is only said the next time.
+fn only_reads(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Who | Request::Elsewhere | Request::Inbox { .. }
+    )
 }
 
 async fn moved_to() -> Option<String> {

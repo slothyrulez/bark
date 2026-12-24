@@ -13,6 +13,8 @@ that, so there is no way back to 0.2.0.
 
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for
+- **An agent hears that the node is older than its tools**, and that `bark restart` helps. It was told that something may have
+  been done, and to try again
 - **`bark restart` stops the node and starts the installed one**, after an update or a change of the configuration. It says which
   version runs then, and whether the link is open. It also restarts the service, and hands a node that a session started over to it
 - **A wrong name in a list no longer stops the message to the others.** `send` says for each name what became of it. An answer to a
