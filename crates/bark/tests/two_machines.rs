@@ -129,6 +129,52 @@ async fn a_send_says_whether_the_other_machine_has_it() {
     assert!(said.starts_with(expected), "{said}");
 }
 
+/// That `send` waits a moment for the other machine. The node does not wait with it.
+#[tokio::test]
+async fn others_are_served_while_a_send_waits_for_a_machine_that_says_nothing() {
+    let mut two = Two::new(Path::new(BARK));
+    paired(&two).await;
+    two.start();
+    until(&two, "they are connected", true);
+    let mut api = session(&two.one, "/src/api").await;
+    let _db = session(&two.one, "/src/db").await;
+    let mut command = two.one.command(&["mcp"]);
+    as_claude(&mut command, "cli", "/src/web");
+    let mut web = Server::session(command);
+    // Still connected, as far as the node knows.
+    two.set(Weather::SILENT);
+    let slow =
+        std::thread::spawn(move || web.works("send", json!({"to": "api@other", "text": "hello"})));
+    let mut meanwhile = Vec::new();
+    while !slow.is_finished() {
+        let request = send_to("db", "hello");
+        assert_eq!(state(&mut api, &request).await, Sent::Delivered);
+        if !slow.is_finished() {
+            meanwhile.push(id(&request));
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let said = slow.join().unwrap();
+    assert!(said.starts_with("api@other: on its way"), "{said}");
+    // In the order in which the node took them.
+    let log = Request::Log {
+        id: None,
+        at_most: 1000,
+    };
+    let Reply::Log(tracks) = api.ask(&log).await.unwrap() else {
+        panic!("no log");
+    };
+    let after = tracks
+        .iter()
+        .skip_while(|track| !said.contains(&track.id.to_string()))
+        .filter(|track| meanwhile.contains(&track.id));
+    assert!(
+        after.count() >= 3,
+        "{said}: {} were served",
+        meanwhile.len()
+    );
+}
+
 fn until_not_connected(two: &Two) {
     poll_until_for("it notices that the other one is gone", PATIENCE, || {
         peer(&two.one, "other").contains(": not connected")
