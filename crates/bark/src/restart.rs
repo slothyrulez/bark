@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use bark_node::{
     Client, ClientError, Config, Folders, NOT_KNOWN, Process, Reply, Request, VERSION, is_in_use,
-    signing_key, store_key,
+    link_secret, signing_key, store_key,
 };
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::time::{sleep, timeout};
@@ -30,14 +30,33 @@ pub async fn restart() -> Done {
         Ok(client) => {
             let node = client.node();
             let node = node.ok_or("cannot tell which process the node is, so nothing changed")?;
-            fits(&folders, client).await?;
-            Some(node)
+            let by_systemd = service::has_node(&folders).map_err(|why| {
+                format!(
+                    "systemd does not say whether it runs the node, so nothing changed: {why}. Try again, or \
+                    stop the node with `kill {}`: the next session starts another, unless only systemd has \
+                    its keys",
+                    node.pid
+                )
+            })?;
+            fits(&folders, client, by_systemd).await?;
+            Some((node, by_systemd))
         }
         Err(ClientError::NotRunning) => None,
         Err(error) => return Err(error.into()),
     };
-    service::restart(&folders, STOPS);
-    if let Some(node) = before {
+    service::forgive(&folders);
+    if let Some((node, by_systemd)) = before {
+        // Only systemd may have the keys for the next one, so it is not stopped without it.
+        if by_systemd
+            && let Err(why) = service::restart(STOPS)
+            && node.runs()
+        {
+            return Err(format!(
+                "systemd has not restarted the node: {why}. It may still wait for the old one to stop. \
+                `bark status` shows which one runs"
+            )
+            .into());
+        }
         // Unless systemd did it.
         stop(node).await?;
     }
@@ -76,7 +95,7 @@ pub async fn restart() -> Done {
 
 /// Whether a node for these folders can take over from the one that runs. Otherwise the sessions would come
 /// back to an empty mailbox, or to no node.
-async fn fits(folders: &Folders, mut node: Client) -> Result<(), Box<dyn Error>> {
+async fn fits(folders: &Folders, mut node: Client, by_systemd: bool) -> Result<(), Box<dyn Error>> {
     let others = || {
         format!(
             "the node that runs is for other folders than {} and {}, so nothing changed. Run this with the \
@@ -102,22 +121,28 @@ async fn fits(folders: &Folders, mut node: Client) -> Result<(), Box<dyn Error>>
     }
     let unchanged = |why: &dyn Error| format!("{why}, so nothing changed");
     folders.prepare().map_err(|why| unchanged(&why))?;
-    Config::load(&folders.config.join("config.toml")).map_err(|why| unchanged(&why))?;
+    let config = Config::load(&folders.config.join("config.toml"));
+    let config = config.map_err(|why| unchanged(&why))?;
     // The unit names its folders, and systemd may give it keys that are in none of them.
-    if service::has_node(folders) != Some(false) {
+    if by_systemd {
         return Ok(());
     }
     store_key(folders, None).map_err(|why| unchanged(&why))?;
     let own = signing_key(folders, None).map_err(|why| unchanged(&why))?;
-    match status {
-        Some(status) if status.machine != own.machine_key() => Err(others().into()),
-        _ => Ok(()),
+    let Some(status) = status else { return Ok(()) };
+    if status.machine != own.machine_key() {
+        return Err(others().into());
     }
+    if config.listen.is_some() && !status.machines.is_empty() {
+        link_secret(folders, None, true).map_err(|why| unchanged(&why))?;
+    }
+    Ok(())
 }
 
 /// Also if a link leads there.
 fn is_same(one: &Path, other: &Path) -> bool {
-    let real = |path: &Path| path.canonicalize().ok();
+    // The log itself may have been deleted.
+    let real = |path: &Path| path.parent()?.canonicalize().ok();
     one == other || real(one).is_some_and(|one| Some(one) == real(other))
 }
 

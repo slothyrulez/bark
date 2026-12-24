@@ -3,7 +3,7 @@
 mod place;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -109,9 +109,19 @@ async fn it_finds_what_would_keep_the_next_node_from_starting() {
     let (worked, said) = restart(&place);
     assert!(!worked && said.contains("so nothing changed"), "{said}");
     fs::set_permissions(config, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::remove_file(config.join("store.key")).unwrap();
+    let keys = config.join("store.key");
+    fs::rename(&keys, config.join("away")).unwrap();
     let (worked, said) = restart(&place);
     assert!(!worked && said.contains("store.key"), "{said}");
+    fs::rename(config.join("away"), &keys).unwrap();
+    // The log is only a hint at where its data is.
+    fs::remove_file(place.folders.log()).unwrap();
+    let link = tempfile::tempdir().unwrap();
+    let link = link.path().join("data");
+    symlink(&place.folders.data, &link).unwrap();
+    fs::write(config.join("config.toml"), "listen = 5\n").unwrap();
+    let (_, said) = restart_with(&place, &[("BARK_DATA_DIR", &link)]);
+    assert!(said.contains("config.toml"), "{said}");
     assert_eq!(place.the_node(), node);
 }
 
