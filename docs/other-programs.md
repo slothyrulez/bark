@@ -9,8 +9,9 @@ bark, and never show what a message says.
   acknowledged. `process` is the Claude Code session: its `pid`, and when it `started`, in clock ticks since the computer
   did (field 22 of `/proc/<pid>/stat`), or on a Mac in seconds since 1970. `session` is the id that the last session in it
   had in Claude Code, also when it is `away`. Bark did not verify it, and the same one may be in two folders. `agent` is
-  the agent program of the last session in it, also when it is `away`: `claude`, `codex` or `agy`, the word in the name of
-  the program `bark-<agent>` that knows it. It is left out for a session of another program, or of an older bark.
+  the agent program of the last session in it, also when it is `away`: today `claude`, `codex` or `agy`, the word in the name
+  of the program `bark-<agent>` that knows it. A later bark may know more, so take any word of small letters, digits and `-`.
+  It is left out for a session of another program, or of an older bark.
 - **`machines`** are the paired ones: `name`, `key`, `connected`, `paired_at`, and `why` not connected, in words. The `key` is
   the one that `bark peers` prints. It stays the same when you pair the machine again with another name.
 - **`queued`** says how many `messages` are on their way `to` a session, `since` when, and why they are `held_back`. For a
