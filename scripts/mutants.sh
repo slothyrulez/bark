@@ -66,8 +66,11 @@ if command -v systemd-run > /dev/null; then
   run=(systemd-run --user --scope --quiet
     -p MemoryMax=6G -p CPUQuota=200% -p CPUWeight=1 -p IOWeight=1 "${run[@]}")
 fi
+# Whoever ends this script means the run.
+"${run[@]}" &
+trap 'kill $! 2> /dev/null' INT TERM HUP
 status=0
-"${run[@]}" || status=$?
+wait $! || status=$?
 if [ "$status" -eq 4 ]; then
   echo "mutants: the tests failed before any fault was put in, so none was tested. A wait gives up" >&2
   echo "mutants: after $BARK_TEST_DEADLINE s in this run: a busy machine may be the reason. Which test, and" >&2
