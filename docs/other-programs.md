@@ -17,14 +17,15 @@ bark, and never show what a message says.
   the `@` is the one that the machine has now, or its key once it is not paired any more. `in_reply_to` is the message that
   one answers. `behind` says why the one before it is held back, which this one waits for.
 - **`steps`** are `queued`, `held_back`, `delivered`, `arrived` (from another machine), `listed`, and one of three that end the
-  message: `acknowledged`, `expired` or `refused`. `held_back` and `refused` have a `reason`.
+  message: `acknowledged`, `expired` or `refused`. `held_back` and `refused` have a `reason`, if bark
+  knows it.
 - **A `reason`**, also in `behind` and in the `held_back` of `queued`, is `mailbox_full`, `unknown_recipient`, `too_large`,
   `too_deep`, `bad_signature`, `not_theirs` or `unpaired`. Only `mailbox_full` holds a message back, and bark tries again. Each
   of the others ends it. [What became of it](reference.md#what-became-of-it) says each in words.
 - **A message to another machine never gets `listed` here.** That machine tells only that it has the message, which is
   `delivered`, and how it ended. `listed` is in the log of that machine.
 - **How long:** a message waits for its session for 30 days, or as long as `message_ttl` says, and one to everybody for 24
-  hours. Then it is `expired`. The mailbox of a session that is `away` stays for 30 days after its last session; what still waits
-  in it expires then. A message stays in the log for 30 days after it ended.
+  hours at most. Then it is `expired`. The mailbox of a session that is `away` stays for 30 days after its last session; what
+  still waits in it expires then. A message stays in the log for at least 30 days after it ended.
 - What bark does not know is left out. New fields and words may be added: ignore those that you do not know. `version` goes up
   only if one goes away or means something else.

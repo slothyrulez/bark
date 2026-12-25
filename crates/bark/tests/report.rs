@@ -671,6 +671,13 @@ async fn the_log_names_a_session_on_another_machine_by_the_label_of_its_machine(
     assert_eq!(message["to"], "api@laptop");
     assert_eq!(message["to_machine"], json!(machine(2).machine_key()));
     assert_eq!(message.get("from_machine"), None);
+
+    works(&place, &["unpair", "laptop"]);
+    let said = parsed(&works(&place, &["log", "--json", &sent]));
+    let message = &said["messages"][0];
+    let unpaired = format!("api@{}", machine(2).machine_key());
+    assert_eq!(message["to"], json!(unpaired));
+    assert_eq!(message["to_machine"], json!(machine(2).machine_key()));
 }
 
 #[test]
