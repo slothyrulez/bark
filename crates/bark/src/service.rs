@@ -121,7 +121,11 @@ pub fn service(change: Change) -> Result<ExitCode> {
             systemctl(&["daemon-reload"])?;
             forgive(&folders);
             systemctl(&["enable", "--now", UNIT])?;
-            if !runs && !self::runs(&folders, Duration::from_secs(5)) {
+            // On a busy computer the node takes its time: while systemd says that the unit is active, its
+            // node is on its way. Nobody waits when all is well, and not for long when nothing was started.
+            let comes = || self::runs(&folders, Duration::from_secs(5));
+            let still_comes = || is_active() && self::runs(&folders, Duration::from_secs(15));
+            if !runs && !comes() && !still_comes() {
                 return Err(format!(
                     "systemd did not start the node. `journalctl --user -u {UNIT}` says why, or the end of {}",
                     folders.log().display()

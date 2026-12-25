@@ -20,9 +20,11 @@ use tempfile::TempDir;
 /// cannot reach systemd if the file `nobus` is there. `is-enabled` and `is-active` say what the files
 /// `enabled` and `active` hold. `start` and `enable --now` start the node as the unit would, or fail if
 /// the file `broken` is there. The service is then active, unless the file `taken` says that another
-/// node runs, or the file `idle` that it starts nothing. `restart` ends the node that this started, and
-/// starts another. If the file `limited` is there, none of them starts anything until `reset-failed`.
-/// `start` takes two and a half seconds if the file `slow` is there.
+/// node runs, the file `ends` that its node ends at once, or the file `idle` that it starts nothing.
+/// `restart` ends the node that this started, and starts another. If the file `limited` is there, none
+/// of them starts anything until `reset-failed`. `start` takes two and a half seconds if the file `slow`
+/// is there. If the file `busy` is there, `enable --now` says at once that it is done, and the node
+/// starts six seconds later, if the test still runs then.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$HOME/calls"
 echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"
@@ -39,7 +41,11 @@ case "$2" in
         [ "$2" = start ] || echo enabled > "$HOME/enabled"
     [ "$2" != start ] || [ ! -e "$HOME/slow" ] || sleep 2.5
         [ ! -e "$HOME/idle" ] || exit 0
-        [ -e "$HOME/taken" ] || echo active > "$HOME/active"
+        [ -e "$HOME/taken" ] || [ -e "$HOME/ends" ] || echo active > "$HOME/active"
+        if [ "$2" = enable ] && [ -e "$HOME/busy" ]; then
+            (sleep 6; [ ! -e "$HOME/busy" ] || setsid "$BARK" node --background) </dev/null >/dev/null 2>&1 &
+            exit 0
+        fi
         setsid "$BARK" node --background </dev/null >/dev/null 2>&1 &
         echo $! > "$HOME/node" ;;
     restart)
@@ -464,8 +470,9 @@ fn it_shows_where_the_unit_goes() {
 fn it_says_when_systemd_does_not_start_the_node() {
     let home = Home::new();
     let mut command = home.command(&["service", "--write"]);
-    // Started, but it ends at once.
+    // Started, but it ends at once, and systemd says so.
     command.env("BARK", "/bin/true");
+    fs::write(home.path("ends"), "").unwrap();
     let ran = run(&mut command);
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
     let said = String::from_utf8_lossy(&ran.stderr);
@@ -813,6 +820,16 @@ fn restart_changes_nothing_when_systemd_does_not_answer() {
         assert_eq!(home.place.the_node(), before);
         fs::remove_file(home.path(silent)).unwrap();
     }
+}
+
+/// A busy computer: systemd has started the unit, and the node takes its time until it answers.
+#[test]
+fn writing_waits_for_a_node_that_starts_slowly() {
+    let home = Home::new();
+    fs::write(home.path("busy"), "").unwrap();
+    let said = home.works(&["service", "--write"]);
+    assert!(said.starts_with("The node runs as a service now"), "{said}");
+    home.place.the_node();
 }
 
 /// A busy computer. The service still gets its node.
