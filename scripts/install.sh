@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs bark for this user, or updates it: sh install.sh [--from FOLDER|https://…] [--to FOLDER]
 # Without --from it takes the archive that lies next to this script. Without --to it goes where bark is
-# already, or to ~/.local/bin.
+# already, or to ~/.local/bin. Where bark is a link, it goes where the link leads.
 set -eu
 # What the user set for a shell, for tar and for grep must not change what they do here.
 unset CDPATH TAR_OPTIONS GREP_OPTIONS
@@ -32,6 +32,13 @@ while [ $# -gt 0 ]; do
     *) fail "unknown option $1. Usage: sh install.sh [--from FOLDER|https://…] [--to FOLDER]" ;;
     esac
 done
+# The shell drops a line break at the end of a name that a program prints. And a dash at the start is an
+# option for `mkdir`, and alone the folder from before for `cd`.
+case $to in
+*"
+"*) fail "--to names a folder with a line break. Nothing was installed" ;;
+-*) to=./$to ;;
+esac
 
 case $(uname -m) in
 x86_64 | amd64) cpu=x86_64 ;;
@@ -95,6 +102,43 @@ if [ -z "$to" ]; then
     *) to=$HOME/.local/bin ;;
     esac
 fi
+# One name for the folder, the one without links, for what is looked at, written to and said: behind a link,
+# `..` is one folder for `cd` and another one for every other program. The folder is made first, because a
+# name such as `bin/new/..` is a folder that is there already, with what lies in it.
+physical() {
+    (cd -P -- "$1" 2>/dev/null && pwd)
+}
+mkdir -p "$to" || fail "cannot make $to. Nothing was installed"
+folder=$(physical "$to") || fail "cannot open $to. Nothing was installed"
+to=$folder
+# bark may be a link to the real one. That one has to be the new one: `bark setup` writes it into the settings
+# of the agents, and bark looks for the others next to it. So they all go into its folder, and the link stays.
+link=
+if [ -L "$to/bark" ] && ! [ -d "$to/bark" ]; then
+    link=$to/bark
+    advice="Nothing was installed. Remove the link, or name another folder with --to"
+    # What the computer cannot open through the link would not run afterwards, wherever the new one went.
+    [ -f "$link" ] ||
+        fail "$link is a link that leads to no file: to nothing, in a circle, or to what cannot be opened. $advice"
+    real=$link
+    hops=0
+    while [ -L "$real" ] && [ "$hops" -lt 20 ]; do
+        hops=$((hops + 1))
+        leads=$(readlink "$real") || break
+        case $leads in
+        /*) ;;
+        *) leads=${real%/*}/$leads ;;
+        esac
+        folder=$(physical "$(dirname "$leads")") || break
+        real=${folder%/}/$(basename "$leads")
+    done
+    # It did not get to the file that the computer opens: there is no `readlink`, there are more links than
+    # it follows, or a name in one of them ends in a line break.
+    [ ! -L "$real" ] && [ "$real" -ef "$link" ] || fail "cannot find the file that $link leads to. $advice"
+    # The new one would lie next to it, and the link would go on to the old one.
+    [ "${real##*/}" = bark ] || fail "$link is a link to $real, which is not named bark. $advice"
+    to=$(dirname "$real")
+fi
 for program in $programs; do
     old=
     if [ -d "$to/$program" ]; then
@@ -105,8 +149,6 @@ for program in $programs; do
     fi
 done
 
-mkdir -p "$to" || fail "cannot make $to. Nothing was installed"
-to=$(cd -- "$to" && pwd) || fail "cannot open $to. Nothing was installed"
 # Each in one step, so there is always a whole one, and one that runs keeps its file.
 new=$to/.bark-new-$$
 for program in $programs; do
@@ -125,19 +167,40 @@ new=
 
 if [ -n "$old" ]; then
     echo "Updated $to/bark from $old to $version."
+    [ -z "$link" ] || echo "$link is a link to it."
     echo "The old one runs on until its node stops: \`bark status\` says so."
 else
     echo "Installed $version as $to/bark."
     echo "Next: \`bark setup\` shows what it adds to Claude Code, \`bark setup --write\` adds it."
 fi
+# Nothing was written beside the link. What lies there under one of these names is not the new one.
+if [ -n "$link" ]; then
+    for program in $programs; do
+        beside=${link%/*}/$program
+        [ -e "$beside" ] || continue
+        [ "$beside" -ef "$to/$program" ] ||
+            echo "$beside was left as it is. On a Mac, bark may start it and not the new $program: remove it."
+    done
+fi
 runs=$(command -v bark || true)
 if [ "$runs" -ef "$to/bark" ]; then
     exit 0
 fi
-case :$PATH: in
-*":$to:"*) ;;
-*) echo "$to is not in your PATH. Add it, or write $to/bark in place of bark." ;;
-esac
+# By whatever spelling.
+in_path() {
+    rest=$PATH
+    while [ -n "$rest" ]; do
+        [ "${rest%%:*}" -ef "$1" ] && return 0
+        case $rest in
+        *:*) rest=${rest#*:} ;;
+        *) rest= ;;
+        esac
+    done
+    return 1
+}
+# The folder of a link will do as well.
+in_path "$to" || in_path "${link%/*}" ||
+    echo "$to is not in your PATH. Add it, or write $to/bark in place of bark."
 case $runs in
 /*) echo "\`bark\` still runs $runs, which comes first in your PATH." ;;
 esac

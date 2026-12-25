@@ -14,6 +14,10 @@
 # tests of the whole workspace: 134 s under these caps on an 8-thread laptop, of which the link's
 # tests wait 94 s. The unmutated run has only the tests of the packages with mutants, so its time
 # alone says too little. No fixed --timeout, which would cap that run too.
+#
+# A wait in a test gives up after 5 s here, not after the usual 30 (BARK_TEST_DEADLINE, built into
+# bark-testkit): nearly every fault that is caught is a wait that runs out. The first run, without a
+# fault, has these 5 s too. If that one fails, no fault was tested, and this says so.
 #   scripts/mutants.sh [cargo-mutants args...]
 set -euo pipefail
 
@@ -34,6 +38,7 @@ rm -rf "$scratch"/cargo-mutants-*
 export TMPDIR="$scratch"
 # Otherwise the changed code would be built among the real builds.
 unset CARGO_TARGET_DIR
+export BARK_TEST_DEADLINE="${BARK_TEST_DEADLINE:-5}"
 
 args=("$@")
 if [ ${#args[@]} -eq 0 ]; then
@@ -48,7 +53,7 @@ fi
 run=(nice -n 19 cargo mutants "${crates[@]/#/--package=}" --test-workspace=true
   --gitignore true --jobs 1 --timeout-multiplier 2 --minimum-test-timeout 240 --output "$scratch" "${args[@]}")
 # A test that is cut off leaves its nodes running, maybe in an endless loop. They would slow down the
-# rest until good code times out too. No single test takes 3 minutes. $$ stays this run's after `exec`.
+# rest until good code times out too. No single test takes 3 minutes.
 nodes="^$scratch/cargo-mutants-[^/]*/target/debug/bark node"
 (
   while sleep 30 && kill -0 $$ 2> /dev/null; do
@@ -58,7 +63,17 @@ nodes="^$scratch/cargo-mutants-[^/]*/target/debug/bark node"
 ) &> /dev/null &
 echo "mutants: results go to $scratch/mutants.out (missed.txt lists the gaps)"
 if command -v systemd-run > /dev/null; then
-  exec systemd-run --user --scope --quiet \
-    -p MemoryMax=6G -p CPUQuota=200% -p CPUWeight=1 -p IOWeight=1 "${run[@]}"
+  run=(systemd-run --user --scope --quiet
+    -p MemoryMax=6G -p CPUQuota=200% -p CPUWeight=1 -p IOWeight=1 "${run[@]}")
 fi
-exec "${run[@]}"
+# Whoever ends this script means the run.
+"${run[@]}" &
+trap 'kill $! 2> /dev/null' INT TERM HUP
+status=0
+wait $! || status=$?
+if [ "$status" -eq 4 ]; then
+  echo "mutants: the tests failed before any fault was put in, so none was tested. A wait gives up" >&2
+  echo "mutants: after $BARK_TEST_DEADLINE s in this run: a busy machine may be the reason. Which test, and" >&2
+  echo "mutants: why: $scratch/mutants.out/log/baseline.log" >&2
+fi
+exit "$status"

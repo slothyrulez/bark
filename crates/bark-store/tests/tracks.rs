@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bark_proto::{
-    Draft, EXPIRY_MAX, End, MachineKey, MessageId, Refusal, SessionName, SigningKey, Text, Verified,
+    Broadcast, Draft, EXPIRY_MAX, End, MachineKey, MessageId, Refusal, SessionName, Share,
+    SigningKey, Text, Verified,
 };
 use bark_store::{
     Limits, Load, Part, Queue, Receipt, Received, Step, Store, StoreKey, Track, Unended,
@@ -37,6 +38,20 @@ fn message(from: (u8, &str), to: (u8, &str)) -> Verified {
 }
 
 fn answer(from: (u8, &str), to: (u8, &str), in_reply_to: Option<MessageId>) -> Verified {
+    draft(from, to, in_reply_to, None)
+}
+
+/// One of the messages that went to every session at once.
+fn copy(from: (u8, &str), to: (u8, &str)) -> Verified {
+    draft(from, to, None, Some(Broadcast::Quiet))
+}
+
+fn draft(
+    from: (u8, &str),
+    to: (u8, &str),
+    in_reply_to: Option<MessageId>,
+    broadcast: Option<Broadcast>,
+) -> Verified {
     SigningKey::from_bytes(&[from.0; 32]).sign(Draft {
         id: MessageId::random(),
         from: name(from.1),
@@ -44,12 +59,21 @@ fn answer(from: (u8, &str), to: (u8, &str), in_reply_to: Option<MessageId>) -> V
         to_machine: key(to.0),
         in_reply_to,
         depth: 0,
-        broadcast: None,
+        broadcast,
         no_hurry: false,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from("hélo"),
     })
+}
+
+/// What `web`, the first mailbox, has in a queue.
+fn of_web(messages: usize) -> Share {
+    Share {
+        mailbox: Some(1),
+        name: name("web"),
+        messages,
+    }
 }
 
 fn load(mailbox: &str, unread: usize, waiting: usize) -> Load {
@@ -152,6 +176,7 @@ async fn a_message_between_two_sessions_here_is_one_track() {
         from_mailbox: Some(1),
         to_mailbox: Some(2),
         in_reply_to: None,
+        broadcast: None,
     };
     assert_eq!(here.track(id).await, expected);
 }
@@ -296,6 +321,14 @@ async fn what_waits_is_counted_and_that_changes_nothing() {
             messages: 2,
             since: 200,
             held_back: Some(full),
+            senders: vec![
+                of_web(1),
+                Share {
+                    mailbox: Some(2),
+                    name: name("api"),
+                    messages: 1,
+                },
+            ],
         }],
     };
     for _ in 0..2 {
@@ -387,6 +420,7 @@ async fn what_waits_for_an_old_name_is_counted_for_the_mailbox() {
         messages,
         since: 100,
         held_back,
+        senders: vec![of_web(messages)],
     };
     let queues = here.store.unended(&key(1)).await.unwrap().queues;
     assert_eq!(queues.len(), 2, "{queues:?}");
@@ -492,4 +526,109 @@ async fn a_mailbox_says_which_conversation_it_had_after_its_session_left() {
         had.collect::<Vec<_>>(),
         [(api, None), (web, Some("one".into()))]
     );
+}
+
+/// By its mailbox, because its name may have changed since it sent them. The one with the oldest message is first.
+#[tokio::test]
+async fn a_queue_says_whose_messages_wait_in_it() {
+    let mut here = Here::new().await;
+    for (at, from) in [(100, "api"), (200, "web"), (300, "web"), (400, "ghost")] {
+        here.queue(at, &message((1, from), (2, "db")), EXPIRY_MAX)
+            .await;
+    }
+    here.queue(500, &message((1, "web"), (1, "api")), EXPIRY_MAX)
+        .await;
+    here.at(600)
+        .rename(&name("web"), &name("site"))
+        .await
+        .unwrap();
+    here.queue(700, &message((1, "site"), (2, "db")), EXPIRY_MAX)
+        .await;
+    // The mailbox that the second queue is for gets another name too, and then a message from somebody else.
+    here.at(800)
+        .rename(&name("api"), &name("hub"))
+        .await
+        .unwrap();
+    here.queue(900, &message((1, "ghost"), (1, "hub")), EXPIRY_MAX)
+        .await;
+    let share = |mailbox, from: &str, messages| Share {
+        mailbox,
+        name: name(from),
+        messages,
+    };
+    let queues = here.store.unended(&key(1)).await.unwrap().queues;
+    assert_eq!(queues.len(), 2, "{queues:?}");
+    assert_eq!((&queues[0].to, queues[0].messages), (&name("db"), 5));
+    // Nobody ever was `ghost` here, so all that is known of it is the name that the message has.
+    let expected = [
+        share(Some(2), "hub", 1),
+        share(Some(1), "site", 3),
+        share(None, "ghost", 1),
+    ];
+    assert_eq!(queues[0].senders, expected);
+    assert_eq!((&queues[1].to, queues[1].messages), (&name("hub"), 2));
+    let expected = [share(Some(1), "site", 1), share(None, "ghost", 1)];
+    assert_eq!(queues[1].senders, expected);
+}
+
+/// Then only the names in the messages tell them apart.
+#[tokio::test]
+async fn senders_whose_mailbox_is_gone_stay_apart_in_a_queue() {
+    let mut here = Here::new().await;
+    let (api, hub, web) = (name("api"), name("hub"), name("web"));
+    here.at(100).leave(&web).await.unwrap();
+    for (at, from, to) in [
+        (200, "web", (2, "db")),
+        (300, "ghost", (2, "db")),
+        (400, "web", (1, "api")),
+    ] {
+        here.queue(at, &message((1, from), to), EXPIRY_MAX).await;
+    }
+    // Its mailbox goes just before the first of these messages runs out.
+    let days = u64::try_from(EXPIRY_MAX.as_millis()).unwrap();
+    here.at(days + 150).sweep().await.unwrap();
+    // The other mailbox gets a new name between two messages for it.
+    here.at(days + 160).rename(&api, &hub).await.unwrap();
+    here.queue(days + 170, &message((1, "ghost"), (1, "hub")), EXPIRY_MAX)
+        .await;
+
+    let Unended { mailboxes, queues } = here.store.unended(&key(1)).await.unwrap();
+    let left: Vec<_> = mailboxes.iter().map(|it| &it.name).collect();
+    assert_eq!(left, [&hub]);
+    let share = |from: &str| Share {
+        mailbox: None,
+        name: name(from),
+        messages: 1,
+    };
+    assert_eq!(queues.len(), 2, "{queues:?}");
+    for queue in queues {
+        assert_eq!(queue.senders, [share("web"), share("ghost")]);
+    }
+}
+
+/// All copies of one say the same, so that they can be put together. A copy from another machine does not
+/// say it: nothing of that is kept once the message has ended.
+#[tokio::test]
+async fn a_copy_of_a_broadcast_says_which_one_it_is_of() {
+    let mut here = Here::new().await;
+    let copies = [copy((1, "web"), (1, "api")), copy((1, "web"), (2, "db"))];
+    let broadcast = MessageId::random();
+    let kept = here.at(100).queue_copies(broadcast, &copies, EXPIRY_MAX);
+    kept.await.unwrap();
+    // Also once it is in the mailbox here.
+    here.handed(200, &copies[0], EXPIRY_MAX).await;
+    let alone = here
+        .queue(300, &message((1, "web"), (1, "api")), EXPIRY_MAX)
+        .await;
+    let other = copy((2, "db"), (1, "api"));
+    let (own, from) = (key(1), key(2));
+    let received = here.at(400).receive(&own, &from, &other, SOON, &LIMITS);
+    assert_eq!(received.await.unwrap(), Received::Accepted);
+
+    for copy in &copies {
+        let track = here.track(copy.message().id).await;
+        assert_eq!(track.broadcast, Some(broadcast));
+    }
+    assert_eq!(here.track(alone).await.broadcast, None);
+    assert_eq!(here.track(other.message().id).await.broadcast, None);
 }

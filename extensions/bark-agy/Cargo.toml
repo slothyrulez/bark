@@ -1,0 +1,23 @@
+[package]
+name = "bark-agy"
+description = "Puts bark into Antigravity, and tells its windows about unread mail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bark-client.workspace = true
+clap.workspace = true
+rustix.workspace = true
+serde.workspace = true
+# In order, because `setup` writes a file of Antigravity back.
+serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["rt", "time"] }
+
+[dev-dependencies]
+bark-testkit.workspace = true
+tempfile.workspace = true

@@ -16,6 +16,9 @@ that, so there is no way back to 0.2.0.
   bark by hand, copy both. What `bark setup` wrote stays as it is
 - **`bark-codex`, a third program, puts bark into Codex.** `bark-codex setup --write` has Codex add bark's server, and `--remove` takes it out
   again. It comes with the installer and `make install`. bark does not wake a Codex session yet
+- **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark-agy setup --write` has Antigravity add bark's server, and
+  adds a hook that tells a window at each prompt how much mail is unread. `--remove` takes both out again. It comes with the
+  installer and `make install`. bark does not wake an Antigravity window yet
 - **`bark report` asks every `bark-<agent>` next to bark**, not only the one for Claude Code. Its lines have changed: `Claude Code:
   2.1.7` is now `bark-claude, agent program: 2.1.7`, and the part `Claude Code` is the part `bark-claude`. A program with such a
   name that is no part of bark gets only `--version`, and a file that everybody can write is not started. For `--version`,
@@ -28,6 +31,14 @@ that, so there is no way back to 0.2.0.
   version runs then, and whether the link is open. It also restarts the service, and hands a node that a session started over to it
 - **`inbox` shows the exact time of each message** as `sent_at`, next to "5 h ago", and says that the news of a pairing needs no
   `ack`
+- **`bark status --json` and `bark log --json` give the key of another machine**, as `bark peers` prints it: `key` of a paired
+  machine, and `from_machine` or `to_machine` of a message. A machine that is paired again with another name keeps it.
+  [For other programs](docs/other-programs.md) now also names each `reason`, and says how long a message waits
+- **`make build` and `make install` first look for known vulnerabilities** in the libraries, and stop if there is one. Without
+  cargo-audit they say so and go on
+- **`bark status --json` tells a program when nothing is new.** `last_step` goes up with each step of a message, so the log is
+  needed only after another number. `queued` names the `senders`, and in `bark log --json` the copies of one message to
+  everybody share a `broadcast`
 - **A wrong name in a list no longer stops the message to the others.** `send` says for each name what became of it. An answer to a
   message still goes to all or to nobody, because it also ends the question
 - **A message to everybody reaches the sessions on all paired machines.** `send` to `*` was for one machine only. It still wakes
@@ -58,6 +69,17 @@ that, so there is no way back to 0.2.0.
 - **`bark service --write` starts a service again that systemd gave up on**, and `bark service` says where the reason is
 - **`bark service --remove` also ends a service whose file somebody deleted.** It said that bark does not run as a service.
   `bark service` tells about it too
+- **`bark service --write` waits longer for the node on a busy computer**: up to twenty seconds, while systemd says that the
+  service is active or being started. After five it said that systemd did not start the node, while the node was still
+  starting. If no node answers by then, it says that the service was started and its node does not answer yet
+- **`bark start-node` no longer fails when another node was faster.** If two started one at the same moment, it could end with
+  3 although a node ran
+- **The installer follows a link to bark.** If the `bark` that it finds is a link, it updates the folder of the real file, and the
+  link stays. Before, it put the new program in place of the link, and the real one stayed old: the one that Claude Code starts. It
+  refuses a link that leads to nothing, in a circle, or to a file that is not named `bark`, and it names a program of bark that
+  lies beside the link
+- **The installer writes to the folder that it looked at.** With `--to ../bin` from a folder that you reached through a link, it
+  looked for another program named `bark` in one folder and could replace one in another. It names each folder without links now
 - **`bark log` keeps the order of messages from the same millisecond.** They were the wrong way round
 - **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on
   and the next one shows the mail
@@ -71,7 +93,7 @@ that, so there is no way back to 0.2.0.
   "delivered". Before, it said "not delivered yet" each time. If the machine is not connected, it says so
 - **On Linux the node can run as a service**, so a machine receives messages before anybody opens Claude Code: `bark service`
   shows how, and `--write` sets it up. [Start with the computer](docs/install.md#start-with-the-computer)
-- **Codex, Antigravity, pi and Hermes can use bark.** Messages work there, but bark does not wake them: [Other agents](docs/other-agents.md)
+- **Codex, Antigravity, pi, Hermes and OpenCode can use bark.** Messages work there, but bark does not wake them: [Other agents](docs/other-agents.md)
   says how to add it
 
 ## 0.2.0 — 2026-12-23

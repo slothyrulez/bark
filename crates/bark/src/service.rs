@@ -121,9 +121,22 @@ pub fn service(change: Change) -> Result<ExitCode> {
             systemctl(&["daemon-reload"])?;
             forgive(&folders);
             systemctl(&["enable", "--now", UNIT])?;
-            if !runs && !self::runs(&folders, Duration::from_secs(5)) {
+            // Nobody waits when a node ran before.
+            let started = if runs {
+                Started::Answers
+            } else {
+                started(&folders)
+            };
+            let problem = match started {
+                Started::Answers => None,
+                Started::Not => Some("systemd did not start the node."),
+                Started::Silent => {
+                    Some("The service was started, but its node does not answer yet.")
+                }
+            };
+            if let Some(problem) = problem {
                 return Err(format!(
-                    "systemd did not start the node. `journalctl --user -u {UNIT}` says why, or the end of {}",
+                    "{problem} `journalctl --user -u {UNIT}` says why, or the end of {}",
                     folders.log().display()
                 )
                 .into());
@@ -461,6 +474,48 @@ async fn runs(folders: &Folders, patience: Duration) -> bool {
         }
         if Instant::now() >= until {
             return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// How long a service that systemd has started may take until its node answers.
+const STARTS: Duration = Duration::from_secs(20);
+
+/// Nearly every node answers within this. So systemd is asked only after it, and then each second.
+const SOON: Duration = Duration::from_secs(5);
+
+/// What became of the node that systemd was told to start.
+enum Started {
+    Answers,
+    /// systemd says that it is not starting it.
+    Not,
+    /// The time is over, or systemd says nothing.
+    Silent,
+}
+
+/// Waits for the node of the service. On a busy computer it takes its time, and one that ended at its
+/// first start is started again after a pause: while systemd says that it is on its way, this waits on.
+#[tokio::main(flavor = "current_thread")]
+async fn started(folders: &Folders) -> Started {
+    let began = Instant::now();
+    let (until, mut asks_at) = (began + STARTS, began + SOON);
+    loop {
+        if Client::connect(folders).await.is_ok() {
+            return Started::Answers;
+        }
+        let now = Instant::now();
+        if now >= until {
+            return Started::Silent;
+        }
+        if now >= asks_at {
+            // With a limit, because systemd may hang.
+            match state("is-active", Some(until.min(now + ANSWERS))).as_deref() {
+                Ok("active" | "activating") => {}
+                Ok(_) => return Started::Not,
+                Err(_) => return Started::Silent,
+            }
+            asks_at = Instant::now() + Duration::from_secs(1);
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
