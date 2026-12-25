@@ -292,12 +292,16 @@ fn mailbox((load, presence): &(Load, Presence)) -> String {
         name,
         unread,
         waiting,
+        agent,
         ..
     } = load;
+    // Which agent program its last session was, if that said so.
+    let agent = agent.as_ref().map(|agent| format!(" ({agent})"));
+    let agent = agent.unwrap_or_default();
     match waiting {
-        0 => format!("  {name}: {presence}"),
+        0 => format!("  {name}{agent}: {presence}"),
         _ => format!(
-            "  {name}: {presence}, {unread} unread, {waiting} waiting for an acknowledgement"
+            "  {name}{agent}: {presence}, {unread} unread, {waiting} waiting for an acknowledgement"
         ),
     }
 }

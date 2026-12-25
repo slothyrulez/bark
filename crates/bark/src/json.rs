@@ -3,8 +3,8 @@
 //! something else, `VERSION` goes up.
 
 use bark_node::{
-    MachineKey, MessageId, Presence, Process, Reason, Reply, Request, SessionName, Share, Status,
-    Step, Track, unexpected,
+    AgentName, MachineKey, MessageId, Presence, Process, Reason, Reply, Request, SessionName,
+    Share, Status, Step, Track, unexpected,
 };
 use jiff::Timestamp;
 use serde::Serialize;
@@ -42,6 +42,9 @@ struct Mailbox {
     state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     session: Option<String>,
+    /// Which agent program its last session was, in bark's word for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<AgentName>,
     unread: usize,
     waiting: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -194,6 +197,7 @@ fn mailboxes(status: &Status, processes: &[(SessionName, Process)]) -> Vec<Mailb
                 Presence::Listening => "listening",
             },
             session: load.conversation.clone(),
+            agent: load.agent.clone(),
             unread: load.unread,
             waiting: load.waiting,
             process: process(&load.name),

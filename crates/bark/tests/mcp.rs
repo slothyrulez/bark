@@ -21,7 +21,7 @@ use jiff::Timestamp;
 use place::{BARK, Place, ask};
 use rustix::process::{Signal, kill_process};
 use serde_json::{Value, json};
-use server::{Server, as_another, as_claude};
+use server::{Server, as_claude};
 
 /// What Claude Code 2.1.353 sent, recorded. It asks for the newest revision first. When that is
 /// refused it starts again in the old way, although no specification promises that.
@@ -2082,16 +2082,6 @@ fn a_wrong_name_in_a_list_is_named_and_the_others_get_theirs() {
     assert_eq!(api.inbox()["messages"].as_array().unwrap().len(), 1);
 }
 
-/// `bark mcp` as another agent program than Claude Code starts it, before the handshake.
-fn another(place: &Place) -> Server {
-    let folder = place.folders.data.with_file_name("here");
-    fs::create_dir_all(&folder).unwrap();
-    let mut command = Command::new(BARK);
-    command.arg("mcp").envs(place.environment());
-    as_another(&mut command, &folder);
-    Server::run(command)
-}
-
 const INBOX: &str =
     r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inbox","arguments":{}}}"#;
 
@@ -2128,7 +2118,7 @@ fn a_session_says_which_agent_program_it_is_in_the_word_of_bark() {
     ] {
         let place = Place::new();
         let stub = Stub::new(&place);
-        let mut session = another(&place);
+        let mut session = Server::another(&place);
         session.initialize_as(json!({"name": client, "version": "1.0.0"}), "2025-11-25");
         session.write(INBOX);
         let (_, said, written) = agent_at(&stub);
@@ -2143,7 +2133,7 @@ fn a_session_says_which_agent_program_it_is_in_the_word_of_bark() {
 fn what_a_client_says_about_itself_goes_nowhere() {
     let place = Place::new();
     let stub = Stub::new(&place);
-    let mut session = another(&place);
+    let mut session = Server::another(&place);
     let client = json!({
         "name": "zebra-client",
         "title": "Zebra Title",
@@ -2257,7 +2247,7 @@ async fn agent_of(place: &Place, name: &str) -> Option<String> {
 #[tokio::test]
 async fn a_node_that_starts_again_between_two_calls_of_codex_still_knows_what_it_is() {
     let place = Place::new();
-    let mut codex = another(&place);
+    let mut codex = Server::another(&place);
     let client = json!({"name": "codex-mcp-client", "version": "0.180.0"});
     codex.initialize_as(client, "2025-11-25");
     assert_eq!(codex.name(), "here");
@@ -2267,7 +2257,7 @@ async fn a_node_that_starts_again_between_two_calls_of_codex_still_knows_what_it
     assert_eq!(codex.name(), "here");
     assert_eq!(agent_of(&place, "here").await.as_deref(), Some("codex"));
     // Another session, of a program that says nothing bark knows, has none.
-    let mut other = another(&place);
+    let mut other = Server::another(&place);
     other.initialize_as(
         json!({"name": "zebra-client", "version": "1"}),
         "2025-11-25",

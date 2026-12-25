@@ -51,6 +51,16 @@ impl Server {
         Self::run(command)
     }
 
+    /// As another agent program than Claude Code starts it, in a folder `here`, before the handshake.
+    pub fn another(place: &Place) -> Self {
+        let folder = place.folders.data.with_file_name("here");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut command = Command::new(BARK);
+        command.arg("mcp").envs(place.environment());
+        as_another(&mut command, &folder);
+        Self::run(command)
+    }
+
     /// As far as a session is before its first tool call.
     pub fn session(command: Command) -> Self {
         let mut server = Self::run(command);
