@@ -257,7 +257,20 @@ impl<'a> Plan<'a> {
         let servers = &files.servers;
         let server = match Server::read(servers, Some(bark))? {
             Server::Foreign(why) => ServerStep::Blocked(not_barks(servers, why, Change::Write)),
-            Server::Bark(entry) if entry.is_this => ServerStep::Keep { off: entry.off },
+            Server::Bark(entry) if entry.is_this => match entry.elsewhere {
+                None => ServerStep::Keep { off: entry.off },
+                // Its tools may come from there, and then "bark is in Antigravity" would not be true.
+                Some(key) => ServerStep::Blocked(Blocker {
+                    what: format!(
+                        "the server `bark` in {} has a {key} beside its command, and bark cannot tell which of \
+                        the two Antigravity uses",
+                        servers.display()
+                    ),
+                    then: format!(
+                        "take the {key} out of it there by hand, or have `setup --remove` take the entry out"
+                    ),
+                }),
+            },
             Server::Bark(entry) if !entry.more.is_empty() => ServerStep::Blocked(Blocker {
                 what: format!(
                     "the server `bark` in {} starts {} and has {}, which `agy mcp add` would not keep",
@@ -438,6 +451,8 @@ struct Entry {
     /// It starts the bark that shall be there. Such an entry stays as it is, with whatever it has.
     is_this: bool,
     has_full_path: bool,
+    /// The key of an address that it has beside its command. Which of the two Antigravity uses is not known.
+    elsewhere: Option<&'static str>,
     off: bool,
     /// What `agy mcp add` would not keep. Only names that this program gives, never a word from the file.
     more: Vec<&'static str>,
@@ -462,8 +477,14 @@ impl Entry {
         if entry.contains_key("env") {
             more.push("`env`");
         }
+        let elsewhere = ["url", "serverUrl"].map(|key| entry.contains_key(key));
+        let elsewhere = ["`url`", "`serverUrl`"].into_iter().zip(elsewhere);
+        let elsewhere: Vec<_> = elsewhere
+            .filter_map(|(name, has)| has.then_some(name))
+            .collect();
+        more.extend(&elsewhere);
         let is_known = |(key, value): (&String, &Value)| match key.as_str() {
-            "command" | "args" | "env" => true,
+            "command" | "args" | "env" | "url" | "serverUrl" => true,
             "disabled" => value.is_boolean(),
             _ => false,
         };
@@ -473,6 +494,7 @@ impl Entry {
         Ok(Self {
             is_this: bark.is_some_and(|bark| Path::new(bark).as_os_str() == command.as_os_str()),
             has_full_path: command.is_absolute(),
+            elsewhere: elsewhere.first().copied(),
             off,
             more,
         })

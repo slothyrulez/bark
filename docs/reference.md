@@ -233,12 +233,15 @@ The hook, in /home/you/.gemini/config/hooks.json:
 `hooks.json` under the name `bark`, and the file from before bark is kept once beside it, as `hooks.json.before-bark`.
 
 Without an option it shows only what is still to do. When something stops it, it says what, and what you can do about it. That
-is no failure without an option. `--write` and `--remove` fail over it, and change nothing then. What stops it:
+is no failure without an option: there it fails only when it could not read the files, or could not make its plan, as without a
+bark to name. `--write` and `--remove` fail over what stops them, and change nothing then. What stops it:
 
 - a server `bark` that starts no bark, and anything under the name `bark` among the hooks that bark did not write. It leaves them
   alone, also with `--remove`, so you take them out by hand
 - a server that starts another bark and has more than `agy mcp add` writes, such as an `env`, or that is turned off. `--write`
   leaves it alone. `--remove` takes it out and says what it had
+- a server of bark that also has a `url` or a `serverUrl`: bark cannot tell which of the two Antigravity uses. `--remove` takes
+  it out
 - an `mcp_config.json` that is a link: `agy mcp` would put a file of its own in its place
 
 A server starts a bark when its command has the name `bark` and `mcp` is its only argument. `--write` replaces one that starts

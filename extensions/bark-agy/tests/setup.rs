@@ -613,7 +613,7 @@ fn the_entry_of_another_bark_stays_when_somebody_set_more_for_it_and_remove_take
             entry("bark", OLD, false, ",\n      \"disabled\": \"no\""),
             unknown.into(),
         ),
-        // Also one that Antigravity would reach somewhere else: it is named bark and starts a bark.
+        // Also one that Antigravity may reach somewhere else: it is named bark and starts a bark.
         (
             entry(
                 "bark",
@@ -621,7 +621,16 @@ fn the_entry_of_another_bark_stays_when_somebody_set_more_for_it_and_remove_take
                 false,
                 ",\n      \"url\": \"https://example.invalid/mcp\"",
             ),
-            unknown.into(),
+            "`url`".into(),
+        ),
+        (
+            entry(
+                "bark",
+                OLD,
+                true,
+                &format!("{ENV},\n      \"serverUrl\": \"x\""),
+            ),
+            "`disabled` and `env` and `serverUrl`".into(),
         ),
     ];
     let home = Home::new();
@@ -666,6 +675,32 @@ fn its_own_entry_stays_as_it_is_with_whatever_somebody_set_for_it() {
     );
     let plan = home.shows();
     assert!(plan.contains(&there), "{plan}");
+}
+
+#[test]
+fn its_own_entry_with_an_address_beside_the_command_is_not_taken_for_bark() {
+    let home = Home::new();
+    for key in ["url", "serverUrl"] {
+        home.clear();
+        let more = format!(",\n      \"{key}\": \"https://example.invalid/mcp\"");
+        let own = entry("bark", &home.bark(), false, &more);
+        home.write("mcp_config.json", &servers(&[own]));
+        // Which of the two Antigravity uses is not known, so bark's tools may come from somewhere else.
+        let what = format!(
+            "the server `bark` in {} has a `{key}` beside its command, and bark cannot tell which of the two \
+            Antigravity uses",
+            home.file("mcp_config.json").display()
+        );
+        let then = format!(
+            "take the `{key}` out of it there by hand, or have `setup --remove` take the entry out"
+        );
+        assert_eq!(home.shows(), shown(&what, &then));
+        home.refuses(&["--write"], &refusal(&what, &then));
+        assert_eq!(home.calls(), "");
+        let gone = format!("{GONE}The server had `{key}`, which bark does not write.\n");
+        assert_eq!(home.works(&["--remove"]), gone);
+        assert_eq!(home.read("mcp_config.json"), Some(servers(&[])));
+    }
 }
 
 #[test]
