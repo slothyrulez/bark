@@ -291,6 +291,21 @@ starts no node. Antigravity takes one JSON object from a hook and nothing else, 
 fails: with the empty one when there is nothing to say, and whatever goes wrong. It finds the node as `bark mcp` does, from the
 same variables: one that only the server's entry in `mcp_config.json` names does not reach the hook.
 
+### `bark-agy state`
+
+Says which Antigravity is installed and how bark's server and its hook stand in it. `bark report` asks for it, with
+`--bark PATH` naming itself; you do not need it. Without Antigravity it says `agent: not found` and nothing more.
+
+```
+$ bark-agy state
+agent: 1.6.4
+Server: starts this bark
+Hook: as `bark-agy setup` makes it
+```
+
+It asks `agy` for its version and nothing else, and reads the two files that `setup` writes to. Nothing that they hold is
+in it, and nothing that `agy` prints but the number of its version. It never fails and waits for no file.
+
 ## Tools
 
 Agents call these on their own. You say *"ask api …"*, and the agent calls `send`.

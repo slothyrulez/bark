@@ -1447,15 +1447,20 @@ fn write_and_remove_do_not_go_together() {
     assert_eq!(home.read("hooks.json"), None);
 }
 
+/// The whole of it: bark asks an extension nothing else until this is exactly what it says.
 #[test]
-fn it_says_which_version_it_is() {
+fn it_says_which_version_it_is_and_that_it_is_an_extension_of_bark() {
     let home = Home::new();
     let mut command = home.program(&home.path("bin/bark-agy"));
-    let version = said(&run(command.arg("--version")));
-    assert!(
-        version.starts_with(&format!("bark-agy {}", env!("CARGO_PKG_VERSION"))),
-        "{version}"
+    let commit = match option_env!("BARK_COMMIT") {
+        None | Some("") => String::new(),
+        Some(commit) => format!(" ({commit})"),
+    };
+    let expected = format!(
+        "bark-agy {}{commit}\nbark extension 1\n",
+        env!("CARGO_PKG_VERSION")
     );
+    assert_eq!(said(&run(command.arg("--version"))), expected);
 }
 
 #[test]

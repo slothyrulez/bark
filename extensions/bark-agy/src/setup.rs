@@ -6,11 +6,13 @@
 //! work came, and only `Plan::carry_out` and `remove` know that.
 
 use std::fs::{self, File, Permissions};
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use bark_client::{Unanswered, ask, is_version};
 use serde_json::{Map, Value, json};
 
 /// In seconds. The hook gives up long before.
@@ -18,6 +20,16 @@ const TIMEOUT: u64 = 5;
 
 /// What an error ends with when it came before the first change.
 const NOTHING: &str = ", so nothing changed";
+
+/// How long `agy` may take to say its version, and how much is kept of what it says. bark waits ten seconds for
+/// all of `state`, and `ask` answers at the latest two seconds after this. Nothing else there waits.
+const AGENT: Duration = Duration::from_secs(3);
+const MOST: usize = 16 * 1024;
+/// The longest file of Antigravity that is read for a report: far more than it keeps there.
+const LONGEST: u64 = 1024 * 1024;
+
+/// What `agent: ` says when there is no Antigravity. Then nothing more is said.
+const NOT_FOUND: &str = "not found";
 
 const NOT_ONE: &str = "its `PreInvocation` is not a list of one hook";
 const NOT_THIS: &str = "its command is not `exec`, the full path of a `bark-agy`, and `hook`";
@@ -51,6 +63,74 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<String, String> {
         Change::Write => plan.carry_out(),
         _ => Ok(plan.shown()),
     }
+}
+
+/// For a bug report: the version of Antigravity after `agent: `, then how bark's server and its hook stand
+/// there. Only sentences from here and the number of the version: the files hold what other servers need, and an
+/// error about one names its place. It never fails, and waits for nothing but the one answer of `agy`.
+pub fn state(bark: Option<&Path>) -> String {
+    let agent = agent();
+    // Every machine gets every extension, so this is the usual case. What an Antigravity left behind says nothing.
+    if agent == NOT_FOUND {
+        return format!("agent: {agent}\n");
+    }
+    let Ok(files) = Files::locate() else {
+        return format!("agent: {agent}\nSettings: not found\n");
+    };
+    let own = std::env::current_exe().ok();
+    // Whether the bark that asks is a program at its place is not for a report to judge.
+    let bark = match bark {
+        Some(bark) => bark.to_str().map(str::to_owned),
+        None => own.as_deref().and_then(|own| beside(own).ok()),
+    };
+    let server = read_shortly(&files.servers).and_then(|all| Server::of(&all, bark.as_deref()));
+    let server = match server {
+        None => "not understood",
+        Some(Server::Missing) => "missing",
+        Some(Server::Foreign(_)) => "another server has the name",
+        Some(Server::Bark(entry)) => match (entry.is_this, entry.off) {
+            (true, false) => "starts this bark",
+            (true, true) => "starts this bark, turned off",
+            (false, _) => "starts another bark than this one",
+        },
+    };
+    let here = own.and_then(|own| Handler::here(&own).ok());
+    let hook = match read_shortly(&files.hooks).map(|all| Hook::of(&all)) {
+        None => "not understood".to_owned(),
+        Some(Hook::Missing) => "missing".to_owned(),
+        Some(Hook::Foreign(_)) => "another hook has the name".to_owned(),
+        // As `setup` judges it: a hook for this program at another place is one that it would write again.
+        Some(Hook::Own {
+            handler,
+            as_now,
+            off,
+            ..
+        }) => {
+            let not = match as_now && here.as_ref() == Some(&handler) {
+                true => "",
+                false => "not ",
+            };
+            let off = if off { ", turned off" } else { "" };
+            format!("{not}as `bark-agy setup` makes it{off}")
+        }
+    };
+    format!("agent: {agent}\nServer: {server}\nHook: {hook}\n")
+}
+
+/// The version that `agy --version` prints, `1.6.4` and nothing else, or why there is none. Only a line that is a
+/// version as a whole counts: a number somewhere in what Antigravity prints may be anything.
+fn agent() -> String {
+    let Ok(mut agy) = antigravity() else {
+        return NOT_FOUND.into();
+    };
+    let said = match ask(agy.arg("--version"), AGENT, MOST) {
+        Ok(answer) => answer.said,
+        Err(Unanswered::Missing) => return NOT_FOUND.into(),
+        Err(Unanswered::Unstarted) => return "does not start".into(),
+        Err(Unanswered::Silent) => return "does not answer".into(),
+    };
+    let version = said.lines().find(|line| is_version(line));
+    version.map_or_else(|| "says nothing".into(), str::to_owned)
 }
 
 fn remove(files: &Files) -> Result<String, String> {
@@ -519,19 +599,23 @@ enum Server {
 impl Server {
     /// `bark` is the one that shall be there. The error is what is the matter with the file.
     fn read(file: &Path, bark: Option<&str>) -> Result<Self, String> {
-        let all = read(file)?;
+        let server = Self::of(&read(file)?, bark);
+        server.ok_or_else(|| {
+            format!(
+                "{} has an `mcpServers` that is not an object",
+                file.display()
+            )
+        })
+    }
+
+    /// From what the file holds. Nothing, if the servers are not where Antigravity keeps them.
+    fn of(all: &Object, bark: Option<&str>) -> Option<Self> {
         let servers = match all.get("mcpServers") {
-            None => return Ok(Self::Missing),
-            Some(Value::Object(servers)) => servers,
-            Some(_) => {
-                return Err(format!(
-                    "{} has an `mcpServers` that is not an object",
-                    file.display()
-                ));
-            }
+            None => return Some(Self::Missing),
+            Some(servers) => servers.as_object()?,
         };
         let entry = servers.get("bark").map(|entry| Entry::parse(entry, bark));
-        Ok(match entry {
+        Some(match entry {
             None => Self::Missing,
             Some(Ok(entry)) => Self::Bark(entry),
             Some(Err(why)) => Self::Foreign(why),
@@ -790,7 +874,30 @@ fn is_named(path: impl AsRef<Path>, name: &str) -> bool {
 /// What a file of Antigravity holds. One that is not there holds nothing, and neither does an empty one:
 /// Antigravity takes it so. The error is what is the matter with the file.
 fn read(file: &Path) -> Result<Object, String> {
-    let text = match fs::read(file) {
+    understood(file, fs::read(file))
+}
+
+/// For a report, which must not wait and has no use for a file that is no file: only as much as Antigravity
+/// would ever keep there. A pipe under that name would never end, and neither would a link to one.
+fn read_shortly(file: &Path) -> Option<Object> {
+    if fs::metadata(file).is_ok_and(|it| !it.is_file()) {
+        return None;
+    }
+    let text = File::open(file).and_then(|file| {
+        let mut text = Vec::new();
+        file.take(LONGEST + 1).read_to_end(&mut text)?;
+        Ok(text)
+    });
+    let is_longer = |text: &Vec<u8>| u64::try_from(text.len()).is_ok_and(|it| it > LONGEST);
+    if text.as_ref().is_ok_and(is_longer) {
+        return None;
+    }
+    understood(file, text).ok()
+}
+
+/// What was read of the file, as an object.
+fn understood(file: &Path, text: io::Result<Vec<u8>>) -> Result<Object, String> {
+    let text = match text {
         Err(error) if error.kind() == io::ErrorKind::NotFound && !file.is_symlink() => {
             return Ok(Object::new());
         }
@@ -928,15 +1035,17 @@ fn program() -> Result<PathBuf, String> {
     std::path::absolute(&found).map_err(|error| format!("{}: {error}", found.display()))
 }
 
-/// Runs `agy`, from a folder that is no project, and without an update of Antigravity on the way: this shall
-/// change nothing but what it says.
+/// `agy` as this program starts it: from a folder that is no project, and without an update of Antigravity on the
+/// way. A question changes nothing, and a change nothing but what it says.
+fn antigravity() -> Result<Command, String> {
+    let mut agy = Command::new(program()?);
+    agy.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1").current_dir("/");
+    Ok(agy)
+}
+
+/// Runs `agy`, and says why if that fails.
 fn agy(args: &[&str]) -> Result<(), String> {
-    let ran = Command::new(program()?)
-        .args(args)
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .output();
+    let ran = antigravity()?.args(args).stdin(Stdio::null()).output();
     let ran = ran.map_err(|error| format!("`agy` does not start: {error}"))?;
     if ran.status.success() {
         return Ok(());

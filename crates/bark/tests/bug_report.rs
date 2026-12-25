@@ -863,6 +863,76 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
     }
 }
 
+/// The extension for Antigravity as Cargo built it, with an `agy` and the files of the test: bark knows its name
+/// and every word of its sentences, so nothing of them is hidden.
+#[test]
+fn what_the_extension_for_antigravity_says_is_shown_in_full() {
+    let user = User::with(&["agy"]);
+    let report = user.report();
+    has(&report, "bark-agy, agent program: not found");
+    assert!(!report.contains("== bark-agy"), "{report}");
+
+    process::write_program(&user.path("bin/agy"), "#!/bin/sh\necho 1.6.4\n");
+    let folder = user.path("zebra-home/.gemini/config");
+    fs::create_dir_all(&folder).unwrap();
+    let bark = user.bark();
+    let own = bark.with_file_name("bark-agy");
+    let server = |command: &str, off: bool| {
+        json!({"mcpServers": {"bark": {
+            "command": command, "args": ["mcp"], "disabled": off, "env": {"TOKEN": "zebra"},
+        }}})
+        .to_string()
+    };
+    let hook = |program: &str, on: bool| {
+        let command = format!("exec {program} hook");
+        let hook = json!({"type": "command", "command": command, "timeout": 5});
+        json!({"bark": {"enabled": on, "PreInvocation": [hook]}}).to_string()
+    };
+    let (bark, own) = (bark.to_str().unwrap(), own.to_str().unwrap());
+    for (servers, server_stands, hooks, hook_stands) in [
+        ("{}".to_owned(), "missing", "{}".to_owned(), "missing"),
+        (
+            server(bark, false),
+            "starts this bark",
+            hook(own, true),
+            "as `bark-agy setup` makes it",
+        ),
+        (
+            server(bark, true),
+            "starts this bark, turned off",
+            hook(own, false),
+            "as `bark-agy setup` makes it, turned off",
+        ),
+        (
+            server("/home/zebra/bark", false),
+            "starts another bark than this one",
+            hook("/home/zebra/bark-agy", true),
+            "not as `bark-agy setup` makes it",
+        ),
+        (
+            server("/home/zebra/other", false),
+            "another server has the name",
+            hook("/home/zebra/other", true),
+            "another hook has the name",
+        ),
+        (
+            "zebra".to_owned(),
+            "not understood",
+            "zebra".to_owned(),
+            "not understood",
+        ),
+    ] {
+        fs::write(folder.join("mcp_config.json"), servers).unwrap();
+        fs::write(folder.join("hooks.json"), hooks).unwrap();
+        let report = user.report();
+        has(&report, "bark-agy, agent program: 1.6.4");
+        holds(
+            &report,
+            &format!("== bark-agy\n\nServer: {server_stands}\nHook: {hook_stands}\n\n== "),
+        );
+    }
+}
+
 /// On a Mac, bark is started through a link, and its extensions lie next to the real file. bark is named by the
 /// link there, and on Linux by the real file: so only a Mac shows whether it looks in both places.
 #[test]
