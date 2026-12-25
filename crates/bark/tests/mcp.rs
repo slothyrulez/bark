@@ -2299,18 +2299,49 @@ fn a_node_that_does_not_know_the_word_of_a_session_keeps_the_session() {
     assert!(who_over(&mut session, &mut line).contains("You are web."));
 }
 
-/// Which agent program the mailbox `name` has, as `bark status` hears it.
-async fn agent_of(place: &Place, name: &str) -> Option<String> {
+/// Which agent program the mailbox `name` has, as `bark status` hears it. `None` if there is no such mailbox.
+async fn agent_if_any(place: &Place, name: &str) -> Option<Option<String>> {
     let client = Client::connect_or_start(&place.folders, std::path::Path::new(BARK), LIMIT);
     let mut client = client.await.unwrap();
     let Reply::Status(status) = ask(&mut client, &Request::Status).await else {
         panic!("no status");
     };
     let mut mailboxes = status.mailboxes.into_iter();
-    let (load, _) = mailboxes
-        .find(|(load, _)| load.name.as_str() == name)
-        .unwrap();
-    load.agent.map(|it| it.to_string())
+    let (load, _) = mailboxes.find(|(load, _)| load.name.as_str() == name)?;
+    Some(load.agent.map(|it| it.to_string()))
+}
+
+async fn agent_of(place: &Place, name: &str) -> Option<String> {
+    agent_if_any(place, name).await.unwrap()
+}
+
+/// Waits until there is a mailbox `name` that has this agent program.
+async fn until_agent_is(place: &Place, name: &str, wanted: Option<&str>) {
+    let started = Instant::now();
+    loop {
+        let has = agent_if_any(place, name).await;
+        if has.as_ref().map(|it| it.as_deref()) == Some(wanted) {
+            return;
+        }
+        assert!(started.elapsed() < LIMIT, "{name} has {has:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// All of it with a node: a session of Claude Code has its mailbox before anything is said to its server,
+/// and `bark status` shows no agent program for it. After the handshake the mailbox has one, and keeps it
+/// over a start of the node.
+#[tokio::test]
+async fn a_mailbox_gets_its_agent_program_when_the_handshake_of_its_session_has_come() {
+    let place = Place::new();
+    let mut session = Server::start(&place, "/src/web");
+    until_agent_is(&place, "web", None).await;
+    session.initialize("2025-11-25");
+    until_agent_is(&place, "web", Some("claude")).await;
+    place.kill();
+    assert_eq!(agent_of(&place, "web").await.as_deref(), Some("claude"));
+    assert_eq!(session.name(), "web");
+    assert_eq!(agent_of(&place, "web").await.as_deref(), Some("claude"));
 }
 
 /// Codex gets its mailbox when it calls a tool, and is away between two calls. The node keeps what it is,

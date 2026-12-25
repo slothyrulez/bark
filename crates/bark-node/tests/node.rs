@@ -2072,6 +2072,44 @@ async fn a_session_of_an_older_bark_enters_and_has_no_agent() {
     );
 }
 
+/// A later bark may ask what this node does not know, as this bark asks a node of 0.2.0 which agent
+/// program a session is. The node says that it does not know the request, and reads on: the session
+/// keeps its mailbox and its connection.
+#[tokio::test]
+async fn a_request_that_the_node_does_not_know_ends_no_connection() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let stream = tokio::net::UnixStream::connect(folders.socket())
+        .await
+        .unwrap();
+    let (read, mut write) = stream.into_split();
+    let mut answers = BufReader::new(read).lines();
+    let unknown = r#"{"failed":"not a request that this version of bark knows"#;
+    for (line, answer) in [
+        (r#"{"zebra":"codex"}"#, unknown),
+        (
+            r#"{"enter":{"folder":{"Unix":[47,115,114,99,47,119,101,98]},"before":null}}"#,
+            r#"{"entered":"web"}"#,
+        ),
+        (r#"{"zebra":"codex"}"#, unknown),
+        (r#""zebra""#, unknown),
+        (r#"{"agent":"Zed 9"}"#, unknown),
+        (r#"{"agent":"codex","since":9}"#, unknown),
+        (r#""who""#, r#"{"who":{"name":"web","others":[]}}"#),
+        (r#"{"agent":"codex"}"#, r#""noted""#),
+    ] {
+        write
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+        let said = answers.next_line().await.unwrap().unwrap();
+        assert!(said.starts_with(answer), "{line}: {said}");
+    }
+    assert_eq!(agents(&node).await, [("web".into(), Some("codex".into()))]);
+}
+
 /// `Enter` as the node of 0.2.0 read it: it refuses each field that it does not know.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
