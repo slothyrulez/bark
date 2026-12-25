@@ -27,6 +27,8 @@ that, so there is no way back to 0.2.0.
 - **`bark status --json` and `bark log --json` give the key of another machine**, as `bark peers` prints it: `key` of a paired
   machine, and `from_machine` or `to_machine` of a message. A machine that is paired again with another name keeps it.
   [For other programs](docs/other-programs.md) now also names each `reason`, and says how long a message waits
+- **`make build` and `make install` first look for known vulnerabilities** in the libraries, and stop if there is one. Without
+  cargo-audit they say so and go on
 - **A wrong name in a list no longer stops the message to the others.** `send` says for each name what became of it. An answer to a
   message still goes to all or to nobody, because it also ends the question
 - **A message to everybody reaches the sessions on all paired machines.** `send` to `*` was for one machine only. It still wakes
@@ -57,8 +59,6 @@ that, so there is no way back to 0.2.0.
 - **`bark service --write` starts a service again that systemd gave up on**, and `bark service` says where the reason is
 - **`bark service --remove` also ends a service whose file somebody deleted.** It said that bark does not run as a service.
   `bark service` tells about it too
-- **`make build` and `make install` first look for known vulnerabilities** in the libraries, and stop if there is one. Without
-  cargo-audit they say so and go on
 - **The installer follows a link to bark.** If the `bark` that it finds is a link, it updates the folder of the real file, and the
   link stays. Before, it put the new program in place of the link, and the real one stayed old: the one that Claude Code starts. It
   refuses a link that leads to nothing, in a circle, or to a file that is not named `bark`, and it names a program of bark that
