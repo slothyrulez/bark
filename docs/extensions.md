@@ -17,6 +17,9 @@ writes another.
 bark starts an extension with nothing to read from, and with `--bark` and the full path of the bark that asks before the
 command: `bark-<agent> --bark /home/you/.local/bin/bark state`. Only `--version` comes without it.
 
+That path is the one by which bark knows itself: on Linux the real file, on a Mac the link that it was started through. bark
+starts the extension in the folder that its user is in, which may be a project with settings of its own for the agent program.
+
 | Command | What it prints | Exit code |
 |---|---|---|
 | `--version` | Two lines: `bark-<agent>` and its version, then `bark extension 1` | 0 |
@@ -57,19 +60,32 @@ bark extension 1
 `bark report` asks for it, and puts it in a file that people send to others. So:
 
 - **The first line is `agent: ` and a version**, such as `2.1.7`, in the form that `<version>` has above. If there is none,
-  exactly one of `not found`, `does not start`, `does not answer`, `says nothing`. Then no more lines are needed.
+  exactly one of `not found`, `does not start`, `does not answer`, `says nothing`. Then no more lines are needed. They are
+  allowed: what an extension reads from files it can say also when the agent program hangs.
 - **Take the version from the line that the agent program has for it, as a whole**, such as `codex-cli 0.180.0`, and not the
-  first number in what it prints: that may be an address. bark looks at it again, and shows anything else as `not a version`.
+  first number in what it prints: that may be an address. A program that prints its number and nothing else, as `agy` does
+  with `1.6.4`, has no such line: then take the first line that is a version as a whole. bark looks at it again, and shows
+  anything else as `not a version`.
 - **The other lines are fixed sentences of the extension**, such as `Server: starts this bark`. No value from a settings file,
   no text that the agent program printed, no path, no address, no token. bark replaces every word that it does not know by
   `***`, and takes out what a terminal would not show as it is. But the extension is the one that knows what is private there.
 - **At most 20 lines of 200 characters.** bark cuts the rest. It reads 16 KiB at most, and a last line that ends there
   without its line end is not shown: its start could read as something else.
+- **"This bark" is the file, not the text of its path.** What the agent program starts may be a link to the bark that asks,
+  or the other way round. So for `state`, compare the files behind the two paths. What `setup` writes, and what it takes for
+  its own entry, is the path as it is written.
 - **Within 9 seconds.** The extension asks its agent program with limits of its own, and ends it when they are over. bark
   waits 10 seconds for `state` and 5 for `--version`. Then it ends the extension, and with it what the extension started,
   as far as that has not left the extension's group of processes.
+- **A limit for what it reads too.** Under the name of a settings file there may be a pipe, which never ends, or a link to
+  something without end. Read only what is a file, and only as much as the agent program would keep there: `bark-agy` reads
+  at most 1 MiB. Otherwise bark waits its 10 seconds, and the report says only that `state` does not answer.
+- **Asking changes nothing.** Ask the agent program in the way that leaves all as it is: Antigravity, for one, updates itself
+  when it is started, unless a variable tells it not to. And ask it from a folder that is no project, such as `/`, so that no
+  project's settings answer.
 - **bark must know the words.** It has a list of the words of its own texts. An extension that comes with bark adds the words
-  of its sentences there, and the name of its agent, and a test shows that none of them is hidden.
+  of its sentences there, and every part of the name of its agent, as `open` and `code` for `bark-open-code`, and a test
+  shows that none of them is hidden.
 
 An example, from `bark-codex`:
 
@@ -99,5 +115,6 @@ not know is shown as `bark-***`. A number is such a word too: in a name it may b
 
 An extension in bark's repository depends on the library `bark-client` and on no other part of bark: a test checks that. It has
 the requests to the node, the connection, `is_version`, and `ask`, which runs another program with nothing to read from and
-with a limit of time and size, and keeps what it writes about errors apart. It answers at the latest two seconds after its
-limit of time. With the program it ends what that started, but not what moved to another group of processes.
+with a limit of time and size, and keeps what it writes about errors apart. It answers at the latest a second and a half
+after its limit of time, which is `ASK_SLACK`. With the program it ends what that started, but not what moved to another
+group of processes.
