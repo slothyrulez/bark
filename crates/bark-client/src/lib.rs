@@ -6,6 +6,7 @@ mod client;
 mod folders;
 mod local;
 mod process;
+pub mod shown;
 mod version;
 mod words;
 

@@ -118,3 +118,11 @@ the requests to the node, the connection, `is_version`, and `ask`, which runs an
 with a limit of time and size, and keeps what it writes about errors apart. It answers at the latest a second and a half
 after its limit of time, which is `ASK_SLACK`. With the program it ends what that started, but not what moved to another
 group of processes.
+
+Its module `shown` is for every text that the extension did not write and prints among its own words: a value from a file of the
+agent, the name of a folder, what the agent's program says. `said` gives it as one word, in quotes unless it is plain, with line
+breaks and codes for the terminal written out, and `path` does that for a path, which it never cuts: the end names the file.
+`moved_in` gives what a program printed, moved in line by line, for after a sentence that leads it in. `json` is for JSON that
+the extension made itself and shows, such as hooks with the path of bark in them: `serde_json` writes out only a part of what
+a terminal does not show. An error of a parser is not such a text to show: it repeats the value
+that it found, so say the file and the place.
