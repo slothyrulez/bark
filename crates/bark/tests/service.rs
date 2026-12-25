@@ -4,9 +4,10 @@
 mod place;
 
 use std::fs;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bark_node::Client;
 use bark_testkit::process::{LIMIT, run, write_program};
@@ -20,9 +21,13 @@ use tempfile::TempDir;
 /// cannot reach systemd if the file `nobus` is there. `is-enabled` and `is-active` say what the files
 /// `enabled` and `active` hold. `start` and `enable --now` start the node as the unit would, or fail if
 /// the file `broken` is there. The service is then active, unless the file `taken` says that another
-/// node runs, or the file `idle` that it starts nothing. `restart` ends the node that this started, and
-/// starts another. If the file `limited` is there, none of them starts anything until `reset-failed`.
-/// `start` takes two and a half seconds if the file `slow` is there.
+/// node runs, the file `ends` that its node ends at once, or the file `idle` that it starts nothing.
+/// `restart` ends the node that this started, and starts another. If the file `limited` is there, none
+/// of them starts anything until `reset-failed`. `start` takes two and a half seconds if the file `slow`
+/// is there. If the file `busy` is there, `enable --now` says at once that it is done. The service is
+/// then in the state that the file holds, and its node starts six seconds later, if the test still runs
+/// then. With the file `mute` the service is active and no node ever starts. With the file `hangs`, it
+/// hangs from the end of `enable --now` on.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$HOME/calls"
 echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"
@@ -39,7 +44,15 @@ case "$2" in
         [ "$2" = start ] || echo enabled > "$HOME/enabled"
     [ "$2" != start ] || [ ! -e "$HOME/slow" ] || sleep 2.5
         [ ! -e "$HOME/idle" ] || exit 0
-        [ -e "$HOME/taken" ] || echo active > "$HOME/active"
+        [ -e "$HOME/taken" ] || [ -e "$HOME/ends" ] || echo active > "$HOME/active"
+        [ ! -e "$HOME/mute" ] || exit 0
+        [ ! -e "$HOME/hangs" ] || { touch "$HOME/hang"; exit 0; }
+        if [ "$2" = enable ] && [ -e "$HOME/busy" ]; then
+            cat "$HOME/busy" > "$HOME/active"
+            (sleep 6; [ ! -e "$HOME/busy" ] || { echo active > "$HOME/active"; setsid "$BARK" node --background; }) \
+                </dev/null >/dev/null 2>&1 &
+            exit 0
+        fi
         setsid "$BARK" node --background </dev/null >/dev/null 2>&1 &
         echo $! > "$HOME/node" ;;
     restart)
@@ -464,8 +477,9 @@ fn it_shows_where_the_unit_goes() {
 fn it_says_when_systemd_does_not_start_the_node() {
     let home = Home::new();
     let mut command = home.command(&["service", "--write"]);
-    // Started, but it ends at once.
+    // Started, but it ends at once, and systemd says so.
     command.env("BARK", "/bin/true");
+    fs::write(home.path("ends"), "").unwrap();
     let ran = run(&mut command);
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
     let said = String::from_utf8_lossy(&ran.stderr);
@@ -813,6 +827,59 @@ fn restart_changes_nothing_when_systemd_does_not_answer() {
         assert_eq!(home.place.the_node(), before);
         fs::remove_file(home.path(silent)).unwrap();
     }
+}
+
+/// The service is in `state`, and its node answers only after six seconds.
+fn writing_waits_while_the_service_is(state: &str) {
+    let home = Home::new();
+    fs::write(home.path("busy"), state).unwrap();
+    let said = home.works(&["service", "--write"]);
+    assert!(said.starts_with("The node runs as a service now"), "{said}");
+    // Not only said: a node answers at this moment.
+    let node = UnixStream::connect(home.place.folders.socket());
+    assert!(node.is_ok(), "{node:?}");
+    home.place.the_node();
+}
+
+/// A busy computer: systemd has started the unit, and the node takes its time until it answers.
+#[test]
+fn writing_waits_for_a_node_that_starts_slowly() {
+    writing_waits_while_the_service_is("active");
+}
+
+/// Its node ended at the first start, and systemd starts it again after a pause.
+#[test]
+fn writing_waits_for_a_node_that_systemd_starts_again() {
+    writing_waits_while_the_service_is("activating");
+}
+
+/// Not for ever, also when the service stays active, or goes round between starting and ending.
+#[test]
+fn writing_gives_up_after_twenty_seconds_on_a_service_whose_node_never_answers() {
+    let home = Home::new();
+    fs::write(home.path("mute"), "").unwrap();
+    let began = Instant::now();
+    let said = home.fails(&["service", "--write"]);
+    assert!(began.elapsed() >= Duration::from_secs(20), "{said}");
+    let parts = [
+        "The service was started, but its node does not answer yet",
+        "journalctl --user -u bark.service",
+    ];
+    for part in parts {
+        assert!(said.contains(part), "{said}");
+    }
+    assert!(!said.contains("did not start"), "{said}");
+}
+
+/// systemd may stop answering. Each question to it has a limit, so this ends long before the twenty seconds.
+#[test]
+fn writing_ends_when_systemd_answers_no_more() {
+    let home = Home::new();
+    fs::write(home.path("hangs"), "").unwrap();
+    let began = Instant::now();
+    let said = home.fails(&["service", "--write"]);
+    assert!(began.elapsed() < Duration::from_secs(18), "{said}");
+    assert!(said.contains("its node does not answer yet"), "{said}");
 }
 
 /// A busy computer. The service still gets its node.
