@@ -155,6 +155,7 @@ fn an_update_goes_where_bark_is_and_replaces_the_file() {
     let said = said(&ran);
     assert!(said.contains("from bark 1.0.0 to bark 2.0.0"), "{said}");
     assert!(said.contains("bark status"), "{said}");
+    assert!(!said.contains("is a link"), "{said}");
 }
 
 /// Another program may have that name too, in the PATH or where `--to` points.
@@ -207,6 +208,7 @@ fn another_program_with_the_name_of_the_second_one_stops_it_too() {
 }
 
 /// They are replaced one after the other. In between, the folder has new ones and old ones.
+/// Where `sh` is busybox, this fails: that one runs its own `mv`, not the one that comes first in `PATH`.
 #[test]
 fn a_swap_that_stops_half_way_says_what_is_left() {
     // In the order of the swap: bark is last, because it needs the others.
@@ -584,7 +586,7 @@ fn the_real_folder_is_updated(place: &Place, ran: &Output) {
     assert!(new.contains("2.0.0"), "{said}");
     assert!(!is_link(&real.join("bark")));
     assert!(real.join("bark-claude").exists(), "{said}");
-    assert_eq!(entries(&real), 2);
+    assert_eq!(entries(&real), PROGRAMS.len());
     let updated = format!(
         "Updated {} from bark 1.0.0 to bark 2.0.0",
         by_its_real_name(place, "real/bark")
@@ -606,7 +608,7 @@ fn the_link_is_refused(place: &Place, ran: &Output, link: &str, why: &str) {
     assert!(!place.path("real/bark-claude").exists());
 }
 
-const NO_FILE: &str = "is a link that leads to no file";
+const NO_FILE: &str = "is a link that leads to no file: to nothing, in a circle, or to what cannot be opened. Nothing was installed";
 
 /// `bark setup` writes the real file into the settings of an agent, so that one has to be the new one. The folder is
 /// found through `PATH`, or the user names it, by whatever spelling.
@@ -658,7 +660,8 @@ fn a_link_in_a_folder_outside_of_the_path_is_followed_too() {
             true => place.install(&["--to", folder.to_str().unwrap()]),
             false => place.install(&[]),
         };
-        // It is a link, so this does not look at it.
+        assert!(is_link(&folder.join("bark")));
+        // The link in the folder for a new bark is none that was installed.
         fs::remove_file(place.installed()).unwrap_or_default();
         the_real_folder_is_updated(&place, &ran);
         assert_eq!(entries(&folder), usize::from(named));
@@ -807,6 +810,7 @@ fn a_file_with_a_line_break_in_its_name_is_not_taken_for_bark() {
 }
 
 /// Such as on a computer without `readlink`.
+/// Where `sh` is busybox, this fails: that one runs its own `readlink`, not the one that comes first in `PATH`.
 #[test]
 fn a_link_that_it_cannot_read_is_refused() {
     let (place, path) = with_an_old_bark();
@@ -992,5 +996,91 @@ fn another_program_stays_when_the_folder_is_named_from_behind_a_link() {
     assert_eq!(entries(&place.path("bin")), 1);
     let installed = format!("as {}.", by_its_real_name(&place, "a/b/bin/bark"));
     assert!(said(&ran).contains(&installed), "{}", said(&ran));
-    assert_eq!(entries(&place.path("a/b/bin")), 2);
+    assert_eq!(entries(&place.path("a/b/bin")), PROGRAMS.len());
+}
+
+/// Nor a pipe: it is there, and it is no program.
+#[test]
+fn a_link_to_what_is_no_file_is_refused() {
+    let (place, _) = with_an_old_bark();
+    let pipe = place.path("pipe");
+    assert!(run(Command::new("mkfifo").arg(&pipe)).status.success());
+    symlink(&pipe, place.path("links/bark")).unwrap();
+    let ran = place.install(&["--to", place.path("links").to_str().unwrap()]);
+    let link = by_its_real_name(&place, "links/bark");
+    the_link_is_refused(&place, &ran, "links/bark", &format!("{link} {NO_FILE}"));
+}
+
+/// `links/new/..` is the folder `links`, and there is no `new` yet. What lies in `links` counts all the same.
+#[test]
+fn a_folder_that_is_named_through_one_that_is_not_there_yet_is_looked_at() {
+    let (place, _) = with_an_old_bark();
+    let to = format!("{}/new/..", place.path("links").display());
+    let other = place.path("links/bark");
+    let text = "#!/bin/sh\necho Bark TTS 1.0\n";
+    write_program(&other, text);
+    let another = format!(
+        "{} is another program",
+        by_its_real_name(&place, "links/bark")
+    );
+    fails(&place.install(&["--to", &to]), &another);
+    assert_eq!(fs::read_to_string(&other).unwrap(), text);
+    assert!(!place.path("links/bark-claude").exists());
+
+    let (place, _) = with_an_old_bark();
+    let to = format!("{}/new/..", place.path("links").display());
+    symlink(place.path("real/bark"), place.path("links/bark")).unwrap();
+    let ran = place.install(&["--to", &to]);
+    the_real_folder_is_updated(&place, &ran);
+    assert!(is_link(&place.path("links/bark")));
+}
+
+/// The shell drops a line break at the end of what a program prints, so the folder would be another one.
+#[test]
+fn a_folder_with_a_line_break_in_its_name_is_refused() {
+    let (place, _) = with_an_old_bark();
+    let other = place.path("links/bark");
+    let text = "#!/bin/sh\necho Bark TTS 1.0\n";
+    write_program(&other, text);
+    let to = format!("{}\n", place.path("links").display());
+    let ran = place.install(&["--to", &to]);
+    fails(
+        &ran,
+        "--to names a folder with a line break. Nothing was installed",
+    );
+    assert_eq!(fs::read_to_string(&other).unwrap(), text);
+    assert_eq!(entries(place.root.path()), 5, "no folder was made");
+}
+
+#[test]
+fn a_folder_that_cannot_be_opened_is_named() {
+    let place = Place::new();
+    place.release("1.0.0");
+    let locked = place.path("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let ran = place.install(&["--to", locked.to_str().unwrap()]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let named = format!("cannot open {}. Nothing was installed", locked.display());
+    fails(&ran, &named);
+    assert_eq!(entries(&locked), 0);
+}
+
+/// For `cd`, `-` is the folder where the shell was before, and for `mkdir` a name with a dash at its start is an option.
+#[test]
+fn a_folder_whose_name_starts_with_a_dash_is_a_folder() {
+    for to in ["-", "-new"] {
+        let place = Place::new();
+        place.release("1.0.0");
+        let before = place.path("before");
+        fs::create_dir(&before).unwrap();
+        let mut installer = place.installer("/usr/bin:/bin:/usr/sbin:/sbin");
+        installer.current_dir(place.root.path());
+        let ran = run(installer.env("OLDPWD", &before).args(["--to", to]));
+        assert!(ran.status.success(), "{to}: {}", said(&ran));
+        assert_eq!(entries(&place.path(to)), PROGRAMS.len(), "{to}");
+        assert_eq!(entries(&before), 0, "{to}");
+        let installed = format!("as {}/bark.", by_its_real_name(&place, to));
+        assert!(said(&ran).contains(&installed), "{to}: {}", said(&ran));
+    }
 }

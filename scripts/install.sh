@@ -32,6 +32,13 @@ while [ $# -gt 0 ]; do
     *) fail "unknown option $1. Usage: sh install.sh [--from FOLDER|https://…] [--to FOLDER]" ;;
     esac
 done
+# The shell drops a line break at the end of a name that a program prints. And a dash at the start is an
+# option for `mkdir`, and alone the folder from before for `cd`.
+case $to in
+*"
+"*) fail "--to names a folder with a line break. Nothing was installed" ;;
+-*) to=./$to ;;
+esac
 
 case $(uname -m) in
 x86_64 | amd64) cpu=x86_64 ;;
@@ -96,13 +103,14 @@ if [ -z "$to" ]; then
     esac
 fi
 # One name for the folder, the one without links, for what is looked at, written to and said: behind a link,
-# `..` is one folder for `cd` and another one for every other program.
+# `..` is one folder for `cd` and another one for every other program. The folder is made first, because a
+# name such as `bin/new/..` is a folder that is there already, with what lies in it.
 physical() {
     (cd -P -- "$1" 2>/dev/null && pwd)
 }
-if [ -d "$to" ]; then
-    to=$(physical "$to") || fail "cannot open $to. Nothing was installed"
-fi
+mkdir -p "$to" || fail "cannot make $to. Nothing was installed"
+folder=$(physical "$to") || fail "cannot open $to. Nothing was installed"
+to=$folder
 # bark may be a link to the real one. That one has to be the new one: `bark setup` writes it into the settings
 # of the agents, and bark looks for the others next to it. So they all go into its folder, and the link stays.
 link=
@@ -141,8 +149,6 @@ for program in $programs; do
     fi
 done
 
-mkdir -p "$to" || fail "cannot make $to. Nothing was installed"
-to=$(physical "$to") || fail "cannot open $to. Nothing was installed"
 # Each in one step, so there is always a whole one, and one that runs keeps its file.
 new=$to/.bark-new-$$
 for program in $programs; do
