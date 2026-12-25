@@ -304,7 +304,8 @@ Hook: as `bark-agy setup` makes it
 ```
 
 It asks `agy` for its version and nothing else, and reads the two files that `setup` writes to. Nothing that they hold is
-in it, and nothing that `agy` prints but the number of its version. It never fails and waits for no file.
+in it, and nothing that `agy` prints but the number of its version. It never fails and waits for no file. A link to this
+bark is this bark: it looks at the files behind the paths, where `setup` compares the paths as they are written.
 
 ## Tools
 

@@ -7,7 +7,7 @@
 
 use std::fs::{self, File, Permissions};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -83,30 +83,36 @@ pub fn state(bark: Option<&Path>) -> String {
         Some(bark) => bark.to_str().map(str::to_owned),
         None => own.as_deref().and_then(|own| beside(own).ok()),
     };
+    let is_bark = |command: &Path| {
+        bark.as_deref()
+            .is_some_and(|bark| is_same(command, Path::new(bark)))
+    };
     let server = read_shortly(&files.servers).and_then(|all| Server::of(&all, bark.as_deref()));
     let server = match server {
         None => "not understood",
         Some(Server::Missing) => "missing",
         Some(Server::Foreign(_)) => "another server has the name",
-        Some(Server::Bark(entry)) => match (entry.is_this, entry.off) {
+        // A bark has more than one name where a link leads to it, and names itself by any of them. Where it is
+        // gone, the texts decide.
+        Some(Server::Bark(entry)) => match (entry.is_this || is_bark(&entry.command), entry.off) {
             (true, false) => "starts this bark",
             (true, true) => "starts this bark, turned off",
             (false, _) => "starts another bark than this one",
         },
     };
-    let here = own.and_then(|own| Handler::here(&own).ok());
     let hook = match read_shortly(&files.hooks).map(|all| Hook::of(&all)) {
         None => "not understood".to_owned(),
         Some(Hook::Missing) => "missing".to_owned(),
         Some(Hook::Foreign(_)) => "another hook has the name".to_owned(),
-        // As `setup` judges it: a hook for this program at another place is one that it would write again.
+        // This program runs, so its file is there to look at.
         Some(Hook::Own {
             handler,
             as_now,
             off,
             ..
         }) => {
-            let not = match as_now && here.as_ref() == Some(&handler) {
+            let is_here = |own: &PathBuf| is_same(Path::new(&handler.program), own);
+            let not = match as_now && own.as_ref().is_some_and(is_here) {
                 true => "",
                 false => "not ",
             };
@@ -633,6 +639,8 @@ struct Entry {
     more: Vec<&'static str>,
     /// Its keys that this program does not know, as they may be said: see `named`.
     unchecked: Vec<String>,
+    /// What it starts. For looking at the file, never for saying.
+    command: PathBuf,
 }
 
 impl Entry {
@@ -699,6 +707,7 @@ impl Entry {
             off,
             more,
             unchecked,
+            command: command.into(),
         })
     }
 
@@ -875,6 +884,17 @@ fn is_named(path: impl AsRef<Path>, name: &str) -> bool {
 /// Antigravity takes it so. The error is what is the matter with the file.
 fn read(file: &Path) -> Result<Object, String> {
     understood(file, fs::read(file))
+}
+
+/// Whether the two are names of one file: the same path, a link to it, or a second name for it. Only full paths
+/// say that: another one would be looked for from the folder of this program, and Antigravity starts it from its
+/// own. Where one of them cannot be looked at, they are not known to be the same.
+fn is_same(one: &Path, other: &Path) -> bool {
+    let file = |path: &Path| {
+        let file = fs::metadata(path).ok().filter(|_| path.is_absolute())?;
+        Some((file.dev(), file.ino()))
+    };
+    file(one).is_some_and(|one| Some(one) == file(other))
 }
 
 /// For a report, which must not wait and has no use for a file that is no file: only as much as Antigravity

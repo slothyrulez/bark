@@ -410,3 +410,61 @@ fn without_a_bark_named_it_takes_the_one_next_to_it() {
     // The bark that asks need not be a program at its place: that is not for a report to judge.
     assert_eq!(user.state(), stands("starts this bark", "missing"));
 }
+
+/// A path is one of the names of a file. Whoever put bark where the PATH finds it by a link has two, and bark
+/// names itself by the one or the other: on Linux by the real file, on a Mac by the link. So "this bark" is the
+/// file, and the same holds for this program in the hook.
+#[test]
+fn a_link_to_this_bark_is_this_bark_and_a_copy_is_not() {
+    let user = User::with_agy();
+    fs::create_dir(user.path("links")).unwrap();
+    for program in ["bark", "bark-agy"] {
+        symlink(
+            user.path("bin").join(program),
+            user.path("links").join(program),
+        )
+        .unwrap();
+    }
+    let server = |command: String| json!({"command": command, "args": ["mcp"]});
+    // The entry names the link, and bark asks by the real file.
+    user.serves(&server(user.text("links/bark")));
+    user.hooks(&User::hook(&user.text("links/bark-agy")));
+    assert_eq!(user.state(), stands("starts this bark", AS_MADE));
+    // The other way round.
+    user.serves(&server(user.text("bin/bark")));
+    let mut command = user.command();
+    command.args(["--bark", &user.text("links/bark")]);
+    assert_eq!(said(&mut command), stands("starts this bark", AS_MADE));
+    // The same name and the same bytes somewhere else are another program: it may be an older one tomorrow.
+    fs::create_dir(user.path("copies")).unwrap();
+    for program in ["bark", "bark-agy"] {
+        copy_program(
+            &user.path("bin").join(program),
+            &user.path("copies").join(program),
+        );
+    }
+    user.serves(&server(user.text("copies/bark")));
+    user.hooks(&User::hook(&user.text("copies/bark-agy")));
+    assert_eq!(
+        user.state(),
+        stands("starts another bark than this one", NOT_AS_MADE)
+    );
+    // A path that is not a full one is no file to look at from here: Antigravity starts it from its own folder.
+    user.serves(&server("bark".to_owned()));
+    let mut command = user.command();
+    command.current_dir(user.path("bin"));
+    assert_eq!(
+        said(&mut command),
+        stands("starts another bark than this one", NOT_AS_MADE)
+    );
+    // Where the bark that asks is gone, the texts decide.
+    user.serves(&server(user.text("links/bark")));
+    fs::remove_file(user.path("bin/bark")).unwrap();
+    assert_eq!(
+        user.state(),
+        stands("starts another bark than this one", NOT_AS_MADE)
+    );
+    let mut command = user.command();
+    command.args(["--bark", &user.text("links/bark")]);
+    assert_eq!(said(&mut command), stands("starts this bark", NOT_AS_MADE));
+}
