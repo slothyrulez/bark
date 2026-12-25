@@ -230,12 +230,20 @@ The hook, in /home/you/.gemini/config/hooks.json:
 ```
 
 `agy mcp` itself adds and removes the server, so the rest of that file stays as Antigravity keeps it. The hook goes into
-`hooks.json` under the name `bark`, and the file from before bark is kept once, as `hooks.json.before-bark`.
+`hooks.json` under the name `bark`, and the file from before bark is kept once beside it, as `hooks.json.before-bark`.
 
-It leaves alone what is not bark's: a server `bark` that starts something else, and anything else under the name `bark` among the
-hooks. An entry that starts another bark is replaced only if it has no more than `agy mcp add` writes. With an `env`, or turned
-off, it stays, and `--remove` takes it out. A server or a hook of bark that you turned off stays off. If `mcp_config.json` is a
-link, nothing changes: `agy mcp` would put a file of its own in its place. `bark-agy --version` says which one this is.
+Without an option it shows only what is still to do. When something stops it, it says what, and what you can do about it. That
+is no failure without an option. `--write` and `--remove` fail over it, and change nothing then. What stops it:
+
+- a server `bark` that starts no bark, and anything under the name `bark` among the hooks that bark did not write. It leaves them
+  alone, also with `--remove`, so you take them out by hand
+- a server that starts another bark and has more than `agy mcp add` writes, such as an `env`, or that is turned off. `--write`
+  leaves it alone. `--remove` takes it out and says what it had
+- an `mcp_config.json` that is a link: `agy mcp` would put a file of its own in its place
+
+A server starts a bark when its command has the name `bark` and `mcp` is its only argument. `--write` replaces one that starts
+another bark and has nothing more. A server or a hook of bark that you turned off stays off. If the hook cannot be written after
+the server went in, it says so, and `setup --write` again finishes it. `bark-agy --version` says which one this is.
 
 ### `bark-agy hook`
 

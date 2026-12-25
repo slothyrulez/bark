@@ -13,8 +13,6 @@ use clap::{Parser, Subcommand};
 
 use setup::Change;
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
 /// The part of bark that belongs to Antigravity.
 #[derive(Parser)]
 #[command(version = VERSION.as_str(), arg_required_else_help = true)]
