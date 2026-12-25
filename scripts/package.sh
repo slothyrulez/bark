@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 
 # What is in the archive must be what the commit says.
 [ -z "$(git status --porcelain)" ] || { echo "package.sh: commit your changes first" >&2; exit 1; }
-BARK_COMMIT=$(git describe --always --exclude '*')
+BARK_COMMIT=$(git describe --always --abbrev=7 --exclude '*')
 export BARK_COMMIT
 out=${CARGO_TARGET_DIR:-target}
 # Error texts name source files. They must not name the folders of whoever builds this.

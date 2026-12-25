@@ -26,7 +26,7 @@ build: ## Build the whole workspace
 
 # bark comes last, because it needs the others. With --force, because Cargo does not replace a program that
 # install.sh put there.
-install: export BARK_COMMIT = $(shell git describe --always --dirty --exclude '*')
+install: export BARK_COMMIT = $(shell git describe --always --dirty --abbrev=7 --exclude '*')
 install: ## Install bark for this user, in ~/.cargo/bin
 	set -e; for extension in extensions/*/; do cargo install --locked --force --path "$$extension"; done
 	cargo install --locked --force --path crates/bark
