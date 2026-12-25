@@ -245,6 +245,35 @@ async fn its_log_does_not_grow_without_end() {
     });
 }
 
+/// Two start a node at the same moment. One node gets the lock, the other one ends and says that a node
+/// runs already. Whoever asked has a node then, whether the end of that node is seen first or the
+/// answer of the other one.
+#[tokio::test]
+async fn a_node_that_another_one_was_faster_than_counts_as_started() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let (program, go) = (folder.path().join("bark"), folder.path().join("bark.go"));
+    let waits = r#"while [ ! -e "$0.go" ]; do sleep 0.01; done"#;
+    process::write_program(
+        &program,
+        &format!("#!/bin/sh\n{waits}\nexit {ALREADY_RUNNING}\n"),
+    );
+    let mut launched = std::pin::pin!(bark_node::launch(&place.folders, &program));
+    // It has started the program and waits, since no node answers.
+    tokio::select! {
+        biased;
+        ended = &mut launched => panic!("{ended:?}"),
+        () = std::future::ready(()) => {}
+    }
+    // Nothing of it runs while this thread sleeps. So it sees both at once: the program has ended, and
+    // the other node answers.
+    fs::write(go, "").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let _other = std::os::unix::net::UnixListener::bind(place.folders.socket()).unwrap();
+    assert!(launched.await.unwrap().success());
+}
+
 /// The runtime folder may be wiped while the node runs.
 #[tokio::test]
 async fn a_client_that_cannot_reach_the_running_node_is_told_that_there_is_one() {

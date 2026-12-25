@@ -196,11 +196,15 @@ pub async fn launch(folders: &Folders, program: &Path) -> io::Result<ExitStatus>
         .stdout(Stdio::null())
         .spawn()?;
     loop {
-        if let Some(status) = node.try_wait()? {
-            return Ok(status);
-        }
-        if Client::connect(folders).await.is_ok() {
+        let ended = node.try_wait()?;
+        // Another node may have been faster, so that this one ended. Then a node runs all the same,
+        // whichever of the two is seen first.
+        let other_runs = |status: ExitStatus| status.code() == Some(ALREADY_RUNNING.into());
+        if ended.is_none_or(other_runs) && Client::connect(folders).await.is_ok() {
             return Ok(ExitStatus::default());
+        }
+        if let Some(status) = ended {
+            return Ok(status);
         }
         sleep(Duration::from_millis(10)).await;
     }
