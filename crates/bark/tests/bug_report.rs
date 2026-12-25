@@ -27,7 +27,7 @@ struct User {
 
 impl User {
     fn new() -> Self {
-        place::extension();
+        place::extension("claude");
         let user = Self {
             place: Place::new(),
             root: tempfile::tempdir().unwrap(),

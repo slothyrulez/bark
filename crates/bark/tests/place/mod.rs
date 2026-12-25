@@ -16,20 +16,18 @@ use tempfile::TempDir;
 
 pub const BARK: &str = env!("CARGO_BIN_EXE_bark");
 
-/// What bark hands over to, next to it. Cargo builds it only with `--workspace`, and otherwise leaves an old one
-/// there, which would hide a mistake. And only because `bark-claude` has a test in its `tests/`: without one,
-/// Cargo builds no program for it, and a new clone has none here. Nothing here needs `bark-codex`.
-pub fn extension() -> PathBuf {
+/// The extension for this agent that Cargo built, next to bark. Cargo builds it only with `--workspace`, and
+/// otherwise leaves an old one there, which would hide a mistake. And only because each extension has a test in
+/// its `tests/`: without one, Cargo builds no program for it, and a new clone has none here.
+pub fn extension(agent: &str) -> PathBuf {
     let why = "run the tests with --workspace";
-    let program = Path::new(BARK).with_file_name("bark-claude");
+    let name = format!("bark-{agent}");
+    let program = Path::new(BARK).with_file_name(&name);
     let changed = |file: &Path| fs::metadata(file).and_then(|it| it.modified());
-    let built = changed(&program).unwrap_or_else(|_| panic!("bark-claude is not built: {why}"));
+    let built = changed(&program).unwrap_or_else(|_| panic!("{name} is not built: {why}"));
     // Its own source, and that of what it is made of.
-    let made_of = [
-        "extensions/bark-claude",
-        "crates/bark-client",
-        "crates/bark-proto",
-    ];
+    let own = format!("extensions/{name}");
+    let made_of = [own.as_str(), "crates/bark-client", "crates/bark-proto"];
     let mut folders: Vec<_> = made_of
         .iter()
         .map(|it| bark_testkit::repository().join(it).join("src"))
@@ -41,15 +39,20 @@ pub fn extension() -> PathBuf {
                 folders.push(file);
             } else if file.extension().is_some_and(|it| it == "rs") {
                 let newer = changed(&file).unwrap() > built;
-                assert!(
-                    !newer,
-                    "bark-claude is older than {}: {why}",
-                    file.display()
-                );
+                assert!(!newer, "{name} is older than {}: {why}", file.display());
             }
         }
     }
     program
+}
+
+/// Copies bark, and next to it the extensions for these agents: what it hands over to.
+pub fn copy(bark: &Path, agents: &[&str]) {
+    bark_testkit::process::copy_program(Path::new(BARK), bark);
+    for agent in agents {
+        let name = format!("bark-{agent}");
+        bark_testkit::process::copy_program(&extension(agent), &bark.with_file_name(name));
+    }
 }
 
 /// Ends the node it finds there when the test is over, whoever started it.

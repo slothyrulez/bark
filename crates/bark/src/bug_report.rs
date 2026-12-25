@@ -21,6 +21,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use rustix::system::uname;
 
 use crate::claude;
+use crate::extension;
 use crate::private::{HIDDEN, Names, version};
 use crate::report::{Done, ask_if_running, print};
 use crate::words::refused;
@@ -38,7 +39,7 @@ pub fn write() -> Done {
     let (node, status, log) = ask(&mut names);
     let parts = [
         ("Versions", versions(&node)),
-        ("Claude Code", claude::state(&mut names)),
+        ("Claude Code", extension::state(claude::NAME, &mut names)),
         ("Settings", settings(&folders, &mut names)),
         ("Status", status),
         (&format!("The newest {MESSAGES} messages"), log),
@@ -150,7 +151,7 @@ fn versions(node: &str) -> Lines {
     if !node.is_empty() {
         lines.push(format!("Node: {node}"));
     }
-    lines.push(format!("bark-claude: {}", claude::version()));
+    lines.push(format!("bark-claude: {}", extension::version(claude::NAME)));
     lines.push(format!("Claude Code: {}", claude()));
     let release = uname();
     let release = version(&release.release().to_string_lossy());
