@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::process::CommandExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
@@ -55,12 +55,13 @@ pub fn named(name: &str) -> Result<&str, Box<dyn Error>> {
             return Ok(name);
         }
         let name = bark_node::shown::said(name, false);
-        let has: Vec<_> = all.iter().map(|it| format!("`bark setup {it}`")).collect();
+        // Not "the parts of bark": none of them was asked which one it is.
+        let has: Vec<_> = all.iter().map(|it| format!("`bark-{it}`")).collect();
         return Err(if has.is_empty() {
-            format!("no part of bark is for {name}: none lies next to bark")
+            format!("no part of bark is for {name}: no program with such a name lies next to bark")
         } else {
             let has = has.join(", ");
-            format!("no part of bark is for {name}. Those next to bark: {has}")
+            format!("no part of bark is for {name}. Programs with such a name next to bark: {has}")
         }
         .into());
     }
@@ -68,16 +69,23 @@ pub fn named(name: &str) -> Result<&str, Box<dyn Error>> {
     Ok(name)
 }
 
-/// Has it show what its `setup` would do, and waits for it. Which of three it is that are no fault, the extension
-/// says with how it ends. That is for bark: `bark setup` ends with 0 for each of them.
+/// Has it show what its `setup` would do, and waits for it. It is asked and answers, so it gets nothing to read.
+/// Which of three it is that are no fault, the extension says with how it ends. That is for bark: `bark setup`
+/// ends with 0 for each of them.
 pub fn shows(name: &str) -> Result<ExitCode, Box<dyn Error>> {
     let mut program = with_bark(name)?;
-    let ended = program.arg("setup").status();
+    let ended = program.arg("setup").stdin(Stdio::null()).status();
     let ended = ended.map_err(|error| unstarted(name, &program, &error))?;
-    Ok(match ended.code().map(u8::try_from) {
-        Some(Ok(NOTHING_TO_DO | NOT_INSTALLED)) => ExitCode::SUCCESS,
-        Some(Ok(code)) => code.into(),
-        _ => ExitCode::FAILURE,
+    let Some(code) = ended.code() else {
+        // Something ended it. What it had shown until then is nothing that anybody could say yes to.
+        let signal = ended.signal().map(|signal| format!(", by signal {signal}"));
+        let signal = signal.unwrap_or_default();
+        return Err(format!("`bark-{name}` was ended before it was done{signal}").into());
+    };
+    Ok(match u8::try_from(code) {
+        Ok(NOTHING_TO_DO | NOT_INSTALLED) => ExitCode::SUCCESS,
+        Ok(code) => code.into(),
+        Err(_) => ExitCode::FAILURE,
     })
 }
 

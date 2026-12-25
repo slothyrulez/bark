@@ -12,7 +12,7 @@ use std::time::Duration;
 use bark_client::shown::{self, path, said, visible};
 use bark_client::{
     ASK_SLACK, Client, Folders, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, ask,
-    is_version,
+    is_version, on_path,
 };
 use serde_json::{Map, Value, json};
 
@@ -44,14 +44,28 @@ pub enum Change {
 #[derive(PartialEq)]
 enum Server {
     Missing,
-    /// It starts another bark, which was installed somewhere else. It may have variables.
+    /// It starts another bark, which was installed somewhere else.
     Old {
-        env: bool,
+        command: String,
+        /// What somebody set for it, by name. `claude mcp add` writes a new entry, without any of it.
+        own: Vec<String>,
     },
     Current,
 }
 
-pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
+/// How bark stands in Claude Code. Both files are read before anything changes.
+struct Stands<'a> {
+    program: &'a str,
+    servers: PathBuf,
+    settings: PathBuf,
+    server: Server,
+    /// Those that bark wants there.
+    hooks: Vec<(&'static str, Value)>,
+    /// Whether the settings have exactly those.
+    same: bool,
+}
+
+fn stands(change: Change, program: &Path) -> Result<Stands<'_>> {
     let (servers, settings) = files()?;
     let program = program.to_str().ok_or("the path of bark is not UTF-8")?;
     if !is_bark(program) {
@@ -59,32 +73,70 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
         let program = said(program, true);
         return Err(format!("{program} must have the name `bark`, so nothing changed").into());
     }
-
-    // No fault, and nothing else is worth saying then. Only for the question what it would do: whoever wants a
-    // change hears below why there is none.
-    if change == Change::Show && !is_installed() {
-        // Not "is not installed": somebody may reach theirs in another way, and then `--write` fails as well.
-        let absent = say("bark finds no Claude Code: `claude` is not on the PATH.\n");
-        return absent.map(|_| NOT_INSTALLED.into());
-    }
-    // Both are read before anything changes.
     let server = server(&servers, program)?;
     let hooks = match change {
         Change::Remove => Vec::new(),
         _ => hooks(program),
     };
     let same = changed(&settings, &hooks)?.is_none();
+    Ok(Stands {
+        program,
+        servers,
+        settings,
+        server,
+        hooks,
+        same,
+    })
+}
+
+pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
+    // Looked for once, and then started by this path.
+    let claude = on_path("claude", std::env::var_os("PATH").as_deref());
+    let stands = stands(change, program);
+    // Claude Code keeps the server, so `claude` is needed where the server has to change, and only there:
+    // somebody may reach theirs in a way that this does not see, and still gets new hooks. Asked what it would
+    // do where it is needed and not found, there is one thing to say, whatever else is wrong. That is no fault,
+    // and it comes before all else.
+    let needs_none = matches!(
+        stands,
+        Ok(Stands {
+            server: Server::Current,
+            ..
+        })
+    );
+    if change == Change::Show && claude.is_none() && !needs_none {
+        // Not "is not installed": somebody may reach theirs in another way, and then `--write` fails as well.
+        let absent = say("bark finds no Claude Code: `claude` is not on the PATH.\n");
+        return absent.map(|_| NOT_INSTALLED.into());
+    }
+    let Stands {
+        program,
+        servers,
+        settings,
+        server,
+        hooks,
+        same,
+    } = stands?;
     let done = same
         && match change {
             Change::Remove => server == Server::Missing,
             _ => server == Server::Current,
         };
     // Also when it only shows: nobody shall say yes to what `--write` then refuses.
-    if change != Change::Remove && server == (Server::Old { env: true }) {
+    if let (true, Server::Old { command, own }) = (change != Change::Remove, &server)
+        && !own.is_empty()
+    {
+        let names = own.iter().map(|name| format!("`{}`", said(name, false)));
+        let names = names.collect::<Vec<_>>().join(", ");
+        let changed = match change {
+            Change::Write => ", so nothing changed",
+            _ => "",
+        };
         return Err(format!(
-            "the server `bark` in {} has an `env`, which would be lost, so nothing changed. \
-            `bark setup --remove` takes it out",
-            path(&servers)
+            "the server `bark` in {} starts {}, and it is left alone{changed}: somebody set {names} for it, \
+            which `claude mcp add` would drop. `bark setup --remove` takes it out",
+            path(&servers),
+            said(command, true),
         )
         .into());
     }
@@ -109,31 +161,66 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
                 let file = path(&settings);
                 format!("\nNo session can be woken as long as {file} has `disableAllHooks`.\n")
             });
-            say(&(plan(&settings, &hooks, program) + &off.unwrap_or_default()))
+            // Only what is missing.
+            let hooks = (!same).then_some((settings.as_path(), &hooks[..]));
+            say(&(plan(&servers, &server, hooks, program) + &off.unwrap_or_default()))
         }
         (Change::Remove, true) => say("bark is not in Claude Code.\n"),
         (Change::Remove, false) => {
+            // First what needs no Claude Code: whoever took that away must still get rid of the hooks.
+            write(&settings, &hooks, None)?;
             if server != Server::Missing {
-                claude(&REMOVE)?;
+                // Half of it is done by now, and whoever reads why the rest failed must know that.
+                let half = format!(
+                    "bark has no hooks in {} now, but its server is still in {}",
+                    path(&settings),
+                    path(&servers)
+                );
+                let claude = claude.ok_or_else(|| {
+                    format!(
+                        "{half}: bark finds no Claude Code to take it out, `claude` is not on the PATH"
+                    )
+                })?;
+                run(&claude, &REMOVE).map_err(|error| format!("{half}. {error}"))?;
             }
-            write(&settings, &hooks)?;
             say(
                 "bark is no longer in Claude Code. Sessions that are open now keep it until they end.\n",
             )
         }
         (Change::Write, _) => {
-            if matches!(server, Server::Old { .. }) {
-                claude(&REMOVE)?;
-            }
-            if server != Server::Current {
-                claude(&add(program))?;
-            }
-            write(&settings, &hooks)?;
-            can_wake(&settings, program)?;
-            let first = if done {
-                "bark is already in Claude Code."
+            let replaced = match &server {
+                Server::Old { command, .. } => Some(said(command, true)),
+                _ => None,
+            };
+            if server == Server::Current {
+                write(&settings, &hooks, None)?;
             } else {
-                "bark is in Claude Code now."
+                let claude = claude.ok_or(
+                    "bark finds no Claude Code to add its server to: `claude` is not on the PATH, so \
+                    nothing changed",
+                )?;
+                // The settings are made ready before the server changes: what cannot be written is found
+                // while nothing has changed yet.
+                let ready = prepare(&settings, &hooks)?;
+                let added = match replaced {
+                    Some(_) => run(&claude, &REMOVE),
+                    None => Ok(()),
+                };
+                if let Err(error) = added.and_then(|()| run(&claude, &add(program))) {
+                    if let Some(ready) = ready {
+                        ready.discard();
+                    }
+                    return Err(error);
+                }
+                write(&settings, &hooks, ready)?;
+            }
+            can_wake(&settings, program)?;
+            let first = match (done, replaced) {
+                (true, _) => "bark is already in Claude Code.".to_owned(),
+                (_, None) => "bark is in Claude Code now.".to_owned(),
+                (_, Some(command)) => format!(
+                    "bark is in Claude Code now, in place of the server that started {command}."
+                ),
             };
             say(&format!(
                 "{first} Its node runs, and new sessions can be woken.\n\
@@ -192,7 +279,10 @@ pub fn state(program: &Path) -> Vec<String> {
 /// that as a whole counts: a number somewhere in what Claude Code prints may be anything, also one on a line
 /// of its own.
 fn agent() -> String {
-    let mut claude = Command::new("claude");
+    let Some(claude) = on_path("claude", std::env::var_os("PATH").as_deref()) else {
+        return "not found".into();
+    };
+    let mut claude = Command::new(claude);
     let said = match ask(claude.arg("--version"), AGENT, 1000) {
         Ok(answer) => answer,
         Err(Unanswered::Missing) => return "not found".into(),
@@ -211,27 +301,45 @@ fn is_off(settings: &Object) -> bool {
     settings.get("disableAllHooks") == Some(&Value::Bool(true))
 }
 
-fn plan(settings: &Path, hooks: &[(&str, Value)], program: &str) -> String {
-    let hooks: Object = hooks
-        .iter()
-        .map(|(event, group)| ((*event).into(), json!([group])))
-        .collect();
-    // A line for a shell is one only as long as nothing in it had to be written out.
-    let server = if visible(program, true) == program {
-        "The server:"
-    } else {
-        "The server, with what a terminal would not show written out, so not to be typed as it stands:"
+/// What `--write` would do, and only that: the server if it has to change, the hooks if they do.
+fn plan(
+    servers: &Path,
+    server: &Server,
+    hooks: Option<(&Path, &[(&str, Value)])>,
+    program: &str,
+) -> String {
+    let needs = match (server != &Server::Current, hooks.is_some()) {
+        (true, true) => "a server and hooks",
+        (true, false) => "a server",
+        _ => "hooks",
     };
-    format!(
-        "bark needs a server and hooks in Claude Code. Nothing has changed yet.\n\n\
-        {server}\n\nclaude {}\n\n\
-        The hooks, in {}:\n\n{}\n\n\
-        `bark setup --write` adds what is missing, and `bark setup --remove` takes it out again.\n",
-        shown::command(&add(program)),
-        path(settings),
+    let mut plan = format!("bark needs {needs} in Claude Code. Nothing has changed yet.\n\n");
+    if server != &Server::Current {
+        // A line for a shell is one only as long as nothing in it had to be written out.
+        let lead = if visible(program, true) == program {
+            "The server:"
+        } else {
+            "The server, with what a terminal would not show written out, so not to be typed as it stands:"
+        };
+        let add = shown::command(&add(program));
+        plan += &format!("{lead}\n\nclaude {add}\n\n");
+    }
+    if let Server::Old { command, .. } = server {
+        // `claude mcp add` writes a new entry. Nobody says yes to that without knowing.
+        let (file, command) = (path(servers), said(command, true));
+        plan +=
+            &format!("It would replace the server `bark` in {file}, which starts {command}.\n\n");
+    }
+    if let Some((settings, hooks)) = hooks {
+        let hooks: Object = hooks
+            .iter()
+            .map(|(event, group)| ((*event).into(), json!([group])))
+            .collect();
         // The path of bark is in it, and JSON alone writes out only some of what a terminal does not show.
-        shown::json(&format!("{:#}", json!({ "hooks": hooks }))),
-    )
+        let hooks = shown::json(&format!("{:#}", json!({ "hooks": hooks })));
+        plan += &format!("The hooks, in {}:\n\n{hooks}\n\n", path(settings));
+    }
+    plan + "`bark setup --write` adds what is missing, and `bark setup --remove` takes it out again.\n"
 }
 
 /// What `claude` gets to add the server.
@@ -268,20 +376,6 @@ fn quoted(path: &str) -> String {
     } else {
         format!("'{}'", path.replace('\'', r"'\''"))
     }
-}
-
-/// Whether the PATH names a `claude` that can be run.
-fn is_installed() -> bool {
-    let runs = |file: PathBuf| {
-        let runs = |file: fs::Metadata| file.is_file() && file.permissions().mode() & 0o111 != 0;
-        fs::metadata(file).is_ok_and(runs)
-    };
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    // An empty part stands for the folder that this runs in. A `claude` that lies there is nobody's Claude Code.
-    let mut folders = std::env::split_paths(&path).filter(|folder| !folder.as_os_str().is_empty());
-    folders.any(|folder| runs(folder.join("claude")))
 }
 
 /// Whether a program with this path is bark, wherever it is.
@@ -342,9 +436,9 @@ fn server(file: &Path, program: &str) -> Result<Server> {
             Ok(if command == program {
                 Server::Current
             } else {
-                let env = server["env"].as_object();
                 Server::Old {
-                    env: env.is_some_and(|env| !env.is_empty()),
+                    command: command.into(),
+                    own: own(server),
                 }
             })
         }
@@ -354,6 +448,22 @@ fn server(file: &Path, program: &str) -> Result<Server> {
         )
         .into()),
     }
+}
+
+/// What somebody set for an entry, by name. Not what `claude mcp add --scope user` writes by itself, as Claude
+/// Code 2.1.358 was seen to: `type` with `stdio`, `command`, `args`, and an empty `env`.
+fn own(entry: &Value) -> Vec<String> {
+    let is_own = |(name, value): &(&String, &Value)| match name.as_str() {
+        "command" | "args" => false,
+        "type" => value.as_str() != Some("stdio"),
+        "env" => value.as_object().is_none_or(|env| !env.is_empty()),
+        _ => true,
+    };
+    let entry = entry.as_object().into_iter().flatten();
+    let mut names: Vec<_> = entry.filter(is_own).map(|(name, _)| name.clone()).collect();
+    // Not as the file has them.
+    names.sort_unstable();
+    names
 }
 
 fn read(file: &Path) -> Result<Option<Object>> {
@@ -433,42 +543,123 @@ struct Changed {
     had: bool,
 }
 
-/// Reads the file again, because `claude` ran since.
-fn write(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
+/// The settings with bark's hooks as they shall be, written beside the file and not yet in its place.
+struct Ready {
+    new: PathBuf,
+    target: PathBuf,
+    mode: Permissions,
+    settings: Object,
+    /// The copy from before, if this made it.
+    copy: Option<PathBuf>,
+}
+
+impl Ready {
+    /// Nothing changed after all, so nothing is left of what was made for it.
+    fn discard(self) {
+        let _ = fs::remove_file(&self.new);
+        if let Some(copy) = &self.copy {
+            let _ = fs::remove_file(copy);
+        }
+    }
+}
+
+/// Why something of the system's failed, with the file that it failed for.
+fn cannot(what: &str, file: &Path) -> impl Fn(io::Error) -> Box<dyn Error> {
+    let start = format!("cannot {what} {}", path(file));
+    move |error| format!("{start}: {error}").into()
+}
+
+/// Makes ready what the settings need for exactly these hooks of bark, or nothing if they have them: the folder,
+/// the new file beside the old one, and the copy from before. What cannot be written fails here, while nothing
+/// has changed yet.
+fn prepare(file: &Path, wanted: &[(&str, Value)]) -> Result<Option<Ready>> {
     let Some(Changed { settings, had }) = changed(file, wanted)? else {
-        return Ok(());
+        return Ok(None);
     };
-    let (target, mode) = match fs::canonicalize(file) {
+    let (target, mode, old) = match fs::canonicalize(file) {
         Ok(target) => {
-            // Only once, so that it stays the one from before.
-            let copy = file.with_file_name("settings.json.before-bark");
-            if !had && !copy.exists() {
-                fs::copy(&target, &copy)
-                    .map_err(|error| format!("cannot write {}: {error}", path(&copy)))?;
-            }
-            let mode = fs::metadata(&target)?.permissions();
-            (target, mode)
+            let mode = fs::metadata(&target).map_err(cannot("read", &target))?;
+            (target, mode.permissions(), true)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(file.parent().unwrap_or(file))?;
-            (file.into(), Permissions::from_mode(0o600))
+            let folder = file.parent().unwrap_or(file);
+            fs::create_dir_all(folder).map_err(cannot("make the folder", folder))?;
+            (file.into(), Permissions::from_mode(0o600), false)
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(cannot("find", file)(error)),
     };
     // Sessions read it at any time, so it is never there in part.
     let new = target.with_file_name("settings.json.bark-new");
-    let mut text = serde_json::to_string_pretty(&settings)?;
-    text.push('\n');
-    let mut written = File::create(&new)?;
-    written.set_permissions(mode)?;
-    written.write_all(text.as_bytes())?;
-    written.sync_all()?;
-    fs::rename(new, target)?;
-    Ok(())
+    put(&new, &settings, &mode)?;
+    // Only once, so that it stays the one from before.
+    let copy = file.with_file_name("settings.json.before-bark");
+    let copy = (old && !had && !copy.exists()).then_some(copy);
+    if let Some(copy) = &copy
+        && let Err(error) = fs::copy(&target, copy)
+    {
+        let _ = fs::remove_file(&new);
+        return Err(cannot("write", copy)(error));
+    }
+    Ok(Some(Ready {
+        new,
+        target,
+        mode,
+        settings,
+        copy,
+    }))
 }
 
-fn claude(args: &[&str]) -> Result<()> {
-    let ran = Command::new("claude")
+fn put(new: &Path, settings: &Object, mode: &Permissions) -> Result<()> {
+    let mut text = serde_json::to_string_pretty(settings)?;
+    text.push('\n');
+    let written = || -> io::Result<()> {
+        let mut written = File::create(new)?;
+        written.set_permissions(mode.clone())?;
+        written.write_all(text.as_bytes())?;
+        written.sync_all()
+    };
+    written().map_err(cannot("write", new))
+}
+
+/// Puts the settings with these hooks in their place, from what was made ready if something was. The file is
+/// read again, because `claude` may have run since, and what it wrote stays.
+fn write(file: &Path, wanted: &[(&str, Value)], ready: Option<Ready>) -> Result<()> {
+    let ready = match ready {
+        Some(ready) => ready,
+        None => match prepare(file, wanted)? {
+            Some(ready) => ready,
+            None => return Ok(()),
+        },
+    };
+    let now = match changed(file, wanted) {
+        Ok(Some(now)) => now.settings,
+        // They are as they shall be, and not by this.
+        Ok(None) => {
+            ready.discard();
+            return Ok(());
+        }
+        Err(error) => {
+            ready.discard();
+            return Err(error);
+        }
+    };
+    let placed = match now == ready.settings {
+        true => Ok(()),
+        false => put(&ready.new, &now, &ready.mode),
+    };
+    let placed = placed.and_then(|()| {
+        let what = format!("put {} in the place of", path(&ready.new));
+        fs::rename(&ready.new, &ready.target).map_err(cannot(&what, &ready.target))
+    });
+    if placed.is_err() {
+        ready.discard();
+    }
+    placed
+}
+
+/// Has Claude Code do it: the file that was found for it, not whatever has its name where this runs.
+fn run(claude: &Path, args: &[&str]) -> Result<()> {
+    let ran = Command::new(claude)
         .args(args)
         .stdin(Stdio::null())
         .output();

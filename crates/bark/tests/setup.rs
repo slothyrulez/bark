@@ -96,17 +96,32 @@ impl Home {
     }
 
     fn command(&self, program: &Path, args: &[&str]) -> Command {
-        let path = format!("{}:/usr/bin:/bin", self.path("bin").display());
         let mut command = Command::new(program);
+        command.arg("setup").args(args);
+        self.at_home(&mut command);
         command
-            .arg("setup")
-            .args(args)
+    }
+
+    fn at_home(&self, command: &mut Command) {
+        let path = format!("{}:/usr/bin:/bin", self.path("bin").display());
+        command
             .env("PATH", path)
             .env("HOME", self.root.path())
             .env("CLAUDE_CONFIG_DIR", self.path("claude"))
             .envs(self.place.environment())
             .stdin(Stdio::null());
-        command
+    }
+
+    /// The part for Claude Code, as bark starts it. How it ends says more than bark passes on.
+    fn part(&self, args: &[&str]) -> Output {
+        let mut command = Command::new(place::extension("claude"));
+        command.args(["--bark", BARK, "setup"]).args(args);
+        self.at_home(&mut command);
+        run(&mut command)
+    }
+
+    fn servers(&self) -> PathBuf {
+        self.path("claude/.claude.json")
     }
 
     fn works(&self, args: &[&str]) -> String {
@@ -281,7 +296,17 @@ fn another_path_replaces_the_old_one() {
     let home = Home::with(&old.to_string());
     let server = json!({"mcpServers": {"bark": {"command": "/old/bark", "args": ["mcp"]}}});
     fs::write(home.path("claude/.claude.json"), server.to_string()).unwrap();
-    home.works(&["--write"]);
+    // Nobody says yes to it without knowing.
+    let shown = home.works(&[]);
+    let replaces = format!(
+        "It would replace the server `bark` in {}, which starts /old/bark.\n",
+        home.servers().display()
+    );
+    assert!(shown.contains(&replaces), "{shown}");
+    let said = home.works(&["--write"]);
+    let now =
+        "bark is in Claude Code now, in place of the server that started /old/bark. Its node runs";
+    assert!(said.starts_with(now), "{said}");
     let written: Value = serde_json::from_str(&home.read()).unwrap();
     let [start, stop, prompt] = hooks(BARK).map(|(_, group)| group);
     let expected = json!({"hooks": {
@@ -323,12 +348,220 @@ fn without_claude_nothing_changes() {
     let home = Home::with(SETTINGS);
     fs::remove_file(home.path("bin/claude")).unwrap();
     let why = home.fails(&["--write"]);
-    assert!(why.contains("`claude`"), "{why}");
+    let missing = "bark: bark finds no Claude Code to add its server to: `claude` is not on the PATH, so nothing \
+        changed\n";
+    assert_eq!(why, missing);
     let broken = "#!/bin/sh\necho broken >&2\nexit 1\n";
     write_program(&home.path("bin/claude"), broken);
     let why = home.fails(&["--write"]);
     assert!(why.contains("broken"), "{why}");
     assert_eq!(home.read(), SETTINGS);
+    // Nothing is left of what was made ready for the hooks.
+    assert_eq!(fs::read_dir(home.path("claude")).unwrap().count(), 1);
+    assert!(home.place.nodes().is_empty());
+}
+
+/// Claude Code is needed only where the server has to change: somebody may reach theirs in a way that setup does
+/// not see, and gets new hooks all the same. So what `setup` alone says, and how it ends, is what `--write` then
+/// does, for each of these.
+#[test]
+fn what_it_shows_is_what_writing_then_does() {
+    let entry = |command: &str| {
+        let server = json!({"type": "stdio", "command": command, "args": ["mcp"], "env": {}});
+        json!({"mcpServers": {"bark": server}}).to_string()
+    };
+    let hooked = || {
+        let hooks: serde_json::Map<_, _> = hooks(BARK)
+            .into_iter()
+            .map(|(event, group)| (event.to_owned(), json!([group])))
+            .collect();
+        json!({"model": "opus", "hooks": hooks}).to_string()
+    };
+    for server in [None, Some("/old/bark"), Some(BARK)] {
+        for has_hooks in [true, false] {
+            for has_claude in [true, false] {
+                let case = format!("server {server:?}, hooks {has_hooks}, claude {has_claude}");
+                let home = Home::with(&if has_hooks { hooked() } else { SETTINGS.into() });
+                if let Some(command) = server {
+                    fs::write(home.servers(), entry(command)).unwrap();
+                }
+                if !has_claude {
+                    fs::remove_file(home.path("bin/claude")).unwrap();
+                }
+                let files = || {
+                    let servers = fs::read_to_string(home.servers()).unwrap_or_default();
+                    let folder = fs::read_dir(home.path("claude")).unwrap().count();
+                    (home.read(), servers, home.calls(), folder)
+                };
+                let before = files();
+
+                let needs_claude = server != Some(BARK);
+                let expected = match (needs_claude, has_claude, has_hooks) {
+                    (true, false, _) => 4,
+                    (false, _, true) => 3,
+                    _ => 0,
+                };
+                let shown = home.part(&[]);
+                assert_eq!(shown.status.code(), Some(expected), "{case}: {shown:?}");
+                assert!(shown.stderr.is_empty(), "{case}: {shown:?}");
+                assert_eq!(files(), before, "{case}");
+                assert!(home.place.nodes().is_empty(), "{case}");
+                let shown = String::from_utf8(shown.stdout).unwrap();
+                match expected {
+                    0 => {
+                        // Only what is missing.
+                        let adds = shown.contains("claude mcp add --scope user bark -- ");
+                        assert_eq!(adds, needs_claude, "{case}: {shown}");
+                        assert_eq!(shown.contains("hook unread"), !has_hooks, "{case}: {shown}");
+                        let replaces = shown.contains("It would replace the server `bark`");
+                        assert_eq!(replaces, server == Some("/old/bark"), "{case}: {shown}");
+                        let needs = match (needs_claude, has_hooks) {
+                            (true, false) => "bark needs a server and hooks in Claude Code.",
+                            (true, true) => "bark needs a server in Claude Code.",
+                            _ => "bark needs hooks in Claude Code.",
+                        };
+                        assert!(shown.starts_with(needs), "{case}: {shown}");
+                    }
+                    3 => assert_eq!(shown, "bark is already in Claude Code.\n", "{case}"),
+                    _ => assert_eq!(
+                        shown, "bark finds no Claude Code: `claude` is not on the PATH.\n",
+                        "{case}"
+                    ),
+                }
+
+                let wrote = home.part(&["--write"]);
+                match expected {
+                    4 => {
+                        assert_eq!(wrote.status.code(), Some(1), "{case}: {wrote:?}");
+                        let why = String::from_utf8(wrote.stderr).unwrap();
+                        assert!(why.contains("`claude` is not on the PATH"), "{case}: {why}");
+                        assert!(why.contains("nothing changed"), "{case}: {why}");
+                        assert_eq!(files(), before, "{case}");
+                        assert!(home.place.nodes().is_empty(), "{case}");
+                    }
+                    code => {
+                        let said = said(wrote);
+                        let first = match code {
+                            0 => "bark is in Claude Code now",
+                            _ => "bark is already in Claude Code.",
+                        };
+                        assert!(said.starts_with(first), "{case}: {said}");
+                        assert_eq!(files() == before, code == 3, "{case}");
+                        // And then it is all there, also for whoever asks without a `claude`.
+                        let again = home.part(&[]);
+                        assert_eq!(again.status.code(), Some(3), "{case}: {again:?}");
+                        let calls = match (server, has_claude) {
+                            (Some(BARK), _) => 0,
+                            (None, true) => 1,
+                            _ => 2,
+                        };
+                        assert_eq!(home.calls().lines().count(), calls, "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whoever took Claude Code away must still get rid of bark's hooks, which need no `claude` to go. So they go
+/// first.
+#[test]
+fn without_claude_its_hooks_are_still_taken_out() {
+    let home = Home::with(SETTINGS);
+    home.works(&["--write"]);
+    let servers = fs::read_to_string(home.servers()).unwrap();
+    fs::remove_file(home.path("bin/claude")).unwrap();
+    let why = home.fails(&["--remove"]);
+    assert_eq!(why.lines().count(), 1, "{why}");
+    assert!(why.contains("`claude` is not on the PATH"), "{why}");
+    assert!(why.contains("its server is still in"), "{why}");
+    assert!(why.contains(".claude.json"), "{why}");
+    assert_eq!(home.read(), SETTINGS);
+    assert_eq!(fs::read_to_string(home.servers()).unwrap(), servers);
+    // The same again: there is still something that it cannot take out.
+    home.fails(&["--remove"]);
+
+    // With only the hooks there, that is all of it.
+    fs::remove_file(home.servers()).unwrap();
+    write_program(&home.path("bin/claude"), CLAUDE);
+    home.works(&["--write"]);
+    fs::remove_file(home.servers()).unwrap();
+    fs::remove_file(home.path("bin/claude")).unwrap();
+    let said = home.works(&["--remove"]);
+    assert!(said.contains("no longer in Claude Code"), "{said}");
+    assert_eq!(home.read(), SETTINGS);
+
+    // And a `claude` that fails holds the hooks up as little.
+    write_program(&home.path("bin/claude"), CLAUDE);
+    home.works(&["--write"]);
+    write_program(&home.path("bin/claude"), "#!/bin/sh\nexit 1\n");
+    let why = home.fails(&["--remove"]);
+    // Half of it is done by then, and whoever reads why the rest failed must know that.
+    assert!(why.starts_with("bark: bark has no hooks in "), "{why}");
+    let failed = ", but its server is still in ";
+    assert!(why.contains(failed), "{why}");
+    assert!(
+        why.contains("`claude mcp remove --scope user bark` failed"),
+        "{why}"
+    );
+    assert_eq!(home.read(), SETTINGS);
+}
+
+/// The settings are made ready before `claude` is asked for anything: what cannot be written is found while
+/// nothing has changed yet. And they are read again after it, because `claude` ran since.
+#[test]
+fn the_server_is_not_added_when_the_hooks_cannot_be_written() {
+    // Something else is where the new file is written.
+    let home = Home::with(SETTINGS);
+    let new = home.path("claude/settings.json.bark-new");
+    fs::create_dir(&new).unwrap();
+    let why = home.fails(&["--write"]);
+    assert!(why.contains("settings.json.bark-new"), "{why}");
+    assert_eq!(why.lines().count(), 1, "{why}");
+    assert_eq!(
+        (home.read(), home.calls()),
+        (SETTINGS.into(), String::new())
+    );
+    assert!(!home.servers().exists());
+    assert!(!home.copy().exists());
+    fs::remove_dir(&new).unwrap();
+
+    // The settings are a link into a folder that this user may not write to. Whoever may do all can.
+    if !rustix::process::geteuid().is_root() {
+        let home = Home::new();
+        fs::create_dir(home.path("closed")).unwrap();
+        let real = home.path("closed/settings.json");
+        fs::write(&real, SETTINGS).unwrap();
+        symlink(&real, home.settings()).unwrap();
+        fs::set_permissions(home.path("closed"), Permissions::from_mode(0o555)).unwrap();
+        let why = home.fails(&["--write"]);
+        fs::set_permissions(home.path("closed"), Permissions::from_mode(0o755)).unwrap();
+        assert!(why.contains("closed/settings.json.bark-new"), "{why}");
+        assert_eq!(home.calls(), "");
+        assert!(!home.servers().exists());
+        assert_eq!(fs::read_to_string(&real).unwrap(), SETTINGS);
+        assert!(
+            !home.copy().exists(),
+            "nothing changed, so there is no before"
+        );
+    }
+
+    // A `claude` that changes the settings while it adds the server: what it wrote stays.
+    let home = Home::with(SETTINGS);
+    let settings = home.settings();
+    let changes = format!(
+        "{CLAUDE}sed -i.x 's/\"opus\"/\"haiku\"/' '{}'\nrm -f '{}.x'\n",
+        settings.display(),
+        settings.display()
+    );
+    write_program(&home.path("bin/claude"), &changes);
+    home.works(&["--write"]);
+    let written = home.read();
+    assert!(written.contains(r#""model": "haiku""#), "{written}");
+    assert!(written.contains("hook unread"), "{written}");
+    assert!(!home.path("claude/settings.json.bark-new").exists());
+    // The copy is the one from before all of it.
+    assert_eq!(fs::read_to_string(home.copy()).unwrap(), SETTINGS);
 }
 
 /// Many keep their settings in a repository, behind a link.
@@ -465,9 +698,51 @@ fn an_old_server_with_variables_is_not_replaced() {
     );
     home.works(&["--remove"]);
 
+    // The same for whatever else `claude mcp add` would not write again. What Claude Code 2.1.358 writes by
+    // itself is nobody's: a `type` of `stdio` and an empty `env`.
+    let entry = |more: Value| {
+        let mut server = json!({"command": "/old/bark", "args": ["mcp"]});
+        server
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        json!({"mcpServers": {"bark": server}}).to_string()
+    };
+    for (more, named) in [
+        (json!({"timeout": 5}), "`timeout`"),
+        (json!({"type": "sse"}), "`type`"),
+        (json!({"env": []}), "`env`"),
+        (
+            json!({"zebra\nbark: x": 1, "alwaysAllow": [], "env": {"A": "1"}, "type": "stdio"}),
+            r"`alwaysAllow`, `env`, `'zebra\nbark: x'`",
+        ),
+    ] {
+        fs::write(home.servers(), entry(more)).unwrap();
+        for (args, changed) in [(&[][..], ""), (&["--write"], ", so nothing changed")] {
+            let why = home.fails(args);
+            let left = format!(
+                "bark: the server `bark` in {} starts /old/bark, and it is left alone{changed}: somebody set \
+                {named} for it, which `claude mcp add` would drop. `bark setup --remove` takes it out\n",
+                home.servers().display()
+            );
+            assert_eq!(why, left);
+        }
+        assert_eq!(
+            (home.read(), home.calls().lines().count()),
+            (SETTINGS.into(), 1)
+        );
+    }
+    fs::write(home.servers(), entry(json!({"type": "stdio", "env": {}}))).unwrap();
+    assert!(home.works(&[]).contains("It would replace"));
+    home.works(&["--remove"]);
+
     fs::write(home.path("claude/.claude.json"), server(BARK)).unwrap();
     home.works(&["--write"]);
-    assert_eq!(home.calls().lines().count(), 1, "only the removal before");
+    assert_eq!(
+        home.calls().lines().count(),
+        2,
+        "only the two removals before"
+    );
 }
 
 /// The folder with the real file may not be mounted.
@@ -587,15 +862,69 @@ fn showing_ends_well_whatever_it_would_do() {
     let same = (Some(0), "bark is already in Claude Code.\n".to_owned());
     assert_eq!(ends(&[]), same);
 
+    // Nothing is to do, so nobody misses a `claude`.
     fs::remove_file(home.path("bin/claude")).unwrap();
+    assert_eq!(ends(&[]), same);
+    fs::remove_file(home.servers()).unwrap();
     let absent = "bark finds no Claude Code: `claude` is not on the PATH.\n";
     assert_eq!(ends(&[]), (Some(0), absent.to_owned()));
-
-    // What it cannot do is a fault, as always.
+    // Nor is a file that cannot be read a fault of somebody who has no Claude Code.
     fs::write(home.settings(), "[").unwrap();
+    assert_eq!(ends(&[]), (Some(0), absent.to_owned()));
+
+    // With one, what it cannot do is a fault, as always.
     write_program(&home.path("bin/claude"), CLAUDE);
     let why = home.fails(&[]);
     assert!(why.contains("is left alone"), "{why}");
+}
+
+/// Something ended the part that only shows, before it was done. What it had shown until then is nothing that
+/// anybody could say yes to.
+#[test]
+fn a_part_that_is_ended_before_it_is_done_is_a_fault() {
+    let home = Home::with(SETTINGS);
+    let program = home.path("own/bark");
+    fs::create_dir(home.path("own")).unwrap();
+    place::copy(&program, &[]);
+    let zebra = |does: &str| {
+        let version = "[ \"$1\" = --version ] && { echo 'bark-zebra 0.2.0'; echo 'bark extension 1'; exit 0; }";
+        write_program(
+            &home.path("own/bark-zebra"),
+            &format!("#!/bin/sh\n{version}\n{does}\n"),
+        );
+    };
+    zebra("echo half\nkill -KILL $$");
+    let ran = run(&mut home.command(&program, &["zebra"]));
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert_eq!(
+        why(ran),
+        "bark: `bark-zebra` was ended before it was done, by signal 9"
+    );
+    // How it ends otherwise is its own word.
+    zebra("exit 7");
+    let ran = run(&mut home.command(&program, &["zebra"]));
+    assert_eq!(ran.status.code(), Some(7), "{ran:?}");
+}
+
+/// Only a missing file is missing. One that is there and does not start has another fault, and installing again
+/// may not mend it.
+#[test]
+fn a_second_program_that_does_not_start_is_not_said_to_be_missing() {
+    let home = Home::with(SETTINGS);
+    let program = home.path("own/bark");
+    fs::create_dir(home.path("own")).unwrap();
+    place::copy(&program, &[]);
+    fs::write(home.path("own/bark-claude"), "").unwrap();
+    for args in [&[][..], &["--write"], &["--remove"]] {
+        let ran = run(&mut home.command(&program, args));
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        let why = why(ran);
+        assert!(
+            why.ends_with("/own/bark-claude does not start: Permission denied (os error 13)"),
+            "{why}"
+        );
+        assert!(!why.contains("missing"), "{why}");
+    }
 }
 
 /// What it wrote about why it failed. On a busy computer bark first says that it waits for its other program.
@@ -669,6 +998,7 @@ fn a_name_that_no_part_of_bark_has_is_refused() {
         "../bark-claude",
         "",
         "a\u{1b}[2Jb\nbark: c",
+        "añil",
     ] {
         for args in [&[name][..], &[name, "--write"], &[name, "--remove"]] {
             let why = home.fails(args);
@@ -676,11 +1006,20 @@ fn a_name_that_no_part_of_bark_has_is_refused() {
                 why.starts_with("bark: no part of bark is for "),
                 "{name:?}: {why}"
             );
-            assert!(why.contains("`bark setup claude`"), "{name:?}: {why}");
+            // Not "parts of bark": nobody has asked them yet.
+            let has = ". Programs with such a name next to bark: `bark-";
+            assert!(why.contains(has), "{name:?}: {why}");
+            assert!(why.contains("`bark-claude`"), "{name:?}: {why}");
             assert!(!why.contains('\u{1b}'), "{why:?}");
             assert_eq!(why.lines().count(), 1, "{why:?}");
         }
     }
+    // It is no path that somebody must know again: a letter that looks like another is written out.
+    let why = home.fails(&["añil"]);
+    assert!(
+        why.starts_with(r"bark: no part of bark is for 'a\u{f1}il'. "),
+        "{why}"
+    );
     assert_eq!(
         (home.read(), home.calls()),
         (SETTINGS.into(), String::new())
@@ -711,10 +1050,19 @@ fn a_program_with_such_a_name_that_is_no_part_of_bark_is_asked_nothing() {
         let left = "bark: `bark-zebra` is left alone: not an extension of bark";
         assert_eq!(why(ran), left);
     }
-    assert_eq!(fs::read_to_string(notes).unwrap(), "--version\n".repeat(3));
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "--version\n".repeat(3));
     // The one that is a part of bark still works from there.
     let shown = said(run(&mut home.command(&program, &["claude"])));
     assert!(shown.contains("Nothing has changed yet"), "{shown}");
+
+    // A file whose name has not the form of a part is not even asked that, though it lies there.
+    write_program(&home.path("own/bark-Zebra"), &other);
+    let ran = run(&mut home.command(&program, &["Zebra"]));
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let unknown = "bark: no part of bark is for Zebra. Programs with such a name next to bark: `bark-claude`, \
+        `bark-zebra`";
+    assert_eq!(why(ran), unknown);
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "--version\n".repeat(3));
 
     // A part that is there and cannot be run is not an unknown name: it gets a reason of its own.
     fs::write(home.path("own/bark-codex"), "").unwrap();
@@ -731,4 +1079,14 @@ fn a_program_with_such_a_name_that_is_no_part_of_bark_is_asked_nothing() {
         assert!(why.contains("`bark-claude` is missing"), "{args:?}: {why}");
         assert!(why.contains("install.sh"), "{args:?}: {why}");
     }
+    // And where nothing with such a name lies, there is nothing to list.
+    for name in ["bark-zebra", "bark-Zebra", "bark-codex"] {
+        fs::remove_file(home.path("own").join(name)).unwrap();
+    }
+    let ran = run(&mut home.command(&program, &["zebra"]));
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert_eq!(
+        why(ran),
+        "bark: no part of bark is for zebra: no program with such a name lies next to bark"
+    );
 }

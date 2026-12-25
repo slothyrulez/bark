@@ -74,7 +74,7 @@ fn run(bark: Option<PathBuf>, write: bool, remove: bool) -> Result<ExitCode> {
         Some(bark) => bark,
         None => beside()?,
     };
-    // How it ends when it only shows tells bark, which asks every extension, what writing would do.
+    // How it ends when it only shows tells bark what writing would do.
     match setup::setup(write, &bark) {
         Ok(said) if said.same && !write => say(&said.text, NOTHING_TO_DO.into()),
         Ok(said) => say(&said.text, ExitCode::SUCCESS),

@@ -232,6 +232,9 @@ fn it_shows_what_it_would_add_and_changes_nothing() {
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
+    // What bark's user types: `setup --write` alone, after `bark`, would be Claude Code's.
+    let last = "\n`bark setup codex --write` adds it, and `bark setup codex --remove` takes it out again.\n";
+    assert!(shown.ends_with(last), "{shown}");
     assert_eq!(home.calls(), GET);
     assert_eq!(home.kept(), None);
 }
@@ -970,21 +973,31 @@ fn a_place_of_codex_that_is_no_full_path_is_refused() {
     assert!(!home.path("other/calls").exists());
 }
 
-/// Setup asks Codex from another folder than the one it is in. What the PATH names from here is found first.
+/// A part of the PATH that is no full path, or an empty one, leads to whatever lies where somebody stands: the
+/// folder of a project, which somebody else wrote. A `codex` there is nobody's Codex, and it is not started.
 #[test]
-fn a_codex_that_the_path_names_from_this_folder_is_found() {
+fn a_codex_that_only_the_folder_where_this_runs_has_is_not_taken() {
     let home = Home::new();
-    for path in [
-        "bin:/usr/bin:/bin",
-        "./bin:/usr/bin:/bin",
-        "/nowhere::/usr/bin:/bin",
-    ] {
-        let mut command = home.command(&[]);
+    for path in ["bin:/nowhere", "./bin:/nowhere", "/nowhere::/nowhere/bin"] {
         let here = if path.contains("::") { "bin" } else { "." };
-        command.env("PATH", path).current_dir(home.path(here));
-        let shown = said(&run(&mut command));
-        assert!(shown.contains("Nothing has changed yet"), "{path}: {shown}");
+        let ran = |args: &[&str]| {
+            let mut command = home.command(args);
+            command.env("PATH", path).current_dir(home.path(here));
+            run(&mut command)
+        };
+        let shown = ran(&[]);
+        assert_eq!(shown.status.code(), Some(4), "{path}: {shown:?}");
+        for args in [&["--write"][..], &["--remove"]] {
+            let why = why(&ran(args));
+            assert!(why.contains("`codex` is not on the PATH"), "{path}: {why}");
+        }
+        assert_eq!(home.calls(), "", "{path}");
     }
+    // A full path after such a part still counts.
+    let mut command = home.command(&[]);
+    command.env("PATH", format!(":.:{}", home.path("bin").display()));
+    let shown = said(&run(command.current_dir(home.path("bin"))));
+    assert!(shown.contains("Nothing has changed yet"), "{shown}");
     // A folder of that name, or a file that cannot be run, is no Codex.
     let home = Home::new();
     fs::remove_file(home.path("bin/codex")).unwrap();
@@ -1053,8 +1066,10 @@ fn a_bark_that_is_no_full_path_of_a_file_is_refused() {
                 why.contains("full path") || why.contains("no program"),
                 "{bark}: {why}"
             );
-            // To take bark out, nobody needs one.
-            let leave = why.contains("leave `--bark` out");
+            // To take bark out, nobody needs one. Said so that it can be typed: bark always names itself.
+            let leave = why.ends_with(
+                ", so nothing changed. `bark-codex setup --remove` takes bark out, whichever one it starts\n",
+            );
             assert_eq!(leave, args == ["--remove"], "{bark}: {why}");
         }
     }
@@ -1134,8 +1149,7 @@ fn without_a_command_it_shows_what_it_has() {
     assert_eq!(ran.status.code(), Some(1));
 }
 
-/// bark asks every extension what it would do before it asks its user once. So how `setup` alone ends says which
-/// of four it is, and bark need not read the sentences.
+/// How `setup` alone ends says which of four it is, so that bark need not read the sentences.
 #[test]
 fn showing_ends_with_a_number_for_what_writing_would_do() {
     let shows = |home: &Home| {
@@ -1176,12 +1190,22 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
         let why = kept.fails(args);
         assert!(why.contains("left alone"), "{why}");
         assert!(why.contains("`startup_timeout_sec`"), "{why}");
+        // What bark's user types: `setup --remove` alone, after `bark`, would be Claude Code's.
+        assert!(
+            why.ends_with("drop. `bark setup codex --remove` takes it out\n"),
+            "{why}"
+        );
     }
 
     // There is no Codex: one sentence, and that is no fault. Only for the question what it would do.
     fs::remove_file(home.path("bin/codex")).unwrap();
     let absent = "bark finds no Codex: `codex` is not on the PATH.\n";
     assert_eq!(shows(&home), (Some(4), absent.to_owned()));
+    // It comes before all else: whatever else is wrong is nothing to somebody without a Codex.
+    let mut command = home.program(PROGRAM);
+    command.args(["--bark", "/somewhere/dog", "setup"]);
+    let ran = run(command.env("CODEX_HOME", "not/a/full/path"));
+    assert_eq!((ran.status.code(), ran.stdout), (Some(4), absent.into()));
     for args in [&["--write"][..], &["--remove"]] {
         let why = home.fails(args);
         assert!(why.contains("`codex` is not on the PATH"), "{why}");

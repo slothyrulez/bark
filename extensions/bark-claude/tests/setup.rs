@@ -135,6 +135,14 @@ fn a_file_that_is_not_json_as_expected_is_named_with_the_place_and_nothing_that_
             assert_eq!(fs::read_to_string(&file).unwrap(), broken);
         }
     }
+    // A file that is something else as a whole has a place: where that begins.
+    let user = User::new();
+    fs::write(user.settings(), "7").unwrap();
+    let file = display(&user.settings());
+    let left = format!(
+        "bark: {file} is left alone: it is not the JSON that Claude Code keeps there, at line 1, column 1\n"
+    );
+    assert_eq!(user.fails(&[]), left);
     // Where the parser has no place, none is said: "line 1, column 0" is nowhere.
     for broken in ["", "[]"] {
         let user = User::new();
@@ -380,22 +388,32 @@ fn a_path_is_shown_as_one_word_also_before_an_error_of_the_system() {
     }
     fs::remove_dir(user.settings()).unwrap();
 
-    // The copy of the settings from before cannot be written. Whoever may do all can write it anyway.
+    // The new settings cannot be written beside the old ones. Whoever may do all can write them anyway.
     if rustix::process::geteuid().is_root() {
         return;
     }
+    let cannot = |file: &str| {
+        let folder = user.home.join(".claude");
+        fs::set_permissions(&folder, Permissions::from_mode(0o555)).unwrap();
+        let why = user.fails(&["--write"]);
+        fs::set_permissions(&folder, Permissions::from_mode(0o755)).unwrap();
+        is_safe(&why);
+        assert_eq!(why.lines().count(), 1, "{why:?}");
+        // The new file is named by where the settings really are, which is another path where the folder for
+        // tests lies behind a link, as on a Mac.
+        assert!(why.starts_with("bark: cannot write '/"), "{why}");
+        assert!(why.contains(&format!("{shown}/{file}': ")), "{why}");
+    };
     fs::write(user.settings(), "{}").unwrap();
-    let folder = user.home.join(".claude");
-    fs::set_permissions(&folder, Permissions::from_mode(0o555)).unwrap();
-    let why = user.fails(&["--write"]);
-    fs::set_permissions(&folder, Permissions::from_mode(0o755)).unwrap();
-    is_safe(&why);
-    assert_eq!(why.lines().count(), 1, "{why:?}");
-    let copy = format!(
-        "bark: cannot write '{}{shown}/settings.json.before-bark': ",
-        display(user.root.path())
-    );
-    assert!(why.starts_with(&copy), "{why}");
+    cannot("settings.json.bark-new");
+    // Nor the copy from before, which lies beside the link when the settings are one. What was made ready by
+    // then is taken away.
+    let real = user.root.path().join("real");
+    fs::create_dir(&real).unwrap();
+    fs::rename(user.settings(), real.join("settings.json")).unwrap();
+    std::os::unix::fs::symlink(real.join("settings.json"), user.settings()).unwrap();
+    cannot("settings.json.before-bark");
+    assert_eq!(fs::read_dir(&real).unwrap().count(), 1);
 }
 
 /// Two files in one long folder are told apart by the end of the path, so no path is cut.
@@ -495,8 +513,7 @@ fn a_path_of_bark_that_a_terminal_would_not_show_is_written_out_and_said_to_be()
     assert!(why.contains("must have the name `bark`"), "{why}");
 }
 
-/// bark asks every extension what it would do before it asks its user once. So how `setup` alone ends says which
-/// of four it is, and bark need not read the sentences.
+/// How `setup` alone ends says which of four it is, so that bark need not read the sentences.
 #[test]
 fn showing_ends_with_a_number_for_what_writing_would_do() {
     let shows = |user: &User| {
@@ -540,26 +557,68 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
     fs::write(user.servers(), old.to_string()).unwrap();
     for args in [&[][..], &["--write"]] {
         let why = user.fails(args);
-        assert!(why.contains("has an `env`, which would be lost"), "{why}");
+        let set = "somebody set `env` for it, which `claude mcp add` would drop";
+        assert!(why.contains(set), "{why}");
     }
     assert!(user.works(BARK, &["--remove"]).contains("no longer"));
 
-    // There is no Claude Code: one sentence, and that is no fault. Whatever its files hold.
+    // There is no Claude Code, and nothing is to do: nobody misses it.
     fs::write(user.servers(), server.to_string()).unwrap();
+    fs::write(user.settings(), settings.to_string()).unwrap();
     fs::remove_file(user.root.path().join("bin/claude")).unwrap();
+    assert_eq!(shows(&user), same);
+    // It is missed where the server has to change: one sentence, and that is no fault. And where the files
+    // cannot be read: what they hold is nothing to somebody without a Claude Code.
     let absent = "bark finds no Claude Code: `claude` is not on the PATH.\n";
+    fs::write(user.servers(), old.to_string()).unwrap();
     assert_eq!(shows(&user), (Some(4), absent.to_owned()));
+    fs::remove_file(user.servers()).unwrap();
+    assert_eq!(shows(&user), (Some(4), absent.to_owned()));
+    fs::write(user.servers(), server.to_string()).unwrap();
     fs::write(user.settings(), "[").unwrap();
     assert_eq!(shows(&user), (Some(4), absent.to_owned()));
+    // Nor is HOME, without which the files are not found. It comes before all else.
+    let mut command = Command::new(PROGRAM);
+    command.args(["--bark", "/somewhere/dog", "setup"]);
+    let ran = run(command.env_clear().env("PATH", "/nowhere"));
+    assert_eq!((ran.status.code(), ran.stdout), (Some(4), absent.into()));
     // A file of that name that cannot be run is no Claude Code either.
     fs::write(user.root.path().join("bin/claude"), "").unwrap();
     assert_eq!(shows(&user), (Some(4), absent.to_owned()));
     // Nor one that lies in the folder where this runs, which an empty part of the PATH stands for. Nor any
-    // without a PATH.
+    // without a PATH. And none of them is started when somebody writes.
     let folder = user.root.path().join("project");
     fs::create_dir(&folder).unwrap();
-    write_program(&folder.join("claude"), "#!/bin/sh\n");
-    for path in [Some(":/usr/bin::/bin:"), Some(""), None] {
+    // Without `touch`: the PATH of these runs has no folder of the system.
+    write_program(&folder.join("claude"), "#!/bin/sh\n: > started\n");
+    fs::remove_file(user.servers()).unwrap();
+    fs::write(user.settings(), "{}").unwrap();
+    for path in [
+        Some(":/nowhere::/nowhere/bin:"),
+        Some(".:/nowhere"),
+        Some(""),
+        None,
+    ] {
+        for args in [&["--write"][..], &["--remove"]] {
+            let mut command = Command::new(PROGRAM);
+            command.args(["--bark", BARK, "setup"]).args(args);
+            command
+                .current_dir(&folder)
+                .env("HOME", &user.home)
+                .env_remove("CLAUDE_CONFIG_DIR");
+            match path {
+                Some(path) => command.env("PATH", path),
+                None => command.env_remove("PATH"),
+            };
+            let ran = run(&mut command);
+            let done = match args {
+                // There is nothing of bark's to take out.
+                ["--remove"] => 0,
+                _ => 1,
+            };
+            assert_eq!(ran.status.code(), Some(done), "{path:?} {args:?}: {ran:?}");
+            assert!(!folder.join("started").exists(), "{path:?} {args:?}");
+        }
         let mut command = Command::new(PROGRAM);
         command.args(["--bark", BARK, "setup"]).current_dir(&folder);
         command
@@ -572,6 +631,23 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
         let ran = run(&mut command);
         assert_eq!(ran.status.code(), Some(4), "{path:?}: {ran:?}");
     }
+    // With a Claude Code that a full path names, that file is started, wherever it comes in the PATH.
+    let theirs = user.root.path().join("asked");
+    user.claude(&format!(": > '{}'", display(&theirs)));
+    let mut command = Command::new(PROGRAM);
+    command.args(["--bark", BARK, "setup", "--write"]);
+    command
+        .current_dir(&folder)
+        .env("HOME", &user.home)
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env("BARK_DATA_DIR", "not a full path");
+    let path = format!(":.:{}", display(&user.root.path().join("bin")));
+    let ran = run(command.env("PATH", path));
+    // It came as far as the node, which this test has none for.
+    let why = String::from_utf8(ran.stderr).unwrap();
+    assert!(why.contains("bark does not find its folders"), "{why}");
+    assert!(theirs.exists());
+    assert!(!folder.join("started").exists());
 }
 
 /// Then `--write` puts bark there and says that no session can be woken. Whoever only asks hears it before.

@@ -6,6 +6,7 @@ mod client;
 mod folders;
 mod local;
 mod process;
+mod program;
 pub mod shown;
 mod version;
 mod words;
@@ -18,6 +19,7 @@ pub use local::{
     PairingCode, Reply, Request, Status, Unread, admit, check, line,
 };
 pub use process::{Process, started_by};
+pub use program::on_path;
 pub use version::{CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, is_version};
 pub use words::{WENT_ON, unexpected};
 

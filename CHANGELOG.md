@@ -61,10 +61,19 @@ that, so there is no way back to 0.2.0.
 - **`bark log` keeps the order of messages from the same millisecond.** They were the wrong way round
 - **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on
   and the next one shows the mail
-- **`bark setup` says when it finds no Claude Code**, in one line, and ends well. It showed what it would add. It says that all
-  hooks are turned off, which only `--write` said. And it refuses at once a server `bark` with an `env`, which `--write`
-  refused only after you had read the plan. `bark-codex setup` alone ends with 3 when bark is in Codex already and with 4 when
-  it finds no Codex, where it ended with 0 and 1: [reference](docs/reference.md#bark-codex-setup)
+- **`bark setup` shows only what is missing, and says what `--write` would then say.** Where it needs `claude` and does not
+  find it, it says so in one line and ends well, also when Claude Code's files cannot be read: it showed what it would add, or
+  failed. With the server there it shows only the hooks, and `--write` renews them without a `claude`, as before. It says
+  that it would replace the server of another bark, and that all hooks are turned off, which only `--write` said. And it
+  refuses at once what `--write` refused only after you had read the plan: a server `bark` of another bark with variables in
+  its `env`
+- **`bark setup --write` leaves alone a server of another bark that has more than Claude Code writes by itself**, such as a
+  `timeout`, and names it. It replaced the entry, and that was gone. It makes the settings ready before it changes the server:
+  where they could not be written, the server was added and the hooks were not. And its errors name the file
+- **`bark setup --remove` takes the hooks out also without a `claude`.** It took nothing out then. If the server is still there
+  it says so, and ends with 1
+- **`bark setup` starts only a `claude` that a full path on the `PATH` names.** With an empty part in the `PATH`, or one that
+  is no full path, it started a `claude` that lay in the folder where you stood
 - **`bark setup` no longer repeats text from Claude Code's files as it is.** A file that is not the JSON it expects is named
   with line and column, not with what it holds. A hook of somebody else that runs bark is shown as one word in quotes, and what
   `claude` says when it fails, or the node when it does not start, is moved in under a line of bark. There and in the paths,

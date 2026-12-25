@@ -13,8 +13,10 @@ extension. `bark-claude` and `bark-codex` come with bark. This page says what ba
 
 ## What it answers
 
-bark starts an extension with nothing to read from, and with `--bark` and the full path of the bark that asks before the
-command: `bark-<agent> --bark /home/you/.local/bin/bark state`. Only `--version` comes without it.
+bark starts an extension with `--bark` and the full path of the bark that asks before the command:
+`bark-<agent> --bark /home/you/.local/bin/bark state`. Only `--version` comes without it. Where bark asks and the extension
+answers, which is `--version`, `state` and `setup` alone, the extension gets nothing to read from. A hook, `setup --write` and
+`setup --remove` take bark's place, and have what bark had.
 
 | Command | What it prints | Exit code |
 |---|---|---|
@@ -55,29 +57,38 @@ bark extension 1
 
 ## `setup` alone
 
-bark asks every extension what it would do, before it asks its user. So how `setup` ends, without `--write` or `--remove`, says
-which of four it is, and bark does not have to read the sentences:
+How `setup` ends, without `--write` or `--remove`, says which of four it is, so that bark does not have to read the sentences:
 
 | Exit code | What it means | What it prints |
 |---|---|---|
-| 0 | `--write` would change something | The plan, on stdout |
+| 0 | `--write` would change something | The plan, on stdout: what is missing, and nothing that is there |
 | 3 | Nothing to do: all is there already | One sentence on stdout, such as `bark is already in Codex.` |
-| 4 | The extension does not find its agent program | One sentence on stdout. It is no fault |
+| 4 | The extension does not find its agent program, and needs it for what is to be done | One sentence on stdout. It is no fault |
 | 1 | It cannot say, or `--write` would refuse | The reason on stderr, nothing on stdout |
 
 - **What is shown is what `--write` does.** Whatever `--write` would refuse before it changes anything, `setup` alone refuses
   too, with 1: an entry that somebody else made, a file that it cannot read. Nobody shall say yes to a plan that then fails.
+  `setup` alone refuses what it can see without writing. That a file cannot be written shows only when `--write` tries: so
+  `--write` makes ready all that it will write before it changes the first thing, and ends with 1 while nothing has changed.
 - **3 also when somebody turned bark off there** and setup would not turn it on. The sentence says so.
-- **4 comes before all else**, whatever the files of the agent program hold: bark then asks and writes nothing there. And
-  only here: with `--write` or `--remove` a missing agent program is a fault, and ends with 1 as every other one.
+- **3 is about the files of the agent program.** `--write` may then still do something that fails, and end with 1: the one
+  for Claude Code starts the node.
+- **4 only where the agent program is needed.** `bark-codex` always needs `codex`, which keeps the server, so it says 4 first
+  of all, whatever else is wrong. `bark-claude` needs `claude` only when the server has to change: where the server is there,
+  it shows a plan for the hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold.
+- **4 only here.** `--write` without an agent program that it needs ends with 1, before it changes anything. `--remove` takes
+  out what it can without it, and ends with 1 if something is left.
 - **4 says what was looked for**, such as that `codex` is not on the PATH, and not that the agent program is not installed:
   somebody may start theirs in another way.
+- **Look for the agent program once, and start the file that was found.** `bark_client::on_path` gives it: the first file
+  with that name that may be run, in a part of the `PATH` that is a full path. An empty part, or one that is no full path,
+  leads to the folder where somebody stands, and a file with that name in the repository of somebody else is not their agent
+  program. Started by a bare name, the system would look again and take that one.
 - **Say in the plan what `--write` will complain about after it has written**, such as that Claude Code has all hooks turned
-  off.
-- **Within 10 seconds, and in at most 16 KiB.** bark ends an extension that takes longer. A plan that is longer counts as 1:
-  nobody says yes to a plan that was cut.
+  off. And what it would replace.
 - **Not 2.** A program gives that for a command line that it does not know.
-- **`bark setup` itself ends with 0** for 0, 3 and 4. The numbers are for bark.
+- **`bark setup` itself ends with 0** for 0, 3 and 4. The numbers are for bark. An extension that something ended before it
+  was done gives 1, and bark says which program that was.
 
 In bark's repository they are `bark_client::NOTHING_TO_DO` and `bark_client::NOT_INSTALLED`.
 
