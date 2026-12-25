@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use bark_client::{ASK_SLACK, STATE_PATIENCE};
 use bark_testkit::process::{copy_program, run, write_program};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -337,6 +338,15 @@ fn an_antigravity_that_says_no_version_or_hangs_holds_up_nothing() {
         ("echo 'proxy 192.0.2.77'; echo 1.6.4", "1.6.4"),
         // What it wrote about errors is no answer.
         ("echo 1.6.4 >&2", "says nothing"),
+        // Of 16384 bytes that are read, these are the last: the line went on, and is not taken for a whole one.
+        (
+            "head -c 16378 /dev/zero | tr '\\0' x; echo; echo 1.6.47",
+            "says nothing",
+        ),
+        (
+            "head -c 16378 /dev/zero | tr '\\0' x; echo; printf 1.6.4",
+            "1.6.4",
+        ),
     ] {
         user.agy(version);
         let expected = format!("agent: {agent}\nServer: missing\nHook: missing\n");
@@ -349,14 +359,18 @@ fn an_antigravity_that_says_no_version_or_hangs_holds_up_nothing() {
     let before = Instant::now();
     let expected = format!("agent: does not answer\nServer: missing\nHook: {AS_MADE}\n");
     assert_eq!(user.state(), expected);
-    assert!(
-        before.elapsed() < Duration::from_secs(9),
-        "{:?}",
-        before.elapsed()
-    );
+    // bark ends an extension that takes longer than this for `state`. Antigravity was given all the time that
+    // it gets, and an answer may come later than that by `ASK_SLACK`: both together must be over before.
+    let took = before.elapsed();
+    assert!(took + ASK_SLACK < STATE_PATIENCE, "{took:?}");
     assert_eq!(user.calls(), "/|--version|1\n");
-    // A file that is no program for this machine.
-    fs::write(user.path("bin/agy"), "\u{7f}ELF nothing").unwrap();
+    // A program that this user may run, written for one that nobody may run. Not an empty file, and not one
+    // that is no program at all: a Mac hands both to the shell.
+    fs::write(user.path("bin/none"), "").unwrap();
+    write_program(
+        &user.path("bin/agy"),
+        &format!("#!{}\n", user.text("bin/none")),
+    );
     let expected = format!("agent: does not start\nServer: missing\nHook: {AS_MADE}\n");
     assert_eq!(user.state(), expected);
 }

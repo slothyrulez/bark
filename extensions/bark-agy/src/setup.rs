@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use bark_client::{Unanswered, ask, is_version};
+use bark_client::{ASK_SLACK, STATE_PATIENCE, Unanswered, ask, is_version};
 use serde_json::{Map, Value, json};
 
 /// In seconds. The hook gives up long before.
@@ -21,9 +21,11 @@ const TIMEOUT: u64 = 5;
 /// What an error ends with when it came before the first change.
 const NOTHING: &str = ", so nothing changed";
 
-/// How long `agy` may take to say its version, and how much is kept of what it says. bark waits ten seconds for
-/// all of `state`, and `ask` answers at the latest two seconds after this. Nothing else there waits.
+/// How long `agy` may take to say its version, for `state`, and how much is kept of what it says. Nothing else
+/// there waits. bark does not wait longer than `STATE_PATIENCE` for all of `state`, so a change of this that goes
+/// over it does not build.
 const AGENT: Duration = Duration::from_secs(3);
+const _: () = assert!((AGENT.as_millis() + ASK_SLACK.as_millis()) < STATE_PATIENCE.as_millis());
 const MOST: usize = 16 * 1024;
 /// The longest file of Antigravity that is read: far more than it keeps there.
 const LONGEST: u64 = 1024 * 1024;
@@ -126,13 +128,14 @@ pub fn state(bark: Option<&Path>) -> String {
 }
 
 /// The version that `agy --version` prints, `1.6.4` and nothing else, or why there is none. Only a line that is a
-/// version as a whole counts: a number somewhere in what Antigravity prints may be anything.
+/// version as a whole counts: a number somewhere in what Antigravity prints may be anything, and so may the start
+/// of a line that was cut.
 fn agent() -> String {
     let Ok(mut agy) = antigravity() else {
         return NOT_FOUND.into();
     };
     let said = match ask(agy.arg("--version"), AGENT, MOST) {
-        Ok(answer) => answer.said,
+        Ok(answer) => answer,
         Err(Unanswered::Missing) => return NOT_FOUND.into(),
         Err(Unanswered::Unstarted) => return "does not start".into(),
         Err(Unanswered::Silent) => return "does not answer".into(),
