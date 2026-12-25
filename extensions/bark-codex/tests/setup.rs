@@ -295,6 +295,60 @@ fn a_codex_that_is_kept_elsewhere_is_named_in_the_entry() {
     assert_eq!(home.calls(), "");
 }
 
+/// The line that it shows is one to type. And it finds its entry again by that place.
+#[test]
+fn a_place_of_codex_with_a_space_and_a_quote_is_shown_as_one_types_it() {
+    let home = Home::new();
+    let odd = home.path("o dd/it's");
+    fs::create_dir_all(&odd).unwrap();
+    let at = |args: &[&str]| {
+        let mut command = home.command(args);
+        said(&run(command.env("CODEX_HOME", &odd)))
+    };
+    let (root, bark) = (home.root.path().display(), home.bark());
+    let line = format!(r"codex mcp add bark --env 'CODEX_HOME={root}/o dd/it'\''s' -- {bark} mcp");
+    let shown = at(&[]);
+    assert_eq!(shown.lines().nth(4), Some(line.as_str()), "{shown}");
+    at(&["--write"]);
+    assert!(at(&[]).contains("already in Codex"));
+    let settings = fs::read_to_string(odd.join("config.toml")).unwrap();
+    assert!(
+        settings.contains(&format!("CODEX_HOME = \"{root}/o dd/it's\"")),
+        "{settings}"
+    );
+}
+
+/// Codex takes an empty one for none.
+#[test]
+fn an_empty_place_of_codex_is_the_usual_one() {
+    let home = Home::new();
+    let mut command = home.command(&[]);
+    let shown = said(&run(command.env("CODEX_HOME", "")));
+    let usual = home.path(".codex/config.toml").display().to_string();
+    assert!(shown.contains(&usual), "{shown}");
+    assert!(
+        shown.contains(&format!("codex mcp add bark -- {} mcp", home.bark())),
+        "{shown}"
+    );
+    assert_eq!(home.calls(), GET);
+}
+
+/// An entry is text.
+#[test]
+fn a_place_of_codex_that_is_no_text_is_refused() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let home = Home::new();
+    for args in ALL {
+        let mut command = home.command(args);
+        let why = why(&run(
+            command.env("CODEX_HOME", OsStr::from_bytes(b"/o\xffdd"))
+        ));
+        assert!(why.contains("CODEX_HOME is not UTF-8"), "{why}");
+        assert!(why.contains("nothing changed"), "{why}");
+    }
+    assert_eq!(home.calls(), "");
+}
+
 /// An entry with a place is wrong for a Codex that is kept in the usual one, and the other way round.
 #[test]
 fn an_entry_that_names_another_place_of_codex_is_written_again() {
@@ -418,7 +472,8 @@ fn what_somebody_set_for_the_entry_is_not_lost() {
         ("`enabled_tools`", "enabled_tools = []"),
         ("`env_vars`", "env_vars = []"),
         ("`enabled`", "enabled = true"),
-        // In the same order, however the file has them.
+        // In the same order, however the file has them. `toml` as it is built here gives them sorted anyway, so
+        // this row can fail only once a crate of the workspace turns on its `preserve_order`.
         (
             "`cwd`, `env`, `zzz`",
             "zzz = 1\ncwd = \"/tmp\"\nenv = { A = \"b\" }",
