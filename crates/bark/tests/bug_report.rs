@@ -119,7 +119,12 @@ impl User {
 
     /// What is in the file, which must be the only one.
     fn report(&self) -> String {
-        let ran = self.run();
+        self.report_of(self.command(&self.bark()).arg("report"))
+    }
+
+    /// The same of a bark that is started so.
+    fn report_of(&self, bark: &mut Command) -> String {
+        let ran = process::run(bark);
         assert!(ran.status.success(), "{ran:?}");
         let mut files = fs::read_dir(self.path("here")).unwrap();
         let file = files.next().unwrap().unwrap().path();
@@ -910,6 +915,12 @@ fn what_the_extension_for_antigravity_says_is_shown_in_full() {
             "not as `bark-agy setup` makes it",
         ),
         (
+            server(bark, false),
+            "starts this bark",
+            hook("/home/zebra/bark-agy", false),
+            "not as `bark-agy setup` makes it, turned off",
+        ),
+        (
             server("/home/zebra/other", false),
             "another server has the name",
             hook("/home/zebra/other", true),
@@ -931,6 +942,11 @@ fn what_the_extension_for_antigravity_says_is_shown_in_full() {
             &format!("== bark-agy\n\nServer: {server_stands}\nHook: {hook_stands}\n\n== "),
         );
     }
+
+    // Without a home there are no settings to look for, and it has a sentence for that.
+    let report = user.report_of(user.command(&user.bark()).env_remove("HOME").arg("report"));
+    has(&report, "bark-agy, agent program: 1.6.4");
+    holds(&report, "== bark-agy\n\nSettings: not found\n\n== ");
 }
 
 /// On a Mac, bark is started through a link, and its extensions lie next to the real file. bark is named by the

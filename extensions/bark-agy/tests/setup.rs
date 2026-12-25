@@ -325,6 +325,32 @@ impl Home {
     }
 }
 
+/// The same program, started with room for only so much memory. Whatever asks for more is told no.
+#[cfg(target_os = "linux")]
+fn with_memory(asked: &Command, kib: u64) -> Command {
+    let mut limited = Command::new("sh");
+    limited
+        .args(["-c", "ulimit -v \"$0\" && exec \"$@\"", &kib.to_string()])
+        .arg(asked.get_program())
+        .args(asked.get_args())
+        .env_clear()
+        .current_dir(asked.get_current_dir().unwrap());
+    for (name, value) in asked.get_envs() {
+        limited.env(name, value.unwrap());
+    }
+    limited
+}
+
+/// The longest file of Antigravity that is read, and that is written.
+const LONGEST: u64 = 64 * 1024 * 1024;
+
+/// A file of so many spaces.
+fn spaces(file: &Path, length: u64) {
+    use std::io::Read as _;
+    let mut written = fs::File::create(file).unwrap();
+    std::io::copy(&mut std::io::repeat(b' ').take(length), &mut written).unwrap();
+}
+
 #[track_caller]
 fn said(ran: &Output) -> String {
     assert!(ran.status.success() && ran.stderr.is_empty(), "{ran:?}");
@@ -1194,7 +1220,7 @@ fn what_is_no_file_or_too_long_stops_it_at_once() {
         }
         fs::remove_dir(&file).unwrap();
         // All of it spaces, which would be an empty file. One byte less is read.
-        fs::write(&file, " ".repeat(1024 * 1024 + 1)).unwrap();
+        spaces(&file, LONGEST + 1);
         let why = format!(
             "{} is too long for a file of Antigravity, so nothing changed",
             file.display()
@@ -1202,7 +1228,7 @@ fn what_is_no_file_or_too_long_stops_it_at_once() {
         for args in MODES {
             home.refuses(args, &why);
         }
-        fs::write(&file, " ".repeat(1024 * 1024)).unwrap();
+        spaces(&file, LONGEST);
         assert!(
             home.shows()
                 .starts_with("bark needs a server and a hook in Antigravity.")
@@ -1219,6 +1245,178 @@ fn what_is_no_file_or_too_long_stops_it_at_once() {
     for args in MODES {
         assert_eq!(home.fails(args), why, "{args:?}");
     }
+    assert_eq!(home.calls(), "");
+}
+
+/// A file may be longer than this computer has memory for. It is not taken in whole and then measured: no more of
+/// it is read than counts.
+#[cfg(target_os = "linux")]
+#[test]
+fn of_a_file_that_is_too_long_it_reads_no_more_than_its_limit() {
+    let home = Home::new();
+    fs::create_dir_all(home.path(".gemini/config")).unwrap();
+    // 16 GiB that take no room: nothing of them was ever written.
+    let long = fs::File::create(home.file("hooks.json")).unwrap();
+    long.set_len(16 << 30).unwrap();
+    // With memory for one GiB, which is many times what it may read. Whatever takes in the whole file says
+    // something else than that it is too long.
+    let mut limited = with_memory(&home.command(&[]), 1024 * 1024);
+    let why = format!(
+        "bark: {} is too long for a file of Antigravity, so nothing changed\n",
+        home.file("hooks.json").display()
+    );
+    assert_eq!(failed(&run(&mut limited)), why);
+}
+
+/// Antigravity takes hooks on one line. bark writes the file out with a line for each part, which makes it
+/// several times as long, and must still take what it wrote.
+#[test]
+fn a_file_of_hooks_that_grows_when_it_is_written_is_read_again() {
+    let home = Home::new();
+    let other = json!({"type": "command", "command": "/usr/bin/true", "timeout": 5});
+    let others = json!({"other": {"PreInvocation": vec![other; 12_000]}});
+    let compact = others.to_string();
+    home.write("hooks.json", &compact);
+    assert_eq!(home.works(&["--write"]), NOW);
+    let written = home.read("hooks.json").unwrap();
+    assert!(
+        compact.len() < 1024 * 1024 && written.len() > 1024 * 1024,
+        "{} {}",
+        compact.len(),
+        written.len()
+    );
+    assert_eq!(home.has_all(), ALREADY);
+    assert_eq!(home.works(&["--remove"]), GONE);
+    let left: Value = serde_json::from_str(&home.read("hooks.json").unwrap()).unwrap();
+    assert_eq!(left, others);
+}
+
+/// What it would write is measured before anything changes: it shall not write a file that it will not read.
+/// Rendering 64 MiB takes this program seconds as the tests build it, so it is asked only twice here.
+#[test]
+fn what_would_be_too_long_when_written_stops_it_before_anything_changes() {
+    let home = Home::new();
+    // Short on one line, and far inside: written out, each number has a line of its own that starts with two
+    // hundred spaces.
+    let deep = |numbers: usize| {
+        let numbers = vec!["0"; numbers].join(",");
+        format!("{}{numbers}{}", "[".repeat(101), "]".repeat(101))
+    };
+    // 4 MB, which would make 400.
+    home.write("hooks.json", &format!("{{\"deep\":{}}}", deep(2_000_000)));
+    let why = format!(
+        "bark: {} would be too long for a file of Antigravity, so nothing changed\n",
+        home.file("hooks.json").display()
+    );
+    // It does not write all of that out to measure it: it stops where it is too long. So less memory than the
+    // whole would take is enough.
+    let before = home.all();
+    let write = home.command(&["--write"]);
+    #[cfg(target_os = "linux")]
+    let write = with_memory(&write, 640 * 1024);
+    let mut write = write;
+    assert_eq!(failed(&run(&mut write)), why);
+    assert_eq!(home.all(), before);
+
+    // The same when bark's hook goes: the file is written again whole. The server stays then, too.
+    let own = entry("bark", &home.bark(), false, "");
+    home.write("mcp_config.json", &servers(&[own]));
+    let (deep, hook) = (deep(400_000), home.hook());
+    home.write(
+        "hooks.json",
+        &format!("{{\"deep\":{deep},\"bark\":{hook}}}"),
+    );
+    home.refuses(
+        &["--remove"],
+        why.trim_end().strip_prefix("bark: ").unwrap(),
+    );
+}
+
+/// Whether a folder can be written into is seen without writing. So `setup` alone says it, and `--write` says it
+/// before Antigravity has added the server.
+#[test]
+fn a_folder_that_it_cannot_write_into_stops_it_before_anything_changes() {
+    let home = Home::new();
+    // Root may write wherever it likes.
+    if fs::metadata(home.path("bin")).unwrap().uid() == 0 {
+        return;
+    }
+    let close = |folder: &Path| fs::set_permissions(folder, fs::Permissions::from_mode(0o555));
+    let open = |folder: &Path| fs::set_permissions(folder, fs::Permissions::from_mode(0o755));
+    let why = |folder: &Path| {
+        format!(
+            "cannot write into the folder {}, so nothing changed",
+            folder.display()
+        )
+    };
+
+    // The folder of Antigravity itself, without the file and with it.
+    let folder = home.path(".gemini/config");
+    fs::create_dir_all(&folder).unwrap();
+    for hooks in [None, Some("{}")] {
+        if let Some(hooks) = hooks {
+            home.write("hooks.json", hooks);
+        }
+        close(&folder).unwrap();
+        for args in &MODES[..2] {
+            home.refuses(args, &why(&folder));
+        }
+        open(&folder).unwrap();
+    }
+    // No folder yet, and the one above it is closed.
+    home.clear();
+    close(home.root.path()).unwrap();
+    for args in &MODES[..2] {
+        home.refuses(args, &why(home.root.path()));
+    }
+    open(home.root.path()).unwrap();
+
+    // The file is a link, as somebody has it who keeps such files in one place: it is written where it really is.
+    let kept = home.link("hooks.json", "{}");
+    let place = kept.parent().unwrap();
+    close(place).unwrap();
+    for args in &MODES[..2] {
+        home.refuses(args, &why(place));
+    }
+    // And taking the hook out writes the file too. The server stays then.
+    open(place).unwrap();
+    assert_eq!(home.works(&["--write"]), NOW);
+    fs::remove_file(home.path("calls")).unwrap();
+    close(place).unwrap();
+    home.refuses(&["--remove"], &why(place));
+    open(place).unwrap();
+    assert_eq!(home.works(&["--remove"]), GONE);
+
+    // Antigravity writes the file of the servers anew beside the old one, as 1.6.4 was seen to, so it needs the
+    // folder too. With the hook there already, only the server is to do.
+    home.clear();
+    home.write("hooks.json", &home.hooks());
+    close(&folder).unwrap();
+    for args in &MODES[..2] {
+        home.refuses(args, &why(&folder));
+    }
+    open(&folder).unwrap();
+    // And with no hook there, only the server is to take out.
+    home.clear();
+    home.write("mcp_config.json", &servers(&[home.own()]));
+    close(&folder).unwrap();
+    home.refuses(&["--remove"], &why(&folder));
+    open(&folder).unwrap();
+    assert_eq!(home.works(&["--remove"]), GONE);
+}
+
+/// With two things in its way it names the first, with an option and without one.
+#[test]
+fn of_two_things_that_stop_it_it_names_the_first_with_and_without_an_option() {
+    let home = Home::new();
+    home.write(
+        "mcp_config.json",
+        &servers(&[entry("bark", "/usr/bin/other", false, "")]),
+    );
+    home.write("hooks.json", "{\"bark\": 5}");
+    let shown = home.fails(&[]);
+    assert!(shown.starts_with("bark: the server `bark` in "), "{shown}");
+    assert_eq!(home.fails(&["--write"]), shown);
     assert_eq!(home.calls(), "");
 }
 
@@ -1684,7 +1882,6 @@ fn when_only_the_hook_was_to_do_and_cannot_be_written_nothing_changed() {
     let home = Home::new();
     home.works(&["--write"]);
     let folder = home.path(".gemini/config");
-    let new = format!("{}.bark-new", home.file("hooks.json").display());
     let closed = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
     // Without its hook, and then without its server.
     for (left, args) in [
@@ -1702,11 +1899,12 @@ fn when_only_the_hook_was_to_do_and_cannot_be_written_nothing_changed() {
         let said = home.fails(args);
         let unchanged = home.all() == before;
         closed(0o700);
-        assert!(
-            said.starts_with(&format!("bark: cannot write {new}."))
-                && said.ends_with(", so nothing changed\n"),
-            "{said}"
+        // It looks at the folder before it writes.
+        let expected = format!(
+            "bark: cannot write into the folder {}, so nothing changed\n",
+            folder.display()
         );
+        assert_eq!(said, expected, "{args:?}");
         assert!(unchanged, "{args:?}");
         // Only the one that put bark in, before.
         assert_eq!(home.calls(), home.added());

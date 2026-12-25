@@ -103,6 +103,16 @@ impl User {
     }
 }
 
+/// The longest file of Antigravity that is read.
+const LONGEST: u64 = 64 * 1024 * 1024;
+
+/// A file of so many spaces.
+fn spaces(file: &Path, length: u64) {
+    use std::io::Read as _;
+    let mut written = fs::File::create(file).unwrap();
+    std::io::copy(&mut std::io::repeat(b' ').take(length), &mut written).unwrap();
+}
+
 /// What it says. It never fails for what it finds, and says nothing beside it.
 fn said(command: &mut Command) -> String {
     let ran = run(command);
@@ -203,6 +213,8 @@ fn it_says_the_version_of_antigravity_and_how_server_and_hook_stand() {
     };
     let mut slow = User::hook(&own);
     slow["PreInvocation"][0]["timeout"] = json!(30);
+    let mut slow_and_off = slow.clone();
+    slow_and_off["enabled"] = json!(false);
     for (entry, hook) in [
         (with(json!({})), AS_MADE.to_owned()),
         (with(json!({"enabled": true})), AS_MADE.to_owned()),
@@ -212,6 +224,7 @@ fn it_says_the_version_of_antigravity_and_how_server_and_hook_stand() {
         ),
         (User::hook("/old/place/bark-agy"), NOT_AS_MADE.to_owned()),
         (slow, NOT_AS_MADE.to_owned()),
+        (slow_and_off, format!("{NOT_AS_MADE}, turned off")),
         (
             User::hook("/usr/bin/other"),
             "another hook has the name".to_owned(),
@@ -304,12 +317,12 @@ fn a_file_that_never_ends_or_is_too_long_holds_up_nothing() {
     for file in ["mcp_config.json", "hooks.json"] {
         fs::remove_file(user.file(file)).unwrap();
         // More than Antigravity ever keeps there, and all of it spaces, which would be an empty file.
-        fs::write(user.file(file), " ".repeat(1024 * 1024 + 1)).unwrap();
+        spaces(&user.file(file), LONGEST + 1);
     }
     assert_eq!(user.state(), stands("not understood", "not understood"));
     // One byte less is read, and is an empty file.
     for file in ["mcp_config.json", "hooks.json"] {
-        fs::write(user.file(file), " ".repeat(1024 * 1024)).unwrap();
+        spaces(&user.file(file), LONGEST);
     }
     assert_eq!(user.state(), stands("missing", "missing"));
     // A link to nothing is not a missing file: Antigravity would write through it.
@@ -372,6 +385,10 @@ fn an_antigravity_that_says_no_version_or_hangs_holds_up_nothing() {
         &format!("#!{}\n", user.text("bin/none")),
     );
     let expected = format!("agent: does not start\nServer: missing\nHook: {AS_MADE}\n");
+    assert_eq!(user.state(), expected);
+    // And one written for a program that is not there. `agy` itself was found, so it is not "not found", and
+    // the files still say how bark stands.
+    write_program(&user.path("bin/agy"), "#!/nowhere/none\n");
     assert_eq!(user.state(), expected);
 }
 

@@ -24,7 +24,7 @@ starts the extension in the folder that its user is in, which may be a project w
 |---|---|---|
 | `--version` | Two lines: `bark-<agent>` and its version, then `bark extension 1` | 0 |
 | `state` | First `agent: ` and the version of the agent program. Then sentences of its own about how bark is set up there | 0, also when the agent program is not installed |
-| `setup` | What bark needs in the agent program. It changes nothing | 0, or 1 with the reason on stderr, such as that the agent program is not installed |
+| `setup` | What bark needs in the agent program. It changes nothing | 0, or 1 with the reason on stderr, such as that the agent program is not installed. `bark-agy` also ends with 3 and 4: see the reference |
 | `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
 | `setup --remove` | What it took out, or that there was nothing | 0, or 1 with the reason on stderr |
 
@@ -79,7 +79,7 @@ bark extension 1
   as far as that has not left the extension's group of processes.
 - **A limit for what it reads too.** Under the name of a settings file there may be a pipe, which never ends, or a link to
   something without end. Read only what is a file, and only as much as the agent program would keep there: `bark-agy` reads
-  at most 1 MiB. Otherwise bark waits its 10 seconds, and the report says only that `state` does not answer.
+  at most 64 MiB. Otherwise bark waits its 10 seconds, and the report says only that `state` does not answer.
 - **Asking changes nothing.** Ask the agent program in the way that leaves all as it is: Antigravity, for one, updates itself
   when it is started, unless a variable tells it not to. And ask it from a folder that is no project, such as `/`, so that no
   project's settings answer.

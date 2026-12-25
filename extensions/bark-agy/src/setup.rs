@@ -27,8 +27,9 @@ const NOTHING: &str = ", so nothing changed";
 const AGENT: Duration = Duration::from_secs(3);
 const _: () = assert!((AGENT.as_millis() + ASK_SLACK.as_millis()) < STATE_PATIENCE.as_millis());
 const MOST: usize = 16 * 1024;
-/// The longest file of Antigravity that is read: far more than it keeps there.
-const LONGEST: u64 = 1024 * 1024;
+/// The longest file of Antigravity that is read, and that is written: far more than it keeps there. bark writes
+/// the hooks with a line for each part, which makes a file several times as long as Antigravity may have had it.
+const LONGEST: u64 = 64 * 1024 * 1024;
 
 /// What `agent: ` says when there is no Antigravity. Then nothing more is said.
 const NOT_FOUND: &str = "not found";
@@ -160,8 +161,8 @@ fn agent() -> String {
     };
     let said = match ask(agy.arg("--version"), AGENT, MOST) {
         Ok(answer) => answer,
-        Err(Unanswered::Missing) => return NOT_FOUND.into(),
-        Err(Unanswered::Unstarted) => return "does not start".into(),
+        // It was found, so what is missing is the program that it is written for.
+        Err(Unanswered::Missing | Unanswered::Unstarted) => return "does not start".into(),
         Err(Unanswered::Silent) => return "does not answer".into(),
     };
     let version = said.lines().find(|line| is_version(line));
@@ -194,6 +195,13 @@ fn remove(files: &Files) -> Result<String, String> {
     };
     if more.is_none() && !has_hook {
         return Ok(format!("bark is not in Antigravity.\n{stays}"));
+    }
+    // Both are looked at before the first of them changes.
+    if more.is_some() {
+        can_write_beside(&files.servers).map_err(nothing)?;
+    }
+    if has_hook {
+        can_rewrite(&files.hooks, None).map_err(nothing)?;
     }
     if more.is_some() {
         through_agy(&files.servers, None)?;
@@ -473,6 +481,24 @@ impl<'a> Plan<'a> {
         server.into_iter().chain(hook)
     }
 
+    /// Whether anything is in the way, as far as that is seen without writing: of two things the first. It is
+    /// asked before the first change, and when the plan is only shown.
+    fn can_be_done(&self) -> Result<(), String> {
+        if let Some(blocker) = self.blockers().next() {
+            return Err(blocker.refusal());
+        }
+        let nothing = |why| format!("{why}{NOTHING}");
+        if self.needs_agy() {
+            can_write_beside(&self.files.servers).map_err(nothing)?;
+        }
+        match self.hook {
+            HookStep::Write { .. } => {
+                can_rewrite(&self.files.hooks, Some(self.handler)).map_err(nothing)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Antigravity itself adds the server, so whatever is to do about that needs an `agy`, also after somebody
     /// has seen to what stops it. The hook is a file, and is written without one.
     fn needs_agy(&self) -> bool {
@@ -533,9 +559,7 @@ impl<'a> Plan<'a> {
     /// What `--write` would do, and how `setup` ends with that. What `--write` would refuse is refused here too:
     /// nobody shall say yes to a plan that then fails.
     fn shown(&self) -> Result<(String, u8), String> {
-        if let Some(blocker) = self.blockers().next() {
-            return Err(blocker.refusal());
-        }
+        self.can_be_done()?;
         if self.is_done() {
             return Ok((self.already(), NOTHING_TO_DO));
         }
@@ -576,9 +600,7 @@ impl<'a> Plan<'a> {
 
     /// The server first: a hook without it would tell about mail that no tool can read.
     fn carry_out(&self) -> Result<String, String> {
-        if let Some(blocker) = self.blockers().next() {
-            return Err(blocker.refusal());
-        }
+        self.can_be_done()?;
         if self.is_done() {
             return Ok(self.already());
         }
@@ -966,6 +988,15 @@ fn read(file: &Path) -> Result<Object, String> {
 /// Puts bark's hook into the file of the hooks, or takes it out. It judges what it loads once more: time
 /// went by since the file was looked at, and `agy` ran. The error is what is the matter.
 fn rewrite(file: &Path, handler: Option<&Handler>) -> Result<(), String> {
+    match rewritten(file, handler)? {
+        Some((all, had)) => store(file, &all, !had),
+        None => Ok(()),
+    }
+}
+
+/// What the file of the hooks holds with bark's hook as this one, or without it, and whether bark's hook was
+/// there. `None` if the file stays as it is.
+fn rewritten(file: &Path, handler: Option<&Handler>) -> Result<Option<(Object, bool)>, String> {
     let mut all = read(file)?;
     let had = match Hook::of(&all) {
         Hook::Foreign(why) => return Err(not_written(file, why).what),
@@ -973,7 +1004,7 @@ fn rewrite(file: &Path, handler: Option<&Handler>) -> Result<(), String> {
         Hook::Missing => false,
     };
     match (handler, all.get_mut("bark")) {
-        (None, _) if !had => return Ok(()),
+        (None, _) if !had => return Ok(None),
         (None, _) => {
             all.shift_remove("bark");
         }
@@ -985,7 +1016,73 @@ fn rewrite(file: &Path, handler: Option<&Handler>) -> Result<(), String> {
             all.insert("bark".into(), json!({"PreInvocation": handler.render()}));
         }
     }
-    store(file, &all, !had)
+    Ok(Some((all, had)))
+}
+
+/// Whether the file of the hooks can be written so, as far as that is seen without writing: it would not be
+/// longer than this program reads, and the folder that it goes into is open to this user. Antigravity has
+/// added the server by the time the hook is written, so this is asked before.
+fn can_rewrite(file: &Path, handler: Option<&Handler>) -> Result<(), String> {
+    let Some((all, _)) = rewritten(file, handler)? else {
+        return Ok(());
+    };
+    rendered(file, &all)?;
+    // Where it really is, as `store` writes it.
+    can_write_beside(&fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf()))
+}
+
+/// Whether this user can put a file into the folder of this one. Both files are written so: under another name
+/// first, beside the old one. bark does that with the hooks, and Antigravity 1.6.4 was seen to do it with the
+/// servers. Where there is no folder yet, the question is about the one that it is made in.
+fn can_write_beside(file: &Path) -> Result<(), String> {
+    let folder = file.ancestors().skip(1).find(|folder| folder.exists());
+    let open = rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK;
+    match folder.filter(|folder| rustix::fs::access(*folder, open).is_err()) {
+        Some(folder) => Err(format!("cannot write into the folder {}", folder.display())),
+        None => Ok(()),
+    }
+}
+
+/// Takes what is written, up to a length, and fails for more.
+struct Bounded {
+    text: Vec<u8>,
+    most: usize,
+}
+
+impl io::Write for Bounded {
+    fn write(&mut self, more: &[u8]) -> io::Result<usize> {
+        if more.len() > self.most - self.text.len() {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.text.extend_from_slice(more);
+        Ok(more.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The file as it is written: a line for each part. That is several times as long as the same on one line, and
+/// with parts far inside one another many times. So it is measured here, before it is written, and no more of it
+/// is made than may be written: this program would not read a longer one again.
+fn rendered(file: &Path, all: &Object) -> Result<Vec<u8>, String> {
+    // The line ends, too.
+    let most = usize::try_from(LONGEST - 1).unwrap_or(usize::MAX);
+    let mut written = Bounded {
+        text: Vec::new(),
+        most,
+    };
+    // Into memory, of names and values that were read as JSON: only the length can be in the way.
+    let fits = serde_json::to_writer_pretty(&mut written, all);
+    fits.map_err(|_| {
+        format!(
+            "{} would be too long for a file of Antigravity",
+            file.display()
+        )
+    })?;
+    written.text.push(b'\n');
+    Ok(written.text)
 }
 
 /// Writes the file of the hooks, in the place where it really is: a link stays a link. With `copies`, what was
@@ -993,6 +1090,7 @@ fn rewrite(file: &Path, handler: Option<&Handler>) -> Result<(), String> {
 fn store(file: &Path, all: &Object, copies: bool) -> Result<(), String> {
     let cannot =
         |path: &Path, error: io::Error| format!("cannot write {}: {error}", path.display());
+    let text = rendered(file, all)?;
     let (target, mode) = match fs::canonicalize(file) {
         Ok(target) => {
             let mode = fs::metadata(&target).map_err(|error| cannot(&target, error))?;
@@ -1012,8 +1110,7 @@ fn store(file: &Path, all: &Object, copies: bool) -> Result<(), String> {
         let before = fs::read(&target).map_err(|error| cannot(&copy, error))?;
         put(&copy, &before, &mode)?;
     }
-    let text = format!("{:#}\n", Value::Object(all.clone()));
-    put(&target, text.as_bytes(), &mode)
+    put(&target, &text, &mode)
 }
 
 fn with_end(path: &Path, end: &str) -> PathBuf {

@@ -247,25 +247,29 @@ The hook, in /home/you/.gemini/config/hooks.json:
 `agy mcp` itself adds and removes the server, so the rest of that file stays as Antigravity keeps it. The hook goes into
 `hooks.json` under the name `bark`, and the file from before bark is kept once beside it, as `hooks.json.before-bark`.
 
-Without an option it shows only what is still to do, and how it ends says which case it is. bark reads that when it asks each
-of its parts:
+Without an option it shows only what is still to do, and how it ends says which case it is:
 
 | It ends with | When |
 |---|---|
 | 0 | `--write` would change something. It prints the plan |
 | 3 | All is there already, also when you turned the server or the hook off. It prints one sentence, and what is turned off |
-| 4 | `agy` is not on the PATH, and the server is still to add, or it cannot tell what is to do. One sentence. That is no fault |
+| 4 | `agy` is not on the PATH, and the server is still to add, also where another server has its name, or it cannot tell what is to do. One sentence. That is no fault |
 | 1 | It cannot say, or `--write` would not do it. The reason is on stderr |
 
 When something stops it, it says what, and what you can do about it. That stops it without an option too, so that the plan it
-shows is one that `--write` carries out. `--write` and `--remove` end with 0, or with 1 and change nothing then. What stops it:
+shows is one that `--write` carries out, as far as that can be seen without writing. `--write` and `--remove` end with 0, or
+with 1 and change nothing then. What stops it:
 
 - a server `bark` that starts no bark
 - anything under the name `bark` among the hooks that bark did not write
 - a server that starts another bark and has more than `agy mcp add` writes, such as an `env`, or that is turned off. `--remove`
   takes it out and says what it had
-- an `mcp_config.json` or a `hooks.json` that is no file, such as a pipe, or that is longer than 1 MiB. That stops `--remove`
+- an `mcp_config.json` or a `hooks.json` that is no file, such as a pipe, or that is longer than 64 MiB. That stops `--remove`
   too
+- a `hooks.json` that would be longer than that when it is written. It writes the file with a line for each part, which
+  makes it longer than the same on one line. That stops `--remove` too
+- a folder that you cannot write into, where one of the two files is to change. Both are written anew beside the old file,
+  the hooks where the file really is if it is a link. That stops `--remove` too
 - an `mcp_config.json` that is a link: `agy mcp` would put a file of its own in its place. That stops `--remove` too, when a
   server of bark is behind the link
 

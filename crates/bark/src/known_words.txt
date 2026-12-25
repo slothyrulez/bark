@@ -150,6 +150,7 @@ for
 forward
 forwarded
 forwards
+found
 frame
 from
 full
@@ -359,6 +360,7 @@ service
 session
 sessions
 set
+settings
 setup
 shown
 side
