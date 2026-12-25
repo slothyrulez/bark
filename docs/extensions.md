@@ -103,7 +103,8 @@ In bark's repository they are `bark_client::NOTHING_TO_DO` and `bark_client::NOT
 - **The other lines are fixed sentences of the extension**, such as `Server: starts this bark`. No value from a settings file,
   no text that the agent program printed, no path, no address, no token. bark replaces every word that it does not know by
   `***`, and takes out what a terminal would not show as it is. But the extension is the one that knows what is private there.
-- **At most 20 lines of 200 characters.** bark cuts the rest. It reads 16 KiB at most, and a last line that ends there
+- **At most 20 lines of 200 characters.** bark cuts the rest. It reads 16 KiB at most, and the report says
+  `cut after 16 KiB` when there was more. A last line that ends there
   without its line end is not shown: its start could read as something else.
 - **Within 9 seconds.** The extension asks its agent program with limits of its own, and ends it when they are over. bark
   waits 10 seconds for `state` and 5 for `--version`. Then it ends the extension, and with it what the extension started,
@@ -139,8 +140,15 @@ not know is shown as `bark-***`. A number is such a word too: in a name it may b
 
 An extension in bark's repository depends on the library `bark-client` and on no other part of bark: a test checks that. It has
 the requests to the node, the connection, `is_version`, and `ask`, which runs another program with nothing to read from and
-with a limit of time and size, and keeps what it writes about errors apart. It answers at the latest two seconds after its
-limit of time. With the program it ends what that started, but not what moved to another group of processes.
+with a limit of time and size, and keeps what it writes about errors apart. It answers at the latest a second and a half
+after its limit of time, which is `ASK_SLACK`. With the program it ends what that started, but not what moved to another
+group of processes.
+
+For `state` it has more. `STATE_WITHIN` is the 9 seconds: add up the limits of all questions to the agent
+program, each with `ASK_SLACK`, and let the build fail when the sum is over it, as `bark-codex` does. `same_file` says
+whether two full paths name one file. `read_file` reads only what is a file, and no more than you allow: it gives an error
+for a longer one, never its start. An answer of `ask` says whether its text or its errors were cut: the last line of what
+was kept is then not the program's last line.
 
 Its module `shown` is for every text that the extension did not write and prints among its own words: a value from a file of the
 agent, the name of a folder, what the agent's program says. `said` gives it as one word, in quotes unless it is plain, with line
