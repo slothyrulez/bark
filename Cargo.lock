@@ -273,6 +273,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bark-agy"
+version = "0.2.0"
+dependencies = [
+ "bark-client",
+ "bark-testkit",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "bark-claude"
 version = "0.2.0"
 dependencies = [

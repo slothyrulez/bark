@@ -193,6 +193,63 @@ Tells a Claude Code session about its mail. Claude Code runs it.
 bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
 ```
 
+### `bark-agy setup`
+
+The part for Antigravity is a program of its own, next to `bark`. It shows what bark needs in Antigravity: one server and one
+hook. It changes nothing without an option.
+
+- `bark-agy setup --write` adds them
+- `bark-agy setup --remove` takes them out again
+- `--bark PATH` names the bark that Antigravity shall start, with its full path, if it is not the one next to `bark-agy`
+
+```
+$ bark-agy setup
+bark needs a server and a hook in Antigravity. Nothing has changed yet.
+
+The server:
+
+agy mcp add bark -- /home/you/.local/bin/bark mcp
+
+Antigravity keeps it in /home/you/.gemini/config/mcp_config.json.
+
+The hook, in /home/you/.gemini/config/hooks.json:
+
+{
+  "bark": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/home/you/.local/bin/bark-agy hook",
+        "timeout": 5
+      }
+    ]
+  }
+}
+
+`setup --write` adds what is missing, and `setup --remove` takes it out again.
+```
+
+`agy mcp` itself adds and removes the server, so the rest of that file stays as Antigravity keeps it. The hook goes into
+`hooks.json` under the name `bark`, and the file from before bark is kept once, as `hooks.json.before-bark`.
+
+It leaves alone what is not bark's: a server `bark` that starts something else, and anything else under the name `bark` among the
+hooks. An entry that starts another bark is replaced only if it has no more than `agy mcp add` writes. With an `env`, or turned
+off, it stays, and `--remove` takes it out. A server or a hook of bark that you turned off stays off. If `mcp_config.json` is a
+link, nothing changes: `agy mcp` would put a file of its own in its place. `bark-agy --version` says which one this is.
+
+### `bark-agy hook`
+
+Tells an Antigravity window how much mail is unread. Antigravity runs it before each model call, and it speaks before the first
+one after your prompt:
+
+```
+bark: 2 unread, 1 listed before, not acknowledged. The tool `inbox` lists them.
+```
+
+A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. It wakes no window
+and starts no node. It finds the node as `bark mcp` does, from the same variables: one that only the server's entry in
+`mcp_config.json` names does not reach the hook.
+
 ## Tools
 
 Agents call these on their own. You say *"ask api …"*, and the agent calls `send`.
