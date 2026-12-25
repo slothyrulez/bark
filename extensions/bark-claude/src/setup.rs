@@ -10,7 +10,10 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use bark_client::shown::{self, path, said, visible};
-use bark_client::{ASK_SLACK, Client, Folders, STATE_PATIENCE, Unanswered, ask, is_version};
+use bark_client::{
+    ASK_SLACK, Client, Folders, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, ask,
+    is_version,
+};
 use serde_json::{Map, Value, json};
 
 use crate::PATIENCE;
@@ -57,6 +60,13 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
         return Err(format!("{program} must have the name `bark`, so nothing changed").into());
     }
 
+    // No fault, and nothing else is worth saying then. Only for the question what it would do: whoever wants a
+    // change hears below why there is none.
+    if change == Change::Show && !is_installed() {
+        // Not "is not installed": somebody may reach theirs in another way, and then `--write` fails as well.
+        let absent = say("bark finds no Claude Code: `claude` is not on the PATH.\n");
+        return absent.map(|_| NOT_INSTALLED.into());
+    }
     // Both are read before anything changes.
     let server = server(&servers, program)?;
     let hooks = match change {
@@ -69,7 +79,8 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
             Change::Remove => server == Server::Missing,
             _ => server == Server::Current,
         };
-    if change == Change::Write && server == (Server::Old { env: true }) {
+    // Also when it only shows: nobody shall say yes to what `--write` then refuses.
+    if change != Change::Remove && server == (Server::Old { env: true }) {
         return Err(format!(
             "the server `bark` in {} has an `env`, which would be lost, so nothing changed. \
             `bark setup --remove` takes it out",
@@ -79,9 +90,27 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
     }
     let similar = similar(&settings)?;
     let say = |text: &str| say(&format!("{text}{similar}"));
+    // `--write` says it after it has put bark there. Whoever only asks hears it before.
+    let off = || read(&settings).map(|all| all.is_some_and(|all| is_off(&all)));
     match (change, done) {
-        (Change::Show, true) => say("bark is already in Claude Code.\n"),
-        (Change::Show, false) => say(&plan(&settings, &hooks, program)),
+        (Change::Show, true) => {
+            let off = off()?.then(|| {
+                let file = path(&settings);
+                format!(", but no session can be woken: {file} has `disableAllHooks`")
+            });
+            let same = format!(
+                "bark is already in Claude Code{}.\n",
+                off.unwrap_or_default()
+            );
+            say(&same).map(|_| NOTHING_TO_DO.into())
+        }
+        (Change::Show, false) => {
+            let off = off()?.then(|| {
+                let file = path(&settings);
+                format!("\nNo session can be woken as long as {file} has `disableAllHooks`.\n")
+            });
+            say(&(plan(&settings, &hooks, program) + &off.unwrap_or_default()))
+        }
         (Change::Remove, true) => say("bark is not in Claude Code.\n"),
         (Change::Remove, false) => {
             if server != Server::Missing {
@@ -239,6 +268,20 @@ fn quoted(path: &str) -> String {
     } else {
         format!("'{}'", path.replace('\'', r"'\''"))
     }
+}
+
+/// Whether the PATH names a `claude` that can be run.
+fn is_installed() -> bool {
+    let runs = |file: PathBuf| {
+        let runs = |file: fs::Metadata| file.is_file() && file.permissions().mode() & 0o111 != 0;
+        fs::metadata(file).is_ok_and(runs)
+    };
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    // An empty part stands for the folder that this runs in. A `claude` that lies there is nobody's Claude Code.
+    let mut folders = std::env::split_paths(&path).filter(|folder| !folder.as_os_str().is_empty());
+    folders.any(|folder| runs(folder.join("claude")))
 }
 
 /// Whether a program with this path is bark, wherever it is.

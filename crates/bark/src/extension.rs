@@ -11,7 +11,9 @@ use std::process::{Command, ExitCode};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use bark_node::{Answer, CONTRACT, STATE_PATIENCE, Unanswered, ask, is_version};
+use bark_node::{
+    Answer, CONTRACT, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, ask, is_version,
+};
 
 use crate::private::{Names, own_version, shown};
 
@@ -38,16 +40,33 @@ const UNSAID: [&str; 4] = [
 pub fn run(name: &str, args: &[&str]) -> Result<ExitCode, Box<dyn Error>> {
     let mut program = with_bark(name)?;
     let error = program.args(args).exec();
+    Err(unstarted(name, &program, &error))
+}
+
+/// Has it show what its `setup` would do, and waits for it. Which of three it is that are no fault, the extension
+/// says with how it ends. That is for bark: `bark setup` ends with 0 for each of them.
+pub fn shows(name: &str) -> Result<ExitCode, Box<dyn Error>> {
+    let mut program = with_bark(name)?;
+    let ended = program.arg("setup").status();
+    let ended = ended.map_err(|error| unstarted(name, &program, &error))?;
+    Ok(match ended.code().map(u8::try_from) {
+        Some(Ok(NOTHING_TO_DO | NOT_INSTALLED)) => ExitCode::SUCCESS,
+        Some(Ok(code)) => code.into(),
+        _ => ExitCode::FAILURE,
+    })
+}
+
+fn unstarted(name: &str, program: &Command, error: &std::io::Error) -> Box<dyn Error> {
     // The folder has the name that somebody gave it.
     let file = bark_node::shown::path(Path::new(program.get_program()));
-    Err(match error.kind() {
+    match error.kind() {
         ErrorKind::NotFound => format!(
             "the program `bark-{name}` is missing: {file}. It comes with bark and belongs next to it. \
             Install bark again, with the `install.sh` of the same release or with `make install`"
         ),
         _ => format!("{file} does not start: {error}"),
     }
-    .into())
+    .into()
 }
 
 /// The agents whose extension lies next to bark, by the names of the files. It starts none of them: the folder

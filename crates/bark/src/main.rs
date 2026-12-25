@@ -166,14 +166,11 @@ fn main() -> ExitCode {
         Command::Restart => restart::restart(),
         Command::Test { name } => report::test(&name),
         Command::Report => bug_report::write(),
-        Command::Setup { write, remove } => {
-            let args: &[&str] = match (write, remove) {
-                (true, _) => &["setup", "--write"],
-                (_, true) => &["setup", "--remove"],
-                _ => &["setup"],
-            };
-            extension::run(claude::NAME, args)
-        }
+        Command::Setup { write, remove } => match (write, remove) {
+            (true, _) => extension::run(claude::NAME, &["setup", "--write"]),
+            (_, true) => extension::run(claude::NAME, &["setup", "--remove"]),
+            _ => extension::shows(claude::NAME),
+        },
         Command::Service { write, remove } => service::service(match (write, remove) {
             (true, _) => Change::Write,
             (_, true) => Change::Remove,

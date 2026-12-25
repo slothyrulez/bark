@@ -61,6 +61,10 @@ that, so there is no way back to 0.2.0.
 - **`bark log` keeps the order of messages from the same millisecond.** They were the wrong way round
 - **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on
   and the next one shows the mail
+- **`bark setup` says when it finds no Claude Code**, in one line, and ends well. It showed what it would add. It says that all
+  hooks are turned off, which only `--write` said. And it refuses at once a server `bark` with an `env`, which `--write`
+  refused only after you had read the plan. `bark-codex setup` alone ends with 3 when bark is in Codex already and with 4 when
+  it finds no Codex, where it ended with 0 and 1: [reference](docs/reference.md#bark-codex-setup)
 - **`bark setup` no longer repeats text from Claude Code's files as it is.** A file that is not the JSON it expects is named
   with line and column, not with what it holds. A hook of somebody else that runs bark is shown as one word in quotes, and what
   `claude` says when it fails, or the node when it does not start, is moved in under a line of bark. There and in the paths,

@@ -7,7 +7,7 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bark_client::{EXTENSION, shown};
+use bark_client::{EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, shown};
 use clap::{Parser, Subcommand};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -53,11 +53,11 @@ fn main() -> ExitCode {
             // Whether the bark that asks is a program at its place is not for a report to judge.
             let bark = bark.or_else(|| beside().ok());
             let said = setup::state(bark.as_deref());
-            io::stdout().write_all(said.as_bytes()).map_err(Into::into)
+            say(&said, ExitCode::SUCCESS)
         }
     };
     match done {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             let _ = writeln!(io::stderr(), "bark: {error}");
             ExitCode::FAILURE
@@ -65,18 +65,31 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(bark: Option<PathBuf>, write: bool, remove: bool) -> Result<()> {
-    let said = if remove {
+fn run(bark: Option<PathBuf>, write: bool, remove: bool) -> Result<ExitCode> {
+    if remove {
         // Also without a bark: whoever deleted the program first still gets its entry out of Codex.
-        setup::remove(bark.as_deref())?
-    } else {
-        let bark = match bark {
-            Some(bark) => bark,
-            None => beside()?,
-        };
-        setup::setup(write, &bark)?
+        return say(&setup::remove(bark.as_deref())?, ExitCode::SUCCESS);
+    }
+    let bark = match bark {
+        Some(bark) => bark,
+        None => beside()?,
     };
-    Ok(io::stdout().write_all(said.as_bytes())?)
+    // How it ends when it only shows tells bark, which asks every extension, what writing would do.
+    match setup::setup(write, &bark) {
+        Ok(said) if said.same && !write => say(&said.text, NOTHING_TO_DO.into()),
+        Ok(said) => say(&said.text, ExitCode::SUCCESS),
+        // Not "is not installed": somebody may reach theirs in another way, and then `--write` fails as well.
+        Err(error) if !write && error.is::<setup::NotInstalled>() => say(
+            "bark finds no Codex: `codex` is not on the PATH.\n",
+            NOT_INSTALLED.into(),
+        ),
+        Err(error) => Err(error),
+    }
+}
+
+fn say(text: &str, code: ExitCode) -> Result<ExitCode> {
+    io::stdout().write_all(text.as_bytes())?;
+    Ok(code)
 }
 
 /// The bark that lies next to this program, where the installer puts both.

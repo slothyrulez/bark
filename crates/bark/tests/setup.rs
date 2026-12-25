@@ -568,3 +568,32 @@ fn through_a_link_in_another_folder_it_finds_its_second_program() {
     let said = said(run(&mut home.command(&link, &[])));
     assert!(said.contains("Nothing has changed yet"), "{said}");
 }
+
+/// How the extension ends when it only shows is for bark, which will ask all of them. Whoever runs `bark setup`
+/// gets 0 for each of the three that are no fault, as always.
+#[test]
+fn showing_ends_well_whatever_it_would_do() {
+    let home = Home::with(SETTINGS);
+    let ends = |args: &[&str]| {
+        let ran = run(&mut home.command(Path::new(BARK), args));
+        assert!(ran.stderr.is_empty(), "{ran:?}");
+        (ran.status.code(), String::from_utf8(ran.stdout).unwrap())
+    };
+    let (code, plan) = ends(&[]);
+    assert_eq!(code, Some(0), "{plan}");
+    assert!(plan.contains("Nothing has changed yet"), "{plan}");
+
+    home.works(&["--write"]);
+    let same = (Some(0), "bark is already in Claude Code.\n".to_owned());
+    assert_eq!(ends(&[]), same);
+
+    fs::remove_file(home.path("bin/claude")).unwrap();
+    let absent = "bark finds no Claude Code: `claude` is not on the PATH.\n";
+    assert_eq!(ends(&[]), (Some(0), absent.to_owned()));
+
+    // What it cannot do is a fault, as always.
+    fs::write(home.settings(), "[").unwrap();
+    write_program(&home.path("bin/claude"), CLAUDE);
+    let why = home.fails(&[]);
+    assert!(why.contains("is left alone"), "{why}");
+}

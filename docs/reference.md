@@ -133,6 +133,8 @@ without an option, and each change is made by `codex mcp` itself, so the rest of
 - `--bark PATH` names the bark that Codex shall start, with the full path of the program, if it is not the one next to
   `bark-codex`.
   `--remove` needs no bark
+- Without an option it ends with 0 after a plan, with 3 when bark is in Codex already, and with 4 when it does not find
+  Codex. Neither 3 nor 4 is a fault: by them bark tells the three apart. A fault ends with 1, as everywhere
 
 ```
 $ bark-codex setup

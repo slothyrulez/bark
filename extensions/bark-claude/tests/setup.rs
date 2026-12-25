@@ -494,3 +494,107 @@ fn a_path_of_bark_that_a_terminal_would_not_show_is_written_out_and_said_to_be()
     is_safe(&why);
     assert!(why.contains("must have the name `bark`"), "{why}");
 }
+
+/// bark asks every extension what it would do before it asks its user once. So how `setup` alone ends says which
+/// of four it is, and bark need not read the sentences.
+#[test]
+fn showing_ends_with_a_number_for_what_writing_would_do() {
+    let shows = |user: &User| {
+        let ran = user.setup(BARK, &[]);
+        assert!(ran.stderr.is_empty(), "{ran:?}");
+        (ran.status.code(), String::from_utf8(ran.stdout).unwrap())
+    };
+    // It would add something: the plan.
+    let user = User::new();
+    let (code, plan) = shows(&user);
+    assert_eq!(code, Some(0), "{plan}");
+    assert!(plan.contains("Nothing has changed yet"), "{plan}");
+
+    // Half of it is there: the plan too.
+    let server = json!({"mcpServers": {"bark": {"type": "stdio", "command": BARK, "args": ["mcp"], "env": {}}}});
+    fs::write(user.servers(), server.to_string()).unwrap();
+    let (code, plan) = shows(&user);
+    assert_eq!(code, Some(0), "{plan}");
+
+    // All of it is there: nothing to do.
+    let wait = json!({
+        "type": "command",
+        "command": format!("{BARK} hook wait"),
+        "asyncRewake": true,
+        "rewakeMessage": "Nothing failed. This is news from bark:",
+        "rewakeSummary": "bark: news",
+        "timeout": 604_800,
+    });
+    let unread = json!({"type": "command", "command": format!("{BARK} hook unread")});
+    let settings = json!({"hooks": {
+        "SessionStart": [{"hooks": [wait]}],
+        "Stop": [{"hooks": [wait]}],
+        "UserPromptSubmit": [{"hooks": [unread, wait]}],
+    }});
+    fs::write(user.settings(), settings.to_string()).unwrap();
+    let same = (Some(3), "bark is already in Claude Code.\n".to_owned());
+    assert_eq!(shows(&user), same);
+
+    // It cannot: what `--write` would refuse is refused here already, so nobody says yes to it.
+    let old = json!({"mcpServers": {"bark": {"command": "/old/bark", "args": ["mcp"], "env": {"A": "1"}}}});
+    fs::write(user.servers(), old.to_string()).unwrap();
+    for args in [&[][..], &["--write"]] {
+        let why = user.fails(args);
+        assert!(why.contains("has an `env`, which would be lost"), "{why}");
+    }
+    assert!(user.works(BARK, &["--remove"]).contains("no longer"));
+
+    // There is no Claude Code: one sentence, and that is no fault. Whatever its files hold.
+    fs::write(user.servers(), server.to_string()).unwrap();
+    fs::remove_file(user.root.path().join("bin/claude")).unwrap();
+    let absent = "bark finds no Claude Code: `claude` is not on the PATH.\n";
+    assert_eq!(shows(&user), (Some(4), absent.to_owned()));
+    fs::write(user.settings(), "[").unwrap();
+    assert_eq!(shows(&user), (Some(4), absent.to_owned()));
+    // A file of that name that cannot be run is no Claude Code either.
+    fs::write(user.root.path().join("bin/claude"), "").unwrap();
+    assert_eq!(shows(&user), (Some(4), absent.to_owned()));
+    // Nor one that lies in the folder where this runs, which an empty part of the PATH stands for. Nor any
+    // without a PATH.
+    let folder = user.root.path().join("project");
+    fs::create_dir(&folder).unwrap();
+    write_program(&folder.join("claude"), "#!/bin/sh\n");
+    for path in [Some(":/usr/bin::/bin:"), Some(""), None] {
+        let mut command = Command::new(PROGRAM);
+        command.args(["--bark", BARK, "setup"]).current_dir(&folder);
+        command
+            .env("HOME", &user.home)
+            .env_remove("CLAUDE_CONFIG_DIR");
+        match path {
+            Some(path) => command.env("PATH", path),
+            None => command.env_remove("PATH"),
+        };
+        let ran = run(&mut command);
+        assert_eq!(ran.status.code(), Some(4), "{path:?}: {ran:?}");
+    }
+}
+
+/// Then `--write` puts bark there and says that no session can be woken. Whoever only asks hears it before.
+#[test]
+fn showing_says_when_all_hooks_are_turned_off() {
+    let user = User::new();
+    fs::write(user.settings(), r#"{"disableAllHooks": true}"#).unwrap();
+    let file = display(&user.settings());
+    let ran = user.setup(BARK, &[]);
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    let plan = String::from_utf8(ran.stdout).unwrap();
+    let off = format!("\nNo session can be woken as long as {file} has `disableAllHooks`.\n");
+    assert!(plan.ends_with(&off), "{plan}");
+
+    // With all of it there, as `--write` leaves it. The `claude` here adds no server, so that is put there.
+    let why = user.fails(&["--write"]);
+    assert!(why.contains("no session can be woken"), "{why}");
+    let server = json!({"mcpServers": {"bark": {"type": "stdio", "command": BARK, "args": ["mcp"], "env": {}}}});
+    fs::write(user.servers(), server.to_string()).unwrap();
+    let ran = user.setup(BARK, &[]);
+    assert_eq!(ran.status.code(), Some(3), "{ran:?}");
+    let same = format!(
+        "bark is already in Claude Code, but no session can be woken: {file} has `disableAllHooks`.\n"
+    );
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), same);
+}

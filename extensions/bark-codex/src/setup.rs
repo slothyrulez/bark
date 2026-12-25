@@ -45,6 +45,34 @@ enum Server {
     },
 }
 
+/// What setup says, and whether that is that all is as it would make it.
+pub struct Said {
+    pub text: String,
+    pub same: bool,
+}
+
+impl Said {
+    fn change(text: String) -> Self {
+        Self { text, same: false }
+    }
+
+    fn same(text: String) -> Self {
+        Self { text, same: true }
+    }
+}
+
+/// There is no Codex on this computer. A fault only for whoever wants to change something in it.
+#[derive(Debug)]
+pub struct NotInstalled;
+
+impl std::fmt::Display for NotInstalled {
+    fn fmt(&self, to: &mut std::fmt::Formatter) -> std::fmt::Result {
+        to.write_str("`codex` is not on the PATH. Is Codex installed?")
+    }
+}
+
+impl std::error::Error for NotInstalled {}
+
 /// Takes bark out of Codex, and says what came of it. With a bark only if somebody named one: the entry goes
 /// whichever bark it starts.
 pub fn remove(program: Option<&Path>) -> Result<String> {
@@ -76,7 +104,7 @@ pub fn remove(program: Option<&Path>) -> Result<String> {
 }
 
 /// Shows what bark needs in Codex, or adds it, and says what came of it.
-pub fn setup(write: bool, program: &Path) -> Result<String> {
+pub fn setup(write: bool, program: &Path) -> Result<Said> {
     let program = checked(program)?;
     let place = place()?;
     let place = place.as_deref();
@@ -85,13 +113,16 @@ pub fn setup(write: bool, program: &Path) -> Result<String> {
     let file = path(&settings);
     let replaced = match found()? {
         Server::Missing => None,
-        Server::Current { enabled: true } => return Ok("bark is already in Codex.\n".into()),
+        Server::Current { enabled: true } => {
+            return Ok(Said::same("bark is already in Codex.\n".into()));
+        }
         Server::Current { enabled: false } => {
             // Codex reads more files than the user's, and any of them may say it.
             let off = toml::Value::Boolean(false);
             let off = |entry: toml::Table| entry.get("enabled") == Some(&off);
             let there = entry(&settings).is_ok_and(|entry| entry.is_some_and(off));
-            return Ok(if there {
+            // Setup does not turn it on: somebody turned it off.
+            return Ok(Said::same(if there {
                 format!(
                     "bark is already in Codex, but turned off there: its server has `enabled = false` in \
                     {file}.\n"
@@ -101,25 +132,23 @@ pub fn setup(write: bool, program: &Path) -> Result<String> {
                     "bark is already in Codex, but turned off, and not by {file}: another file that \
                     Codex reads says so.\n"
                 )
-            });
+            }));
         }
         Server::Old { command } => {
             if let Some(why) = stays(&settings, &command) {
                 let command = said(&command, true);
                 let starts =
                     format!("server `bark` in Codex starts {command}, and it is left alone");
-                return if write {
-                    Err(format!("the {starts}, so nothing changed: {why}").into())
-                } else {
-                    Ok(format!("The {starts}: {why}.\n"))
-                };
+                // Also when it only shows: nobody shall say yes to what `--write` then refuses.
+                let changed = if write { ", so nothing changed" } else { "" };
+                return Err(format!("the {starts}{changed}: {why}").into());
             }
             Some(command)
         }
     };
     let add = add(program, place);
     if !write {
-        return Ok(plan(&add, replaced.as_deref(), &file));
+        return Ok(Said::change(plan(&add, replaced.as_deref(), &file)));
     }
     codex(&add)?;
     let now = found()?;
@@ -144,12 +173,12 @@ pub fn setup(write: bool, program: &Path) -> Result<String> {
         let command = said(&command, true);
         format!(", in place of the one that started {command}")
     });
-    Ok(format!(
+    Ok(Said::change(format!(
         "bark is in Codex now{}. New sessions have its tools, and sessions that were open before \
         must be started again.\n\
         bark cannot wake a Codex session yet: it sees its mail when it calls `inbox`.\n",
         replaced.unwrap_or_default()
-    ))
+    )))
 }
 
 /// What the user's file has for the server `bark`, if anything, or why that cannot be said.
@@ -418,7 +447,7 @@ fn program() -> Result<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut named = std::env::split_paths(&path).map(|folder| folder.join("codex"));
     let found = named.find(|codex| runs(codex));
-    let found = found.ok_or("`codex` is not on the PATH. Is Codex installed?")?;
+    let found = found.ok_or(NotInstalled)?;
     Ok(std::path::absolute(found)?)
 }
 

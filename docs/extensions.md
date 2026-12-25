@@ -20,12 +20,13 @@ command: `bark-<agent> --bark /home/you/.local/bin/bark state`. Only `--version`
 |---|---|---|
 | `--version` | Two lines: `bark-<agent>` and its version, then `bark extension 1` | 0 |
 | `state` | First `agent: ` and the version of the agent program. Then sentences of its own about how bark is set up there | 0, also when the agent program is not installed |
-| `setup` | What bark needs in the agent program. It changes nothing | 0, or 1 with the reason on stderr, such as that the agent program is not installed |
+| `setup` | What bark needs in the agent program, or that nothing is missing. It changes nothing | 0, 3 or 4, or 1 with the reason on stderr: see below |
 | `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
 | `setup --remove` | What it took out, or that there was nothing | 0, or 1 with the reason on stderr |
 
-An extension may have more commands. bark hands `bark setup` and `bark hook` over to `bark-claude`, which takes its place as the
-same process, so what Claude Code writes to a hook and the hook's exit code pass as they are.
+An extension may have more commands. bark hands `bark setup` and `bark hook` over to `bark-claude`. For `bark hook`, and for
+`bark setup` with `--write` or `--remove`, the extension takes bark's place as the same process, so what Claude Code writes to a
+hook and the hook's exit code pass as they are. `setup` alone runs as a child of bark.
 
 ## `--version` comes first
 
@@ -50,6 +51,34 @@ bark extension 1
 - **The second line is `bark extension 1`.** The number is that of this page. It goes up when bark expects of an extension what
   one written for the old number does not do. An extension with another number is asked nothing more, and the report says
   which one it is and `made for another bark`. In bark's repository, `bark_client::EXTENSION` is both lines after the name.
+
+## `setup` alone
+
+bark asks every extension what it would do, before it asks its user. So how `setup` ends, without `--write` or `--remove`, says
+which of four it is, and bark does not have to read the sentences:
+
+| Exit code | What it means | What it prints |
+|---|---|---|
+| 0 | `--write` would change something | The plan, on stdout |
+| 3 | Nothing to do: all is there already | One sentence on stdout, such as `bark is already in Codex.` |
+| 4 | The extension does not find its agent program | One sentence on stdout. It is no fault |
+| 1 | It cannot say, or `--write` would refuse | The reason on stderr, nothing on stdout |
+
+- **What is shown is what `--write` does.** Whatever `--write` would refuse before it changes anything, `setup` alone refuses
+  too, with 1: an entry that somebody else made, a file that it cannot read. Nobody shall say yes to a plan that then fails.
+- **3 also when somebody turned bark off there** and setup would not turn it on. The sentence says so.
+- **4 comes before all else**, whatever the files of the agent program hold: bark then asks and writes nothing there. And
+  only here: with `--write` or `--remove` a missing agent program is a fault, and ends with 1 as every other one.
+- **4 says what was looked for**, such as that `codex` is not on the PATH, and not that the agent program is not installed:
+  somebody may start theirs in another way.
+- **Say in the plan what `--write` will complain about after it has written**, such as that Claude Code has all hooks turned
+  off.
+- **Within 10 seconds, and in at most 16 KiB.** bark ends an extension that takes longer. A plan that is longer counts as 1:
+  nobody says yes to a plan that was cut.
+- **Not 2.** A program gives that for a command line that it does not know.
+- **`bark setup` itself ends with 0** for 0, 3 and 4. The numbers are for bark.
+
+In bark's repository they are `bark_client::NOTHING_TO_DO` and `bark_client::NOT_INSTALLED`.
 
 ## `state`
 
