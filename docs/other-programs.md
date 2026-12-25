@@ -9,12 +9,22 @@ bark, and never show what a message says.
   acknowledged. `process` is the Claude Code session: its `pid`, and when it `started`, in clock ticks since the computer
   did (field 22 of `/proc/<pid>/stat`), or on a Mac in seconds since 1970. `session` is the id that the last session in it
   had in Claude Code, also when it is `away`. Bark did not verify it, and the same one may be in two folders.
-- **`machines`** are the paired ones: `name`, `connected`, `paired_at`, and `why` not connected, in words.
+- **`machines`** are the paired ones: `name`, `key`, `connected`, `paired_at`, and `why` not connected, in words. The `key` is
+  the one that `bark peers` prints. It stays the same when you pair the machine again with another name.
 - **`queued`** says how many `messages` are on their way `to` a session, `since` when, and why they are `held_back`.
 - **`messages`** in the log have the names from when they were sent, and `from_mailbox` and `to_mailbox` where the mailbox is
-  on this machine. `in_reply_to` is the message that one answers. `behind` says why the one before it is held back, which
-  this one waits for.
+  on this machine. Where it is on another machine, `from_machine` or `to_machine` is the `key` of that machine. The name after
+  the `@` is the one that the machine has now, or its key once it is not paired any more. `in_reply_to` is the message that
+  one answers. `behind` says why the one before it is held back, which this one waits for.
 - **`steps`** are `queued`, `held_back`, `delivered`, `arrived` (from another machine), `listed`, and one of three that end the
-  message: `acknowledged`, `expired` or `refused`. `held_back` and `refused` have a `reason`, such as `mailbox_full`.
+  message: `acknowledged`, `expired` or `refused`. `held_back` and `refused` have a `reason`.
+- **A `reason`**, also in `behind` and in the `held_back` of `queued`, is `mailbox_full`, `unknown_recipient`, `too_large`,
+  `too_deep`, `bad_signature`, `not_theirs` or `unpaired`. Only `mailbox_full` holds a message back, and bark tries again. Each
+  of the others ends it. [What became of it](reference.md#what-became-of-it) says each in words.
+- **A message to another machine never gets `listed` here.** That machine tells only that it has the message, which is
+  `delivered`, and how it ended. `listed` is in the log of that machine.
+- **How long:** a message waits for its session for 30 days, or as long as `message_ttl` says, and one to everybody for 24
+  hours. Then it is `expired`. The mailbox of a session that is `away` stays for 30 days after its last session; what still waits
+  in it expires then. A message stays in the log for 30 days after it ended.
 - What bark does not know is left out. New fields and words may be added: ignore those that you do not know. `version` goes up
   only if one goes away or means something else.
