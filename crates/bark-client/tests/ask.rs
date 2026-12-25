@@ -65,6 +65,22 @@ fn a_program_that_hangs_is_ended_with_its_children() {
     gone(&note);
 }
 
+/// It left its group for the one of whoever asks, so what ends the group does not reach it.
+#[test]
+fn a_program_that_hangs_in_another_group_is_ended_too() {
+    let folder = tempfile::tempdir().unwrap();
+    let note = folder.path().join("child");
+    let does = "open(my $note, '>', $ARGV[0]); print $note $$; close($note); \
+        setpgrp(0, getpgrp(getppid())) or die; sleep 61";
+    let mut perl = Command::new("perl");
+    perl.args(["-e", does]).arg(&note);
+    let started = Instant::now();
+    let silent = ask(&mut perl, Duration::from_millis(300), MOST);
+    assert_eq!(silent.err(), Some(Unanswered::Silent));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    gone(&note);
+}
+
 /// The program has ended, and something it started still holds its output.
 #[test]
 fn a_child_that_keeps_the_output_open_holds_up_nothing() {

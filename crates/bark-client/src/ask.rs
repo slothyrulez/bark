@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process_group};
 
-/// After the program has ended, for what it printed last.
+/// After the program was killed, for its end. And after that, for what it printed last.
 const GRACE: Duration = Duration::from_secs(1);
 const INTERVAL: Duration = Duration::from_millis(10);
 
@@ -35,8 +35,9 @@ pub enum Unanswered {
 }
 
 /// Runs the program and gives what it printed. It gets no input, and at most `most` bytes are kept of each of its
-/// two outputs. When it has ended, or when `patience` is over, it is killed with all that it started: a child may
-/// hold its output open.
+/// two outputs. When it has ended, or when `patience` is over, it is killed, and with it what it started and left
+/// in its group: a child may hold its output open. A child that moved to a group of its own stays. So the answer
+/// comes at the latest two seconds after `patience`, whatever the program does.
 pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Answer, Unanswered> {
     command
         .stdin(Stdio::null())
@@ -60,8 +61,14 @@ pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Ans
             Err(_) => break None,
         }
     };
+    // The group first, for its children. Then the program by itself: it may have left the group.
     let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
-    let _ = child.wait();
+    let _ = child.kill();
+    // Not for ever either: a program that runs as somebody else is not ended by this, and is left then.
+    let until = Instant::now() + GRACE;
+    while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+        std::thread::sleep(INTERVAL);
+    }
     let ended = ended.ok_or(Unanswered::Silent)?;
     // Not for ever: a child that left the group may still hold an output.
     let until = Instant::now() + GRACE;
