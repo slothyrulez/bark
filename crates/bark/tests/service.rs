@@ -9,22 +9,24 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use bark_node::Client;
-use bark_testkit::process::{run, write_program};
+use bark_testkit::process::{LIMIT, run, write_program};
 use bark_testkit::wait::poll_for;
 use place::{BARK, Place};
 use tempfile::TempDir;
 
 /// Takes over two seconds if the file `late` is there, and cannot restart anything if the file `stuck` is.
 /// Notes how it was called and which `XDG_RUNTIME_DIR` it was given, and hangs if the file `hang` is
-/// there, or cannot reach systemd if the file `nobus` is there. `is-enabled` and `is-active` say what the files `enabled` and `active` hold. `start` and
-/// `enable --now` start the node as the unit would, or fail if the file `broken` is there. The service is
-/// then active, unless the file `taken` says that another node runs, or the file `idle` that it starts
-/// nothing. `restart` ends the node that this started, and starts another. If the file `limited`
-/// is there, none of them starts anything until `reset-failed`. `start` takes two and a half seconds if the file `slow` is there.
+/// there: until that file is gone, as it is when the test ends, or until the bark that asked is. Or it
+/// cannot reach systemd if the file `nobus` is there. `is-enabled` and `is-active` say what the files
+/// `enabled` and `active` hold. `start` and `enable --now` start the node as the unit would, or fail if
+/// the file `broken` is there. The service is then active, unless the file `taken` says that another
+/// node runs, or the file `idle` that it starts nothing. `restart` ends the node that this started, and
+/// starts another. If the file `limited` is there, none of them starts anything until `reset-failed`.
+/// `start` takes two and a half seconds if the file `slow` is there.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$HOME/calls"
 echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"
-[ ! -e "$HOME/hang" ] || sleep 30
+while [ -e "$HOME/hang" ] && kill -0 "$PPID" 2>/dev/null; do sleep 0.1; done
 [ ! -e "$HOME/late" ] || sleep 2.2
 [ ! -e "$HOME/nobus" ] || { echo "Failed to connect to user scope bus" >&2; exit 1; }
 case "$2" in
@@ -436,7 +438,7 @@ async fn the_node_starts_in_the_background_when_it_leads_a_session_already() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let until = std::time::Instant::now() + Duration::from_secs(20);
+    let until = std::time::Instant::now() + LIMIT;
     while Client::connect(&place.folders).await.is_err() {
         if std::time::Instant::now() >= until {
             panic!("{:?}", ran.wait_with_output());
@@ -603,12 +605,8 @@ async fn a_session_starts_the_node_itself_when_systemd_hangs() {
     fs::write(home.path("hang"), "").unwrap();
     let began = std::time::Instant::now();
     home.works(&["start-node"]);
-    // Far below the 30 seconds that it hangs, also on a busy computer: this run starts a second bark.
-    assert!(
-        began.elapsed() < Duration::from_secs(15),
-        "{:?}",
-        began.elapsed()
-    );
+    // It would hang without end. Far below that, also on a busy computer: this run starts a second bark.
+    assert!(began.elapsed() < LIMIT, "{:?}", began.elapsed());
     assert!(Client::connect(&home.place.folders).await.is_ok());
 }
 
@@ -674,7 +672,8 @@ async fn a_session_waits_at_most_three_seconds_for_the_service() {
     // Enabled, but systemd starts nothing.
     fs::write(home.path("idle"), "").unwrap();
     run(&mut home.command(&["service", "--write"]));
-    // Three seconds in all, not three for systemd and then three more for its node.
+    // Three seconds in all, not three for systemd and then three more for its node. The two differ by
+    // bark's own three seconds, so this limit cannot be wide: on a very busy computer it may fail.
     fs::write(home.path("slow"), "").unwrap();
     let began = std::time::Instant::now();
     home.works(&["start-node"]);
@@ -739,12 +738,8 @@ fn showing_waits_for_systemd_only_a_moment() {
     fs::write(home.path("hang"), "").unwrap();
     let began = std::time::Instant::now();
     let said = home.works(&["service"]);
-    // Far below the 30 seconds that it hangs, also on a busy computer.
-    assert!(
-        began.elapsed() < Duration::from_secs(15),
-        "{:?}",
-        began.elapsed()
-    );
+    // It would hang without end. Far below that, also on a busy computer.
+    assert!(began.elapsed() < LIMIT, "{:?}", began.elapsed());
     assert!(
         said.contains("could not ask systemd") && said.contains("in time"),
         "{said}"

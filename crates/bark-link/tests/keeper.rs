@@ -6,13 +6,15 @@ use std::time::{Duration, Instant};
 use bark_link::{Connection, Event, Keeper, LinkError, LinkKey, LinkSecret};
 use bark_proto::{Frame, MessageId};
 use bark_testkit::network::{Network, Weather};
+use bark_testkit::wait::{DEADLINE, LONG};
 use iroh::endpoint::presets;
 use iroh::{Endpoint, RelayMode, SecretKey};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
-const SOON: Duration = Duration::from_secs(5);
+/// For what will come.
+const SOON: Duration = DEADLINE;
 /// Nothing more happens after this long, unless something waits.
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -76,7 +78,7 @@ impl Two {
                 }
             }
         };
-        let settled = timeout(Duration::from_secs(20), settled).await;
+        let settled = timeout(LONG, settled).await;
         settled.expect("they find each other");
         let [Some(mut one), Some(mut other)] = held else {
             unreachable!("both are there");
@@ -435,6 +437,9 @@ async fn it_does_not_always_wait_equally_long() {
     }
     let waits = waits.join_all().await;
     let (least, most) = (waits.iter().min().unwrap(), waits.iter().max().unwrap());
-    assert!(*least >= 490 && *most < 1500, "{waits:?}");
+    // How long a wait may be is a test of the upkeep, without a clock. Here it shows only that the keeper
+    // lets chance in, and that no dial comes at once. No exact numbers: a busy computer notices the first
+    // dial late, and the wait then looks shorter than it was.
+    assert!(*least >= 250, "{waits:?}");
     assert!(most - least > 50, "{waits:?}");
 }

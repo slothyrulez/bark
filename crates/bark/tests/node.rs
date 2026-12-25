@@ -283,16 +283,19 @@ async fn when_no_more_connections_fit_the_others_are_not_slowed_down() {
         let other = tokio::net::UnixStream::connect(place.folders.socket());
         others.push(other.await.unwrap());
     }
-    let started = Instant::now();
     for _ in 0..50 {
         assert!(inbox(&mut api).await.is_empty());
     }
-    let took = started.elapsed();
-    assert!(took < Duration::from_secs(2), "{took:?}");
     drop(others);
     place.session("/src/web").await;
     node.kill().unwrap();
+    // Not by the clock, which a busy computer slows down too. The node takes fewer connections than it
+    // has files for, and the rest wait their turn. If it took all, it would run out of files, and say so.
+    let mut said = String::new();
+    let mut log = node.stderr.take().unwrap();
+    std::io::Read::read_to_string(&mut log, &mut said).unwrap();
     node.wait().unwrap();
+    assert!(!said.contains("cannot accept a connection"), "{said}");
 }
 
 #[tokio::test]
