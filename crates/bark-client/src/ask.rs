@@ -1,0 +1,136 @@
+//! A question to another program: an extension, or the agent program that an extension knows. Neither may
+//! hold up bark, whatever it does.
+
+use std::io::{ErrorKind, Read};
+use std::os::unix::process::CommandExt as _;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process_group};
+
+/// After the program was killed, for its end. Or after it ended by itself, for what it printed last.
+const GRACE: Duration = Duration::from_secs(1);
+const INTERVAL: Duration = Duration::from_millis(10);
+
+/// How much later than its `patience` the answer of [`ask`] comes at the latest: `GRACE`, and half a second for
+/// the steps between.
+pub const ASK_SLACK: Duration = GRACE.saturating_add(Duration::from_millis(500));
+
+/// How long bark waits for an extension to say how its agent program is set up, which is `state`. For that
+/// the extension asks its agent program, each time with a patience of its own. All of them together, each
+/// with [`ASK_SLACK`], must be over before this: an extension of this repository checks its sum when it is
+/// built.
+pub const STATE_PATIENCE: Duration = Duration::from_secs(10);
+
+/// What a program printed, as far as it was kept, and whether it ended with 0.
+#[derive(Debug)]
+pub struct Answer {
+    pub said: String,
+    /// What it wrote about errors. Often with a path or a value in it: for telling one failure from another, not
+    /// for showing.
+    pub aside: String,
+    pub well: bool,
+    /// It printed more than was kept. `said` is then only the start, and may end in the middle of a line.
+    pub cut: bool,
+}
+
+impl Answer {
+    /// What it printed, line by line. Not a last line that was cut: its start may read as something else,
+    /// as `2.1.7` of `2.1.77`.
+    pub fn lines(&self) -> impl Iterator<Item = &str> {
+        let whole = match self.cut {
+            // After the last line end stands the start of a line, or nothing.
+            true => self.said.rsplit_once('\n').map_or("", |(whole, _)| whole),
+            false => &self.said,
+        };
+        whole.lines()
+    }
+}
+
+/// Why there is no answer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unanswered {
+    /// There is no such program.
+    Missing,
+    Unstarted,
+    /// It did not end in time, and was ended.
+    Silent,
+}
+
+/// Runs the program and gives what it printed. It gets no input, and at most `most` bytes are kept of each of its
+/// two outputs. When it has ended, or when `patience` is over, it is killed, and with it what it started and left
+/// in its group: a child may hold its output open. A child that moved to a group of its own stays. So the answer
+/// comes at the latest [`ASK_SLACK`] after `patience`, whatever the program does.
+pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Answer, Unanswered> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // A group of its own, so that its children end with it.
+        .process_group(0);
+    let mut child = command.spawn().map_err(|error| match error.kind() {
+        ErrorKind::NotFound => Unanswered::Missing,
+        _ => Unanswered::Unstarted,
+    })?;
+    let (said, aside) = (
+        keep(child.stdout.take(), most),
+        keep(child.stderr.take(), most),
+    );
+    let until = Instant::now() + patience;
+    let ended = loop {
+        match child.try_wait() {
+            Ok(None) if Instant::now() < until => std::thread::sleep(INTERVAL),
+            Ok(ended) => break ended,
+            Err(_) => break None,
+        }
+    };
+    // The group first, for its children. Then the program by itself: it may have left the group.
+    let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+    let _ = child.kill();
+    // Not for ever either: a program that runs as somebody else is not ended by this, and is left then.
+    let until = Instant::now() + GRACE;
+    while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+        std::thread::sleep(INTERVAL);
+    }
+    let ended = ended.ok_or(Unanswered::Silent)?;
+    // Not for ever: a child that left the group may still hold an output.
+    let until = Instant::now() + GRACE;
+    let text = |(kept, read): Kept| {
+        let _ = read.recv_timeout(until.saturating_duration_since(Instant::now()));
+        let kept = kept.lock();
+        kept.map(|kept| (String::from_utf8_lossy(&kept.0).into_owned(), kept.1))
+            .unwrap_or_default()
+    };
+    let ((said, cut), (aside, _)) = (text(said), text(aside));
+    Ok(Answer {
+        said,
+        aside,
+        well: ended.success(),
+        cut,
+    })
+}
+
+/// What was read so far and whether there was more than is kept, and the news that there is no more.
+type Kept = (Arc<Mutex<(Vec<u8>, bool)>>, Receiver<()>);
+
+/// Reads an output to its end, also when enough is kept: a program that cannot write does not end.
+fn keep(output: Option<impl Read + Send + 'static>, most: usize) -> Kept {
+    let kept = Arc::new(Mutex::new((Vec::new(), false)));
+    let (done, read) = channel();
+    let keeps = Arc::clone(&kept);
+    std::thread::spawn(move || {
+        let mut part = [0; 4096];
+        let mut output = output;
+        while let Some(Ok(length @ 1..)) = output.as_mut().map(|output| output.read(&mut part)) {
+            if let Ok(mut kept) = keeps.lock() {
+                let room = most.saturating_sub(kept.0.len());
+                kept.0.extend_from_slice(&part[..length.min(room)]);
+                kept.1 |= length > room;
+            }
+        }
+        let _ = done.send(());
+    });
+    (kept, read)
+}

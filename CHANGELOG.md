@@ -23,6 +23,10 @@ that, so there is no way back to 0.2.0.
   `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex or Antigravity gives
   itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of
   another program shows nothing, and nothing of what such a program says is kept
+- **`bark report` asks every `bark-<agent>` next to bark**, not only the one for Claude Code. Its lines have changed: `Claude Code:
+  2.1.7` is now `bark-claude, agent program: 2.1.7`, and the part `Claude Code` is the part `bark-claude`. A program with such a
+  name that is no part of bark gets only `--version`, and a file that everybody can write is not started. For `--version`,
+  `bark-claude` and `bark-codex` print a second line, `bark extension 1`, by which bark knows them
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
@@ -83,6 +87,10 @@ that, so there is no way back to 0.2.0.
 - **`bark log` keeps the order of messages from the same millisecond.** They were the wrong way round
 - **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on
   and the next one shows the mail
+- **`bark setup` no longer repeats text from Claude Code's files as it is.** A file that is not the JSON it expects is named
+  with line and column, not with what it holds. A hook of somebody else that runs bark is shown as one word in quotes, and what
+  `claude` says when it fails, or the node when it does not start, is moved in under a line of bark. There and in the paths,
+  line breaks and codes for the terminal are written out
 - **A message that wakes a session no longer looks like an error there.** Run `bark setup --write` once after the update, and
   start your sessions again
 - **`send` says what happened to a message for another machine.** It waits up to a second for that machine, so it normally says

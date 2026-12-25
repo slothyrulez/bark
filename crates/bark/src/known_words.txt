@@ -15,6 +15,7 @@ all
 allocate
 allowed
 alone
+alpha
 already
 also
 amd
@@ -29,6 +30,7 @@ argument
 arm
 arrived
 as
+ask
 asking
 assign
 at
@@ -46,6 +48,7 @@ been
 before
 believes
 belongs
+beta
 between
 both
 bounds
@@ -72,6 +75,7 @@ close
 closed
 cloud
 code
+codex
 column
 comes
 comma
@@ -130,7 +134,9 @@ expect
 expected
 expired
 expiry
+extension
 failed
+fails
 fe
 field
 fields
@@ -319,6 +325,7 @@ queued
 quiet
 quota
 raspi
+rc
 reach
 read
 refused
@@ -421,6 +428,7 @@ type
 u
 udp
 unavailable
+understood
 unique
 unknown
 unpair

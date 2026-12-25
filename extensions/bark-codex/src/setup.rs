@@ -5,7 +5,10 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
+use bark_client::shown::{self, path, said, visible};
+use bark_client::{ASK_SLACK, Answer, STATE_PATIENCE, Unanswered, ask, is_version};
 use serde_json::{Map, Value};
 
 use crate::Result;
@@ -23,9 +26,11 @@ const PLACE: &str = "CODEX_HOME";
 
 const OTHER: &str = "Codex has another server with the name bark, so nothing changed";
 
-/// How much is shown of a text that somebody else wrote, in characters, and of what Codex wrote, in lines.
-const LONGEST: usize = 300;
-const MOST_LINES: usize = 20;
+/// For `state`: how long Codex may need for each of its two answers, and how much of one is read. bark does not
+/// wait longer than `STATE_PATIENCE` for all of `state`, so a change that goes over it does not build.
+const AGENT: Duration = Duration::from_secs(3);
+const _: () = assert!(2 * (AGENT.as_millis() + ASK_SLACK.as_millis()) < STATE_PATIENCE.as_millis());
+const MOST: usize = 16 * 1024;
 
 /// The entry named `bark` among the servers of Codex.
 #[derive(PartialEq)]
@@ -163,7 +168,7 @@ fn starts(entry: &toml::Table, command: &str) -> bool {
 }
 
 fn still(what: &str, asked: &[impl AsRef<str>]) -> Box<dyn std::error::Error> {
-    let asked = shown(asked);
+    let asked = shown::command(asked);
     format!("bark is still {what} Codex, though `codex {asked}` did not fail").into()
 }
 
@@ -218,7 +223,7 @@ fn plan(add: &[String], replaced: Option<&str>, file: &str) -> String {
         {server}\n\ncodex {}\n\n\
         Codex keeps it in {file}.\n{}\
         `setup --write` adds it, and `setup --remove` takes it out again.\n",
-        shown(add),
+        shown::command(add),
         replaced.unwrap_or_default(),
     )
 }
@@ -259,71 +264,6 @@ fn settings(place: Option<&str>) -> Result<PathBuf> {
     Ok(folder.join("config.toml"))
 }
 
-/// Whether a terminal shows this character as itself and in its own place. Letters of other alphabets only in a
-/// path, which somebody must know again. But not those that show as nothing, or on the sign before them.
-fn shows(it: char, letters: bool) -> bool {
-    let unseen = matches!(it, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}')
-        || matches!(it, '\u{300}'..='\u{36F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}')
-        || matches!(it, '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}');
-    it == ' ' || it.is_ascii_graphic() || (letters && it.is_alphanumeric() && !unseen)
-}
-
-/// A text as bark shows it among its own words, whoever wrote it: a file that Codex reads, Codex about such a
-/// file, or the user. Whatever could start a line, move the cursor or hide is written out. Then the backslash
-/// too, so that the text can be told from what was written out.
-fn visible(text: &str, letters: bool) -> String {
-    if text.chars().all(|it| shows(it, letters)) {
-        return text.into();
-    }
-    let mut seen = String::new();
-    for it in text.chars() {
-        if it != '\\' && shows(it, letters) {
-            seen.push(it);
-        } else {
-            seen.extend(it.escape_default());
-        }
-    }
-    seen
-}
-
-/// The start of a text, as much as somebody reads, and the word for it when the rest was cut.
-fn start(text: &str) -> (String, &'static str) {
-    let mut rest = text.chars();
-    let start = rest.by_ref().take(LONGEST).collect();
-    let cut = if rest.next().is_some() {
-        "… (cut)"
-    } else {
-        ""
-    };
-    (start, cut)
-}
-
-/// Such a text as one word, in quotes unless it is plain.
-fn said(text: &str, letters: bool) -> String {
-    let (start, cut) = start(text);
-    format!("{}{cut}", word(&visible(&start, letters)))
-}
-
-/// A path that somebody must know again.
-pub fn path(path: &Path) -> String {
-    said(&path.to_string_lossy(), true)
-}
-
-/// As somebody would type it in a shell, as long as nothing in it had to be written out.
-fn shown(args: &[impl AsRef<str>]) -> String {
-    let words = args.iter().map(|arg| word(&visible(arg.as_ref(), true)));
-    words.collect::<Vec<_>>().join(" ")
-}
-
-fn word(text: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=".contains(c);
-    // Empty is a word too, and without quotes nobody would see it.
-    if !text.is_empty() && text.chars().all(plain) {
-        return text.into();
-    }
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
 /// Whether a program with this path is bark, wherever it is.
 fn is_bark(path: &str) -> bool {
     Path::new(path)
@@ -355,6 +295,61 @@ fn checked(program: &Path) -> Result<&str> {
     Ok(text)
 }
 
+/// For a bug report: the version of Codex after `agent: `, then how bark's server stands there. Only sentences
+/// from here, and the number of the version: Codex prints the variables of an entry in full and repeats its files
+/// in its errors, and none of that belongs in a report.
+pub fn state(program: Option<&Path>) -> String {
+    // Every machine gets every extension, so this is the usual case.
+    let Ok(codex) = self::program() else {
+        return "agent: not found\n".into();
+    };
+    let asked = |args: &[&str]| {
+        let mut codex = Command::new(&codex);
+        // From the root, as `ran` does and for the same reason.
+        ask(codex.args(args).current_dir("/"), AGENT, MOST)
+    };
+    let said = match asked(&["--version"]) {
+        Ok(answer) => answer,
+        Err(Unanswered::Missing) => return "agent: not found\n".into(),
+        Err(Unanswered::Unstarted) => return "agent: does not start\n".into(),
+        // It is not asked a second time.
+        Err(Unanswered::Silent) => return "agent: does not answer\n".into(),
+    };
+    // `codex-cli 0.180.0`, and only a line that is that as a whole: a number somewhere in what Codex prints may
+    // be anything.
+    let version = |line| str::strip_prefix(line, "codex-cli ").filter(|it| is_version(it));
+    let agent = said.lines().find_map(version);
+    let agent = agent.unwrap_or("says nothing");
+    let stands = stands(asked(&GET), program.and_then(Path::to_str));
+    format!("agent: {agent}\nServer: {stands}\n")
+}
+
+/// How bark's server stands in Codex, in one of a few fixed sentences.
+fn stands(answer: std::result::Result<Answer, Unanswered>, program: Option<&str>) -> &'static str {
+    let Ok(answer) = answer else {
+        return "Codex fails";
+    };
+    let Ok(place) = place() else {
+        return "not understood";
+    };
+    let place = place.as_deref();
+    if !answer.well {
+        // As `server` tells them apart. What Codex wrote is compared here, and goes nowhere.
+        return match answer.aside.lines().next_back() == Some(NO_SERVER) {
+            true => "missing",
+            false => "Codex fails",
+        };
+    }
+    match understood(&answer.said, program, place) {
+        Ok(Server::Missing) => "missing",
+        Ok(Server::Current { enabled: true }) => "starts this bark",
+        Ok(Server::Current { enabled: false }) => "starts this bark, turned off",
+        Ok(Server::Old { .. }) => "starts another bark than this one",
+        Err(error) if error.to_string() == OTHER => "another server has the name",
+        Err(_) => "not understood",
+    }
+}
+
 /// Asks Codex, which may keep its servers in more than one file.
 fn server(program: Option<&str>, place: Option<&str>) -> Result<Server> {
     let ran = ran(&GET)?;
@@ -362,13 +357,17 @@ fn server(program: Option<&str>, place: Option<&str>) -> Result<Server> {
     if !ran.status.success() && wrote.lines().next_back() == Some(NO_SERVER) {
         return Ok(Server::Missing);
     }
-    let answer = printed(&GET, &ran)?;
+    understood(&printed(&GET, &ran)?, program, place)
+}
+
+/// What Codex printed about its server `bark`, read.
+fn understood(answer: &str, program: Option<&str>, place: Option<&str>) -> Result<Server> {
     let odd = |why: &str| {
-        let asked = shown(&GET);
+        let asked = shown::command(&GET);
         format!("`codex {asked}` said something else than expected ({why}), so nothing changed")
     };
     // Not the error's own text: it repeats what it found, and Codex prints the variables of an entry in full.
-    let server: Map<String, Value> = serde_json::from_str(&answer).map_err(|error| {
+    let server: Map<String, Value> = serde_json::from_str(answer).map_err(|error| {
         let (line, column) = (error.line(), error.column());
         odd(&format!(
             "no entry as JSON, at line {line}, column {column}"
@@ -445,20 +444,8 @@ fn printed(args: &[impl AsRef<str>], ran: &Output) -> Result<String> {
     if ran.status.success() {
         return Ok(String::from_utf8_lossy(&ran.stdout).into_owned());
     }
-    // Codex repeats what its files say. Led in and moved in, no line of it reads as one of bark.
-    let why = String::from_utf8_lossy(&ran.stderr);
-    let mut lines = why.trim().lines();
-    let mut said = String::new();
-    for line in lines.by_ref().take(MOST_LINES) {
-        let (start, cut) = start(line);
-        match visible(&start, false) {
-            line if line.is_empty() => said.push('\n'),
-            line => said.push_str(&format!("\n    {line}{cut}")),
-        }
-    }
-    let more = lines.count();
-    if more > 0 {
-        said.push_str(&format!("\n    … ({more} more lines)"));
-    }
-    Err(format!("`codex {}` failed. Codex said:{said}", shown(args)).into())
+    // Codex repeats what its files say, so it is led in and moved in.
+    let said = shown::moved_in(&String::from_utf8_lossy(&ran.stderr));
+    let asked = shown::command(args);
+    Err(format!("`codex {asked}` failed. Codex said:{said}").into())
 }

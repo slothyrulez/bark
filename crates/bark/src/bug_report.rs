@@ -2,31 +2,22 @@
 //! and goes nowhere by itself. Whatever is broken, it says so and goes on.
 
 use std::fs::File;
-use std::io::{
-    self, BufRead as _, BufReader, ErrorKind, Read as _, Seek as _, SeekFrom, Write as _,
-};
+use std::io::{self, ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc::channel;
-use std::time::Duration;
 
 use bark_node::{
     Config, Folders, History, LinkState, MachineKey, NOT_KNOWN, Presence, Reply, Request, Status,
     Step, Track, VERSION,
 };
 use jiff::Timestamp;
-use rustix::process::{Pid, Signal, kill_process_group};
 use rustix::system::uname;
 
-use crate::claude;
-use crate::private::{HIDDEN, Names, version};
+use crate::extension;
+use crate::private::{self, HIDDEN, Names, own_version_or_hidden};
 use crate::report::{Done, ask_if_running, print};
 use crate::words::refused;
 
-/// How long Claude Code may need to say its version.
-const PATIENCE: Duration = Duration::from_secs(5);
 const MESSAGES: usize = 50;
 const LINES: usize = 200;
 /// Of the end of the log, in bytes.
@@ -36,17 +27,18 @@ pub fn write() -> Done {
     let folders = Folders::locate(|name| std::env::var_os(name))?;
     let mut names = Names::default();
     let (node, status, log) = ask(&mut names);
-    let parts = [
-        ("Versions", versions(&node)),
-        ("Claude Code", claude::state(&mut names)),
-        ("Settings", settings(&folders, &mut names)),
-        ("Status", status),
-        (&format!("The newest {MESSAGES} messages"), log),
+    let (versions, extensions) = versions(&node, &mut names);
+    let mut parts = vec![("Versions".to_owned(), versions)];
+    parts.extend(extensions);
+    parts.extend([
+        ("Settings".into(), settings(&folders, &mut names)),
+        ("Status".into(), status),
+        (format!("The newest {MESSAGES} messages"), log),
         (
-            &format!("The last {LINES} lines of the log"),
+            format!("The last {LINES} lines of the log"),
             end(&folders, &mut names),
         ),
-    ];
+    ]);
     let mut text = format!(
         "bark report\n\nNo text of a message is in it. Names, addresses and keys have numbers instead. \
         {HIDDEN} stands for a\nword that bark does not know, which may be private. What stays: when messages were sent, and how long they\nare. All times are UTC.\n"
@@ -90,7 +82,7 @@ type Lines = Vec<String>;
 /// asked again.
 fn ask(names: &mut Names) -> (String, Lines, Lines) {
     let node = match ask_if_running(&Request::Version) {
-        Ok(Some(Reply::Version(its))) => version(&its),
+        Ok(Some(Reply::Version(its))) => own_version_or_hidden(&its),
         Ok(Some(_)) => "does not say, so it is an older one".into(),
         Ok(None) => {
             return (
@@ -145,48 +137,39 @@ fn odd(reply: Result<Option<Reply>, Box<dyn std::error::Error>>, names: &mut Nam
     }
 }
 
-fn versions(node: &str) -> Lines {
-    let mut lines = vec![format!("bark: {}", version(&VERSION))];
+/// Of bark and of each extension next to it, and for each extension a part with what it says about its agent
+/// program. Their titles are the names of the files as far as bark knows their words, never a word of the
+/// extension.
+fn versions(node: &str, names: &mut Names) -> (Lines, Vec<(String, Lines)>) {
+    let mut lines = vec![format!("bark: {}", own_version_or_hidden(&VERSION))];
     if !node.is_empty() {
         lines.push(format!("Node: {node}"));
     }
-    lines.push(format!("bark-claude: {}", claude::version()));
-    lines.push(format!("Claude Code: {}", claude()));
-    let release = uname();
-    let release = version(&release.release().to_string_lossy());
+    let mut parts = Vec::new();
+    let extensions = extension::all();
+    if extensions.is_empty() {
+        lines.push("Extensions: none next to bark".into());
+    }
+    for name in extensions {
+        // Not the name as it is: somebody chose it.
+        let file = private::extension(&name);
+        match extension::version(&name) {
+            Ok(version) => {
+                lines.push(format!("{file}: {version}"));
+                let state = extension::state(&name, names);
+                lines.push(format!("{file}, agent program: {}", state.agent));
+                if !state.lines.is_empty() {
+                    parts.push((file, state.lines));
+                }
+            }
+            Err(why) => lines.push(format!("{file}: {why}")),
+        }
+    }
+    let system = uname();
+    let release = private::release(&system.release().to_string_lossy());
     let (system, machine) = (std::env::consts::OS, std::env::consts::ARCH);
     lines.push(format!("System: {system} {release}, {machine}"));
-    lines
-}
-
-fn claude() -> String {
-    let mut claude = Command::new("claude");
-    claude.arg("--version").stdin(Stdio::null());
-    // A group of its own, so that its children end with it.
-    claude
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let mut claude = match claude.spawn() {
-        Ok(claude) => claude,
-        Err(error) if error.kind() == ErrorKind::NotFound => return "not found".into(),
-        Err(_) => return "does not start".into(),
-    };
-    let (sender, said) = channel();
-    let output = claude.stdout.take();
-    std::thread::spawn(move || {
-        let mut said = String::new();
-        // Not to its end, because a child may hold it open.
-        let _ = output.map(|output| BufReader::new(output.take(1000)).read_line(&mut said));
-        let _ = sender.send(said);
-    });
-    let said = said.recv_timeout(PATIENCE);
-    let _ = kill_process_group(Pid::from_child(&claude), Signal::KILL);
-    let _ = claude.wait();
-    match said {
-        Ok(said) => version(said.split_whitespace().next().unwrap_or("says nothing")),
-        Err(_) => "does not answer".into(),
-    }
+    (lines, parts)
 }
 
 fn settings(folders: &Folders, names: &mut Names) -> Lines {

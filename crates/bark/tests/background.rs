@@ -130,7 +130,7 @@ async fn comes_back(other: &mut Server, name: &str) {
 
 /// What the agent in the background hears before a prompt.
 fn prompt(place: &Place) -> String {
-    place::extension();
+    place::extension("claude");
     let mut child = Command::new(BARK)
         .args(["hook", "unread"])
         .envs(place.environment())
