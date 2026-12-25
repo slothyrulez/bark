@@ -228,8 +228,9 @@ fn nothing_private_is_in_it() {
         assert!(!report.contains(&id.to_string()), "{report}");
     }
 
+    let own = format!("bark-claude: {}", own());
     for line in [
-        concat!("bark-claude: ", env!("CARGO_PKG_VERSION")),
+        own.as_str(),
         "bark-claude, agent program: 2.1.7",
         "Node: 9.9.9 (***)",
         "listen: set, port 7000",
@@ -335,15 +336,19 @@ fn the_version_of_the_node_is_shown_as_that_of_an_extension() {
     }
 }
 
+/// Which one this build says it is: with the commit, if whoever built it named one.
+fn own() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match option_env!("BARK_COMMIT") {
+        None | Some("") => version.to_owned(),
+        Some(commit) => format!("{version} ({commit})"),
+    }
+}
+
 /// As whoever built it named the commit: `make install` says `-dirty` when files were changed.
 #[test]
 fn it_says_which_bark_it_is() {
-    let version = env!("CARGO_PKG_VERSION");
-    let own = match option_env!("BARK_COMMIT") {
-        None | Some("") => version.to_owned(),
-        Some(commit) => format!("{version} ({commit})"),
-    };
-    has(&User::new().report(), &format!("bark: {own}"));
+    has(&User::new().report(), &format!("bark: {}", own()));
 }
 
 #[test]

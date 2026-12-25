@@ -10,9 +10,15 @@ fn bark(args: &[&str]) -> Output {
 fn version_names_the_program_and_its_version() {
     let ran = bark(&["--version"]);
     assert!(ran.status.success());
+    // With the commit, if whoever built it named one.
+    let version = env!("CARGO_PKG_VERSION");
+    let own = match option_env!("BARK_COMMIT") {
+        None | Some("") => version.to_owned(),
+        Some(commit) => format!("{version} ({commit})"),
+    };
     assert_eq!(
         String::from_utf8_lossy(&ran.stdout),
-        format!("bark {}\n", env!("CARGO_PKG_VERSION"))
+        format!("bark {own}\n")
     );
 }
 
