@@ -69,6 +69,7 @@ pub fn setup(write: bool, program: &Path) -> Result<String> {
         }
         Server::Old { command } => {
             if let Some(why) = stays(&settings, &command) {
+                let command = quoted(&command);
                 let starts =
                     format!("server `bark` in Codex starts {command}, and it is left alone");
                 return if write {
@@ -88,12 +89,15 @@ pub fn setup(write: bool, program: &Path) -> Result<String> {
     if found()? != (Server::Current { enabled: true }) {
         return Err(still("not in", &add));
     }
-    Ok(
-        "bark is in Codex now. New sessions have its tools, and sessions that were open before \
+    // `add` wrote a new entry: comments in the old one are gone with it.
+    let replaced =
+        replaced.map(|command| format!(", in place of the one that started {}", quoted(&command)));
+    Ok(format!(
+        "bark is in Codex now{}. New sessions have its tools, and sessions that were open before \
         must be started again.\n\
-        bark cannot wake a Codex session yet: it sees its mail when it calls `inbox`.\n"
-            .into(),
-    )
+        bark cannot wake a Codex session yet: it sees its mail when it calls `inbox`.\n",
+        replaced.unwrap_or_default()
+    ))
 }
 
 /// Why the entry of another bark stays as it is, if it must: `codex mcp add` writes a new one, and all that
@@ -129,15 +133,12 @@ fn stays(settings: &Path, command: &str) -> Option<String> {
             .is_none_or(|env| env.keys().any(|name| name != PLACE)),
         _ => true,
     };
-    let names = entry
-        .iter()
-        .filter(own)
-        .map(|(name, _)| format!("`{name}`"));
-    let mut names: Vec<_> = names.collect();
+    let mut names: Vec<_> = entry.iter().filter(own).map(|(name, _)| name).collect();
     // Not as the file has them, nor as this program was built.
     names.sort_unstable();
     (!names.is_empty()).then(|| {
-        let names = names.join(", ");
+        let names = names.iter().map(|name| format!("`{}`", quoted(name)));
+        let names = names.collect::<Vec<_>>().join(", ");
         format!(
             "somebody set {names} for it, which `codex mcp add` would drop. `setup --remove` takes it out"
         )
@@ -154,6 +155,7 @@ fn still(what: &str, asked: &[impl AsRef<str>]) -> Box<dyn std::error::Error> {
 
 fn plan(add: &[String], replaced: Option<&str>, settings: &Path) -> String {
     let replaced = replaced.map(|command| {
+        let command = quoted(command);
         format!("It would replace the server `bark` that is there now, which starts {command}.\n")
     });
     format!(
@@ -201,6 +203,25 @@ fn settings(place: Option<&str>) -> Result<PathBuf> {
             .join(".codex"),
     };
     Ok(folder.join("config.toml"))
+}
+
+/// Text that somebody else wrote, as bark shows it among its own words: a file that Codex reads, or Codex about
+/// such a file. Whatever could start a line or move the cursor is written out.
+fn visible(text: &str) -> String {
+    let mut seen = String::new();
+    for it in text.chars() {
+        if it != '\\' && (it.is_alphanumeric() || it == ' ' || it.is_ascii_graphic()) {
+            seen.push(it);
+        } else {
+            seen.extend(it.escape_default());
+        }
+    }
+    seen
+}
+
+/// The same as one word, in quotes unless it is plain.
+fn quoted(text: &str) -> String {
+    shown(&[visible(text)])
 }
 
 /// As somebody would type it in a shell.
@@ -307,6 +328,12 @@ fn printed(args: &[impl AsRef<str>], ran: &Output) -> Result<String> {
     if ran.status.success() {
         return Ok(String::from_utf8_lossy(&ran.stdout).into_owned());
     }
+    // Codex repeats what its files say. Led in and moved in, no line of it reads as one of bark.
     let why = String::from_utf8_lossy(&ran.stderr);
-    Err(format!("`codex {}` failed: {}", shown(args), why.trim()).into())
+    let lines = why.trim().lines().map(|line| match visible(line) {
+        line if line.is_empty() => "\n".into(),
+        line => format!("\n    {line}"),
+    });
+    let (asked, lines) = (shown(args), lines.collect::<String>());
+    Err(format!("`codex {asked}` failed. Codex said:{lines}").into())
 }
