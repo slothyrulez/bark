@@ -90,8 +90,10 @@ fn remove(files: &Files) -> Result<String, String> {
         };
         rewrite(&files.hooks, None).map_err(|why| format!("{why}{after}"))?;
     }
+    // Seen in an open window of Antigravity 1.6.4: the hook was gone at its next prompt, the server stayed.
     let mut said =
-        "bark is no longer in Antigravity. Windows that are open now keep it until they end.\n"
+        "bark is no longer in Antigravity. A window that is open now keeps bark's tools until it \
+        ends, and is no longer told of mail.\n"
             .to_owned();
     // Somebody set that, and it went with the entry.
     if let Some(more) = more.filter(|more| !more.is_empty()) {
@@ -497,8 +499,8 @@ impl<'a> Plan<'a> {
             ));
         }
         Ok(format!(
-            "bark is in Antigravity now. New windows have its tools, and windows that were open before must be \
-            started again.\n\
+            "bark is in Antigravity now. Start windows that are open now again: they do not have bark's tools \
+            yet.\n\
             Antigravity asks before the first call of each tool whether it may call it. After its first call, a \
             window is told at each prompt how much mail is unread.\n\
             bark cannot wake an Antigravity window yet.\n{replaced}{notes}"

@@ -103,15 +103,16 @@ esac
 /// Without an option, with `--write`, with `--remove`.
 const MODES: [&[&str]; 3] = [&[], &["--write"], &["--remove"]];
 
-const NOW: &str = "bark is in Antigravity now. New windows have its tools, and windows that were open before \
-    must be started again.\n\
+const NOW: &str = "bark is in Antigravity now. Start windows that are open now again: they do not have bark's \
+    tools yet.\n\
     Antigravity asks before the first call of each tool whether it may call it. After its first call, a window is \
     told at each prompt how much mail is unread.\n\
     bark cannot wake an Antigravity window yet.\n";
 const ALREADY: &str = "bark is already in Antigravity.\n";
 const NOT: &str = "bark is not in Antigravity.\n";
-const GONE: &str =
-    "bark is no longer in Antigravity. Windows that are open now keep it until they end.\n";
+/// A signed-in window showed it: after `--remove` it still had the tools, and its next prompt came without the line.
+const GONE: &str = "bark is no longer in Antigravity. A window that is open now keeps bark's tools until it ends, \
+    and is no longer told of mail.\n";
 const SERVER_OFF: &str = "Its server is turned off there: `agy mcp enable bark` turns it on.\n";
 
 const OLD: &str = "/old/place/bark";

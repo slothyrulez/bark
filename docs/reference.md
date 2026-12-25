@@ -245,6 +245,7 @@ bark to name. `--write` fails over what stops it, and changes nothing then. What
 
 `--remove` takes out only what is bark's. A server `bark` that starts no bark stays, and so does anything else under that name
 among the hooks: it says so, and you take them out by hand if they shall go.
+A window that is open keeps bark's tools until it ends, and is no longer told of mail.
 
 A server starts a bark when its command has the name `bark` and `mcp` is its only argument, with its keys spelled as Antigravity
 writes them. Antigravity reads `Command` as `command`, and goes to a `url` or a `serverUrl` in place of the command, so an entry
