@@ -219,7 +219,7 @@ The hook, in /home/you/.gemini/config/hooks.json:
     "PreInvocation": [
       {
         "type": "command",
-        "command": "/home/you/.local/bin/bark-agy hook",
+        "command": "exec /home/you/.local/bin/bark-agy hook",
         "timeout": 5
       }
     ]
@@ -234,19 +234,24 @@ The hook, in /home/you/.gemini/config/hooks.json:
 
 Without an option it shows only what is still to do. When something stops it, it says what, and what you can do about it. That
 is no failure without an option: there it fails only when it could not read the files, or could not make its plan, as without a
-bark to name. `--write` and `--remove` fail over what stops them, and change nothing then. What stops it:
+bark to name. `--write` fails over what stops it, and changes nothing then. What stops it:
 
-- a server `bark` that starts no bark, and anything under the name `bark` among the hooks that bark did not write. It leaves them
-  alone, also with `--remove`, so you take them out by hand
-- a server that starts another bark and has more than `agy mcp add` writes, such as an `env`, or that is turned off. `--write`
-  leaves it alone. `--remove` takes it out and says what it had
-- a server of bark that also has a `url` or a `serverUrl`: bark cannot tell which of the two Antigravity uses. `--remove` takes
-  it out
+- a server `bark` that starts no bark. `--remove` leaves it too, says so, and takes out bark's hook
+- anything under the name `bark` among the hooks that bark did not write. `--remove` fails over it too, and you take it out by
+  hand
+- a server that starts another bark and has more than `agy mcp add` writes, such as an `env`, or that is turned off. `--remove`
+  takes it out and says what it had
 - an `mcp_config.json` that is a link: `agy mcp` would put a file of its own in its place
 
-A server starts a bark when its command has the name `bark` and `mcp` is its only argument. `--write` replaces one that starts
-another bark and has nothing more. A server or a hook of bark that you turned off stays off. If the hook cannot be written after
-the server went in, it says so, and `setup --write` again finishes it. `bark-agy --version` says which one this is.
+A server starts a bark when its command has the name `bark` and `mcp` is its only argument, with its keys spelled as Antigravity
+writes them. Antigravity reads `Command` as `command`, and goes to a `url` or a `serverUrl` in place of the command, so an entry
+with one of those is not taken for a bark. `--write` replaces a server that starts another bark and has nothing more. It also
+replaces a hook of bark that is not as bark writes it now, such as one with another `timeout`, and says so. A server or a hook
+of bark that you turned off stays off. If the hook cannot be written after the server went in, it says so, and `setup --write`
+again finishes it.
+
+It writes `hooks.json` whole. Of a key that is there twice it keeps the last, and a number that is too long for a program comes
+back rounded. The bark that it names must be a file that can be run. `bark-agy --version` says which one this is.
 
 ### `bark-agy hook`
 
@@ -257,7 +262,8 @@ one after your prompt:
 bark: 2 unread, 1 listed before, not acknowledged. The tool `inbox` lists them.
 ```
 
-A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. It wakes no window
+A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. The hook speaks only
+for the window right above it: its command starts with `exec`, so that no shell stays between them. It wakes no window
 and starts no node. Antigravity takes one JSON object from a hook and nothing else, so it always answers with one and never
 fails: with the empty one when there is nothing to say, and whatever goes wrong. It finds the node as `bark mcp` does, from the
 same variables: one that only the server's entry in `mcp_config.json` names does not reach the hook.

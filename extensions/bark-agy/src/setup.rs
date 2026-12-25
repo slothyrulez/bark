@@ -20,7 +20,7 @@ const TIMEOUT: u64 = 5;
 const NOTHING: &str = ", so nothing changed";
 
 const NOT_ONE: &str = "its `PreInvocation` is not a list of one hook";
-const NOT_THIS: &str = "its command is not `hook` of a `bark-agy` with a full path";
+const NOT_THIS: &str = "its command is not `exec`, the full path of a `bark-agy`, and `hook`";
 
 type Object = Map<String, Value>;
 
@@ -58,20 +58,24 @@ fn remove(files: &Files) -> Result<String, String> {
     // Both are read before anything changes.
     let server = Server::read(&files.servers, None).map_err(nothing)?;
     let hook = Hook::of(&read(&files.hooks).map_err(nothing)?);
-    let more = match &server {
-        Server::Foreign(why) => {
-            return Err(not_barks(&files.servers, why, Change::Remove).refusal());
-        }
-        Server::Bark(entry) => Some(&entry.more),
-        Server::Missing => None,
-    };
     let has_hook = match hook {
         Hook::Foreign(why) => return Err(not_written(&files.hooks, why).refusal()),
         Hook::Own { .. } => true,
         Hook::Missing => false,
     };
+    // What a bark has more than bark writes. Only a bark goes: another server of that name stays, and it is said.
+    let (more, stays) = match &server {
+        Server::Bark(entry) => (Some(&entry.more), String::new()),
+        Server::Missing => (None, String::new()),
+        Server::Foreign(why) => {
+            let what = not_barks(&files.servers, why).what;
+            let what = what.strip_prefix("the ").unwrap_or(&what);
+            let stays = format!("The {what} and stays: take it out by hand if it shall go.\n");
+            (None, stays)
+        }
+    };
     if more.is_none() && !has_hook {
-        return Ok("bark is not in Antigravity.\n".into());
+        return Ok(format!("bark is not in Antigravity.\n{stays}"));
     }
     if more.is_some() {
         through_agy(&files.servers, None)?;
@@ -93,7 +97,7 @@ fn remove(files: &Files) -> Result<String, String> {
             more.join(" and ")
         ));
     }
-    Ok(said)
+    Ok(said + &stays)
 }
 
 /// The two files of Antigravity that bark is in.
@@ -132,6 +136,9 @@ fn checked(bark: &Path) -> Result<String, String> {
         // It would not know its own entry again.
         return Err(odd("does not have the name `bark`"));
     }
+    if !runs(bark) {
+        return Err(odd("cannot be run"));
+    }
     let bark = bark.to_str().ok_or_else(|| odd("is not UTF-8"))?;
     Ok(bark.into())
 }
@@ -148,6 +155,12 @@ fn beside(own: &Path) -> Result<String, String> {
     if !bark.is_file() {
         return Err(format!(
             "there is no bark next to this program: {}. Name yours with `--bark`",
+            bark.display()
+        ));
+    }
+    if !runs(&bark) {
+        return Err(format!(
+            "the bark next to this program cannot be run: {}. Name yours with `--bark`",
             bark.display()
         ));
     }
@@ -176,17 +189,13 @@ impl Blocker {
 }
 
 /// About a server `bark` that starts no bark.
-fn not_barks(servers: &Path, why: &str, change: Change) -> Blocker {
-    let then = match change {
-        Change::Remove => "bark takes out only a bark, so take this one out by hand if it shall go",
-        _ => "give it another name there or take it out by hand, and then run this again",
-    };
+fn not_barks(servers: &Path, why: &str) -> Blocker {
     Blocker {
         what: format!(
             "the server `bark` in {} is not bark's ({why})",
             servers.display()
         ),
-        then: then.into(),
+        then: "give it another name there or take it out by hand, and then run this again".into(),
     }
 }
 
@@ -246,8 +255,14 @@ enum ServerStep {
 }
 
 enum HookStep {
-    Keep { off: bool },
-    Write { replaces: bool, off: bool },
+    Keep {
+        off: bool,
+    },
+    Write {
+        /// What kind of hook of bark is there now, if one is.
+        replaces: Option<&'static str>,
+        off: bool,
+    },
     Blocked(Blocker),
 }
 
@@ -256,21 +271,8 @@ impl<'a> Plan<'a> {
     fn of(files: &'a Files, bark: &'a str, handler: &'a Handler) -> Result<Self, String> {
         let servers = &files.servers;
         let server = match Server::read(servers, Some(bark))? {
-            Server::Foreign(why) => ServerStep::Blocked(not_barks(servers, why, Change::Write)),
-            Server::Bark(entry) if entry.is_this => match entry.elsewhere {
-                None => ServerStep::Keep { off: entry.off },
-                // Its tools may come from there, and then "bark is in Antigravity" would not be true.
-                Some(key) => ServerStep::Blocked(Blocker {
-                    what: format!(
-                        "the server `bark` in {} has a {key} beside its command, and bark cannot tell which of \
-                        the two Antigravity uses",
-                        servers.display()
-                    ),
-                    then: format!(
-                        "take the {key} out of it there by hand, or have `setup --remove` take the entry out"
-                    ),
-                }),
-            },
+            Server::Foreign(why) => ServerStep::Blocked(not_barks(servers, why)),
+            Server::Bark(entry) if entry.is_this => ServerStep::Keep { off: entry.off },
             Server::Bark(entry) if !entry.more.is_empty() => ServerStep::Blocked(Blocker {
                 what: format!(
                     "the server `bark` in {} starts {} and has {}, which `agy mcp add` would not keep",
@@ -289,18 +291,29 @@ impl<'a> Plan<'a> {
         let hook = match Hook::of(&read(&files.hooks)?) {
             Hook::Foreign(why) => HookStep::Blocked(not_written(&files.hooks, why)),
             Hook::Missing => HookStep::Write {
-                replaces: false,
+                replaces: None,
                 off: false,
             },
             Hook::Own {
                 handler: its,
-                as_now: true,
+                timeout,
+                as_now,
                 off,
-            } if its == *handler => HookStep::Keep { off },
-            Hook::Own { off, .. } => HookStep::Write {
-                replaces: true,
-                off,
-            },
+            } => {
+                let replaces = if its != *handler {
+                    Some("for this program in another place")
+                } else if timeout != Some(TIMEOUT) {
+                    Some("with another `timeout`")
+                } else if !as_now {
+                    Some("in another form")
+                } else {
+                    None
+                };
+                match replaces {
+                    None => HookStep::Keep { off },
+                    Some(_) => HookStep::Write { replaces, off },
+                }
+            }
         };
         Ok(Self {
             files,
@@ -367,11 +380,10 @@ impl<'a> Plan<'a> {
         let hook = match self.hook {
             HookStep::Write { replaces, .. } => {
                 let entry = json!({"bark": {"PreInvocation": self.handler.render()}});
-                let replaces = if replaces {
-                    "\nIt would replace the hook of bark that is there now.\n"
-                } else {
-                    ""
-                };
+                let replaces = replaces.map(|kind| {
+                    format!("\nIt would replace a hook of bark {kind} that is there now.\n")
+                });
+                let replaces = replaces.unwrap_or_default();
                 format!("The hook, in {hooks}:\n\n{entry:#}\n{replaces}")
             }
             _ => format!("The hook is there already, in {hooks}.\n"),
@@ -405,12 +417,20 @@ impl<'a> Plan<'a> {
             rewrite(&self.files.hooks, Some(self.handler))
                 .map_err(|why| format!("{why}{after}"))?;
         }
+        // Somebody may have changed it on purpose, such as its time limit.
+        let replaced = match self.hook {
+            HookStep::Write {
+                replaces: Some(kind),
+                ..
+            } => format!("It replaced a hook of bark {kind} that was there.\n"),
+            _ => String::new(),
+        };
         Ok(format!(
             "bark is in Antigravity now. New windows have its tools, and windows that were open before must be \
             started again.\n\
             Antigravity asks before the first call of each tool whether it may call it. After its first call, a \
             window is told at each prompt how much mail is unread.\n\
-            bark cannot wake an Antigravity window yet.\n{notes}"
+            bark cannot wake an Antigravity window yet.\n{replaced}{notes}"
         ))
     }
 }
@@ -451,16 +471,34 @@ struct Entry {
     /// It starts the bark that shall be there. Such an entry stays as it is, with whatever it has.
     is_this: bool,
     has_full_path: bool,
-    /// The key of an address that it has beside its command. Which of the two Antigravity uses is not known.
-    elsewhere: Option<&'static str>,
     off: bool,
     /// What `agy mcp add` would not keep. Only names that this program gives, never a word from the file.
     more: Vec<&'static str>,
 }
 
 impl Entry {
+    /// Antigravity reads the keys of an entry in any case of their letters, and of two that differ only in that
+    /// it takes the last. And where an entry has an address, it goes there and starts nothing. So only an entry
+    /// with the keys as Antigravity writes them itself is taken for one that starts a bark.
     fn parse(entry: &Value, bark: Option<&str>) -> Result<Self, &'static str> {
         let entry = entry.as_object().ok_or("it is not an object")?;
+        let mut is_all_known = true;
+        for key in entry.keys() {
+            // As Antigravity compares them: `ſ` is an `s` there too.
+            let plain = key.to_uppercase().to_lowercase();
+            match plain.as_str() {
+                "url" | "serverurl" => {
+                    return Err(
+                        "it has an address, which Antigravity uses in place of the command",
+                    );
+                }
+                "command" | "args" | "env" | "disabled" if plain != *key => {
+                    return Err("one of its keys is not spelled as Antigravity writes it");
+                }
+                "command" | "args" | "env" | "disabled" => {}
+                _ => is_all_known = false,
+            }
+        }
         let command = entry.get("command").and_then(Value::as_str);
         let command = Path::new(command.ok_or("it has no `command`")?);
         if command.file_name().is_none_or(|name| name != "bark") {
@@ -469,7 +507,15 @@ impl Entry {
         if entry.get("args") != Some(&json!(["mcp"])) {
             return Err("its `args` are not `mcp` alone");
         }
-        let off = entry.get("disabled") == Some(&Value::Bool(true));
+        // Over one of these two, Antigravity has no server at all any more.
+        let off = match entry.get("disabled") {
+            None => false,
+            Some(Value::Bool(off)) => *off,
+            Some(_) => return Err("its `disabled` is not true or false"),
+        };
+        if entry.get("env").is_some_and(|env| !env.is_object()) {
+            return Err("its `env` is not an object");
+        }
         let mut more = Vec::new();
         if off {
             more.push("`disabled`");
@@ -477,24 +523,12 @@ impl Entry {
         if entry.contains_key("env") {
             more.push("`env`");
         }
-        let elsewhere = ["url", "serverUrl"].map(|key| entry.contains_key(key));
-        let elsewhere = ["`url`", "`serverUrl`"].into_iter().zip(elsewhere);
-        let elsewhere: Vec<_> = elsewhere
-            .filter_map(|(name, has)| has.then_some(name))
-            .collect();
-        more.extend(&elsewhere);
-        let is_known = |(key, value): (&String, &Value)| match key.as_str() {
-            "command" | "args" | "env" | "url" | "serverUrl" => true,
-            "disabled" => value.is_boolean(),
-            _ => false,
-        };
-        if !entry.iter().all(is_known) {
+        if !is_all_known {
             more.push("something that this program does not know");
         }
         Ok(Self {
             is_this: bark.is_some_and(|bark| Path::new(bark).as_os_str() == command.as_os_str()),
             has_full_path: command.is_absolute(),
-            elsewhere: elsewhere.first().copied(),
             off,
             more,
         })
@@ -540,9 +574,11 @@ impl Handler {
         ))
     }
 
-    /// What goes under `PreInvocation`.
+    /// What goes under `PreInvocation`. Antigravity gives the command to a shell. With `exec`, the hook takes
+    /// the place of that shell, so its window is the process right above it: some shells make way for their
+    /// last command by themselves and some stay, and the hook cannot tell which one started it.
     fn render(&self) -> Value {
-        let command = format!("{} hook", quoted(&self.program));
+        let command = format!("exec {} hook", quoted(&self.program));
         json!([{"type": "command", "command": command, "timeout": TIMEOUT}])
     }
 
@@ -560,7 +596,8 @@ impl Handler {
         let hook = hook.as_object().filter(|hook| hook.iter().all(is_known));
         let hook = hook.ok_or("its hook is not a command with at most a `timeout`")?;
         let command = hook.get("command").and_then(Value::as_str);
-        let program = command.and_then(|command| command.strip_suffix(" hook"));
+        let program = command.and_then(|command| command.strip_prefix("exec "));
+        let program = program.and_then(|rest| rest.strip_suffix(" hook"));
         let program = program.and_then(unquoted);
         let program = program.filter(|program| is_named(program, "bark-agy"));
         let program = program.ok_or(NOT_THIS)?;
@@ -579,6 +616,8 @@ enum Hook {
     Missing,
     Own {
         handler: Handler,
+        /// In seconds, if it has one.
+        timeout: Option<u64>,
         /// It is written as this program writes it now.
         as_now: bool,
         off: bool,
@@ -609,6 +648,7 @@ impl Hook {
         let hooks = entry.get("PreInvocation").ok_or(NOT_ONE)?;
         let handler = Handler::parse(hooks)?;
         Ok(Self::Own {
+            timeout: hooks[0].get("timeout").and_then(Value::as_u64),
             as_now: *hooks == handler.render(),
             handler,
             off,
@@ -639,6 +679,12 @@ fn unquoted(word: &str) -> Option<String> {
         .and_then(|rest| rest.strip_suffix('\''));
     let path = inner.map_or_else(|| word.into(), |inner| inner.replace(r"'\''", "'"));
     (quoted(&path) == word).then_some(path)
+}
+
+/// Whether this is a file that can be run. A folder has the same bit.
+fn runs(program: &Path) -> bool {
+    let runs = |file: fs::Metadata| file.is_file() && file.permissions().mode() & 0o111 != 0;
+    fs::metadata(program).is_ok_and(runs)
 }
 
 /// Whether a program with this path has this name, wherever it is.
@@ -694,8 +740,8 @@ fn rewrite(file: &Path, handler: Option<&Handler>) -> Result<(), String> {
     store(file, &all, !had)
 }
 
-/// Writes the file whole, in the place where it really is: a link stays a link. With `copies`, what was there
-/// is kept beside it, once.
+/// Writes the file of the hooks, in the place where it really is: a link stays a link. With `copies`, what was
+/// there is kept beside it, once.
 fn store(file: &Path, all: &Object, copies: bool) -> Result<(), String> {
     let cannot =
         |path: &Path, error: io::Error| format!("cannot write {}: {error}", path.display());
@@ -712,27 +758,43 @@ fn store(file: &Path, all: &Object, copies: bool) -> Result<(), String> {
         }
         Err(error) => return Err(cannot(file, error)),
     };
-    let beside = |end: &str| {
-        let mut path = target.clone().into_os_string();
-        path.push(end);
-        PathBuf::from(path)
-    };
     // Only once, so that it stays the one from before bark.
-    let copy = beside(".before-bark");
+    let copy = with_end(&target, ".before-bark");
     if copies && target.exists() && !copy.exists() {
-        fs::copy(&target, &copy).map_err(|error| cannot(&copy, error))?;
+        let before = fs::read(&target).map_err(|error| cannot(&copy, error))?;
+        put(&copy, &before, &mode)?;
     }
-    // A window reads the file at any time, so it is never there in part.
-    let new = beside(".bark-new");
     let text = format!("{:#}\n", Value::Object(all.clone()));
+    put(&target, text.as_bytes(), &mode)
+}
+
+fn with_end(path: &Path, end: &str) -> PathBuf {
+    let mut path = path.as_os_str().to_owned();
+    path.push(end);
+    path.into()
+}
+
+/// Puts a file there whole or not at all: a window reads the hooks at any time, and a copy that is there is kept
+/// for good. So all of it is written under another name first, which only this run has. Two that ran at the
+/// same time with one name wrote into each other's file.
+fn put(file: &Path, text: &[u8], mode: &Permissions) -> Result<(), String> {
+    let cannot =
+        |path: &Path, error: io::Error| format!("cannot write {}: {error}", path.display());
+    let new = with_end(file, &format!(".bark-new.{}", std::process::id()));
+    // One of an earlier run that had this number and did not get to its end.
+    let _ = fs::remove_file(&new);
     let write = || {
-        let mut written = File::create(&new)?;
-        written.set_permissions(mode)?;
-        written.write_all(text.as_bytes())?;
+        let mut written = File::options().write(true).create_new(true).open(&new)?;
+        written.set_permissions(mode.clone())?;
+        written.write_all(text)?;
         written.sync_all()
     };
-    write().map_err(|error| cannot(&new, error))?;
-    fs::rename(&new, &target).map_err(|error| cannot(&target, error))
+    let put = write().map_err(|error| cannot(&new, error));
+    let put = put.and_then(|()| fs::rename(&new, file).map_err(|error| cannot(file, error)));
+    if put.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    put
 }
 
 /// What `agy` is asked: to put this bark in, or to take bark out.
@@ -761,18 +823,25 @@ fn through_agy(servers: &Path, bark: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// The `agy` that the PATH names, with its full path: it is started from another folder than this one.
+fn program() -> Result<PathBuf, String> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut named = std::env::split_paths(&path).map(|folder| folder.join("agy"));
+    let found = named.find(|agy| runs(agy));
+    let found = found.ok_or("`agy` is not on the PATH. Is Antigravity installed?")?;
+    std::path::absolute(&found).map_err(|error| format!("{}: {error}", found.display()))
+}
+
 /// Runs `agy`, from a folder that is no project, and without an update of Antigravity on the way: this shall
 /// change nothing but what it says.
 fn agy(args: &[&str]) -> Result<(), String> {
-    let ran = Command::new("agy")
+    let ran = Command::new(program()?)
         .args(args)
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
         .current_dir("/")
         .stdin(Stdio::null())
         .output();
-    let ran = ran.map_err(|error| {
-        format!("`agy` does not start: {error}. Is Antigravity installed, and on the PATH?")
-    })?;
+    let ran = ran.map_err(|error| format!("`agy` does not start: {error}"))?;
     if ran.status.success() {
         return Ok(());
     }
@@ -784,7 +853,7 @@ fn agy(args: &[&str]) -> Result<(), String> {
 /// of whoever reads them, and do not turn the line around.
 fn foreign(words: &str) -> String {
     let moves = |c: char| {
-        let turns = matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        let turns = matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
         c.is_control() || turns
     };
     let calm = |c: char| if moves(c) { ' ' } else { c };

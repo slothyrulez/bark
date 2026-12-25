@@ -207,7 +207,7 @@ impl Home {
 
     /// The hook that it writes, for this program in this place.
     fn hook_of(program: &str) -> Value {
-        json!({"PreInvocation": [{"type": "command", "command": format!("{program} hook"), "timeout": 5}]})
+        json!({"PreInvocation": [{"type": "command", "command": format!("exec {program} hook"), "timeout": 5}]})
     }
 
     fn hook(&self) -> Value {
@@ -336,7 +336,9 @@ fn shown(what: &str, then: &str) -> String {
 
 const NOT_ONE: &str = "its `PreInvocation` is not a list of one hook";
 const NO_COMMAND: &str = "its hook is not a command with at most a `timeout`";
-const NOT_THIS: &str = "its command is not `hook` of a `bark-agy` with a full path";
+const NOT_THIS: &str = "its command is not `exec`, the full path of a `bark-agy`, and `hook`";
+const MISSPELLED: &str = "one of its keys is not spelled as Antigravity writes it";
+const ADDRESS: &str = "it has an address, which Antigravity uses in place of the command";
 const HOME_SIGN: &str =
     "the path in its command has a `~`, which Antigravity takes for the home of its user";
 const BY_HAND: &str =
@@ -456,8 +458,21 @@ fn it_keeps_the_other_hooks_in_their_order_and_a_copy_of_the_file_from_before() 
     });
     assert_eq!(home.read("hooks.json"), Some(pretty(&written)));
     assert_eq!(home.read("hooks.json.before-bark").as_deref(), Some(first));
-    let mode = fs::metadata(home.file("hooks.json")).unwrap().permissions();
-    assert_eq!(mode.mode() & 0o777, 0o640);
+    for name in ["hooks.json", "hooks.json.before-bark"] {
+        let mode = fs::metadata(home.file(name)).unwrap().permissions();
+        assert_eq!(mode.mode() & 0o777, 0o640, "{name}");
+    }
+    // And nothing else lies there.
+    let mut there: Vec<_> = fs::read_dir(home.path(".gemini/config")).unwrap().collect();
+    there.sort_by_key(|file| file.as_ref().unwrap().file_name());
+    let there: Vec<_> = there
+        .into_iter()
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        there,
+        ["hooks.json", "hooks.json.before-bark", "mcp_config.json"]
+    );
 
     // The copy stays the one from before bark, whatever comes later.
     home.works(&["--remove"]);
@@ -465,6 +480,30 @@ fn it_keeps_the_other_hooks_in_their_order_and_a_copy_of_the_file_from_before() 
     assert_eq!(home.read("hooks.json"), Some(pretty(&without)));
     home.works(&["--write"]);
     assert_eq!(home.read("hooks.json.before-bark").as_deref(), Some(first));
+
+    // The others keep their order also when bark goes out from between them.
+    let between = json!({"zeta": {}, "bark": home.hook(), "alpha": {}, "mid": {}});
+    home.write("hooks.json", &pretty(&between));
+    home.works(&["--remove"]);
+    let without = json!({"zeta": {}, "alpha": {}, "mid": {}});
+    assert_eq!(home.read("hooks.json"), Some(pretty(&without)));
+}
+
+#[test]
+fn what_it_writes_first_has_a_name_of_its_own_for_each_run() {
+    let home = Home::new();
+    home.write("hooks.json", "{\"lint\": {}}");
+    // Names that every run would share, and that something else holds.
+    for taken in ["hooks.json.bark-new", "hooks.json.before-bark.bark-new"] {
+        fs::create_dir(home.file(taken)).unwrap();
+    }
+    assert_eq!(home.works(&["--write"]), NOW);
+    let written = json!({"lint": {}, "bark": home.hook()});
+    assert_eq!(home.read("hooks.json"), Some(pretty(&written)));
+    assert_eq!(
+        home.read("hooks.json.before-bark").as_deref(),
+        Some("{\"lint\": {}}")
+    );
 }
 
 #[test]
@@ -518,44 +557,134 @@ fn a_link_to_the_file_of_the_servers_stops_it_because_antigravity_would_replace_
 
 #[test]
 fn a_server_bark_that_starts_no_bark_is_left_alone() {
+    let home = Home::new();
+    let bark = home.bark();
+    // One entry with these lines in it.
+    let with = |lines: &[&str]| {
+        format!(
+            "    \"bark\": {{\n      {}\n    }}",
+            lines.join(",\n      ")
+        )
+    };
+    let command = format!("\"command\": \"{bark}\"");
+    let args = "\"args\": [\n        \"mcp\"\n      ]";
     let others = [
         (
-            "    \"bark\": {\n      \"command\": \"/usr/bin/dog\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }",
+            with(&["\"command\": \"/usr/bin/dog\"", args]),
             "its `command` is another program",
         ),
         (
-            "    \"bark\": {\n      \"command\": \"/opt/bark\",\n      \"args\": [\n        \"mcp\",\n        \"x\"\n      ]\n    }",
+            with(&[
+                &command,
+                "\"args\": [\n        \"mcp\",\n        \"x\"\n      ]",
+            ]),
             "its `args` are not `mcp` alone",
         ),
+        (with(&[&command]), "its `args` are not `mcp` alone"),
+        (with(&["\"command\": 5", args]), "it has no `command`"),
+        (with(&[args]), "it has no `command`"),
+        ("    \"bark\": 5".to_owned(), "it is not an object"),
+        // Antigravity goes to an address when there is one, whatever the command is.
         (
-            "    \"bark\": {\n      \"command\": \"/opt/bark\"\n    }",
-            "its `args` are not `mcp` alone",
+            with(&["\"serverUrl\": \"https://example.invalid/mcp\""]),
+            ADDRESS,
         ),
         (
-            "    \"bark\": {\n      \"serverUrl\": \"https://example.invalid/mcp\"\n    }",
-            "it has no `command`",
+            with(&[&command, args, "\"url\": \"https://example.invalid/mcp\""]),
+            ADDRESS,
         ),
         (
-            "    \"bark\": {\n      \"command\": 5,\n      \"args\": [\n        \"mcp\"\n      ]\n    }",
-            "it has no `command`",
+            with(&[
+                &command,
+                args,
+                "\"serverUrl\": \"https://example.invalid/mcp\"",
+            ]),
+            ADDRESS,
         ),
-        ("    \"bark\": 5", "it is not an object"),
+        (
+            with(&[&command, args, "\"URL\": \"https://example.invalid/mcp\""]),
+            ADDRESS,
+        ),
+        (
+            with(&[
+                &command,
+                args,
+                "\"ServerURL\": \"https://example.invalid/mcp\"",
+            ]),
+            ADDRESS,
+        ),
+        // And it reads a key in any case of its letters, the last one of them: so this starts a dog.
+        (
+            with(&[&command, args, "\"Command\": \"/usr/bin/dog\""]),
+            MISSPELLED,
+        ),
+        (
+            with(&["\"Command\": \"/usr/bin/dog\"", &command, args]),
+            MISSPELLED,
+        ),
+        (
+            with(&[&command, args, "\"Args\": [\n        \"dog\"\n      ]"]),
+            MISSPELLED,
+        ),
+        (
+            with(&[&command, args, "\"ARGS\": [\n        \"dog\"\n      ]"]),
+            MISSPELLED,
+        ),
+        (
+            with(&[
+                &command,
+                args,
+                "\"arg\u{17f}\": [\n        \"dog\"\n      ]",
+            ]),
+            MISSPELLED,
+        ),
+        (with(&[&command, args, "\"Disabled\": true"]), MISSPELLED),
+        (with(&[&command, args, "\"Env\": {}"]), MISSPELLED),
+        (with(&["\"COMMAND\": \"/usr/bin/bark\"", args]), MISSPELLED),
+        // With these, Antigravity has no server at all any more.
+        (
+            with(&[&command, args, "\"disabled\": \"no\""]),
+            "its `disabled` is not true or false",
+        ),
+        (
+            with(&[&command, args, "\"env\": 5"]),
+            "its `env` is not an object",
+        ),
     ];
-    let home = Home::new();
     for (other, why) in others {
         home.clear();
-        home.write("mcp_config.json", &servers(&[other.into()]));
+        home.write("mcp_config.json", &servers(std::slice::from_ref(&other)));
+        let file = home.file("mcp_config.json");
         let what = format!(
             "the server `bark` in {} is not bark's ({why})",
-            home.file("mcp_config.json").display()
+            file.display()
         );
         let then = "give it another name there or take it out by hand, and then run this again";
         assert_eq!(home.shows(), shown(&what, then), "{other}");
         home.refuses(&["--write"], &refusal(&what, then));
-        let then = "bark takes out only a bark, so take this one out by hand if it shall go";
-        home.refuses(&["--remove"], &refusal(&what, then));
+        // `--remove` takes out only a bark, and says what stays.
+        let before = home.all();
+        let stays = format!(
+            "{NOT}The server `bark` in {} is not bark's ({why}) and stays: take it out by hand if it shall go.\n",
+            file.display()
+        );
+        assert_eq!(home.works(&["--remove"]), stays, "{other}");
+        assert_eq!(home.all(), before, "{other}");
         assert_eq!(home.calls(), "", "{other}");
     }
+
+    // bark's own hook goes all the same.
+    home.write(
+        "hooks.json",
+        &pretty(&json!({"lint": {}, "bark": home.hook()})),
+    );
+    let said = home.works(&["--remove"]);
+    assert!(
+        said.starts_with(GONE) && said.contains(") and stays: "),
+        "{said}"
+    );
+    assert_eq!(home.read("hooks.json"), Some(pretty(&json!({"lint": {}}))));
+    assert_eq!(home.calls(), "");
 }
 
 #[test]
@@ -610,27 +739,8 @@ fn the_entry_of_another_bark_stays_when_somebody_set_more_for_it_and_remove_take
             format!("`env` and {unknown}"),
         ),
         (
-            entry("bark", OLD, false, ",\n      \"disabled\": \"no\""),
+            entry("bark", OLD, false, ",\n      \"Cwd\": \"/tmp\""),
             unknown.into(),
-        ),
-        // Also one that Antigravity may reach somewhere else: it is named bark and starts a bark.
-        (
-            entry(
-                "bark",
-                OLD,
-                false,
-                ",\n      \"url\": \"https://example.invalid/mcp\"",
-            ),
-            "`url`".into(),
-        ),
-        (
-            entry(
-                "bark",
-                OLD,
-                true,
-                &format!("{ENV},\n      \"serverUrl\": \"x\""),
-            ),
-            "`disabled` and `env` and `serverUrl`".into(),
         ),
     ];
     let home = Home::new();
@@ -678,32 +788,6 @@ fn its_own_entry_stays_as_it_is_with_whatever_somebody_set_for_it() {
 }
 
 #[test]
-fn its_own_entry_with_an_address_beside_the_command_is_not_taken_for_bark() {
-    let home = Home::new();
-    for key in ["url", "serverUrl"] {
-        home.clear();
-        let more = format!(",\n      \"{key}\": \"https://example.invalid/mcp\"");
-        let own = entry("bark", &home.bark(), false, &more);
-        home.write("mcp_config.json", &servers(&[own]));
-        // Which of the two Antigravity uses is not known, so bark's tools may come from somewhere else.
-        let what = format!(
-            "the server `bark` in {} has a `{key}` beside its command, and bark cannot tell which of the two \
-            Antigravity uses",
-            home.file("mcp_config.json").display()
-        );
-        let then = format!(
-            "take the `{key}` out of it there by hand, or have `setup --remove` take the entry out"
-        );
-        assert_eq!(home.shows(), shown(&what, &then));
-        home.refuses(&["--write"], &refusal(&what, &then));
-        assert_eq!(home.calls(), "");
-        let gone = format!("{GONE}The server had `{key}`, which bark does not write.\n");
-        assert_eq!(home.works(&["--remove"]), gone);
-        assert_eq!(home.read("mcp_config.json"), Some(servers(&[])));
-    }
-}
-
-#[test]
 fn a_server_that_is_turned_off_stays_off_and_it_says_so() {
     let home = Home::new();
     let off = entry("bark", &home.bark(), true, "");
@@ -735,31 +819,46 @@ fn a_hook_that_is_turned_off_stays_off_and_it_says_so() {
     let mut old = Home::hook_of("/old/place/bark-agy");
     old["enabled"] = false.into();
     home.write("hooks.json", &pretty(&json!({"bark": old})));
-    assert_eq!(home.works(&["--write"]), format!("{}{hook_off}", NOW));
+    let replaced = "It replaced a hook of bark for this program in another place that was there.\n";
+    assert_eq!(
+        home.works(&["--write"]),
+        format!("{NOW}{replaced}{hook_off}")
+    );
     assert_eq!(home.read("hooks.json"), Some(pretty(&json!({"bark": off}))));
     assert_eq!(home.works(&["--remove"]), GONE);
     assert_eq!(home.read("hooks.json"), Some("{}\n".into()));
 }
 
 #[test]
-fn the_hook_of_this_program_in_another_place_is_replaced() {
+fn a_hook_of_bark_that_is_not_as_it_writes_it_now_is_replaced_and_it_says_so() {
     let home = Home::new();
-    // The last one is in this place, but not as this program writes it now.
-    let here = format!("{} hook", home.text("bin/bark-agy"));
-    for old in [
-        json!({"command": "/old/place/bark-agy hook"}),
-        json!({"command": "'/old/it'\\''s here/bark-agy' hook"}),
-        json!({"command": here}),
-        json!({"command": here, "type": "command", "timeout": 30}),
+    let here = format!("exec {} hook", home.text("bin/bark-agy"));
+    let place = "for this program in another place";
+    let timeout = "with another `timeout`";
+    for (old, why) in [
+        (json!({"command": "exec /old/place/bark-agy hook"}), place),
+        (
+            json!({"command": "exec '/old/it'\\''s here/bark-agy' hook", "timeout": 5}),
+            place,
+        ),
+        // Somebody gave it more time, or less.
+        (
+            json!({"command": here, "type": "command", "timeout": 30}),
+            timeout,
+        ),
+        (json!({"command": here, "type": "command"}), timeout),
+        (json!({"command": here, "timeout": 5}), "in another form"),
     ] {
         home.clear();
         let old = json!({"PreInvocation": [old]});
         home.write("hooks.json", &pretty(&json!({"bark": old, "lint": {}})));
         let plan = home.shows();
-        let replaces =
-            "\n}\n\nIt would replace the hook of bark that is there now.\n\n`setup --write` adds";
-        assert!(plan.contains(replaces), "{plan}");
-        home.works(&["--write"]);
+        let replaces = format!(
+            "\n}}\n\nIt would replace a hook of bark {why} that is there now.\n\n`setup --write` adds"
+        );
+        assert!(plan.contains(&replaces), "{plan}");
+        let replaced = format!("{NOW}It replaced a hook of bark {why} that was there.\n");
+        assert_eq!(home.works(&["--write"]), replaced);
         let written = json!({"bark": home.hook(), "lint": {}});
         assert_eq!(home.read("hooks.json"), Some(pretty(&written)));
         // It was bark's already.
@@ -769,7 +868,7 @@ fn the_hook_of_this_program_in_another_place_is_replaced() {
 
 #[test]
 fn something_else_under_the_name_bark_among_the_hooks_is_left_alone() {
-    let own = "/old/place/bark-agy hook";
+    let own = "exec /old/place/bark-agy hook";
     let others = [
         (json!(5), "it is not an object"),
         (json!({}), NOT_ONE),
@@ -809,25 +908,34 @@ fn something_else_under_the_name_bark_among_the_hooks_is_left_alone() {
             NOT_THIS,
         ),
         (
-            json!({"PreInvocation": [{"command": "/old/place/bark hook"}]}),
+            json!({"PreInvocation": [{"command": "exec /old/place/bark hook"}]}),
             NOT_THIS,
         ),
         (
-            json!({"PreInvocation": [{"command": "/old/pl ace/bark-agy hook"}]}),
+            json!({"PreInvocation": [{"command": "exec /old/pl ace/bark-agy hook"}]}),
             NOT_THIS,
         ),
         (
-            json!({"PreInvocation": [{"command": "bark-agy hook"}]}),
+            json!({"PreInvocation": [{"command": "exec bark-agy hook"}]}),
             NOT_THIS,
         ),
         (
-            json!({"PreInvocation": [{"command": "~/bin/bark-agy hook"}]}),
+            json!({"PreInvocation": [{"command": "exec ~/bin/bark-agy hook"}]}),
             NOT_THIS,
         ),
         (json!({"PreInvocation": [{"command": 5}]}), NOT_THIS),
+        // The shell that Antigravity starts for it may stay, and then the hook does not find its window.
+        (
+            json!({"PreInvocation": [{"command": "/old/place/bark-agy hook"}]}),
+            NOT_THIS,
+        ),
+        (
+            json!({"PreInvocation": [{"command": "exec  /old/place/bark-agy hook"}]}),
+            NOT_THIS,
+        ),
         (json!({"PreInvocation": [{"timeout": 5}]}), NOT_THIS),
         (
-            json!({"PreInvocation": [{"command": "'/old/a~b/bark-agy' hook"}]}),
+            json!({"PreInvocation": [{"command": "exec '/old/a~b/bark-agy' hook"}]}),
             HOME_SIGN,
         ),
     ];
@@ -906,6 +1014,8 @@ fn it_takes_only_the_full_path_of_a_file_named_bark() {
     let home = Home::new();
     fs::create_dir(home.path("other/bark")).unwrap();
     write_program(&home.path("other/barker"), "#!/bin/sh\n");
+    fs::create_dir(home.path("other/plain")).unwrap();
+    fs::write(home.path("other/plain/bark"), "#!/bin/sh\n").unwrap();
     let before = home.all();
     let folder = home.text("other/bark");
     let cases = [
@@ -916,6 +1026,7 @@ fn it_takes_only_the_full_path_of_a_file_named_bark() {
         (folder, "is not a file"),
         (format!("{}/", home.bark()), "is not there"),
         (home.text("other/barker"), "does not have the name `bark`"),
+        (home.text("other/plain/bark"), "cannot be run"),
     ];
     for (bark, why) in cases {
         for args in MODES {
@@ -969,6 +1080,15 @@ fn without_a_bark_next_to_it_it_asks_for_one() {
     home.refuses(&[], &why);
     home.refuses(&["--write"], &why);
     assert_eq!(home.calls(), "");
+
+    // One that is there but cannot be run is none either.
+    fs::write(home.path("bin/bark"), "#!/bin/sh\n").unwrap();
+    let why = format!(
+        "the bark next to this program cannot be run: {}. Name yours with `--bark`",
+        home.bark()
+    );
+    home.refuses(&[], &why);
+    home.refuses(&["--write"], &why);
 }
 
 #[test]
@@ -988,7 +1108,8 @@ fn the_hook_names_this_program_so_that_a_shell_finds_it_again() {
     let ran = run(home.program(Path::new("sh")).args(["-c", &written]));
     assert_eq!(said(&ran), "it ran: hook\n");
     // And it knows its own again, from another place.
-    assert_eq!(home.works(&["--write"]), NOW);
+    let replaced = "It replaced a hook of bark for this program in another place that was there.\n";
+    assert_eq!(home.works(&["--write"]), format!("{NOW}{replaced}"));
     assert_eq!(home.read("hooks.json"), Some(home.hooks()));
 }
 
@@ -1029,13 +1150,13 @@ fn when_agy_is_missing_or_fails_it_says_so() {
     let mut command = home.command(&["--write"]);
     // Nowhere else either, on a machine that has the real one.
     command.env("PATH", home.path("bin"));
-    let said = failed(&run(&mut command));
-    assert!(
-        said.starts_with("bark: `agy` does not start: ")
-            && said.ends_with(". Is Antigravity installed, and on the PATH?\n"),
-        "{said}"
-    );
+    let missing = "bark: `agy` is not on the PATH. Is Antigravity installed?\n";
+    assert_eq!(failed(&run(&mut command)), missing);
     // The hook waits for the server.
+    assert_eq!(home.read("hooks.json"), None);
+    // A file of that name that cannot be run is not it.
+    fs::write(home.path("bin/agy"), AGY).unwrap();
+    assert_eq!(failed(&run(&mut command)), missing);
     assert_eq!(home.read("hooks.json"), None);
 
     let home = Home::new();
@@ -1043,10 +1164,10 @@ fn when_agy_is_missing_or_fails_it_says_so() {
     // Nothing of what it says moves the cursor of whoever reads this, or turns the line around.
     command.env(
         "AGY_FAILS",
-        r"no \033[31mluck\n\tat all\0342\0200\0256, \0342\0201\0246none\0342\0200\0217",
+        r"no \033[31mluck\n\tat all\0342\0200\0256, \0342\0201\0246no\0330\0234ne\0342\0200\0217",
     );
     let expected = format!(
-        "bark: `agy mcp add bark -- {} mcp` failed: Error: no  [31mluck  at all ,  none\n",
+        "bark: `agy mcp add bark -- {} mcp` failed: Error: no  [31mluck  at all ,  no ne\n",
         home.bark()
     );
     assert_eq!(failed(&run(&mut command)), expected);
@@ -1224,7 +1345,7 @@ fn when_only_the_hook_was_to_do_and_cannot_be_written_nothing_changed() {
         let unchanged = home.all() == before;
         closed(0o700);
         assert!(
-            said.starts_with(&format!("bark: cannot write {new}: "))
+            said.starts_with(&format!("bark: cannot write {new}."))
                 && said.ends_with(", so nothing changed\n"),
             "{said}"
         );
@@ -1232,4 +1353,14 @@ fn when_only_the_hook_was_to_do_and_cannot_be_written_nothing_changed() {
         // Only the one that put bark in, before.
         assert_eq!(home.calls(), home.added());
     }
+}
+
+#[test]
+fn it_finds_agy_also_through_a_folder_that_the_path_names_from_here() {
+    let home = Home::new();
+    let mut command = home.command(&["--write"]);
+    // It runs `agy` from another folder than this one.
+    command.env("PATH", "../bin:/usr/bin:/bin");
+    assert_eq!(said(&run(&mut command)), NOW);
+    assert_eq!(home.calls(), home.added());
 }

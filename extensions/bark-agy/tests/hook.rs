@@ -172,28 +172,24 @@ impl Place {
         server
     }
 
-    /// The hook, with this many shells between this test and it. Antigravity has one.
-    fn hook(&self, shells: usize) -> Command {
-        self.below(shells, Path::new(PROGRAM))
+    /// The hook as Antigravity starts it: through a shell, in which the command that `setup` writes puts the
+    /// hook in the place of that shell. So the hook is right below this test, which is the window. With
+    /// `between`, that many processes without a mailbox are between them: then this test is not its window.
+    fn hook(&self, between: usize) -> Command {
+        self.below(between, "sh", Path::new(PROGRAM))
     }
 
-    fn below(&self, shells: usize, program: &Path) -> Command {
-        let mut command = match shells {
-            0 => {
-                let mut command = self.program(program);
-                command.arg("hook");
-                command
-            }
-            _ => {
-                let mut script = "\"$0\" hook; exit $?".to_owned();
-                for _ in 1..shells {
-                    script = format!("sh -c '{script}' \"$0\"; exit $?");
-                }
-                let mut command = self.program(Path::new("sh"));
-                command.args(["-c", &script]).arg(program);
-                command
-            }
-        };
+    /// `shell` is `sh` or `bash`. They differ in when a shell makes way for its last command by itself, which
+    /// the command of the hook does not leave to them.
+    fn below(&self, between: usize, shell: &str, program: &Path) -> Command {
+        let mut script = "exec \"$0\" hook".to_owned();
+        for _ in 0..between {
+            // It stays: something comes after what it starts.
+            let inner = script.replace('\'', r"'\''");
+            script = format!("{shell} -c '{inner}' \"$0\"; exit $?");
+        }
+        let mut command = self.program(Path::new(shell));
+        command.args(["-c", &script]).arg(program);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -201,9 +197,20 @@ impl Place {
         command
     }
 
-    /// What the hook answers to this, through one shell.
+    /// The hook right below this test, through no shell at all.
+    fn alone(&self) -> Command {
+        let mut command = self.program(Path::new(PROGRAM));
+        command
+            .arg("hook")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// What the hook of this window answers to this.
     fn says(&self, input: &str) -> String {
-        answered(&given(self.hook(1), input))
+        answered(&given(self.hook(0), input))
     }
 }
 
@@ -365,19 +372,21 @@ fn unread(number: usize) -> String {
 }
 
 #[test]
-fn the_shells_between_are_as_many_as_the_tests_say() {
+fn the_processes_between_are_as_many_as_the_tests_say() {
     let place = Place::new();
     let probe = place.path("probe");
     let script = "#!/bin/sh\none=$PPID\ntwo=$(ps -o ppid= -p $one)\nthree=$(ps -o ppid= -p $two)\n\
         echo $one $two $three\n";
     write_program(&probe, script);
     let own = std::process::id().to_string();
-    for shells in 0..3 {
-        let ran = given(place.below(shells, &probe), "");
-        let said = String::from_utf8(ran.stdout).unwrap();
-        let above: Vec<_> = said.split_whitespace().collect();
-        assert_eq!(above.len(), 3, "{said:?}");
-        assert_eq!(above[shells], own, "{shells}: {said:?}");
+    for shell in ["sh", "bash"] {
+        for between in 0..3 {
+            let ran = given(place.below(between, shell, &probe), "");
+            let said = String::from_utf8(ran.stdout).unwrap();
+            let above: Vec<_> = said.split_whitespace().collect();
+            assert_eq!(above.len(), 3, "{said:?}");
+            assert_eq!(above[between], own, "{shell} {between}: {said:?}");
+        }
     }
 }
 
@@ -389,7 +398,6 @@ fn at_the_start_of_a_turn_it_says_how_much_mail_is_unread() {
     assert_eq!(place.says(&turn()), NOTHING);
     api.send("web", "SECRET one");
     api.send("web", "SECRET two");
-    // The window is two above the hook, as in Antigravity: a shell is between.
     assert_eq!(place.says(&turn()), unread(2));
     // Asking changes nothing.
     assert_eq!(place.says(&turn()), unread(2));
@@ -400,12 +408,17 @@ fn at_the_start_of_a_turn_it_says_how_much_mail_is_unread() {
 }
 
 #[test]
-fn it_finds_the_window_also_right_above_it() {
+fn it_finds_its_window_whatever_shell_antigravity_starts_it_through() {
     let place = Place::with_node();
     let _web = place.window();
     place.other().send("web", "hello");
-    let said = answered(&given(place.hook(0), &turn()));
-    assert_eq!(said, unread(1));
+    for shell in ["sh", "bash"] {
+        let hook = place.below(0, shell, Path::new(PROGRAM));
+        assert_eq!(answered(&given(hook, &turn())), unread(1), "{shell}");
+    }
+    // And through none.
+    let hook = place.alone();
+    assert_eq!(answered(&given(hook, &turn())), unread(1));
 }
 
 #[test]
@@ -414,9 +427,15 @@ fn it_does_not_take_a_mailbox_from_further_up() {
     let _web = place.window();
     place.other().send("web", "hello");
     assert_eq!(place.says(&turn()), unread(1));
-    // Somebody started an Antigravity from the shell of this window. That one has no mailbox yet.
-    let said = answered(&given(place.hook(2), &turn()));
-    assert_eq!(said, NOTHING);
+    // Somebody started an Antigravity from the shell of this window. That one has no mailbox yet, and its
+    // hooks must not tell its model about the mail of this window.
+    for shell in ["sh", "bash"] {
+        for between in 1..3 {
+            let hook = place.below(between, shell, Path::new(PROGRAM));
+            let said = answered(&given(hook, &turn()));
+            assert_eq!(said, NOTHING, "{shell} {between}");
+        }
+    }
 }
 
 #[test]
@@ -424,9 +443,9 @@ fn it_says_nothing_when_no_window_above_it_has_a_mailbox() {
     let place = Place::with_node();
     let mut api = place.other();
     assert_eq!(api.name(), "api");
-    for shells in 0..3 {
-        let said = answered(&given(place.hook(shells), &turn()));
-        assert_eq!(said, NOTHING, "{shells}");
+    for between in 0..3 {
+        let said = answered(&given(place.hook(between), &turn()));
+        assert_eq!(said, NOTHING, "{between}");
     }
 }
 
@@ -558,7 +577,7 @@ fn whatever_else_is_on_its_line_it_answers_what_antigravity_can_read() {
     let place = Place::new();
     let _node = mail(&place);
     for more in [&["--anything"][..], &["more"], &["--bark"], &["hook"]] {
-        let mut hook = place.hook(0);
+        let mut hook = place.alone();
         hook.args(more);
         assert_eq!(answered(&given(hook, &turn())), NOTHING, "{more:?}");
     }
@@ -596,7 +615,7 @@ fn a_call_that_is_not_the_first_of_a_turn_does_not_reach_for_the_node() {
 fn it_does_not_wait_for_an_input_that_never_ends() {
     let place = Place::new();
     let _node = mail(&place);
-    let mut hook = place.hook(1).spawn().unwrap();
+    let mut hook = place.hook(0).spawn().unwrap();
     // Not closed while it runs.
     let stdin = hook.stdin.take().unwrap();
     assert!(ended_within(&mut hook, PATIENCE).success());
@@ -607,8 +626,8 @@ fn it_does_not_wait_for_an_input_that_never_ends() {
 #[test]
 fn without_a_node_it_says_nothing_and_starts_none() {
     let place = Place::new();
-    for shells in 0..2 {
-        let said = answered(&given(place.hook(shells), &turn()));
+    for between in 0..2 {
+        let said = answered(&given(place.hook(between), &turn()));
         assert_eq!(said, NOTHING);
     }
     assert!(!place.folders.runtime.exists());
@@ -628,7 +647,7 @@ fn a_node_that_does_not_answer_costs_the_user_a_moment_and_no_more() {
     };
     signal("-STOP");
     let started = Instant::now();
-    let said = answered(&given(place.hook(1), &turn()));
+    let said = answered(&given(place.hook(0), &turn()));
     let took = started.elapsed();
     signal("-CONT");
     assert_eq!(said, NOTHING);
@@ -731,6 +750,21 @@ fn it_says_each_kind_from_the_first_one_on() {
     assert_eq!(place.says(&turn()), tells(expected));
 }
 
+/// Their sum is more than a number holds, and adding them up stops the program where it checks that.
+#[test]
+fn a_node_whose_numbers_break_it_gets_the_answer_that_changes_nothing() {
+    let place = Place::new();
+    let reply = Reply::Unread(Unread {
+        from: vec![("api".into(), usize::MAX), ("web@laptop".into(), 1)],
+        notices: 0,
+        listed: 0,
+        pairings: Vec::new(),
+        went_on: false,
+    });
+    let _node = stand_in(&place, vec![sessions(own()), line(&reply)]);
+    assert_eq!(place.says(&turn()), NOTHING);
+}
+
 #[test]
 fn a_process_that_only_has_the_number_of_the_window_is_not_it() {
     let place = Place::new();
@@ -776,7 +810,7 @@ fn a_node_that_never_answers_costs_the_user_a_moment_and_no_more() {
     let waits = [vec![], vec![sessions(own())]].map(|replies| {
         let place = Place::new();
         let asked = stand_in(&place, replies);
-        let mut hook = place.hook(1).spawn().unwrap();
+        let mut hook = place.hook(0).spawn().unwrap();
         hook.stdin
             .take()
             .unwrap()

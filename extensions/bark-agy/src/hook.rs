@@ -12,10 +12,6 @@ use serde_json::json;
 /// For all of it, also for what Antigravity writes to it. The user waits for the model meanwhile.
 const LIMIT: Duration = Duration::from_secs(2);
 
-/// How many processes above the hook may be its window. Antigravity 1.6.4 starts a hook through `sh -c`, which
-/// makes the window the second one. Where that shell runs the program in its own place, it is the first.
-const ABOVE: usize = 2;
-
 /// The answer that changes nothing.
 pub const NOTHING: &str = "{}\n";
 
@@ -114,18 +110,13 @@ async fn unread() -> Option<String> {
     line(&unread)
 }
 
-/// The window that this hook belongs to: the nearest process above it that has a mailbox. No more than `ABOVE`
-/// are looked at: further up may be the session of another agent, from whose shell this Antigravity was started.
+/// The window that this hook belongs to: the process right above it, if that has a mailbox. Antigravity starts
+/// a hook through a shell, and `setup` writes the command so that the hook takes the place of that shell,
+/// whichever shell it is. Nothing further up is looked at: there may be the session of another agent, from
+/// whose shell this Antigravity was started, and this window must not hear of that one's mail.
 fn window(has_mailbox: impl Fn(Process) -> bool) -> Option<Process> {
-    let mut below = i32::try_from(std::process::id()).ok()?;
-    for _ in 0..ABOVE {
-        let above = Process::parent(below)?;
-        if has_mailbox(above) {
-            return Some(above);
-        }
-        below = above.pid;
-    }
-    None
+    let own = i32::try_from(std::process::id()).ok()?;
+    Process::parent(own).filter(|above| has_mailbox(*above))
 }
 
 /// In the words of the part for Claude Code, but without the names of the senders: nothing that a message or
