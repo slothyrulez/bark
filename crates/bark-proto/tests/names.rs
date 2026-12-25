@@ -153,6 +153,39 @@ fn the_error_of_an_agent_name_holds_none_of_it() {
     assert_eq!(error.to_string(), "not the name of an agent program");
 }
 
+/// A later bark may give this word another form, or something that is no word. Then the mailbox is read
+/// without it: all of `bark status` must not fail for one word.
+#[test]
+fn a_load_whose_agent_has_another_form_is_read_without_it() {
+    let long = format!("\"{}\"", "a".repeat(33));
+    for agent in [
+        r#""Zed 9""#,
+        r#""Codex""#,
+        r#""""#,
+        r#""-codex""#,
+        long.as_str(),
+        "7",
+        "true",
+        r#"{"word":"codex"}"#,
+        r#"["codex"]"#,
+        "null",
+    ] {
+        let line =
+            format!(r#"{{"name":"api","unread":1,"waiting":2,"agent":{agent},"mailbox":7}}"#);
+        let load: Load =
+            serde_json::from_str(&line).unwrap_or_else(|error| panic!("{agent}: {error}"));
+        assert_eq!(load.agent, None, "{agent}");
+        assert_eq!(
+            (load.name.to_string(), load.unread, load.waiting),
+            ("api".into(), 1, 2)
+        );
+        assert_eq!(load.mailbox, Some(7), "{agent}");
+    }
+    let line = r#"{"name":"api","unread":1,"waiting":2,"agent":"zed-9"}"#;
+    let load: Load = serde_json::from_str(line).unwrap();
+    assert_eq!(load.agent.unwrap().as_str(), "zed-9");
+}
+
 /// A node tells which agent program the last session of a mailbox was, if that said so. In the form of
 /// 0.2.0 there is no such word, in either direction.
 #[test]
@@ -187,7 +220,9 @@ fn the_load_of_a_mailbox_names_its_agent_and_an_older_one_names_none() {
         (Some(7), Some("c".into()))
     );
 
-    // One that is no name of ours is not read as one.
+    // One that is no name of ours is not read as one, and is not written on either.
     let other = of_new.replace("codex", "Codex CLI");
-    assert!(serde_json::from_str::<Load>(&other).is_err());
+    let other: Load = serde_json::from_str(&other).unwrap();
+    assert_eq!(other.agent, None);
+    assert_eq!(serde_json::to_string(&other).unwrap(), of_old);
 }

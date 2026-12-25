@@ -100,6 +100,10 @@ pub enum Request {
         says_heard: bool,
     },
     Heard,
+    /// Which agent program the session is, which it may learn only after it entered. The mailbox of this
+    /// connection gets the word, and the answer is `Noted`. Not a part of `Enter` alone: a session must
+    /// not wait for the word before it can be reached.
+    Agent(AgentName),
     /// From a hook too. This changes nothing. The news of pairings in the answer come again until it says
     /// `Heard`.
     Unread {
@@ -303,7 +307,7 @@ pub enum Reply {
     Unread(Unread),
     /// Another hook waits for the session now.
     Replaced,
-    /// The answer to `Heard`, and to a test that was heard.
+    /// The answer to `Heard` and to `Agent`, and to a test that was heard.
     Noted,
     /// To a hook: somebody wants to see whether it wakes its session.
     Test,

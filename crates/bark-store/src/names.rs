@@ -115,6 +115,14 @@ impl Store {
         }
     }
 
+    /// The session in this mailbox says which agent program it is, after it entered. No step of a message.
+    pub async fn says(&mut self, name: &SessionName, agent: &AgentName) -> Result<(), StoreError> {
+        let sql = "UPDATE mailboxes SET agent = ?2 WHERE name = ?1";
+        let row = (name.to_string(), agent.as_str());
+        self.connection.execute(sql, row).await?;
+        Ok(())
+    }
+
     /// Whether a session with this conversation came before.
     pub async fn has_come(&self, conversation: &str) -> Result<bool, StoreError> {
         let sql = "SELECT 1 FROM conversations WHERE id = ?1";

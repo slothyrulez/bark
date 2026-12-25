@@ -978,6 +978,10 @@ impl Node {
                 self.deliver_or_log().await;
                 Ok(Reply::Acked(all))
             }
+            Request::Agent(agent) => {
+                self.store.says(&name, &agent).await?;
+                Ok(Reply::Noted)
+            }
             Request::Rename(to) => {
                 if to.passes_for_another() {
                     let reason = format!("a session named {to} could pass for somebody else");

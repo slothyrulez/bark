@@ -1978,6 +1978,61 @@ async fn a_mailbox_has_the_agent_program_of_its_last_session() {
     }
 }
 
+/// A session has its mailbox before it knows which agent program it is, so that it can be reached at once.
+/// When it knows, it says so over the same connection. That is no step, and it does not need the name
+/// that the mailbox had when the session entered.
+#[tokio::test]
+async fn a_session_says_which_agent_program_it_is_after_it_entered() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let (mut web, mut api, mut asks) = (
+        node.client().await,
+        node.client().await,
+        node.client().await,
+    );
+    let says = |agent: &str| Request::Agent(agent.parse().unwrap());
+    // Without a mailbox there is nothing to say it for.
+    let early = web.ask(&says("codex")).await.unwrap();
+    assert_eq!(early, Reply::Failed("enter a mailbox first".into()));
+    enter_as(&mut web, "/src/web", None, None).await;
+    enter_as(&mut api, "/src/api", None, Some("claude")).await;
+    let none = [("api".into(), Some("claude".into())), ("web".into(), None)];
+    assert_eq!(agents(&node).await, none);
+    let step = asks.ask(&Request::LastStep).await.unwrap();
+
+    assert_eq!(web.ask(&says("codex")).await.unwrap(), Reply::Noted);
+    let both = [
+        ("api".into(), Some("claude".into())),
+        ("web".into(), Some("codex".into())),
+    ];
+    assert_eq!(agents(&node).await, both);
+    assert_eq!(asks.ask(&Request::LastStep).await.unwrap(), step);
+    // The connection goes on as before.
+    assert!(matches!(
+        web.ask(&Request::Who).await.unwrap(),
+        Reply::Who { .. }
+    ));
+
+    // The mailbox got another name meanwhile.
+    let renamed = web.ask(&Request::Rename("shop".parse().unwrap())).await;
+    assert_eq!(renamed.unwrap(), Reply::Renamed(Renamed::Done));
+    assert_eq!(web.ask(&says("agy")).await.unwrap(), Reply::Noted);
+    let renamed = [
+        ("api".into(), Some("claude".into())),
+        ("shop".into(), Some("agy".into())),
+    ];
+    assert_eq!(agents(&node).await, renamed);
+    // It stays over a start of the node, and until the next session of that mailbox enters.
+    drop((web, api, asks));
+    node.stop();
+    let node = start(&folders);
+    assert_eq!(agents(&node).await, renamed);
+    let mut again = node.client().await;
+    enter_as(&mut again, "/src/web", Some("shop"), None).await;
+    assert_eq!(agents(&node).await[1], ("shop".into(), None));
+}
+
 /// The session of an older bark: `Enter` as 0.2.0 wrote it, without the newer fields. It gets a mailbox, and
 /// the mailbox has no agent.
 #[tokio::test]

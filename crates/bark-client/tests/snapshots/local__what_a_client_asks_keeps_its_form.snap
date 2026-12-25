@@ -17,6 +17,7 @@ expression: lines(requests())
 {"wait":{"session":42}}
 {"wait":{"session":42,"conversation":"c1","says_heard":true}}
 "heard"
+{"agent":"codex"}
 {"unread":{"session":42}}
 {"titled":{"session":42,"title":"Web"}}
 "is_back"

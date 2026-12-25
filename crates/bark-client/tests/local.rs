@@ -133,6 +133,7 @@ fn requests() -> Vec<Request> {
             says_heard: true,
         },
         Request::Heard,
+        Request::Agent("codex".parse().unwrap()),
         Request::Unread { session: 42 },
         Request::Titled {
             session: 42,
@@ -171,6 +172,7 @@ fn requests() -> Vec<Request> {
             | Request::Rename(_)
             | Request::Wait { .. }
             | Request::Heard
+            | Request::Agent(_)
             | Request::Unread { .. }
             | Request::Titled { .. }
             | Request::IsBack

@@ -866,6 +866,38 @@ async fn the_agent_of_a_mailbox_is_that_of_its_last_session() {
     assert_eq!(agents(&node).await[1].1, None);
 }
 
+/// A session may learn which agent program it is after it entered. Then it says so, and its mailbox has the
+/// word from then on. That is no step of a message.
+#[tokio::test]
+async fn a_session_says_its_agent_after_it_entered() {
+    let mut node = Node::new().await;
+    let (codex, claude) = (agent("codex"), agent("claude"));
+    for (folder, said) in [("/src/web", None), ("/src/api", Some(&claude))] {
+        let entered = node
+            .store
+            .enter_one_of(Path::new(folder), &[], &[], Some("1"), said);
+        entered.await.unwrap();
+    }
+    let before = node.store.last_step().await.unwrap();
+    node.store.says(&name("web"), &codex).await.unwrap();
+    let both = [
+        ("api".into(), Some("claude".into())),
+        ("web".into(), Some("codex".into())),
+    ];
+    assert_eq!(agents(&node).await, both);
+    assert_eq!(node.store.last_step().await.unwrap(), before);
+    // Nobody has that name: nothing changes, and it is no failure.
+    node.store.says(&name("nobody"), &codex).await.unwrap();
+    assert_eq!(agents(&node).await, both);
+    node.leave("web").await;
+    node = node.reopen().await;
+    assert_eq!(agents(&node).await, both);
+    // Again, and another word: the last one counts.
+    node.store.says(&name("web"), &claude).await.unwrap();
+    assert_eq!(agents(&node).await[1].1.as_deref(), Some("claude"));
+    assert_eq!(agents(&node).await[0].1.as_deref(), Some("claude"));
+}
+
 /// The session keeps what it is when it takes the name and the mail of a closed one.
 #[tokio::test]
 async fn the_agent_goes_along_when_a_session_takes_over_a_mailbox() {
