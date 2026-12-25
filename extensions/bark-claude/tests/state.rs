@@ -8,7 +8,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use bark_client::STATE_WITHIN;
-use bark_testkit::process::{run, write_program};
+use bark_testkit::process::{make_pipe, other_names, run, write_program};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -38,11 +38,11 @@ impl User {
 
     /// What it says, line by line. It never fails for what Claude Code does.
     fn state(&self) -> Vec<String> {
-        self.asked_by(Path::new("/somewhere/bark"))
+        lines(&mut self.asked_by(Path::new("/somewhere/bark")))
     }
 
-    /// The same, for a bark that names itself so.
-    fn asked_by(&self, bark: &Path) -> Vec<String> {
+    /// For a bark that names itself so.
+    fn asked_by(&self, bark: &Path) -> Command {
         let mut command = Command::new(PROGRAM);
         command.arg("--bark").arg(bark).arg("state");
         command
@@ -52,12 +52,17 @@ impl User {
             )
             .env("HOME", self.root.path())
             .env_remove("CLAUDE_CONFIG_DIR");
-        let ran = run(&mut command);
-        assert!(ran.status.success(), "{ran:?}");
-        assert!(ran.stderr.is_empty(), "{ran:?}");
-        let said = String::from_utf8(ran.stdout).unwrap();
-        said.lines().map(str::to_owned).collect()
+        command
     }
+}
+
+/// What it says, line by line, and nothing beside it.
+fn lines(state: &mut Command) -> Vec<String> {
+    let ran = run(state);
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(ran.stderr.is_empty(), "{ran:?}");
+    let said = String::from_utf8(ran.stdout).unwrap();
+    said.lines().map(str::to_owned).collect()
 }
 
 /// The hooks as `bark setup` makes them for a bark with this path, which has only plain letters.
@@ -94,16 +99,11 @@ const NOT_MADE: &str = "not as `bark setup` makes them";
 fn with_names() -> User {
     let user = User::new();
     user.claude("echo '2.1.7 (Claude Code)'");
-    fs::create_dir(user.path(".claude")).unwrap();
-    for folder in ["real", "link", "second", "copy", "gone", "folder"] {
+    for folder in [".claude", "real"] {
         fs::create_dir(user.path(folder)).unwrap();
     }
     write_program(&user.path("real/bark"), "#!/bin/sh\n");
-    symlink(user.path("real/bark"), user.path("link/bark")).unwrap();
-    symlink(user.path("real"), user.path("folder/real")).unwrap();
-    fs::hard_link(user.path("real/bark"), user.path("second/bark")).unwrap();
-    fs::copy(user.path("real/bark"), user.path("copy/bark")).unwrap();
-    symlink(user.path("nowhere/bark"), user.path("gone/bark")).unwrap();
+    other_names(&user.path("real/bark"), user.root.path());
     user
 }
 
@@ -122,7 +122,7 @@ impl User {
     }
 
     fn after_the_version(&self, bark: &Path) -> Vec<String> {
-        let state = self.asked_by(bark);
+        let state = lines(&mut self.asked_by(bark));
         assert_eq!(state[0], "agent: 2.1.7");
         state[1..].to_vec()
     }
@@ -181,16 +181,8 @@ fn files_that_name_this_bark_by_another_path_are_of_this_bark() {
     }
     // A path that is not full names no file: Claude Code starts it from the folder of each session.
     user.has(Path::new("real/bark"), Path::new("real/bark"));
-    let mut command = Command::new(PROGRAM);
-    command.arg("--bark").arg(&real).arg("state");
-    command
-        .current_dir(user.root.path())
-        .env("PATH", user.path("bin"))
-        .env("HOME", user.root.path())
-        .env_remove("CLAUDE_CONFIG_DIR");
-    let said = String::from_utf8(run(&mut command).stdout).unwrap();
-    let apart = format!("agent: 2.1.7\nServer: {OTHER}\nHooks: {NOT_MADE}\n");
-    assert_eq!(said, apart);
+    let inside = lines(user.asked_by(&real).current_dir(user.root.path()));
+    assert_eq!(inside[1..], stands(OTHER, NOT_MADE));
 }
 
 /// The hooks are bark's as a whole, for one path. Two names of the file among them are not what `bark setup`
@@ -216,10 +208,7 @@ fn hooks_that_name_two_barks_are_not_as_setup_makes_them() {
 #[test]
 fn what_is_no_file_holds_up_nothing() {
     let user = with_names();
-    let pipe = |name: &str| {
-        let made = Command::new("mkfifo").arg(user.path(name)).status();
-        assert!(made.unwrap().success());
-    };
+    let pipe = |name: &str| make_pipe(&user.path(name));
     pipe("pipe");
     for (servers, settings) in [(true, false), (false, true), (true, true)] {
         let files = [

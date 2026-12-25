@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use bark_client::{NotRead, read_file, same_file};
+use bark_client::{NotRead, read_file, same_file, same_program};
 
 /// The settings of an agent program may name bark through a link, and bark knows itself by the real file, or
 /// the other way round. Only full paths say which file is meant.
@@ -59,6 +59,49 @@ fn two_paths_are_one_file_through_a_link_or_a_second_name() {
         (&bark, &folder.to_path_buf()),
     ] {
         assert!(!same_file(one, other), "{one:?} {other:?}");
+    }
+}
+
+/// For a report: an entry names the bark that asks if it has the same text, or if both are names of one
+/// file. The text also counts where there is no file to look at, and for a path that is not full.
+#[test]
+fn an_entry_names_the_program_that_asks_by_its_text_or_by_its_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| {
+        folder
+            .path()
+            .join(name)
+            .into_os_string()
+            .into_string()
+            .unwrap()
+    };
+    let (bark, link, copy) = (path("bark"), path("link"), path("copy"));
+    let (nowhere, dangling) = (path("nowhere"), path("dangling"));
+    fs::write(&bark, "one").unwrap();
+    symlink(&bark, &link).unwrap();
+    fs::copy(&bark, &copy).unwrap();
+    symlink(&nowhere, &dangling).unwrap();
+    for (named, asks) in [
+        (&bark, &bark),
+        (&link, &bark),
+        (&bark, &link),
+        (&nowhere, &nowhere),
+        (&dangling, &dangling),
+        (&"bin/bark".to_owned(), &"bin/bark".to_owned()),
+    ] {
+        assert!(same_program(named, asks), "{named} {asks}");
+    }
+    for (named, asks) in [
+        (&copy, &bark),
+        (&nowhere, &bark),
+        (&bark, &nowhere),
+        (&dangling, &nowhere),
+        (&dangling, &bark),
+        // Other texts for one place are not one text, and no file is looked for from here.
+        (&"Cargo.toml".to_owned(), &"./Cargo.toml".to_owned()),
+        (&format!("{bark}/"), &bark),
+    ] {
+        assert!(!same_program(named, asks), "{named} {asks}");
     }
 }
 

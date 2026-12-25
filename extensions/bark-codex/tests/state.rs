@@ -7,11 +7,14 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use bark_client::STATE_WITHIN;
-use bark_testkit::process::{run, write_program};
+use bark_testkit::process::{other_names, run, write_program};
 use tempfile::TempDir;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-codex");
+/// The last line of Codex when it has no server `bark`.
+const NO_SERVER: &str = "Error: No MCP server named 'bark' found.";
 const MISSING: &str = "echo \"Error: No MCP server named 'bark' found.\" >&2; exit 1";
+const VERSION: &str = "echo 'codex-cli 0.180.0'";
 
 struct User {
     root: TempDir,
@@ -151,18 +154,10 @@ fn it_says_the_version_of_codex_and_how_the_server_of_bark_stands() {
 /// Only what can be looked at counts, and only a full path.
 #[test]
 fn an_entry_that_names_this_bark_by_another_path_starts_this_bark() {
-    use std::os::unix::fs::symlink;
     let user = User::new();
     let real = user.bark();
     write_program(&user.path("bin/bark"), "#!/bin/sh\n");
-    for folder in ["link", "second", "copy", "gone", "folder"] {
-        fs::create_dir(user.path(folder)).unwrap();
-    }
-    symlink(&real, user.path("link/bark")).unwrap();
-    symlink(user.path("bin"), user.path("folder/bin")).unwrap();
-    fs::hard_link(&real, user.path("second/bark")).unwrap();
-    fs::copy(&real, user.path("copy/bark")).unwrap();
-    symlink(user.path("nowhere/bark"), user.path("gone/bark")).unwrap();
+    other_names(&user.path("bin/bark"), user.root.path());
     let state = |bark: &str| said(&mut user.asked_by(bark));
     let stands = |stands: &str| format!("agent: 0.180.0\nServer: {stands}\n");
     let path = |name: &str| user.path(name).into_os_string().into_string().unwrap();
@@ -211,32 +206,37 @@ fn an_entry_that_names_this_bark_by_another_path_starts_this_bark() {
 #[test]
 fn a_last_line_that_is_not_the_last_one_of_codex_says_nothing() {
     let user = User::new();
-    let none = "Error: No MCP server named 'bark' found.";
-    // The line ends exactly where the 16 KiB end, and something else comes after it.
-    let before = 16 * 1024 - none.len() - 2;
-    let server = format!(
-        "{{ head -c {before} /dev/zero | tr '\\0' x; echo; echo \"{none}\"; echo 'Error: it is there, but broken'; }} >&2; exit 1"
+    // Codex writes so many letters, a line end and these lines about an error, and fails.
+    let stands_after = |letters: usize, lines: &[&str]| {
+        let lines: String = lines
+            .iter()
+            .map(|line| format!(" echo \"{line}\";"))
+            .collect();
+        let server =
+            format!("{{ head -c {letters} /dev/zero | tr '\\0' x; echo;{lines} }} >&2; exit 1");
+        user.codex(VERSION, &server);
+        user.state()
+    };
+    let (understood, missing, fails) = ("not understood", "missing", "Codex fails");
+    let stands = |stands: &str| format!("agent: 0.180.0\nServer: {stands}\n");
+    // The line ends exactly where the 16 KiB end.
+    let before = 16 * 1024 - NO_SERVER.len() - 2;
+    // Something else comes after it.
+    let broken = "Error: it is there, but broken";
+    assert_eq!(
+        stands_after(before, &[NO_SERVER, broken]),
+        stands(understood)
     );
-    user.codex("echo 'codex-cli 0.180.0'", &server);
-    assert_eq!(user.state(), "agent: 0.180.0\nServer: not understood\n");
-    // The same for a long error that does not have the line at that place: what Codex said at its end
-    // is not known, and it may have been just that.
-    let server =
-        "{ head -c 20000 /dev/zero | tr '\\0' x; echo; echo 'Error: something'; } >&2; exit 1";
-    user.codex("echo 'codex-cli 0.180.0'", server);
-    assert_eq!(user.state(), "agent: 0.180.0\nServer: not understood\n");
-    // A short one is whole: Codex failed.
-    user.codex(
-        "echo 'codex-cli 0.180.0'",
-        "echo 'Error: something' >&2; exit 1",
+    // A long error that does not have the line at that place: what Codex said at its end is not known, and
+    // it may have been just that.
+    assert_eq!(
+        stands_after(20_000, &["Error: something"]),
+        stands(understood)
     );
-    assert_eq!(user.state(), "agent: 0.180.0\nServer: Codex fails\n");
     // With nothing after it, it is the last line.
-    let server = format!(
-        "{{ head -c {before} /dev/zero | tr '\\0' x; echo; echo \"{none}\"; }} >&2; exit 1"
-    );
-    user.codex("echo 'codex-cli 0.180.0'", &server);
-    assert_eq!(user.state(), "agent: 0.180.0\nServer: missing\n");
+    assert_eq!(stands_after(before, &[NO_SERVER]), stands(missing));
+    // A short error is whole: Codex failed.
+    assert_eq!(stands_after(0, &["Error: something"]), stands(fails));
 }
 
 /// Codex prints the variables of an entry in full, and repeats its files in its errors. bark hides words that it

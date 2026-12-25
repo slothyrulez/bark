@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use bark_client::{ASK_SLACK, Unanswered, ask};
+use bark_client::{ASK_SLACK, STATE_WITHIN, Unanswered, ask, state_fits};
 
 const SOON: Duration = Duration::from_secs(20);
 const MOST: usize = 16 * 1024;
@@ -23,10 +23,29 @@ fn sh(does: &str) -> Command {
     sh
 }
 
+/// A program that ends well and prints `2.1.7`, while a child of it that has left its group holds its
+/// output for a minute. The child writes its id into the note when it has left, and the program waits
+/// for that.
+fn with_a_child_elsewhere(note: &Path) -> Command {
+    let does = "my $outer = getpgrp(getppid()); \
+        if (fork() == 0) { setpgrp(0, $outer) or die; \
+            open(my $note, '>', $ARGV[0]); print $note $$; close($note); sleep 61; exit } \
+        select(undef, undef, undef, 0.01) until -s $ARGV[0]; \
+        $| = 1; print \"2.1.7\\n\"";
+    let mut perl = Command::new("perl");
+    perl.args(["-e", does]).arg(note);
+    perl
+}
+
+/// The process whose id is in this file.
+fn noted(note: &Path) -> rustix::process::Pid {
+    let pid = fs::read_to_string(note).unwrap().trim().parse().unwrap();
+    rustix::process::Pid::from_raw(pid).unwrap()
+}
+
 /// The process whose id is in this file must end, soon.
 fn gone(note: &Path) {
-    let pid = fs::read_to_string(note).unwrap().trim().parse().unwrap();
-    let pid = rustix::process::Pid::from_raw(pid).unwrap();
+    let pid = noted(note);
     let until = Instant::now() + SOON;
     while rustix::process::test_kill_process(pid).is_ok() {
         assert!(Instant::now() < until, "the child is still there");
@@ -95,21 +114,11 @@ fn a_program_that_hangs_in_another_group_is_ended_too() {
 fn a_child_in_another_group_that_keeps_the_output_open_holds_up_nothing() {
     let folder = tempfile::tempdir().unwrap();
     let note = folder.path().join("child");
-    // The child writes its note when it has left the group, and the program waits for the note.
-    let does = "my $outer = getpgrp(getppid()); \
-        if (fork() == 0) { setpgrp(0, $outer) or die; \
-            open(my $note, '>', $ARGV[0]); print $note $$; close($note); sleep 61; exit } \
-        select(undef, undef, undef, 0.01) until -s $ARGV[0]; \
-        $| = 1; print \"2.1.7\\n\"";
-    let mut perl = Command::new("perl");
-    perl.args(["-e", does]).arg(&note);
     let started = Instant::now();
-    let answer = ask(&mut perl, SOON, MOST).unwrap();
+    let answer = ask(&mut with_a_child_elsewhere(&note), SOON, MOST).unwrap();
     let took = started.elapsed();
-    let child = fs::read_to_string(&note).unwrap().trim().parse().unwrap();
-    let child = rustix::process::Pid::from_raw(child).unwrap();
     // It is still there, and it is this test's to end.
-    let ended = rustix::process::kill_process(child, rustix::process::Signal::KILL);
+    let ended = rustix::process::kill_process(noted(&note), rustix::process::Signal::KILL);
     assert_eq!(
         (answer.said.as_str(), answer.well, answer.cut),
         ("2.1.7\n", true, false)
@@ -193,6 +202,23 @@ fn an_answer_says_whether_what_it_wrote_about_errors_was_cut() {
     assert!(!answer.aside_cut && answer.cut);
 }
 
+/// What an extension checks when it is built: its questions to the agent program, each with `ASK_SLACK`,
+/// are over within `STATE_WITHIN`.
+#[test]
+fn the_questions_of_state_fit_when_their_limits_and_the_slack_of_each_do() {
+    let (second, milli) = (Duration::from_secs(1), Duration::from_millis(1));
+    let longest = STATE_WITHIN - ASK_SLACK;
+    assert!(state_fits(&[]));
+    assert!(state_fits(&[longest]));
+    assert!(!state_fits(&[longest + milli]));
+    // The slack counts for each question.
+    assert!(!state_fits(&[longest - milli, milli]));
+    assert!(state_fits(&[3 * second, 3 * second]));
+    assert!(!state_fits(&[3 * second, 3 * second, milli]));
+    assert!(state_fits(&[5 * second]));
+    assert!(!state_fits(&[Duration::MAX, Duration::MAX]));
+}
+
 /// An extension adds up its limits of time with `ASK_SLACK` for each question, and bark waits only so long
 /// for all of them. So the answer may come no later than that after the patience, by any way out. Here the
 /// longest one that a test can make: the program has ended, and a child that nobody ends holds its output.
@@ -201,19 +227,10 @@ fn the_answer_comes_at_the_latest_so_long_after_the_patience() {
     let patience = Duration::from_millis(1500);
     let folder = tempfile::tempdir().unwrap();
     let note = folder.path().join("child");
-    let does = "my $outer = getpgrp(getppid()); \
-        if (fork() == 0) { setpgrp(0, $outer) or die; \
-            open(my $note, '>', $ARGV[0]); print $note $$; close($note); sleep 61; exit } \
-        select(undef, undef, undef, 0.01) until -s $ARGV[0]; \
-        $| = 1; print \"2.1.7\\n\"";
-    let mut perl = Command::new("perl");
-    perl.args(["-e", does]).arg(&note);
     let started = Instant::now();
-    let answer = ask(&mut perl, patience, MOST);
+    let answer = ask(&mut with_a_child_elsewhere(&note), patience, MOST);
     let took = started.elapsed();
-    let child = fs::read_to_string(&note).unwrap().trim().parse().unwrap();
-    let child = rustix::process::Pid::from_raw(child).unwrap();
-    let _ = rustix::process::kill_process(child, rustix::process::Signal::KILL);
+    let _ = rustix::process::kill_process(noted(&note), rustix::process::Signal::KILL);
     assert_eq!(answer.unwrap().said, "2.1.7\n");
     assert!(took <= patience + ASK_SLACK, "{took:?}");
 

@@ -8,9 +8,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use bark_client::shown::{self, path, said, visible};
-use bark_client::{
-    ASK_SLACK, Answer, STATE_WITHIN, Unanswered, ask, is_version, on_path, same_file,
-};
+use bark_client::{Answer, Unanswered, ask, is_version, on_path, same_program, state_fits};
 use serde_json::{Map, Value};
 
 use crate::Result;
@@ -28,10 +26,10 @@ const PLACE: &str = "CODEX_HOME";
 
 const OTHER: &str = "Codex has another server with the name bark, so nothing changed";
 
-/// For `state`: how long Codex may need for each of its two answers, and how much of one is read. All of
-/// `state` must be done within `STATE_WITHIN`, so a change that goes over it does not build.
+/// For `state`: how long Codex may need for each of its two answers, and how much of one is read. A change
+/// that takes `state` over its time does not build.
 const AGENT: Duration = Duration::from_secs(3);
-const _: () = assert!(2 * (AGENT.as_millis() + ASK_SLACK.as_millis()) <= STATE_WITHIN.as_millis());
+const _: () = assert!(state_fits(&[AGENT, AGENT]));
 const MOST: usize = 16 * 1024;
 
 /// The entry named `bark` among the servers of Codex.
@@ -373,18 +371,19 @@ fn stands(answer: std::result::Result<Answer, Unanswered>, program: Option<&str>
     };
     let place = place.as_deref();
     if !answer.well {
-        // As `server` tells them apart. What Codex wrote is compared here, and goes nowhere. Where it wrote
-        // more than was kept, the last line that was kept is not its last line.
-        return match (
-            answer.aside.lines().next_back() == Some(NO_SERVER),
-            answer.aside_cut,
-        ) {
-            (_, true) => "not understood",
-            (true, false) => "missing",
-            (false, false) => "Codex fails",
+        // Where it wrote more than was kept, the last line that was kept is not its last line.
+        if answer.aside_cut {
+            return "not understood";
+        }
+        // As `server` tells them apart. What Codex wrote is compared here, and goes nowhere.
+        return match answer.aside.lines().next_back() == Some(NO_SERVER) {
+            true => "missing",
+            false => "Codex fails",
         };
     }
-    match understood(&answer.said, program, place, is_this) {
+    // Not by the text alone, as `setup` does: a report says how things are, and a link to this bark starts it.
+    let is_this = |command: &str| program.is_some_and(|program| same_program(command, program));
+    match understood(&answer.said, place, is_this) {
         Ok(Server::Missing) => "missing",
         Ok(Server::Current { enabled: true }) => "starts this bark",
         Ok(Server::Current { enabled: false }) => "starts this bark, turned off",
@@ -402,25 +401,14 @@ fn server(agent: &Path, program: Option<&str>, place: Option<&str>) -> Result<Se
         return Ok(Server::Missing);
     }
     // By the text: `setup` writes the path that it was given, and says so when another one is there.
-    understood(&printed(&GET, &ran)?, program, place, |command, program| {
-        command == program
+    understood(&printed(&GET, &ran)?, place, |command| {
+        Some(command) == program
     })
 }
 
-/// Whether the path in an entry names the bark that asks: by the same text, or because both are names of one
-/// file, through a link or as a second name. For a report, which only looks.
-fn is_this(command: &str, program: &str) -> bool {
-    command == program || same_file(Path::new(command), Path::new(program))
-}
-
-/// What Codex printed about its server `bark`, read. `is_this` says whether the path of an entry names this
-/// bark.
-fn understood(
-    answer: &str,
-    program: Option<&str>,
-    place: Option<&str>,
-    is_this: impl Fn(&str, &str) -> bool,
-) -> Result<Server> {
+/// What Codex printed about its server `bark`, read. `is_this` says whether the path of an entry names the
+/// bark that asks.
+fn understood(answer: &str, place: Option<&str>, is_this: impl Fn(&str) -> bool) -> Result<Server> {
     let odd = |why: &str| {
         let asked = shown::command(&GET);
         format!("`codex {asked}` said something else than expected ({why}), so nothing changed")
@@ -458,8 +446,7 @@ fn understood(
     if !is_bark(command) || args[..] != ["mcp"] {
         return Err(OTHER.into());
     }
-    let is_this = program.is_some_and(|program| is_this(command, program));
-    Ok(if is_this && names == place {
+    Ok(if is_this(command) && names == place {
         Server::Current { enabled }
     } else {
         Server::Old {

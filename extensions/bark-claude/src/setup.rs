@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use bark_client::shown::{self, path, said, visible};
 use bark_client::{
-    ASK_SLACK, Client, Folders, NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_WITHIN, Unanswered,
-    ask, is_version, on_path, read_file, same_file,
+    Client, Folders, NOT_INSTALLED, NOTHING_TO_DO, NotRead, Unanswered, ask, is_version, on_path,
+    read_file, same_program, state_fits,
 };
 use serde_json::{Map, Value, json};
 
@@ -20,10 +20,10 @@ use crate::PATIENCE;
 
 /// In seconds, 7 days. Claude Code ends a hook after that.
 const WAIT: u32 = 604_800;
-/// How long Claude Code may need to say its version, for `state`. All of `state` must be done within
-/// `STATE_WITHIN`, so a change that goes over it does not build.
+/// How long Claude Code may need to say its version, for `state`: its one question. A change that takes
+/// `state` over its time does not build. What is left of that time is for reading the two files.
 const AGENT: Duration = Duration::from_secs(5);
-const _: () = assert!((AGENT.as_millis() + ASK_SLACK.as_millis()) <= STATE_WITHIN.as_millis());
+const _: () = assert!(state_fits(&[AGENT]));
 /// More than Claude Code ever keeps in one of its files. A longer one is not read, not even its start.
 const LONGEST: u64 = 64 * 1024 * 1024;
 
@@ -260,7 +260,8 @@ pub fn state(program: &Path) -> Vec<String> {
         return lines;
     };
     let program = program.to_string_lossy();
-    let server = match server(&servers, |command| is_this(command, &program)) {
+    // Not by the text alone, as `setup` does: a report says how things are, and a link to this bark starts it.
+    let server = match server(&servers, |command| same_program(command, &program)) {
         Ok(Server::Missing) => "missing",
         Ok(Server::Old { .. }) => "starts another bark than this one",
         Ok(Server::Current) => "starts this bark",
@@ -268,21 +269,22 @@ pub fn state(program: &Path) -> Vec<String> {
     };
     // Read once: the file may be long, and a report has little time.
     let all = read(&settings).map(Option::unwrap_or_default);
-    let hooks = all.as_ref().map_err(|_| ()).and_then(|all| {
+    let off = all.as_ref().is_ok_and(is_off);
+    let hooks = all.and_then(|all| {
         // The settings may name this bark by another path, in their first hook of bark. Then they are as
         // `bark setup` makes them for that one.
-        let named = all_hooks(all).find_map(bark_of);
-        let named = named.filter(|named| is_this(named, &program));
+        let named = all_hooks(&all).find_map(bark_of);
+        let named = named.filter(|named| same_program(named, &program));
         let wanted = hooks(named.as_deref().unwrap_or(&program));
-        with_hooks(all.clone(), &settings, &wanted).map_err(|_| ())
+        with_hooks(all, &settings, &wanted)
     });
     let hooks = match hooks {
         Ok(None) => "as `bark setup` makes them",
         Ok(Some(_)) => "not as `bark setup` makes them",
-        Err(()) => "not understood",
+        Err(_) => "not understood",
     };
     lines.extend([format!("Server: {server}"), format!("Hooks: {hooks}")]);
-    if all.is_ok_and(|all| is_off(&all)) {
+    if off {
         lines.push("All hooks are turned off (`disableAllHooks`).".into());
     }
     lines
@@ -308,12 +310,6 @@ fn agent() -> String {
     };
     let version = said.lines().find_map(version);
     version.unwrap_or_else(|| "says nothing".into())
-}
-
-/// Whether a path in a file of Claude Code names the bark that asks: by the same text, or because both are
-/// names of one file, through a link or as a second name. For a report, which only looks.
-fn is_this(command: &str, program: &str) -> bool {
-    command == program || same_file(Path::new(command), Path::new(program))
 }
 
 fn is_off(settings: &Object) -> bool {

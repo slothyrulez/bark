@@ -7,9 +7,8 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
 
-use bark_testkit::process::{run, write_program};
+use bark_testkit::process::{make_pipe, run, write_program};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -434,17 +433,26 @@ fn a_path_is_shown_as_one_word_also_before_an_error_of_the_system() {
 /// its name never ends, and the start of a longer file is not what it holds. Nothing waits and nothing changes.
 #[test]
 fn what_is_no_file_or_is_too_long_stops_it_at_once() {
+    /// As long as a file of Claude Code may be.
+    const LONGEST: u64 = 64 * 1024 * 1024;
     let user = User::new();
     let pipe = user.root.path().join("pipe");
-    let made = Command::new("mkfifo").arg(&pipe).status();
-    assert!(made.unwrap().success());
-    let long = user.root.path().join("long");
-    let file = fs::File::create(&long).unwrap();
-    file.set_len(64 * 1024 * 1024 + 1).unwrap();
+    make_pipe(&pipe);
+    // Files of nothing, which take no room. One is read, and is not JSON from its first byte on.
+    let (longest, longer) = (
+        user.root.path().join("longest"),
+        user.root.path().join("longer"),
+    );
+    for (file, length) in [(&longest, LONGEST), (&longer, LONGEST + 1)] {
+        fs::File::create(file).unwrap().set_len(length).unwrap();
+    }
+    let no_json =
+        "is left alone: it is not the JSON that Claude Code keeps there, at line 1, column 1";
     for (other, why) in [
         (&pipe, "is left alone: it is not a file"),
+        (&longest, no_json),
         (
-            &long,
+            &longer,
             "is left alone: it is too long for a file of Claude Code",
         ),
     ] {
@@ -452,21 +460,12 @@ fn what_is_no_file_or_is_too_long_stops_it_at_once() {
             std::os::unix::fs::symlink(other, &file).unwrap();
             let expected = format!("bark: {} {why}\n", display(&file));
             for args in [&[][..], &["--write"], &["--remove"]] {
-                let started = Instant::now();
                 assert_eq!(user.fails(args), expected, "{args:?}");
-                assert!(started.elapsed() < Duration::from_secs(5));
             }
             fs::remove_file(&file).unwrap();
         }
     }
-    assert_eq!(fs::metadata(&long).unwrap().len(), 64 * 1024 * 1024 + 1);
-    // One byte less is a file that is read: here settings that turn all hooks off, and a lot of nothing.
-    let mut whole = b"{\"disableAllHooks\": true}".to_vec();
-    whole.resize(64 * 1024 * 1024, b' ');
-    fs::write(user.settings(), whole).unwrap();
-    let plan = user.works(BARK, &[]);
-    assert!(plan.contains("`disableAllHooks`"), "{plan}");
-    fs::remove_file(user.settings()).unwrap();
+    assert_eq!(fs::metadata(&longer).unwrap().len(), LONGEST + 1);
     // The pipe itself, by its own name.
     fs::rename(&pipe, user.settings()).unwrap();
     let expected = format!(

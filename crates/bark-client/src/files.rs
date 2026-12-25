@@ -29,6 +29,14 @@ pub fn same_file(one: &Path, other: &Path) -> bool {
     file(one).is_some_and(|one| Some(one) == file(other))
 }
 
+/// Whether a path in a file of an agent program names the program that asks about it: by the same text, or
+/// because both are names of one file. The text counts also where there is no file to look at.
+///
+/// For saying how things stand, as `same_file` is.
+pub fn same_program(named: &str, asks: &str) -> bool {
+    named == asks || same_file(Path::new(named), Path::new(asks))
+}
+
 /// What a file holds, or `None` if there is none. A link to nothing is an error: something was meant to be
 /// there.
 ///
@@ -36,11 +44,20 @@ pub fn same_file(one: &Path, other: &Path) -> bool {
 /// link to one. Nothing that asks for a report may wait. And never the start of a longer one: whoever
 /// writes the file back would write less than was there.
 pub fn read_file(file: &Path, most: u64) -> Result<Option<Vec<u8>>, NotRead> {
-    if fs::metadata(file).is_ok_and(|it| !it.is_file()) {
-        return Err(NotRead::NotAFile);
-    }
+    // Looked at before it is opened: who opens a pipe waits for somebody to write to it.
+    let length = match fs::metadata(file) {
+        Ok(it) if !it.is_file() => return Err(NotRead::NotAFile),
+        Ok(it) if it.len() > most => return Err(NotRead::TooLong),
+        Ok(it) => it.len(),
+        // Opening it says why.
+        Err(_) => 0,
+    };
     let text = File::open(file).and_then(|file| {
-        let mut text = Vec::new();
+        // One byte more shows a file that has grown since.
+        let room = usize::try_from(length)
+            .unwrap_or_default()
+            .saturating_add(1);
+        let mut text = Vec::with_capacity(room);
         file.take(most.saturating_add(1)).read_to_end(&mut text)?;
         Ok(text)
     });

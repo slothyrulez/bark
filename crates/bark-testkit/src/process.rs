@@ -31,6 +31,39 @@ pub fn copy_program(from: &Path, to: &Path) {
     assert!(copied.status.success(), "{}", to.display());
 }
 
+/// Makes a pipe with this name. Nobody writes to it, so whoever opens it to read waits.
+#[track_caller]
+pub fn make_pipe(at: &Path) {
+    let made = run(Command::new("mkfifo").arg(at));
+    assert!(made.status.success(), "{}", at.display());
+}
+
+/// Gives the file `real`, which lies in a folder of `root`, more names there. With `bin/bark`: `link/bark` is
+/// a link to it, `folder/bin/bark` goes through a link to its folder, and `second/bark` is a second name of
+/// the file. `copy/bark` is another file with the same content, and `gone/bark` a link to `nowhere/bark`,
+/// which is not there.
+#[track_caller]
+pub fn other_names(real: &Path, root: &Path) {
+    use std::os::unix::fs::symlink;
+    let (folder, name) = (real.parent().unwrap(), real.file_name().unwrap());
+    for other in ["link", "folder", "second", "copy", "gone"] {
+        std::fs::create_dir(root.join(other)).unwrap();
+    }
+    symlink(real, root.join("link").join(name)).unwrap();
+    symlink(
+        folder,
+        root.join("folder").join(folder.file_name().unwrap()),
+    )
+    .unwrap();
+    std::fs::hard_link(real, root.join("second").join(name)).unwrap();
+    std::fs::copy(real, root.join("copy").join(name)).unwrap();
+    symlink(
+        root.join("nowhere").join(name),
+        root.join("gone").join(name),
+    )
+    .unwrap();
+}
+
 /// [`Command::output`], but not for ever.
 #[track_caller]
 pub fn run(command: &mut Command) -> Output {

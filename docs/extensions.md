@@ -70,6 +70,8 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
   too, with 1: an entry that somebody else made, a file that it cannot read. Nobody shall say yes to a plan that then fails.
   `setup` alone refuses what it can see without writing. That a file cannot be written shows only when `--write` tries: so
   `--write` makes ready all that it will write before it changes the first thing, and ends with 1 while nothing has changed.
+- **An entry is this bark's when it has the path that `setup` was given, letter for letter.** Another path to the same file
+  is another entry: the plan says what it would replace. Only `state` looks whether two paths are one file.
 - **3 also when somebody turned bark off there** and setup would not turn it on. The sentence says so.
 - **3 is about the files of the agent program.** `--write` may then still do something that fails, and end with 1: the one
   for Claude Code starts the node.
@@ -103,6 +105,9 @@ In bark's repository they are `bark_client::NOTHING_TO_DO` and `bark_client::NOT
 - **The other lines are fixed sentences of the extension**, such as `Server: starts this bark`. No value from a settings file,
   no text that the agent program printed, no path, no address, no token. bark replaces every word that it does not know by
   `***`, and takes out what a terminal would not show as it is. But the extension is the one that knows what is private there.
+- **A path that names bark is this bark's by its text, or by its file.** An entry that names bark through a link, or by a
+  second name of the file, starts this bark, and the report says so: `same_program` tells. `setup` goes by the text alone,
+  because it writes the path that it was given.
 - **At most 20 lines of 200 characters.** bark cuts the rest. It reads 16 KiB at most, and the report says
   `cut after 16 KiB` when there was more. A last line that ends there
   without its line end is not shown: its start could read as something else.
@@ -144,11 +149,12 @@ with a limit of time and size, and keeps what it writes about errors apart. It a
 after its limit of time, which is `ASK_SLACK`. With the program it ends what that started, but not what moved to another
 group of processes.
 
-For `state` it has more. `STATE_WITHIN` is the 9 seconds: add up the limits of all questions to the agent
-program, each with `ASK_SLACK`, and let the build fail when the sum is over it, as `bark-codex` does. `same_file` says
-whether two full paths name one file. `read_file` reads only what is a file, and no more than you allow: it gives an error
-for a longer one, never its start. An answer of `ask` says whether its text or its errors were cut: the last line of what
-was kept is then not the program's last line.
+`STATE_WITHIN` is the 9 seconds of `state`, and `state_fits` says whether the questions to the agent program are over
+within them, each with `ASK_SLACK`: let the build fail when they are not, as the extensions here do. `same_program` says
+whether a path in a file names the bark that asks, by its text or because both are names of one file, and `same_file` only
+the second. `read_file` reads only what is a file, and no more than you allow: it gives an error for a longer one, never
+its start. An answer of `ask` says whether its text or its errors were cut: the last line of what was kept is then not the
+program's last line.
 
 Its module `shown` is for every text that the extension did not write and prints among its own words: a value from a file of the
 agent, the name of a folder, what the agent's program says. `said` gives it as one word, in quotes unless it is plain, with line
