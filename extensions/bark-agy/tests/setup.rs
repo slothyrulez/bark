@@ -1479,6 +1479,13 @@ fn without_agy_it_ends_with_four_also_when_it_cannot_tell_what_is_to_do() {
             "{args:?} {why}"
         );
     }
+    // But hooks that it cannot read leave it not knowing what is to do, and that is 4 again without an `agy`:
+    // one rule for whatever it cannot tell. `--write` says what is the matter.
+    home.write("hooks.json", "not JSON");
+    not_installed(&mut home.command(&[]));
+    let mut command = home.command(&["--write"]);
+    let why = failed(&run(command.env("PATH", home.path("other"))));
+    assert!(why.contains("hooks.json"), "{why}");
 }
 
 #[test]
