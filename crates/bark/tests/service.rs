@@ -16,11 +16,13 @@ use tempfile::TempDir;
 
 /// Takes over two seconds if the file `late` is there, and cannot restart anything if the file `stuck` is.
 /// Notes how it was called and which `XDG_RUNTIME_DIR` it was given, and hangs if the file `hang` is
-/// there: until that file is gone, as it is when the test ends, or until the bark that asked is. Or it cannot reach systemd if the file `nobus` is there. `is-enabled` and `is-active` say what the files `enabled` and `active` hold. `start` and
-/// `enable --now` start the node as the unit would, or fail if the file `broken` is there. The service is
-/// then active, unless the file `taken` says that another node runs, or the file `idle` that it starts
-/// nothing. `restart` ends the node that this started, and starts another. If the file `limited`
-/// is there, none of them starts anything until `reset-failed`. `start` takes two and a half seconds if the file `slow` is there.
+/// there: until that file is gone, as it is when the test ends, or until the bark that asked is. Or it
+/// cannot reach systemd if the file `nobus` is there. `is-enabled` and `is-active` say what the files
+/// `enabled` and `active` hold. `start` and `enable --now` start the node as the unit would, or fail if
+/// the file `broken` is there. The service is then active, unless the file `taken` says that another
+/// node runs, or the file `idle` that it starts nothing. `restart` ends the node that this started, and
+/// starts another. If the file `limited` is there, none of them starts anything until `reset-failed`.
+/// `start` takes two and a half seconds if the file `slow` is there.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$HOME/calls"
 echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"

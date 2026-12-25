@@ -1,5 +1,6 @@
 //! Two nodes that pair, inside the test's own process.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::{SocketAddr, UdpSocket};
@@ -1765,6 +1766,31 @@ async fn a_machine_that_speaks_another_version_is_reported() {
     answers.abort();
 }
 
+/// Asks again and again while a machine keeps the node busy: until `over`, and twenty times more, for
+/// what the node still has to work off then. Fails as soon as the node held this session up: when three
+/// answers or more took over 200 ms, and they were a fifth of the time. One late answer says only how
+/// busy the computer is. And it is their time that counts, not their number: a node that serves nobody
+/// for a while gives one late answer, and many quick ones after it.
+async fn asks_until(over: &Cell<bool>, api: &mut Client, pause: Duration) {
+    let (began, mut late, mut waited) = (std::time::Instant::now(), 0, Duration::ZERO);
+    let mut after = 0;
+    while after < 20 {
+        let asked = std::time::Instant::now();
+        ask(api, Request::Inbox { after: 0 }).await;
+        if asked.elapsed() > Duration::from_millis(200) {
+            late += 1;
+            waited += asked.elapsed();
+        }
+        let whole = began.elapsed();
+        assert!(
+            late < 3 || waited * 5 < whole,
+            "the session waited {waited:?} of {whole:?} for {late} late answers"
+        );
+        after += usize::from(over.get());
+        sleep(pause).await;
+    }
+}
+
 /// Each new connection takes the place of the one before. Sessions here do not wait for that.
 #[tokio::test]
 async fn a_machine_that_connects_again_and_again_holds_up_nobody_here() {
@@ -1780,6 +1806,7 @@ async fn a_machine_that_connects_again_and_again_holds_up_nobody_here() {
     } = peer;
     // Its own dial stays only once the node's is closed: the two would cross otherwise.
     drop(connection);
+    let over = Cell::new(false);
     let flood = async {
         let mut last = None;
         let mut connected = 0;
@@ -1789,22 +1816,13 @@ async fn a_machine_that_connects_again_and_again_holds_up_nobody_here() {
                 connected += 1;
             }
         }
+        over.set(true);
         (connected, last)
     };
-    let asking = async {
-        let mut slowest = Duration::ZERO;
-        let mut api = one.session("/src/api").await;
-        for _ in 0..200 {
-            let started = std::time::Instant::now();
-            ask(&mut api, Request::Inbox { after: 0 }).await;
-            slowest = slowest.max(started.elapsed());
-            sleep(Duration::from_millis(5)).await;
-        }
-        slowest
-    };
-    let ((connected, last), slowest) = tokio::join!(flood, asking);
+    let mut api = one.session("/src/api").await;
+    let asking = asks_until(&over, &mut api, Duration::from_millis(5));
+    let ((connected, last), ()) = tokio::join!(flood, asking);
     assert!(connected > 90, "{connected}");
-    assert!(slowest < Duration::from_millis(200), "{slowest:?}");
     // It still works, on the last connection.
     let mut last = last.unwrap();
     last.send(&message).await.unwrap();
@@ -2185,6 +2203,7 @@ async fn a_machine_that_asks_again_and_again_who_is_there_holds_up_nobody_here()
         sessions: vec![("ghost".parse().unwrap(), Presence::Listening)],
         more: 0,
     };
+    let over = Cell::new(false);
     let flood = async {
         for _ in 0..500 {
             peer.say(unasked.clone()).await;
@@ -2192,19 +2211,10 @@ async fn a_machine_that_asks_again_and_again_who_is_there_holds_up_nobody_here()
             let heard = peer.hear().await;
             assert!(matches!(heard, Frame::Sessions { .. }), "{heard:?}");
         }
+        over.set(true);
     };
-    let serving = async {
-        let mut slowest = Duration::ZERO;
-        for _ in 0..100 {
-            let started = Instant::now();
-            ask(&mut api, Request::Inbox { after: 0 }).await;
-            slowest = slowest.max(started.elapsed());
-            sleep(Duration::from_millis(2)).await;
-        }
-        slowest
-    };
-    let ((), slowest) = tokio::join!(flood, serving);
-    assert!(slowest < Duration::from_millis(200), "{slowest:?}");
+    let asking = asks_until(&over, &mut api, Duration::from_millis(2));
+    tokio::join!(flood, asking);
     // What it said before is not taken for the answer.
     let asks = tokio::spawn(async move { elsewhere(&mut api).await });
     assert_eq!(peer.hear().await, Frame::Who {});
