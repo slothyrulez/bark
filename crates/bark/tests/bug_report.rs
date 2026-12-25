@@ -855,6 +855,9 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
     assert!(!report.contains("== bark-codex"), "{report}");
 
     let bark = user.bark();
+    let link = user.path("link/bark");
+    fs::create_dir(user.path("link")).unwrap();
+    std::os::unix::fs::symlink(&bark, &link).unwrap();
     let server = |command: &str, enabled: bool| {
         format!(
             "cat <<'END'\n{{\"enabled\":{enabled},\"transport\":{{\"type\":\"stdio\",\"command\":\"{command}\",\
@@ -867,6 +870,8 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
             "missing",
         ),
         (server(bark.to_str().unwrap(), true), "starts this bark"),
+        // By a link to it too.
+        (server(link.to_str().unwrap(), true), "starts this bark"),
         (
             server(bark.to_str().unwrap(), false),
             "starts this bark, turned off",

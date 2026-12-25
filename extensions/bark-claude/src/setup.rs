@@ -266,15 +266,23 @@ pub fn state(program: &Path) -> Vec<String> {
         Ok(Server::Current) => "starts this bark",
         Err(_) => "not understood",
     };
-    // The settings may name this bark by another path. Then they are as `bark setup` makes them for that one.
-    let named = named(&settings).filter(|named| is_this(named, &program));
-    let hooks = match changed(&settings, &hooks(named.as_deref().unwrap_or(&program))) {
+    // Read once: the file may be long, and a report has little time.
+    let all = read(&settings).map(Option::unwrap_or_default);
+    let hooks = all.as_ref().map_err(|_| ()).and_then(|all| {
+        // The settings may name this bark by another path, in their first hook of bark. Then they are as
+        // `bark setup` makes them for that one.
+        let named = all_hooks(all).find_map(bark_of);
+        let named = named.filter(|named| is_this(named, &program));
+        let wanted = hooks(named.as_deref().unwrap_or(&program));
+        with_hooks(all.clone(), &settings, &wanted).map_err(|_| ())
+    });
+    let hooks = match hooks {
         Ok(None) => "as `bark setup` makes them",
         Ok(Some(_)) => "not as `bark setup` makes them",
-        Err(_) => "not understood",
+        Err(()) => "not understood",
     };
     lines.extend([format!("Server: {server}"), format!("Hooks: {hooks}")]);
-    if read(&settings).is_ok_and(|all| is_off(&all.unwrap_or_default())) {
+    if all.is_ok_and(|all| is_off(&all)) {
         lines.push("All hooks are turned off (`disableAllHooks`).".into());
     }
     lines
@@ -306,12 +314,6 @@ fn agent() -> String {
 /// names of one file, through a link or as a second name. For a report, which only looks.
 fn is_this(command: &str, program: &str) -> bool {
     command == program || same_file(Path::new(command), Path::new(program))
-}
-
-/// The path by which the first hook of bark in these settings names it.
-fn named(settings: &Path) -> Option<String> {
-    let settings = Value::Object(read(settings).ok()??);
-    all_hooks(&settings).find_map(bark_of)
 }
 
 fn is_off(settings: &Object) -> bool {
@@ -421,10 +423,11 @@ fn bark_of(hook: &Value) -> Option<String> {
 }
 
 /// Every hook of the events that bark uses, whoever wrote it.
-fn all_hooks(settings: &Value) -> impl Iterator<Item = &Value> {
+fn all_hooks(settings: &Object) -> impl Iterator<Item = &Value> {
+    let events = settings.get("hooks");
     let groups = EVENTS
         .iter()
-        .filter_map(|event| settings["hooks"][event].as_array());
+        .filter_map(move |event| events?[*event].as_array());
     let hooks = groups
         .flatten()
         .filter_map(|group| group["hooks"].as_array());
@@ -433,7 +436,7 @@ fn all_hooks(settings: &Value) -> impl Iterator<Item = &Value> {
 
 /// Names the hooks that run bark in some other way, which stay as they are.
 fn similar(settings: &Path) -> Result<String> {
-    let settings = Value::Object(read(settings)?.unwrap_or_default());
+    let settings = read(settings)?.unwrap_or_default();
     let similar = all_hooks(&settings).filter(|hook| !is_own(hook));
     let commands = similar.filter_map(|hook| hook["command"].as_str());
     Ok(commands
@@ -526,13 +529,21 @@ fn understood(file: &Path, text: &[u8]) -> Result<Object> {
 
 /// The settings with exactly these hooks of bark, or nothing if that is what they have.
 fn changed(file: &Path, wanted: &[(&str, Value)]) -> Result<Option<Changed>> {
+    with_hooks(read(file)?.unwrap_or_default(), file, wanted)
+}
+
+/// The same for settings that were read from this file already.
+fn with_hooks(
+    mut settings: Object,
+    file: &Path,
+    wanted: &[(&str, Value)],
+) -> Result<Option<Changed>> {
     let odd = || {
         format!(
             "{} is left alone: its hooks are not as expected",
             path(file)
         )
     };
-    let mut settings = read(file)?.unwrap_or_default();
     let empty = || Value::Object(Map::new());
     let events = settings.entry("hooks").or_insert_with(empty);
     let events = events.as_object_mut().ok_or_else(odd)?;
