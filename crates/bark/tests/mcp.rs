@@ -2189,11 +2189,11 @@ fn a_session_of_claude_code_enters_when_the_handshake_has_come() {
     assert_eq!(agent.as_deref(), Some("claude"), "{written}");
 }
 
-/// It never stays without a mailbox because of that: without a handshake it enters after 2 seconds, as
+/// It never stays without a mailbox because of that: without a handshake it enters after 5 seconds, as
 /// before, and names no agent. What it learns later it says the next time that it enters, which is when
 /// the node was started again. Until then its mailbox has no agent.
 #[test]
-fn without_a_handshake_a_session_of_claude_code_gets_its_mailbox_after_two_seconds() {
+fn without_a_handshake_a_session_of_claude_code_gets_its_mailbox_after_five_seconds() {
     let place = Place::new();
     let mut stub = Stub::new(&place);
     let started = Instant::now();
@@ -2201,8 +2201,9 @@ fn without_a_handshake_a_session_of_claude_code_gets_its_mailbox_after_two_secon
     let (mut line, agent, written) = agent_at(&stub);
     let waited = started.elapsed();
     assert_eq!(agent, None, "{written}");
-    assert!(waited >= Duration::from_secs(2), "{waited:?}");
-    assert!(waited < Duration::from_secs(6), "{waited:?}");
+    assert!(waited >= Duration::from_secs(5), "{waited:?}");
+    // Not much later either. With room for a busy computer.
+    assert!(waited < Duration::from_secs(15), "{waited:?}");
     line.say(&Reply::Entered("web".parse().unwrap()));
     let who = || Reply::Who {
         name: "web".parse().unwrap(),

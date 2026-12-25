@@ -22,9 +22,10 @@ mod tools;
 /// How long the node may take to start.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// How long a session waits for the handshake before it gets its mailbox without it. The handshake is the
-/// first thing that an agent program writes, so this is for one that does not.
-const HANDSHAKE: Duration = Duration::from_secs(2);
+/// How long a session waits for the handshake before it gets its mailbox without it. Until the handshake a
+/// session can neither send nor be woken, so the wait takes nothing from it. Of 560 starts that Claude Code
+/// logged on one machine, half had it after 76 ms, 99 of 100 after 1.5 s, and the slowest after 2.3 s.
+const HANDSHAKE: Duration = Duration::from_secs(5);
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {

@@ -1032,6 +1032,9 @@ fn status_says_which_agent_program_each_mailbox_has() {
         ["  here (codex): running", "  here-2: running"]
     );
     assert!(!status.contains("zebra"), "{status}");
+    // Nor does the node write down what the other program called itself.
+    let log = fs::read_to_string(place.folders.log()).unwrap();
+    assert!(!log.contains("zebra"), "{log}");
     let agents = |status: &Value| -> Vec<(String, Value)> {
         let mailboxes = status["mailboxes"].as_array().unwrap().iter();
         mailboxes
