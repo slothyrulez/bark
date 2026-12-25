@@ -34,6 +34,8 @@ enum Command {
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
+    /// What `bark report` says about Codex. bark asks for it.
+    State,
 }
 
 fn main() -> ExitCode {
@@ -45,8 +47,16 @@ fn main() -> ExitCode {
             return ExitCode::from(u8::from(error.use_stderr()));
         }
     };
-    let Command::Setup { write, remove } = command;
-    match run(bark, write, remove) {
+    let done = match command {
+        Command::Setup { write, remove } => run(bark, write, remove),
+        Command::State => {
+            // Whether the bark that asks is a program at its place is not for a report to judge.
+            let bark = bark.or_else(|| beside().ok());
+            let said = setup::state(bark.as_deref());
+            io::stdout().write_all(said.as_bytes()).map_err(Into::into)
+        }
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = writeln!(io::stderr(), "bark: {error}");

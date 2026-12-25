@@ -157,6 +157,20 @@ as `/etc/codex/config.toml`. Setup does not change them: an entry of another bar
 Codex still answers otherwise after a change, setup says so. If you keep Codex somewhere else, with `CODEX_HOME`, the entry
 names that place. `bark-codex --version` says which one this is.
 
+### `bark-codex state`
+
+Says which Codex is installed and how bark's server stands in it. `bark report` asks for it, with `--bark PATH` naming itself;
+you do not need it. Without Codex it says `agent: not found`.
+
+```
+$ bark-codex state
+agent: 0.180.0
+Server: missing
+```
+
+Nothing that Codex prints is in it but the number of its version. Every part of bark for an agent program answers `--version`,
+`state` and `setup` this way: see [Extensions](extensions.md).
+
 ### `bark service`
 
 Shows how bark would run as a systemd user service, from your login on, or

@@ -71,6 +71,7 @@ close
 closed
 cloud
 code
+codex
 column
 comes
 comma
@@ -131,6 +132,7 @@ expired
 expiry
 extension
 failed
+fails
 fe
 field
 fields
@@ -421,6 +423,7 @@ type
 u
 udp
 unavailable
+understood
 unique
 unknown
 unpair

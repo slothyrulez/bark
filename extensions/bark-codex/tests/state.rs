@@ -1,0 +1,216 @@
+//! `bark-codex state`, which bark asks for a bug report: the version of Codex first, then how bark's server
+//! stands there, in sentences of its own. With a `codex` and a home of its own.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use bark_testkit::process::{run, write_program};
+use tempfile::TempDir;
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-codex");
+const MISSING: &str = "echo \"Error: No MCP server named 'bark' found.\" >&2; exit 1";
+
+struct User {
+    root: TempDir,
+}
+
+impl User {
+    fn new() -> Self {
+        let user = Self {
+            root: tempfile::tempdir().unwrap(),
+        };
+        fs::create_dir(user.path("bin")).unwrap();
+        fs::create_dir(user.path(".codex")).unwrap();
+        user
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    /// The bark that asks. Nothing looks whether it is there.
+    fn bark(&self) -> String {
+        self.path("bin/bark")
+            .into_os_string()
+            .into_string()
+            .unwrap()
+    }
+
+    /// With a `codex` that says this for its version and this about its server `bark`, and notes where and how
+    /// it was started.
+    fn codex(&self, version: &str, server: &str) {
+        let does = format!(
+            "#!/bin/sh\necho \"$PWD: $*\" >> \"$HOME/calls\"\ncase \"$1\" in\n--version)\n{version}\n;;\n\
+            mcp)\n{server}\n;;\nesac\n"
+        );
+        write_program(&self.path("bin/codex"), &does);
+    }
+
+    /// With this server as Codex prints it.
+    fn serves(&self, command: &str, enabled: bool, env: &str) {
+        let server = format!(
+            r#"{{"name":"bark","enabled":{enabled},"transport":{{"type":"stdio","command":"{command}","args":["mcp"],"env":{env}}}}}"#
+        );
+        self.codex(
+            "echo 'codex-cli 0.180.0'",
+            &format!("cat <<'END'\n{server}\nEND"),
+        );
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(PROGRAM);
+        command.args(["--bark", &self.bark(), "state"]);
+        command
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+            )
+            .env("HOME", self.root.path())
+            .env_remove("CODEX_HOME");
+        command
+    }
+
+    /// What it says. It never fails for what Codex does, and says nothing beside it.
+    fn state(&self) -> String {
+        said(&mut self.command())
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.path("calls")).unwrap_or_default()
+    }
+}
+
+fn said(command: &mut Command) -> String {
+    let ran = run(command);
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(ran.stderr.is_empty(), "{ran:?}");
+    String::from_utf8(ran.stdout).unwrap()
+}
+
+/// Every machine gets every extension, so this is the usual case.
+#[test]
+fn without_codex_it_says_so_and_nothing_else() {
+    let user = User::new();
+    assert_eq!(user.state(), "agent: not found\n");
+}
+
+#[test]
+fn it_says_the_version_of_codex_and_how_the_server_of_bark_stands() {
+    let user = User::new();
+    user.codex("echo 'codex-cli 0.180.0'", MISSING);
+    assert_eq!(user.state(), "agent: 0.180.0\nServer: missing\n");
+    // Asked from the root: in the folder of a project, Codex would answer with the settings of that project.
+    assert_eq!(user.calls(), "/: --version\n/: mcp get bark --json\n");
+
+    let bark = user.bark();
+    for (command, enabled, env, stands) in [
+        (bark.as_str(), true, "null", "starts this bark"),
+        (&bark, false, "null", "starts this bark, turned off"),
+        (
+            "/etc/bark",
+            true,
+            "null",
+            "starts another bark than this one",
+        ),
+        (
+            &bark,
+            true,
+            r#"{"CODEX_HOME":"/other"}"#,
+            "starts another bark than this one",
+        ),
+        (
+            "/usr/bin/other",
+            true,
+            "null",
+            "another server has the name",
+        ),
+    ] {
+        user.serves(command, enabled, env);
+        assert_eq!(user.state(), format!("agent: 0.180.0\nServer: {stands}\n"));
+    }
+    // Where Codex is kept elsewhere, the entry names that place.
+    user.serves(&bark, true, r#"{"CODEX_HOME":"/other"}"#);
+    let elsewhere = said(user.command().env("CODEX_HOME", "/other"));
+    assert_eq!(elsewhere, "agent: 0.180.0\nServer: starts this bark\n");
+    let nowhere = said(user.command().env("CODEX_HOME", "other"));
+    assert_eq!(nowhere, "agent: 0.180.0\nServer: not understood\n");
+}
+
+/// Codex prints the variables of an entry in full, and repeats its files in its errors. bark hides words that it
+/// does not know, but a report is no place to rely on that: nothing of Codex's answer leaves this program.
+#[test]
+fn nothing_that_codex_prints_is_in_it() {
+    let user = User::new();
+    let bark = user.bark();
+    user.serves(&bark, true, r#"{"TOKEN":"SECRETWORD"}"#);
+    assert_eq!(user.state(), "agent: 0.180.0\nServer: starts this bark\n");
+    for (server, stands) in [
+        (
+            r#"echo '{"env":{"TOKEN":"SECRETWORD"},}'"#,
+            "not understood",
+        ),
+        (r#"echo '"SECRETWORD"'"#, "not understood"),
+        (
+            r#"echo '{"enabled":true,"transport":{"type":"SECRETWORD"}}'"#,
+            "another server has the name",
+        ),
+        ("echo SECRETWORD; echo SECRETWORD >&2; exit 1", "missing"),
+    ] {
+        user.codex(
+            "echo 'codex-cli 0.180.0 SECRETWORD'; echo SECRETWORD >&2",
+            server,
+        );
+        assert_eq!(user.state(), format!("agent: 0.180.0\nServer: {stands}\n"));
+    }
+}
+
+/// Without what Codex writes about its errors, its own file says whether there is a server to miss.
+#[test]
+fn a_codex_that_fails_is_told_from_one_without_bark() {
+    let user = User::new();
+    user.codex(
+        "echo 'codex-cli 0.180.0'",
+        "echo 'Error: failed to load' >&2; exit 1",
+    );
+    let settings = user.path(".codex/config.toml");
+    for (file, stands) in [
+        (None, "missing"),
+        (Some("model = \"some\"\n"), "missing"),
+        (
+            Some("[mcp_servers.bark]\ncommand = \"/any/bark\"\n"),
+            "Codex fails",
+        ),
+        (Some("no TOML ["), "Codex fails"),
+    ] {
+        if let Some(file) = file {
+            fs::write(&settings, file).unwrap();
+        }
+        assert_eq!(
+            user.state(),
+            format!("agent: 0.180.0\nServer: {stands}\n"),
+            "{file:?}"
+        );
+    }
+}
+
+#[test]
+fn a_codex_that_says_no_version_or_hangs_holds_up_nothing() {
+    let user = User::new();
+    for (version, agent) in [
+        ("echo zebra", "says nothing"),
+        ("echo 'codex-cli v0.180.0'", "says nothing"),
+        ("true", "says nothing"),
+        ("echo 0.180.0; exit 1", "0.180.0"),
+    ] {
+        user.codex(version, MISSING);
+        assert_eq!(user.state(), format!("agent: {agent}\nServer: missing\n"));
+    }
+    // One that does not answer is not asked a second time.
+    fs::remove_file(user.path("calls")).unwrap();
+    user.codex("exec sleep 60", MISSING);
+    assert_eq!(user.state(), "agent: does not answer\n");
+    assert_eq!(user.calls(), "/: --version\n");
+    user.codex("echo 'codex-cli 0.180.0'", "exec sleep 60");
+    assert_eq!(user.state(), "agent: 0.180.0\nServer: Codex fails\n");
+}

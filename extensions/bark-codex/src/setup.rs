@@ -5,7 +5,9 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
+use bark_client::{Answer, Unanswered, ask};
 use serde_json::{Map, Value};
 
 use crate::Result;
@@ -26,6 +28,11 @@ const OTHER: &str = "Codex has another server with the name bark, so nothing cha
 /// How much is shown of a text that somebody else wrote, in characters, and of what Codex wrote, in lines.
 const LONGEST: usize = 300;
 const MOST_LINES: usize = 20;
+
+/// For `state`: how long Codex may need for each of its two answers, and how much of one is read. bark waits a
+/// little longer than both take.
+const AGENT: Duration = Duration::from_secs(3);
+const MOST: usize = 16 * 1024;
 
 /// The entry named `bark` among the servers of Codex.
 #[derive(PartialEq)]
@@ -355,6 +362,65 @@ fn checked(program: &Path) -> Result<&str> {
     Ok(text)
 }
 
+/// For a bug report: the version of Codex after `agent: `, then how bark's server stands there. Only sentences
+/// from here, and the number of the version: Codex prints the variables of an entry in full and repeats its files
+/// in its errors, and none of that belongs in a report. So what it writes about errors is not even read.
+pub fn state(program: Option<&Path>) -> String {
+    // Every machine gets every extension, so this is the usual case.
+    let Ok(codex) = self::program() else {
+        return "agent: not found\n".into();
+    };
+    let asked = |args: &[&str]| {
+        let mut codex = Command::new(&codex);
+        // From the root, as `ran` does and for the same reason.
+        ask(codex.args(args).current_dir("/"), AGENT, MOST)
+    };
+    let said = match asked(&["--version"]) {
+        Ok(answer) => answer.said,
+        Err(Unanswered::Missing) => return "agent: not found\n".into(),
+        Err(Unanswered::Unstarted) => return "agent: does not start\n".into(),
+        // It is not asked a second time.
+        Err(Unanswered::Silent) => return "agent: does not answer\n".into(),
+    };
+    // `codex-cli 0.180.0`.
+    let is_number = |word: &&str| {
+        let fits = |byte: u8| byte.is_ascii_digit() || byte == b'.';
+        word.starts_with(|first: char| first.is_ascii_digit()) && word.bytes().all(fits)
+    };
+    let agent = said.split_whitespace().find(is_number);
+    let agent = agent.unwrap_or("says nothing");
+    let stands = stands(asked(&GET), program.and_then(Path::to_str));
+    format!("agent: {agent}\nServer: {stands}\n")
+}
+
+/// How bark's server stands in Codex, in one of a few fixed sentences.
+fn stands(answer: std::result::Result<Answer, Unanswered>, program: Option<&str>) -> &'static str {
+    let Ok(answer) = answer else {
+        return "Codex fails";
+    };
+    let Ok(place) = place() else {
+        return "not understood";
+    };
+    let place = place.as_deref();
+    if !answer.well {
+        // Without Codex's own words for it: whether its file has a server that it could have named.
+        let has_none =
+            |file: PathBuf| matches!(file.try_exists(), Ok(false)) || entry(&file) == Ok(None);
+        return match settings(place).is_ok_and(has_none) {
+            true => "missing",
+            false => "Codex fails",
+        };
+    }
+    match understood(&answer.said, program, place) {
+        Ok(Server::Missing) => "missing",
+        Ok(Server::Current { enabled: true }) => "starts this bark",
+        Ok(Server::Current { enabled: false }) => "starts this bark, turned off",
+        Ok(Server::Old { .. }) => "starts another bark than this one",
+        Err(error) if error.to_string() == OTHER => "another server has the name",
+        Err(_) => "not understood",
+    }
+}
+
 /// Asks Codex, which may keep its servers in more than one file.
 fn server(program: Option<&str>, place: Option<&str>) -> Result<Server> {
     let ran = ran(&GET)?;
@@ -362,13 +428,17 @@ fn server(program: Option<&str>, place: Option<&str>) -> Result<Server> {
     if !ran.status.success() && wrote.lines().next_back() == Some(NO_SERVER) {
         return Ok(Server::Missing);
     }
-    let answer = printed(&GET, &ran)?;
+    understood(&printed(&GET, &ran)?, program, place)
+}
+
+/// What Codex printed about its server `bark`, read.
+fn understood(answer: &str, program: Option<&str>, place: Option<&str>) -> Result<Server> {
     let odd = |why: &str| {
         let asked = shown(&GET);
         format!("`codex {asked}` said something else than expected ({why}), so nothing changed")
     };
     // Not the error's own text: it repeats what it found, and Codex prints the variables of an entry in full.
-    let server: Map<String, Value> = serde_json::from_str(&answer).map_err(|error| {
+    let server: Map<String, Value> = serde_json::from_str(answer).map_err(|error| {
         let (line, column) = (error.line(), error.column());
         odd(&format!(
             "no entry as JSON, at line {line}, column {column}"

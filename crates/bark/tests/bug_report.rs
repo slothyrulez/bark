@@ -101,7 +101,9 @@ impl User {
         let mut command = Command::new(bark);
         command.arg("report").envs(self.place.environment());
         command.env("HOME", self.path("zebra-home"));
-        command.env_remove("CLAUDE_CONFIG_DIR");
+        command
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME");
         command.env("USER", "zebra").env("HOSTNAME", "zebra-desk");
         command.env(
             "PATH",
@@ -546,6 +548,53 @@ fn an_extension_that_hangs_later_leaves_no_process_behind() {
     bark_testkit::wait::poll_until("the child is gone", || {
         rustix::process::test_kill_process(child).is_err()
     });
+}
+
+/// The extension for Codex as Cargo built it, with a `codex` of the test: bark knows every word of its sentences,
+/// so none of them is hidden.
+#[test]
+fn what_the_extension_for_codex_says_is_shown_in_full() {
+    let user = User::with(&["codex"]);
+    let report = user.report();
+    has(&report, "bark-codex, agent program: not found");
+    assert!(!report.contains("== bark-codex"), "{report}");
+
+    let bark = user.bark();
+    let server = |command: &str, enabled: bool| {
+        format!(
+            "cat <<'END'\n{{\"enabled\":{enabled},\"transport\":{{\"type\":\"stdio\",\"command\":\"{command}\",\
+            \"args\":[\"mcp\"],\"env\":{{\"TOKEN\":\"zebra\"}}}}}}\nEND"
+        )
+    };
+    for (does, stands) in [
+        ("exit 1".to_owned(), "missing"),
+        (server(bark.to_str().unwrap(), true), "starts this bark"),
+        (
+            server(bark.to_str().unwrap(), false),
+            "starts this bark, turned off",
+        ),
+        (
+            server("/home/zebra/bark", true),
+            "starts another bark than this one",
+        ),
+        (
+            server("/home/zebra/other", true),
+            "another server has the name",
+        ),
+        ("echo zebra".to_owned(), "not understood"),
+        ("exec sleep 60".to_owned(), "Codex fails"),
+    ] {
+        let does = format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'codex-cli 0.180.0' ;;\nmcp)\n{does}\n;;\nesac\n"
+        );
+        process::write_program(&user.path("bin/codex"), &does);
+        let report = user.report();
+        has(&report, "bark-codex, agent program: 0.180.0");
+        holds(
+            &report,
+            &format!("== bark-codex\n\nServer: {stands}\n\n== "),
+        );
+    }
 }
 
 /// On a Mac, bark is started through a link, and its extensions lie next to the real file.
