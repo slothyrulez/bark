@@ -71,7 +71,7 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
   `setup` alone refuses what it can see without writing. That a file cannot be written shows only when `--write` tries: so
   `--write` makes ready all that it will write before it changes the first thing, and ends with 1 while nothing has changed.
 - **An entry is this bark's when it has the path that `setup` was given, letter for letter.** Another path to the same file
-  is another entry: the plan says what it would replace. Only `state` looks whether two paths are one file.
+  is the entry of another bark, and treated as one. Only `state` looks whether two paths are one file.
 - **3 also when somebody turned bark off there** and setup would not turn it on. The sentence says so.
 - **3 is about the files of the agent program.** `--write` may then still do something that fails, and end with 1: the one
   for Claude Code starts the node.
