@@ -768,14 +768,41 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
     }
 }
 
-/// On a Mac, bark is started through a link, and its extensions lie next to the real file. On Linux the system
-/// names the real file to bark anyway, so this shows there only that a link does no harm.
+/// On a Mac, bark is started through a link, and its extensions lie next to the real file. bark is named by the
+/// link there, and on Linux by the real file: so only a Mac shows whether it looks in both places.
 #[test]
 fn through_a_link_it_finds_the_extensions_next_to_the_real_bark() {
     let user = User::with(&[]);
-    user.extension("bark-one", "echo 'agent: 4.5.6'");
     let link = user.path("bin/bark");
     std::os::unix::fs::symlink(user.bark(), &link).unwrap();
+    user.beside("bark-one", &with_any_bark("echo 'agent: 4.5.6'"));
+    let ran = user.run_as(&link);
+    assert!(ran.status.success(), "{ran:?}");
+    let report = fs::read_dir(user.path("here")).unwrap().next().unwrap();
+    let report = fs::read_to_string(report.unwrap().path()).unwrap();
+    has(&report, "bark-one, agent program: 4.5.6");
+    // The bark that it names is the one that was started, by either name.
+    let asked = user.calls("bark-one");
+    let named = [&link, &user.bark()].map(|bark| format!("--bark {} state", bark.display()));
+    assert!(named.contains(&asked[1]), "{asked:?}");
+}
+
+/// What an extension does, whatever bark names itself.
+fn with_any_bark(state: &str) -> String {
+    format!(
+        "case \"$1 $3\" in\n'--version '*) echo \"$(basename \"$0\") 1.2.3\"; echo 'bark extension 1' ;;\n\
+        '--bark state') {state} ;;\n*) exit 9 ;;\nesac"
+    )
+}
+
+/// Beside the link lies a file of that name which is no program. The extension next to the real bark is the one.
+#[test]
+fn a_file_beside_the_link_that_cannot_be_run_does_not_hide_the_extension() {
+    let user = User::with(&[]);
+    user.beside("bark-one", &with_any_bark("echo 'agent: 4.5.6'"));
+    let link = user.path("bin/bark");
+    std::os::unix::fs::symlink(user.bark(), &link).unwrap();
+    fs::write(user.path("bin/bark-one"), "notes\n").unwrap();
     let ran = user.run_as(&link);
     assert!(ran.status.success(), "{ran:?}");
     let report = fs::read_dir(user.path("here")).unwrap().next().unwrap();

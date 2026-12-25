@@ -16,7 +16,8 @@ use crate::PATIENCE;
 
 /// In seconds, 7 days. Claude Code ends a hook after that.
 const WAIT: u32 = 604_800;
-/// How long Claude Code may need to say its version. bark waits a little longer for the whole answer.
+/// How long Claude Code may need to say its version. `ask` may take two seconds more, which makes 7. bark waits
+/// 10 for the whole answer, `STATE` in its `extension.rs`: whoever changes one looks at the other.
 const AGENT: Duration = Duration::from_secs(5);
 
 const ADD: [&str; 6] = ["mcp", "add", "--scope", "user", "bark", "--"];

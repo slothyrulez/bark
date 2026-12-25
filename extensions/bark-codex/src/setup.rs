@@ -29,8 +29,9 @@ const OTHER: &str = "Codex has another server with the name bark, so nothing cha
 const LONGEST: usize = 300;
 const MOST_LINES: usize = 20;
 
-/// For `state`: how long Codex may need for each of its two answers, and how much of one is read. bark waits a
-/// little longer than both take.
+/// For `state`: how long Codex may need for each of its two answers, and how much of one is read. `ask` may take
+/// a second more for the first and two for the second, which makes 9. bark waits 10 for the whole answer, `STATE`
+/// in its `extension.rs`: whoever changes one looks at the other.
 const AGENT: Duration = Duration::from_secs(3);
 const MOST: usize = 16 * 1024;
 
