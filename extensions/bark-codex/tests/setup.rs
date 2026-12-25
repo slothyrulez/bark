@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use bark_testkit::process::{copy_program, run, write_program};
+use bark_testkit::process::{copy_program, make_pipe, run, write_program};
 use tempfile::TempDir;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-codex");
@@ -654,6 +654,51 @@ fn an_entry_that_is_not_in_the_file_of_codex_is_left_alone() {
         assert_eq!((home.kept(), home.settings()), before, "{file:?}");
         assert_eq!(home.calls(), GET.repeat(2), "{file:?}");
     }
+}
+
+/// Codex's file is another program's, and a user's. Only a file is read, and never the start of a longer
+/// one: a pipe under that name would never end, and setup must not wait.
+#[test]
+fn a_file_of_codex_that_is_no_file_or_too_long_is_not_read() {
+    /// As long as a file of Codex may be.
+    const LONGEST: u64 = 64 * 1024 * 1024;
+    // This Codex says what it has without a look at its file: the script above would wait at a pipe itself.
+    let codex = "#!/bin/sh\n[ -n \"$CODEX_HOME\" ] || CODEX_HOME=$HOME/.codex\ncat \"$CODEX_HOME/bark.json\"\n";
+    let home = Home::with_codex(codex);
+    home.keep(&stdio(OLD, r#"["mcp"]"#, "null"), true);
+    let file = home.path(".codex/config.toml");
+    let other = |name: &str| home.path("other").join(name);
+    make_pipe(&other("pipe"));
+    fs::create_dir(other("folder")).unwrap();
+    // Files of nothing, which take no room. One is read, and is no TOML.
+    for (name, length) in [("longest", LONGEST), ("longer", LONGEST + 1)] {
+        let file = fs::File::create(other(name)).unwrap();
+        file.set_len(length).unwrap();
+    }
+    for (name, why) in [
+        ("pipe", "which is not a file"),
+        ("folder", "which is not a file"),
+        ("longest", "which is not TOML"),
+        ("longer", "which is too long for a file of Codex"),
+        ("nowhere", "which cannot be read ("),
+    ] {
+        std::os::unix::fs::symlink(other(name), &file).unwrap();
+        for args in [&[][..], &["--write"]] {
+            let said = home.fails(args);
+            let expected = format!("{}, {why}", file.display());
+            assert!(said.contains(&expected), "{name} {args:?}: {said}");
+            assert!(said.contains("left alone"), "{name} {args:?}: {said}");
+        }
+        fs::remove_file(&file).unwrap();
+    }
+    // The pipe itself, by its own name, and no file at all.
+    fs::rename(other("pipe"), &file).unwrap();
+    let said = home.fails(&["--write"]);
+    assert!(said.contains("which is not a file"), "{said}");
+    fs::remove_file(&file).unwrap();
+    let said = home.fails(&["--write"]);
+    assert!(said.contains("which is not there"), "{said}");
+    assert!(home.kept().unwrap().contains(OLD));
 }
 
 /// Only an entry of another bark is looked up in the file. A Codex that was never started has none.

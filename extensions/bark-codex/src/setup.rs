@@ -8,7 +8,9 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use bark_client::shown::{self, path, said, visible};
-use bark_client::{Answer, Unanswered, ask, is_version, on_path, same_program, state_fits};
+use bark_client::{
+    Answer, NotRead, Unanswered, ask, is_version, on_path, read_file, same_program, state_fits,
+};
 use serde_json::{Map, Value};
 
 use crate::Result;
@@ -31,6 +33,8 @@ const OTHER: &str = "Codex has another server with the name bark, so nothing cha
 const AGENT: Duration = Duration::from_secs(3);
 const _: () = assert!(state_fits(&[AGENT, AGENT]));
 const MOST: usize = 16 * 1024;
+/// No file of Codex is as long as this.
+const LONGEST: u64 = 64 * 1024 * 1024;
 
 /// The entry named `bark` among the servers of Codex.
 #[derive(PartialEq)]
@@ -189,8 +193,18 @@ pub fn setup(write: bool, program: &Path) -> Result<Said> {
 }
 
 /// What the user's file has for the server `bark`, if anything, or why that cannot be said.
+///
+/// Only a file is read, and only as far as such a file is ever long: a pipe under that name would never end,
+/// and a start of a file is not what it holds.
 fn entry(settings: &Path) -> std::result::Result<Option<toml::Table>, String> {
-    let text = fs::read_to_string(settings).map_err(|error| format!("cannot be read ({error})"))?;
+    let text = match read_file(settings, LONGEST) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Err("is not there".into()),
+        Err(NotRead::NotAFile) => return Err("is not a file".into()),
+        Err(NotRead::TooLong) => return Err("is too long for a file of Codex".into()),
+        Err(NotRead::Failed(error)) => return Err(format!("cannot be read ({error})")),
+    };
+    let text = String::from_utf8(text).map_err(|_| "is not TOML")?;
     let file: toml::Table = text.parse().map_err(|_| "is not TOML")?;
     let entry = file
         .get("mcp_servers")
