@@ -508,6 +508,10 @@ fn letters_that_do_not_show_are_written_out_and_a_long_text_is_cut() {
         "{shown}"
     );
 
+    // TOML allows a key with no name at all. In quotes, it is seen.
+    let shown = with("\"\" = 1").works(&[]);
+    assert!(shown.contains("somebody set `''` for it"), "{shown}");
+
     let long = "x".repeat(300_000);
     let home = with(&format!("{long} = 1"));
     for said in [home.works(&[]), home.fails(&["--write"])] {
@@ -847,36 +851,78 @@ fn a_warning_of_codex_before_its_answer_hides_nothing() {
 }
 
 /// Codex also reads files that only an administrator writes, and what they say comes before the user's. Setup
-/// changes the user's file and says what it could not change.
+/// changes the user's file and says what it could not change. But only what it has seen: it reads the file first.
 #[test]
 fn it_says_when_codex_still_answers_otherwise_after_a_change() {
     let missing = "{ echo \"Error: No MCP server named 'bark' found.\" >&2; exit 1; }";
-    // It says what it has, and yes to everything else.
-    let deaf = |has: &str| format!("#!/bin/sh\n[ \"$2\" != get ] || {has}\n");
-    let home = Home::with_codex(&deaf(missing));
-    let file = home.path(".codex/config.toml").display().to_string();
-    let why = home.fails(&["--write"]);
-    for part in [
-        "is written",
-        file.as_str(),
-        "another file",
-        "does not change",
+    // It says what it has, and yes to everything else. `add` writes the file if told so, and what it has
+    // after that is another thing.
+    let codex = |before: &str, after: &str, writes: bool| {
+        let adds = if writes {
+            "printf '[mcp_servers.bark]\\ncommand = \"%s\"\\nargs = [\"mcp\"]\\n' \"$5\" > \"$HOME/.codex/config.toml\""
+        } else {
+            ":"
+        };
+        format!(
+            "#!/bin/sh\nbefore() {{\n{before}\n}}\nafter() {{\n{after}\n}}\ncase $2 in\n\
+            get) if [ -e \"$HOME/added\" ]; then after; else before; fi ;;\n\
+            add) {adds}; : > \"$HOME/added\" ;;\nesac\n"
+        )
+    };
+    let answer = |command: &str, enabled: bool| {
+        let server = printed(&stdio(command, r#"["mcp"]"#, "null"), enabled);
+        format!("cat <<END\n{server}\nEND")
+    };
+    let other = ["is written", "another file", "does not change"];
+    for (after, writes, parts) in [
+        (answer("/etc/bark", true), true, &other[..]),
+        (answer("$HOME/bin/bark", false), true, &other[..]),
+        (
+            missing.into(),
+            true,
+            &["is written", "says that it has none"][..],
+        ),
+        // Nothing of it is in the file, so setup does not say that it is.
+        (
+            missing.into(),
+            false,
+            &["is still not in Codex", "did not fail"][..],
+        ),
+        (
+            answer("/etc/bark", true),
+            false,
+            &["is still not in Codex", "did not fail"][..],
+        ),
     ] {
-        assert!(why.contains(part), "{part}: {why}");
+        let home = Home::with_codex(&codex(missing, &after, writes));
+        let why = home.fails(&["--write"]);
+        let file = home.path(".codex/config.toml").display().to_string();
+        for part in parts.iter().copied().chain(writes.then_some(file.as_str())) {
+            assert!(why.contains(part), "{after}, {writes}, {part}: {why}");
+        }
+        assert_eq!(why.contains("is written"), writes, "{why}");
     }
 
-    let ours = stdio("$HOME/bin/bark", r#"["mcp"]"#, "null");
-    let ours = format!(r#"{{"name":"bark","enabled":true,"transport":{ours}}}"#);
-    let home = Home::with_codex(&deaf(&format!("cat <<END\n{ours}\nEND")));
-    let file = home.path(".codex/config.toml").display().to_string();
-    let why = home.fails(&["--remove"]);
-    for part in [
-        "has none now",
-        file.as_str(),
-        "another file",
-        "does not change",
+    let ours = answer("$HOME/bin/bark", true);
+    let gone = ["has none now", "another file", "does not change"];
+    let stays = ["is still in Codex", "did not fail"];
+    for (settings, parts) in [
+        (None, &gone[..]),
+        (Some("model = \"some\"\n".to_owned()), &gone[..]),
+        // It is still in the file, so no other file is blamed.
+        (Some(entry("/any/bark", "")), &stays[..]),
+        (Some("BROKEN [".into()), &stays[..]),
     ] {
-        assert!(why.contains(part), "{part}: {why}");
+        let home = Home::with_codex(&codex(&ours, &ours, false));
+        if let Some(settings) = &settings {
+            home.write(settings);
+        }
+        let why = home.fails(&["--remove"]);
+        let file = home.path(".codex/config.toml").display().to_string();
+        for part in parts {
+            assert!(why.contains(part), "{settings:?}, {part}: {why}");
+        }
+        assert_eq!(why.contains(&file), why.contains("has none now"), "{why}");
     }
 
     let refuses =

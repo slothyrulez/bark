@@ -54,7 +54,13 @@ pub fn remove(program: Option<&Path>) -> Result<String> {
     }
     codex(&REMOVE)?;
     if found()? != Server::Missing {
-        let file = path(&settings(place.as_deref())?);
+        // Another file is named for it only when the user's is seen to have none.
+        let settings = settings(place.as_deref())?;
+        let gone = matches!(settings.try_exists(), Ok(false)) || entry(&settings) == Ok(None);
+        if !gone {
+            return Err(still("in", &REMOVE));
+        }
+        let file = path(&settings);
         return Err(format!(
             "{file} has none now, but Codex still has a server `bark`: from another file, which setup \
             does not change"
@@ -78,7 +84,8 @@ pub fn setup(write: bool, program: &Path) -> Result<String> {
         Server::Current { enabled: false } => {
             // Codex reads more files than the user's, and any of them may say it.
             let off = toml::Value::Boolean(false);
-            let there = entry(&settings).is_ok_and(|entry| entry.get("enabled") == Some(&off));
+            let off = |entry: toml::Table| entry.get("enabled") == Some(&off);
+            let there = entry(&settings).is_ok_and(|entry| entry.is_some_and(off));
             return Ok(if there {
                 format!(
                     "bark is already in Codex, but turned off there: its server has `enabled = false` in \
@@ -110,12 +117,22 @@ pub fn setup(write: bool, program: &Path) -> Result<String> {
         return Ok(plan(&add, replaced.as_deref(), &file));
     }
     codex(&add)?;
-    if found()? != (Server::Current { enabled: true }) {
-        return Err(format!(
-            "bark's server is written to {file}, but Codex answers with another one: it has a server \
-            `bark` from another file, which comes first and which setup does not change"
-        )
-        .into());
+    let now = found()?;
+    if now != (Server::Current { enabled: true }) {
+        // Whether `add` wrote it is read from the file, not taken from Codex's word.
+        return Err(match entry(&settings) {
+            Ok(Some(entry)) if starts(&entry, program) => match now {
+                Server::Missing => format!(
+                    "bark's server is written to {file}, but Codex says that it has none with that name"
+                ),
+                _ => format!(
+                    "bark's server is written to {file}, but Codex answers with another one: it has a \
+                    server `bark` from another file, which comes first and which setup does not change"
+                ),
+            }
+            .into(),
+            _ => still("not in", &add),
+        });
     }
     // `add` wrote a new entry: comments in the old one are gone with it.
     let replaced = replaced.map(|command| {
@@ -130,17 +147,24 @@ pub fn setup(write: bool, program: &Path) -> Result<String> {
     ))
 }
 
-/// What the user's file has for the server `bark`, or why that cannot be said.
-fn entry(settings: &Path) -> std::result::Result<toml::Table, String> {
+/// What the user's file has for the server `bark`, if anything, or why that cannot be said.
+fn entry(settings: &Path) -> std::result::Result<Option<toml::Table>, String> {
     let text = fs::read_to_string(settings).map_err(|error| format!("cannot be read ({error})"))?;
     let file: toml::Table = text.parse().map_err(|_| "is not TOML")?;
     let entry = file
         .get("mcp_servers")
         .and_then(|servers| servers.get("bark"));
-    let entry = entry
-        .and_then(toml::Value::as_table)
-        .ok_or("has no such entry")?;
-    Ok(entry.clone())
+    Ok(entry.and_then(toml::Value::as_table).cloned())
+}
+
+/// Whether an entry of the file starts this program.
+fn starts(entry: &toml::Table, command: &str) -> bool {
+    entry.get("command").and_then(toml::Value::as_str) == Some(command)
+}
+
+fn still(what: &str, asked: &[impl AsRef<str>]) -> Box<dyn std::error::Error> {
+    let asked = shown(asked);
+    format!("bark is still {what} Codex, though `codex {asked}` did not fail").into()
 }
 
 /// Why the entry of another bark stays as it is, if it must: `codex mcp add` writes a new one, and all that
@@ -155,12 +179,10 @@ fn stays(settings: &Path, command: &str) -> Option<String> {
         ))
     };
     let entry = match entry(settings) {
-        Ok(entry) => entry,
+        Ok(Some(entry)) if starts(&entry, command) => entry,
+        Ok(_) => return elsewhere("has no such entry"),
         Err(why) => return elsewhere(&why),
     };
-    if entry.get("command").and_then(toml::Value::as_str) != Some(command) {
-        return elsewhere("has no such entry");
-    }
     let own = |(name, value): &(&String, &toml::Value)| match name.as_str() {
         "command" | "args" => false,
         "env" => value
@@ -264,15 +286,21 @@ fn visible(text: &str, letters: bool) -> String {
     seen
 }
 
-/// Such a text as one word, in quotes unless it is plain, and not longer than somebody reads.
-fn said(text: &str, letters: bool) -> String {
+/// The start of a text, as much as somebody reads, and the word for it when the rest was cut.
+fn start(text: &str) -> (String, &'static str) {
     let mut rest = text.chars();
-    let start: String = rest.by_ref().take(LONGEST).collect();
+    let start = rest.by_ref().take(LONGEST).collect();
     let cut = if rest.next().is_some() {
         "… (cut)"
     } else {
         ""
     };
+    (start, cut)
+}
+
+/// Such a text as one word, in quotes unless it is plain.
+fn said(text: &str, letters: bool) -> String {
+    let (start, cut) = start(text);
     format!("{}{cut}", word(&visible(&start, letters)))
 }
 
@@ -289,7 +317,7 @@ fn shown(args: &[impl AsRef<str>]) -> String {
 
 fn word(text: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=".contains(c);
-    // No argument here is empty, so no test reaches the first half.
+    // Empty is a word too, and without quotes nobody would see it.
     if !text.is_empty() && text.chars().all(plain) {
         return text.into();
     }
@@ -422,13 +450,7 @@ fn printed(args: &[impl AsRef<str>], ran: &Output) -> Result<String> {
     let mut lines = why.trim().lines();
     let mut said = String::new();
     for line in lines.by_ref().take(MOST_LINES) {
-        let mut rest = line.chars();
-        let start: String = rest.by_ref().take(LONGEST).collect();
-        let cut = if rest.next().is_some() {
-            "… (cut)"
-        } else {
-            ""
-        };
+        let (start, cut) = start(line);
         match visible(&start, false) {
             line if line.is_empty() => said.push('\n'),
             line => said.push_str(&format!("\n    {line}{cut}")),
