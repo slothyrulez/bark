@@ -403,8 +403,25 @@ impl Line {
         serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
     }
 
-    /// The next request as it was written.
+    /// The next request as it was written. Not the one by which a session says which agent program it is:
+    /// that comes at some moment after the handshake, and is answered here.
     fn line(&mut self) -> String {
+        loop {
+            let line = self.raw();
+            if !matches!(serde_json::from_str(&line), Ok(Request::Agent(_))) {
+                return line;
+            }
+            self.say(&Reply::Noted);
+        }
+    }
+
+    /// The next request, whatever it is.
+    fn any(&mut self) -> Request {
+        let line = self.raw();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+    }
+
+    fn raw(&mut self) -> String {
         let mut line = String::new();
         self.0.read_line(&mut line).unwrap();
         line
@@ -2175,57 +2192,111 @@ fn what_a_client_says_about_itself_goes_nowhere() {
     }
 }
 
-/// A session of Claude Code gets its mailbox before it calls a tool, so that others can wake it. The
-/// handshake comes first, and then the mailbox says at once which agent program it is.
-#[test]
-fn a_session_of_claude_code_enters_when_the_handshake_has_come() {
-    let place = Place::new();
-    let stub = Stub::new(&place);
-    let mut session = Server::start(&place, "/src/web");
-    // Longer than it takes to connect, and shorter than it waits.
-    std::thread::sleep(Duration::from_millis(700));
-    session.initialize("2025-11-25");
-    let (_, agent, written) = agent_at(&stub);
-    assert_eq!(agent.as_deref(), Some("claude"), "{written}");
-}
-
-/// It never stays without a mailbox because of that: without a handshake it enters after 5 seconds, as
-/// before, and names no agent. What it learns later it says the next time that it enters, which is when
-/// the node was started again. Until then its mailbox has no agent.
-#[test]
-fn without_a_handshake_a_session_of_claude_code_gets_its_mailbox_after_five_seconds() {
-    let place = Place::new();
-    let mut stub = Stub::new(&place);
-    let started = Instant::now();
-    let mut session = Server::start(&place, "/src/web");
-    let (mut line, agent, written) = agent_at(&stub);
-    let waited = started.elapsed();
-    assert_eq!(agent, None, "{written}");
-    assert!(waited >= Duration::from_secs(5), "{waited:?}");
-    // Not much later either. With room for a busy computer.
-    assert!(waited < Duration::from_secs(15), "{waited:?}");
-    line.say(&Reply::Entered("web".parse().unwrap()));
-    let who = || Reply::Who {
-        name: "web".parse().unwrap(),
-        others: vec![],
-    };
-    assert_eq!(line.hear(), Request::Who);
-    line.say(&who());
-    stub.watch = Some(stub.accept());
-    // The handshake comes late. The session does not enter again for it.
-    session.initialize("2025-11-25");
+/// The tool `who` over a stand-in node, which sees that nothing else is asked before it.
+fn who_over(session: &mut Server, line: &mut Line) -> String {
     let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
         "params": {"name": "who", "arguments": {}}});
     session.write(&call.to_string());
-    assert_eq!(line.hear(), Request::Who);
-    line.say(&who());
-    assert_eq!(line.hear(), Request::Elsewhere);
+    assert_eq!(line.any(), Request::Who);
+    line.say(&Reply::Who {
+        name: "web".parse().unwrap(),
+        others: vec![],
+    });
+    assert_eq!(line.any(), Request::Elsewhere);
     line.say(&Reply::Elsewhere(vec![]));
-    assert!(session.line().contains("You are web."));
+    session.line()
+}
+
+/// A session of Claude Code that has its mailbox, over a stand-in node, before any handshake. It gets the
+/// mailbox as soon as its server runs: until then nobody could wake it or write to it, and a message to
+/// everybody would pass it by. So it does not wait to hear which agent program it is, and enters as a
+/// session of an older bark does.
+fn before_the_handshake(place: &Place) -> (Stub, Server, Line) {
+    let mut stub = Stub::new(place);
+    let started = Instant::now();
+    let session = Server::start(place, "/src/web");
+    let mut line = Line(BufReader::new(stub.accept()));
+    let written = line.raw();
+    let waited = started.elapsed();
+    let Ok(Request::Enter { agent: None, .. }) = serde_json::from_str(&written) else {
+        panic!("it did not enter so: {written:?}");
+    };
+    assert!(!written.contains("agent"), "{written}");
+    assert!(waited < Duration::from_secs(4), "{waited:?}");
+    line.say(&Reply::Entered("web".parse().unwrap()));
+    assert_eq!(line.any(), Request::Who);
+    line.say(&Reply::Who {
+        name: "web".parse().unwrap(),
+        others: vec![],
+    });
+    stub.watch = Some(stub.accept());
+    (stub, session, line)
+}
+
+/// When the handshake has come, the session says which agent program it is, in a request of its own over
+/// the connection that has its mailbox. Only the first handshake counts. After the node was started
+/// again, the session says it as it enters, at once and not a second time.
+#[test]
+fn a_session_says_which_agent_program_it_is_when_the_handshake_has_come() {
+    let place = Place::new();
+    let (mut stub, mut session, mut line) = before_the_handshake(&place);
+    session.initialize("2025-11-25");
+    assert_eq!(line.any(), Request::Agent("claude".parse().unwrap()));
+    line.say(&Reply::Noted);
+    assert!(who_over(&mut session, &mut line).contains("You are web."));
+
+    // A second handshake, as another program: nothing is said for it.
+    let codex = json!({"name": "codex-mcp-client", "version": "0.180.0"});
+    session.initialize_as(codex, "2025-11-25");
+    assert!(who_over(&mut session, &mut line).contains("You are web."));
+    assert!(who_over(&mut session, &mut line).contains("You are web."));
+
     // The node is gone and comes back.
+    let gone = Instant::now();
     drop((line, stub.watch.take()));
-    let (_, agent, written) = agent_at(&stub);
-    assert_eq!(agent.as_deref(), Some("claude"), "{written}");
+    let mut line = Line(BufReader::new(stub.accept()));
+    let entered = line.any();
+    let back = gone.elapsed();
+    let claude = Some("claude".parse().unwrap());
+    assert!(
+        matches!(&entered, Request::Enter { agent, .. } if *agent == claude),
+        "{entered:?}"
+    );
+    assert!(back < Duration::from_secs(4), "{back:?}");
+    line.say(&Reply::Entered("web".parse().unwrap()));
+    assert_eq!(line.any(), Request::Who);
+}
+
+/// A program that bark does not know says nothing, and stays so: a later handshake under a known name
+/// is not the session's own.
+#[test]
+fn a_session_whose_first_handshake_named_no_known_program_says_nothing_later() {
+    let place = Place::new();
+    let (mut stub, mut session, mut line) = before_the_handshake(&place);
+    let zebra = json!({"name": "zebra-client", "version": "1"});
+    session.initialize_as(zebra, "2025-11-25");
+    assert!(who_over(&mut session, &mut line).contains("You are web."));
+    session.initialize("2025-11-25");
+    assert!(who_over(&mut session, &mut line).contains("You are web."));
+    drop((line, stub.watch.take()));
+    let mut line = Line(BufReader::new(stub.accept()));
+    let written = line.raw();
+    assert!(written.starts_with("{\"enter\":"), "{written}");
+    assert!(!written.contains("agent"), "{written}");
+}
+
+/// A node of an older bark does not know that request. It says so, as 0.2.0 does for every line that it
+/// cannot read, and reads on: the session keeps its mailbox and its connection, and does not ask again.
+#[test]
+fn a_node_that_does_not_know_the_word_of_a_session_keeps_the_session() {
+    let place = Place::new();
+    let (_stub, mut session, mut line) = before_the_handshake(&place);
+    session.initialize("2025-11-25");
+    assert_eq!(line.raw(), "{\"agent\":\"claude\"}\n");
+    line.say_json(&json!({"failed": "not a request that this version of bark knows (column 9)"}));
+    // On the same connection, and nothing between.
+    assert!(who_over(&mut session, &mut line).contains("You are web."));
+    assert!(who_over(&mut session, &mut line).contains("You are web."));
 }
 
 /// Which agent program the mailbox `name` has, as `bark status` hears it.

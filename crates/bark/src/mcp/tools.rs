@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bark_node::{
-    Acked, Address, AgentName, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere,
-    End, MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page, PairingNews,
+    Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
+    MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page, PairingNews,
     Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent, SessionAddress,
     SessionName, Text, WENT_ON, Waiting,
 };
@@ -21,11 +21,11 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::Mutex;
 
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
-use super::{Failure, RECONNECT, Session, failed, only_reads};
+use super::{Failure, RECONNECT, Said, Session, failed, only_reads};
 use crate::agents;
 use crate::words::{self, ago};
 
@@ -59,7 +59,7 @@ const NEWEST: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 pub async fn serve(
     session: Arc<Mutex<Session>>,
     went_on: Arc<AtomicBool>,
-    agent: watch::Sender<Option<AgentName>>,
+    agent: Said,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = Server {
         session,
@@ -74,8 +74,8 @@ pub async fn serve(
 struct Server {
     session: Arc<Mutex<Session>>,
     went_on: Arc<AtomicBool>,
-    /// Which agent program the handshake was from.
-    agent: watch::Sender<Option<AgentName>>,
+    /// Which agent program the first handshake was from.
+    agent: Said,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -448,8 +448,16 @@ impl ServerHandler for Server {
         request: InitializeRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, ErrorData> {
-        self.agent
-            .send_replace(agents::of_client(&request.client_info.name));
+        // Only the first one says which program it is.
+        if self
+            .agent
+            .set(agents::of_client(&request.client_info.name))
+            .is_ok()
+        {
+            let session = Arc::clone(&self.session);
+            // Not awaited: the session may be starting a node, and the handshake must not wait for that.
+            tokio::spawn(async move { session.lock().await.says().await });
+        }
         context.peer.set_peer_info(request.clone());
         self.negotiate_initialize(&request)
     }

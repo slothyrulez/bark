@@ -1063,7 +1063,8 @@ fn status_says_which_agent_program_each_mailbox_has() {
 }
 
 /// The node may be newer than this bark and know an agent program that this one has no name for. Its word
-/// has bark's form, so that is shown as it is.
+/// has bark's form, so that is shown as it is. A later bark may also say it in another form: then that
+/// mailbox is shown without it, and all the others as they are.
 #[test]
 fn status_shows_the_word_of_an_agent_program_that_it_has_no_name_for() {
     let place = Place::new();
@@ -1071,11 +1072,13 @@ fn status_shows_the_word_of_an_agent_program_that_it_has_no_name_for() {
     let listener = UnixListener::bind(place.folders.socket()).unwrap();
     let key = bark_proto::SigningKey::from_bytes(&[1; 32]).machine_key();
     let load =
-        |name: &str, agent: &str| json!({"name": name, "unread": 0, "waiting": 0, "agent": agent});
+        |name: &str, agent: Value| json!({"name": name, "unread": 0, "waiting": 0, "agent": agent});
     let mailboxes = json!([
-        [load("api", "agy"), "running"],
-        [load("docs", "zed-9"), "away"],
-        [load("web", "claude"), "listening"],
+        [load("api", json!("agy")), "running"],
+        [load("docs", json!("zed-9")), "away"],
+        [load("shop", json!("Zed 9")), "running"],
+        [load("tests", json!({"word": "zed", "since": 9})), "away"],
+        [load("web", json!("claude")), "listening"],
         [{"name": "worker", "unread": 0, "waiting": 0}, "away"],
     ]);
     // It answers as long as the test runs.
@@ -1102,6 +1105,8 @@ fn status_shows_the_word_of_an_agent_program_that_it_has_no_name_for() {
     let expected = [
         "  api (Antigravity): running",
         "  docs (zed-9): not running",
+        "  shop: running",
+        "  tests: not running",
         "  web (Claude Code): a message wakes it",
         "  worker: not running",
     ];
@@ -1119,6 +1124,8 @@ fn status_shows_the_word_of_an_agent_program_that_it_has_no_name_for() {
         [
             &json!("agy"),
             &json!("zed-9"),
+            &Value::Null,
+            &Value::Null,
             &json!("claude"),
             &Value::Null
         ]

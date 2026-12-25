@@ -37,8 +37,9 @@ Queued:
 ```
 
 A pairing is `NEW` for a day. In brackets is the agent program of the last session in that mailbox: Claude Code, Codex or
-Antigravity, and nothing for a session of another program or of an older bark. `--json` is
-[for other programs](other-programs.md).
+Antigravity. A program that this bark has no name for is shown by its word, as `--json` has it. Nothing is shown for a
+session of another program or of an older bark, and nothing as long as the session has not said which program it is: it has
+its mailbox first, and says that a moment later. `--json` is [for other programs](other-programs.md).
 
 ### `bark log`
 

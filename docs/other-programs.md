@@ -11,7 +11,8 @@ bark, and never show what a message says.
   had in Claude Code, also when it is `away`. Bark did not verify it, and the same one may be in two folders. `agent` is
   the agent program of the last session in it, also when it is `away`: today `claude`, `codex` or `agy`, the word in the name
   of the program `bark-<agent>` that knows it. A later bark may know more, so take any word of small letters, digits and `-`.
-  It is left out for a session of another program, or of an older bark.
+  It is left out for a session of another program, or of an older bark, and as long as the session has not said it: a
+  session has its mailbox first, and says a moment later which program it is.
 - **`machines`** are the paired ones: `name`, `key`, `connected`, `paired_at`, and `why` not connected, in words. The `key` is
   the one that `bark peers` prints. It stays the same when you pair the machine again with another name.
 - **`queued`** says how many `messages` are on their way `to` a session, `since` when, and why they are `held_back`. For a

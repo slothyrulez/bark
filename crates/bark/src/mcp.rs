@@ -1,16 +1,16 @@
 //! The MCP server of one session. It keeps nothing but a connection to the node.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bark_node::{
     AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
     unexpected,
 };
-use tokio::sync::{Mutex, watch};
-use tokio::time::{sleep, timeout};
+use tokio::sync::Mutex;
+use tokio::time::sleep;
 
 use crate::background::{self, window};
 use crate::claude::{conversation, is_interactive};
@@ -22,10 +22,9 @@ mod tools;
 /// How long the node may take to start.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// How long a session waits for the handshake before it gets its mailbox without it. Until the handshake a
-/// session can neither send nor be woken, so the wait takes nothing from it. Of 560 starts that Claude Code
-/// logged on one machine, half had it after 76 ms, 99 of 100 after 1.5 s, and the slowest after 2.3 s.
-const HANDSHAKE: Duration = Duration::from_secs(5);
+/// What the first handshake of a session said about its agent program: bark's word for it, or `None` for a
+/// program that bark does not know. Empty before the handshake. A later handshake changes nothing.
+type Said = Arc<OnceLock<Option<AgentName>>>;
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
@@ -34,7 +33,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         None => std::env::current_dir()?,
     };
     let went_on = Arc::new(AtomicBool::new(false));
-    let (said, agent) = watch::channel(None);
+    let said = Said::default();
     let session = Arc::new(Mutex::new(Session {
         folders: Folders::locate(|name| std::env::var_os(name))?,
         program: std::env::current_exe()?,
@@ -42,25 +41,25 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         name: None,
         moved: None,
         went_on: Arc::clone(&went_on),
-        agent: agent.clone(),
+        agent: Arc::clone(&said),
+        told: false,
         used_after: None,
         client: None,
     }));
     // `claude -p` gets a mailbox when it calls a tool. Before, it could take the one of a session that
     // is closed now.
     if is_interactive() {
-        tokio::spawn(stay(Arc::clone(&session), agent));
+        tokio::spawn(stay(Arc::clone(&session)));
     }
     tools::serve(session, went_on, said).await
 }
 
 /// Keeps the session in its mailbox, before it calls a tool and after the node was started again.
 /// Otherwise nothing could wake it. If this fails, the next call tells why.
-async fn stay(session: Arc<Mutex<Session>>, mut agent: watch::Receiver<Option<AgentName>>) {
-    // The handshake tells which agent program the session is, and its mailbox shall say that from the
-    // start. A session is never without a mailbox because of it: after this time it enters as it is, and
-    // names its agent program the next time that it enters, when the node was started again.
-    let _ = timeout(HANDSHAKE, agent.changed()).await;
+///
+/// It does not wait for the handshake, which may come seconds later: until it has entered, nobody can
+/// wake the session or write to it, and a message to everybody passes it by.
+async fn stay(session: Arc<Mutex<Session>>) {
     loop {
         // Nobody works here any more, and other sessions would write to nobody.
         let moved_to = moved_to().await;
@@ -146,9 +145,10 @@ struct Session {
     /// It moved to the background, and the agent does not know yet. Shared, because `Session` is locked while
     /// the node is asked, and an answer that is ready must not wait for the next one.
     went_on: Arc<AtomicBool>,
-    /// Which agent program it is, in bark's word for it. `None` before the handshake, and for a program
-    /// that bark does not know. Shared, because the handshake does not wait for `Session` either.
-    agent: watch::Receiver<Option<AgentName>>,
+    /// Shared, because the handshake does not wait for `Session` either.
+    agent: Said,
+    /// The session said which agent program it is when it entered the node of this connection.
+    told: bool,
     /// The job to which its session had moved when it last got a mailbox. So somebody uses it again.
     used_after: Option<String>,
     client: Option<Client>,
@@ -239,16 +239,38 @@ impl Session {
         Ok(reply)
     }
 
+    /// The handshake has come. If the session entered before it, its mailbox does not say yet which agent
+    /// program it is: the node hears it now, over the connection that has the mailbox. Whatever the node
+    /// answers: an older one says that it does not know the request, and reads on. Without a connection
+    /// there is nothing to do, since the session says it when it enters.
+    ///
+    /// Only for the first handshake, so it is asked once.
+    async fn says(&mut self) {
+        let Some(agent) = self.agent.get().cloned().flatten() else {
+            return;
+        };
+        if self.told {
+            return;
+        }
+        let Some(client) = self.client.take() else {
+            return;
+        };
+        let _ = self.ask_over(client, &Request::Agent(agent)).await;
+    }
+
     async fn enter(&mut self) -> Result<(Client, SessionName), ClientError> {
         let mut client = Client::connect_or_start(&self.folders, &self.program, PATIENCE).await?;
         let window = tokio::task::spawn_blocking(window).await.ok().flatten();
+        let agent = self.agent.get().cloned().flatten();
         let enter = Request::Enter {
             folder: self.folder.clone().into(),
             before: self.name.clone(),
             conversation: conversation(),
             window,
-            agent: self.agent.borrow().clone(),
+            agent: agent.clone(),
         };
+        // If the handshake comes later, `says` tells this node.
+        self.told = agent.is_some();
         let name = match client.ask(&enter).await? {
             Reply::Entered(name) => name,
             Reply::WentOn(name) => {
