@@ -27,11 +27,11 @@ Start the agent again afterwards.
 **Codex CLI**
 
 ```
-bark-codex setup --write
+bark setup codex --write
 ```
 
-It has Codex add the bark that lies next to it. [`bark-codex setup`](reference.md#bark-codex-setup) alone shows the command for
-that and changes nothing.
+It has Codex add this bark. [`bark setup codex`](reference.md#bark-codex-setup) alone shows the command for that and changes
+nothing.
 
 Codex starts bark without `XDG_RUNTIME_DIR`. bark 0.2.0 does not start then, and Codex does not say so. Later versions do not
 need the variable. With 0.2.0, pass it on in `~/.codex/config.toml`:
@@ -76,4 +76,4 @@ hermes mcp add bark --command ~/.local/bin/bark --args mcp
 
 ## Take it out
 
-`bark-codex setup --remove`, `agy mcp remove bark` or `hermes mcp remove bark`. For pi, delete the entry in its file.
+`bark setup codex --remove`, `agy mcp remove bark` or `hermes mcp remove bark`. For pi, delete the entry in its file.

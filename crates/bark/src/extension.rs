@@ -43,6 +43,31 @@ pub fn run(name: &str, args: &[&str]) -> Result<ExitCode, Box<dyn Error>> {
     Err(unstarted(name, &program, &error))
 }
 
+/// The extension that somebody named on a command line, once it has said that it is one, as for a report. The
+/// name is theirs: nothing is started unless a file next to bark has it, and it is not shown as it is.
+pub fn named(name: &str) -> Result<&str, Box<dyn Error>> {
+    let all = all();
+    // One that is there and cannot be run gets its own reason below.
+    let lies = || is_name(name) && file(name).is_ok_and(|file| file.exists());
+    if !all.iter().any(|it| it == name) && !lies() {
+        if name == crate::claude::NAME {
+            // The one that comes with every bark. Whoever starts it says where it is missing and what brings it.
+            return Ok(name);
+        }
+        let name = bark_node::shown::said(name, false);
+        let has: Vec<_> = all.iter().map(|it| format!("`bark setup {it}`")).collect();
+        return Err(if has.is_empty() {
+            format!("no part of bark is for {name}: none lies next to bark")
+        } else {
+            let has = has.join(", ");
+            format!("no part of bark is for {name}. Those next to bark: {has}")
+        }
+        .into());
+    }
+    version(name).map_err(|why| format!("`bark-{name}` is left alone: {why}"))?;
+    Ok(name)
+}
+
 /// Has it show what its `setup` would do, and waits for it. Which of three it is that are no fault, the extension
 /// says with how it ends. That is for bark: `bark setup` ends with 0 for each of them.
 pub fn shows(name: &str) -> Result<ExitCode, Box<dyn Error>> {

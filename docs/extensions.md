@@ -24,9 +24,10 @@ command: `bark-<agent> --bark /home/you/.local/bin/bark state`. Only `--version`
 | `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
 | `setup --remove` | What it took out, or that there was nothing | 0, or 1 with the reason on stderr |
 
-An extension may have more commands. bark hands `bark setup` and `bark hook` over to `bark-claude`. For `bark hook`, and for
-`bark setup` with `--write` or `--remove`, the extension takes bark's place as the same process, so what Claude Code writes to a
-hook and the hook's exit code pass as they are. `setup` alone runs as a child of bark.
+An extension may have more commands. `bark setup <agent>` starts `bark-<agent> --bark … setup`, with `--write` or `--remove` if
+it has one, after it has asked that file for `--version`. `bark setup` without a name and `bark hook` start `bark-claude`,
+without asking first. For `bark hook`, and for `setup` with `--write` or `--remove`, the extension takes bark's place as the same
+process, so what Claude Code writes to a hook and the hook's exit code pass as they are. `setup` alone runs as a child of bark.
 
 ## `--version` comes first
 

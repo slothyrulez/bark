@@ -105,8 +105,11 @@ enum Command {
     },
     /// Write a file that helps to find a bug, with nothing private in it. It is not sent anywhere.
     Report,
-    /// Show what bark needs in Claude Code, and add it only when asked.
+    /// Show what bark needs in Claude Code, or in another agent program, and add it only when asked.
     Setup {
+        /// The agent program, by the name of its part of bark without `bark-`, such as `codex`. Without one
+        /// it is Claude Code.
+        agent: Option<String>,
         /// Add it.
         #[arg(long)]
         write: bool,
@@ -166,11 +169,11 @@ fn main() -> ExitCode {
         Command::Restart => restart::restart(),
         Command::Test { name } => report::test(&name),
         Command::Report => bug_report::write(),
-        Command::Setup { write, remove } => match (write, remove) {
-            (true, _) => extension::run(claude::NAME, &["setup", "--write"]),
-            (_, true) => extension::run(claude::NAME, &["setup", "--remove"]),
-            _ => extension::shows(claude::NAME),
-        },
+        Command::Setup {
+            agent,
+            write,
+            remove,
+        } => setup(agent.as_deref(), write, remove),
         Command::Service { write, remove } => service::service(match (write, remove) {
             (true, _) => Change::Write,
             (_, true) => Change::Remove,
@@ -186,6 +189,23 @@ fn main() -> ExitCode {
                 _ => ExitCode::FAILURE,
             }
         }
+    }
+}
+
+/// Hands `bark setup` over to the part of bark for one agent program.
+fn setup(
+    agent: Option<&str>,
+    write: bool,
+    remove: bool,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let name = match agent {
+        Some(name) => extension::named(name)?,
+        None => claude::NAME,
+    };
+    match (write, remove) {
+        (true, _) => extension::run(name, &["setup", "--write"]),
+        (_, true) => extension::run(name, &["setup", "--remove"]),
+        _ => extension::shows(name),
     }
 }
 

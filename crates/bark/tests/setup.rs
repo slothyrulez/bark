@@ -597,3 +597,138 @@ fn showing_ends_well_whatever_it_would_do() {
     let why = home.fails(&[]);
     assert!(why.contains("is left alone"), "{why}");
 }
+
+/// What it wrote about why it failed. On a busy computer bark first says that it waits for its other program.
+fn why(ran: Output) -> String {
+    let said = String::from_utf8(ran.stderr).unwrap();
+    let waits = |line: &&str| line.starts_with("bark: waiting for bark-");
+    let lines: Vec<_> = said.lines().filter(|line| !waits(line)).collect();
+    lines.join("\n")
+}
+
+/// A `codex` that has no server `bark`, whatever it is asked, and notes how it was called.
+const CODEX: &str = r#"#!/bin/sh
+echo "$*" >> "$HOME/codex-calls"
+echo "Error: No MCP server named 'bark' found." >&2
+exit 1
+"#;
+
+/// Each agent program has its part of bark, and its name on the command line is that part's without `bark-`.
+#[test]
+fn one_agent_program_is_set_up_by_its_name() {
+    place::extension("codex");
+    let home = Home::with(SETTINGS);
+    write_program(&home.path("bin/codex"), CODEX);
+    let codex = |args: &[&str]| {
+        let mut command = home.command(Path::new(BARK), args);
+        run(command.env_remove("CODEX_HOME"))
+    };
+    let shown = said(codex(&["codex"]));
+    assert!(shown.contains("bark needs a server in Codex"), "{shown}");
+    let add = format!("codex mcp add bark -- {BARK} mcp");
+    assert!(shown.contains(&add), "{shown}");
+    // Before the option or after it.
+    for args in [["codex", "--remove"], ["--remove", "codex"]] {
+        assert_eq!(said(codex(&args)), "bark is not in Codex.\n");
+    }
+    // The part for Codex gets it and says what came of it: this `codex` adds nothing.
+    let ran = codex(&["codex", "--write"]);
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let why = why(ran);
+    assert!(why.starts_with("bark: `codex mcp add bark -- "), "{why}");
+    let calls = fs::read_to_string(home.path("codex-calls")).unwrap();
+    assert_eq!(
+        calls.lines().last(),
+        Some(add.strip_prefix("codex ").unwrap())
+    );
+
+    // Nothing of it went to Claude Code.
+    assert_eq!(
+        (home.read(), home.calls()),
+        (SETTINGS.into(), String::new())
+    );
+    // Which has a name too, and without one it is still meant.
+    assert_eq!(home.works(&["claude"]), home.works(&[]));
+    home.works(&["claude", "--write"]);
+    assert!(home.works(&[]).contains("already in Claude Code"));
+    assert!(
+        home.works(&["--remove", "claude"])
+            .contains("no longer in Claude Code")
+    );
+    assert_eq!(home.read(), SETTINGS);
+}
+
+/// The name is somebody's text. It starts nothing, and it is not shown as it is.
+#[test]
+fn a_name_that_no_part_of_bark_has_is_refused() {
+    let home = Home::with(SETTINGS);
+    for name in [
+        "zebra",
+        "Claude",
+        "bark-claude",
+        "../bark-claude",
+        "",
+        "a\u{1b}[2Jb\nbark: c",
+    ] {
+        for args in [&[name][..], &[name, "--write"], &[name, "--remove"]] {
+            let why = home.fails(args);
+            assert!(
+                why.starts_with("bark: no part of bark is for "),
+                "{name:?}: {why}"
+            );
+            assert!(why.contains("`bark setup claude`"), "{name:?}: {why}");
+            assert!(!why.contains('\u{1b}'), "{why:?}");
+            assert_eq!(why.lines().count(), 1, "{why:?}");
+        }
+    }
+    assert_eq!(
+        (home.read(), home.calls()),
+        (SETTINGS.into(), String::new())
+    );
+}
+
+/// The folder next to bark is often one that other programs are in too. One with such a name is asked which one
+/// it is, as for a report, and nothing else until it has said that it is a part of bark.
+#[test]
+fn a_program_with_such_a_name_that_is_no_part_of_bark_is_asked_nothing() {
+    let home = Home::with(SETTINGS);
+    let program = home.path("own/bark");
+    fs::create_dir(home.path("own")).unwrap();
+    place::copy(&program, &["claude"]);
+    let notes = home.path("own/asked");
+    let other = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\necho zebra 1.0\n",
+        notes.display()
+    );
+    write_program(&home.path("own/bark-zebra"), &other);
+    for args in [
+        &["zebra"][..],
+        &["zebra", "--write"],
+        &["zebra", "--remove"],
+    ] {
+        let ran = run(&mut home.command(&program, args));
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        let left = "bark: `bark-zebra` is left alone: not an extension of bark";
+        assert_eq!(why(ran), left);
+    }
+    assert_eq!(fs::read_to_string(notes).unwrap(), "--version\n".repeat(3));
+    // The one that is a part of bark still works from there.
+    let shown = said(run(&mut home.command(&program, &["claude"])));
+    assert!(shown.contains("Nothing has changed yet"), "{shown}");
+
+    // A part that is there and cannot be run is not an unknown name: it gets a reason of its own.
+    fs::write(home.path("own/bark-codex"), "").unwrap();
+    let ran = run(&mut home.command(&program, &["codex"]));
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert_eq!(why(ran), "bark: `bark-codex` is left alone: does not start");
+
+    // Without the part for Claude Code, its name gets what no name gets: where it is missing and what brings it.
+    fs::remove_file(home.path("own/bark-claude")).unwrap();
+    for args in [&["claude"][..], &[]] {
+        let ran = run(&mut home.command(&program, args));
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        let why = why(ran);
+        assert!(why.contains("`bark-claude` is missing"), "{args:?}: {why}");
+        assert!(why.contains("install.sh"), "{args:?}: {why}");
+    }
+}

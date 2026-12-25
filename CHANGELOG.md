@@ -14,8 +14,8 @@ that, so there is no way back to 0.2.0.
 - **bark is two programs now**, `bark` and `bark-claude`, the part for Claude Code. The installer and `make install` put both in
   place. **Update with the `install.sh` of this release:** an older one installs only `bark`, and says nothing. If you copy
   bark by hand, copy both. What `bark setup` wrote stays as it is
-- **`bark-codex`, a third program, puts bark into Codex.** `bark-codex setup --write` has Codex add bark's server, and `--remove` takes it out
-  again. It comes with the installer and `make install`. bark does not wake a Codex session yet
+- **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
+  `--remove` takes it out again. It comes with the installer and `make install`. bark does not wake a Codex session yet
 - **`bark report` asks every `bark-<agent>` next to bark**, not only the one for Claude Code. Its lines have changed: `Claude Code:
   2.1.7` is now `bark-claude, agent program: 2.1.7`, and the part `Claude Code` is the part `bark-claude`. A program with such a
   name that is no part of bark gets only `--version`, and a file that everybody can write is not started. For `--version`,

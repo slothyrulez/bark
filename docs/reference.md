@@ -122,11 +122,16 @@ Shows what bark needs in Claude Code: one server and some hooks. It changes noth
 
 - `bark setup --write` adds it
 - `bark setup --remove` takes it out again
+- `bark setup AGENT` does the same for another agent program: `bark setup codex`, `bark setup codex --write`. `AGENT` is the
+  name of bark's part for it, without `bark-`. Without a name it is Claude Code, which is `claude`. For a name, bark first
+  asks that part which one it is, and leaves a program alone that only has such a name. A name that no part has gets the
+  list of those that lie next to bark
 
 ### `bark-codex setup`
 
-The part for Codex is a program of its own, next to `bark`. It shows what bark needs in Codex: one server. It changes nothing
-without an option, and each change is made by `codex mcp` itself, so the rest of Codex's settings stays as it is.
+The part for Codex is a program of its own, next to `bark`, and `bark setup codex` starts it with the same options. It shows what
+bark needs in Codex: one server. It changes nothing without an option, and each change is made by `codex mcp` itself, so the rest
+of Codex's settings stays as it is.
 
 - `bark-codex setup --write` adds it
 - `bark-codex setup --remove` takes it out again
@@ -134,7 +139,8 @@ without an option, and each change is made by `codex mcp` itself, so the rest of
   `bark-codex`.
   `--remove` needs no bark
 - Without an option it ends with 0 after a plan, with 3 when bark is in Codex already, and with 4 when it does not find
-  Codex. Neither 3 nor 4 is a fault: by them bark tells the three apart. A fault ends with 1, as everywhere
+  Codex. Neither 3 nor 4 is a fault: by them bark tells the three apart, and `bark setup codex` ends with 0 for each. A fault
+  ends with 1, as everywhere
 
 ```
 $ bark-codex setup
