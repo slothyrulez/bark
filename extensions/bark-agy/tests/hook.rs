@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use bark_client::{Client, Folders, NOT_KNOWN, Process, Reply, Request, SessionName, Unread, line};
+use bark_client::{Client, Folders, NOT_KNOWN, Reply, Request, Unread, line};
 use bark_testkit::process::{LIMIT, ended_within, output, run, write_program};
 use bark_testkit::wait::{poll_until, poll_until_for};
 use serde_json::{Value, json};
@@ -690,14 +690,10 @@ fn text(request: &Request) -> String {
     String::from_utf8(line(request)).unwrap().trim().into()
 }
 
-/// This test, as the node knows a process.
-fn own() -> Process {
-    Process::with(i32::try_from(std::process::id()).unwrap()).unwrap()
-}
-
-fn sessions(of: Process) -> Vec<u8> {
-    let name: SessionName = "web".parse().unwrap();
-    line(&Reply::Processes(vec![(name, of)]))
+/// What the hook asks when this test is its window.
+fn window() -> Request {
+    let session = i32::try_from(std::process::id()).unwrap();
+    Request::Unread { session }
 }
 
 /// A stand-in for a node in which this test is a window with one unread message. For the tests that are about
@@ -710,7 +706,7 @@ fn mail(place: &Place) -> Receiver<Vec<String>> {
         pairings: Vec::new(),
         went_on: false,
     });
-    stand_in(place, vec![sessions(own()), line(&reply)])
+    stand_in(place, vec![line(&reply)])
 }
 
 #[test]
@@ -723,15 +719,11 @@ fn it_asks_for_the_mailbox_of_the_window_and_for_no_other() {
         pairings: Vec::new(),
         went_on: false,
     });
-    let asked = stand_in(&place, vec![sessions(own()), line(&reply)]);
+    let asked = stand_in(&place, vec![line(&reply)]);
     assert_eq!(place.says(&turn()), unread(3));
+    // One question, about the process right above it: the node knows whether that one has a mailbox.
     let asked = asked.recv_timeout(LIMIT).unwrap();
-    let session = own().pid;
-    let expected = [
-        text(&Request::Processes),
-        text(&Request::Unread { session }),
-    ];
-    assert_eq!(asked, expected);
+    assert_eq!(asked, [text(&window())]);
 }
 
 #[test]
@@ -744,7 +736,7 @@ fn it_says_each_kind_from_the_first_one_on() {
         pairings: Vec::new(),
         went_on: false,
     });
-    let _node = stand_in(&place, vec![sessions(own()), line(&reply)]);
+    let _node = stand_in(&place, vec![line(&reply)]);
     let expected = "bark: 1 of yours ended without an acknowledgement, 1 listed before, not acknowledged. The \
         tool `inbox` lists them.";
     assert_eq!(place.says(&turn()), tells(expected));
@@ -761,21 +753,8 @@ fn a_node_whose_numbers_break_it_gets_the_answer_that_changes_nothing() {
         pairings: Vec::new(),
         went_on: false,
     });
-    let _node = stand_in(&place, vec![sessions(own()), line(&reply)]);
+    let _node = stand_in(&place, vec![line(&reply)]);
     assert_eq!(place.says(&turn()), NOTHING);
-}
-
-#[test]
-fn a_process_that_only_has_the_number_of_the_window_is_not_it() {
-    let place = Place::new();
-    let mut earlier = own();
-    earlier.started -= 1;
-    let asked = stand_in(&place, vec![sessions(earlier)]);
-    assert_eq!(place.says(&turn()), NOTHING);
-    assert_eq!(
-        asked.recv_timeout(LIMIT).unwrap(),
-        [text(&Request::Processes)]
-    );
 }
 
 #[test]
@@ -784,42 +763,34 @@ fn an_older_node_that_does_not_know_the_question_gets_no_other() {
     let refused = line(&Reply::Failed(format!("{NOT_KNOWN}: unknown variant")));
     let asked = stand_in(&place, vec![refused]);
     assert_eq!(place.says(&turn()), NOTHING);
-    assert_eq!(
-        asked.recv_timeout(LIMIT).unwrap(),
-        [text(&Request::Processes)]
-    );
+    assert_eq!(asked.recv_timeout(LIMIT).unwrap(), [text(&window())]);
 }
 
 #[test]
 fn an_answer_that_it_cannot_read_is_no_news() {
-    for replies in [
-        vec![b"not JSON\n".to_vec()],
-        vec![sessions(own()), b"{\"unread\": 5}\n".to_vec()],
-        vec![sessions(own()), line(&Reply::Failed("no".into()))],
-        vec![sessions(own()), line(&Reply::Noted)],
+    for reply in [
+        b"not JSON\n".to_vec(),
+        b"{\"unread\": 5}\n".to_vec(),
+        line(&Reply::Failed("no".into())),
+        line(&Reply::Noted),
+        line(&Reply::Processes(Vec::new())),
     ] {
         let place = Place::new();
-        let _asked = stand_in(&place, replies.clone());
-        assert_eq!(place.says(&turn()), NOTHING, "{replies:?}");
+        let _asked = stand_in(&place, vec![reply.clone()]);
+        assert_eq!(place.says(&turn()), NOTHING, "{reply:?}");
     }
 }
 
 #[test]
 fn a_node_that_never_answers_costs_the_user_a_moment_and_no_more() {
-    // To the first question, and to the second. Side by side: each takes all the time that the hook has.
-    let waits = [vec![], vec![sessions(own())]].map(|replies| {
-        let place = Place::new();
-        let asked = stand_in(&place, replies);
-        let mut hook = place.hook(0).spawn().unwrap();
-        hook.stdin
-            .take()
-            .unwrap()
-            .write_all(turn().as_bytes())
-            .unwrap();
-        (place, asked, hook)
-    });
-    for (_place, _asked, mut hook) in waits {
-        assert!(ended_within(&mut hook, PATIENCE).success());
-        assert_eq!(answered(&output(hook)), NOTHING);
-    }
+    let place = Place::new();
+    let _asked = stand_in(&place, Vec::new());
+    let mut hook = place.hook(0).spawn().unwrap();
+    hook.stdin
+        .take()
+        .unwrap()
+        .write_all(turn().as_bytes())
+        .unwrap();
+    assert!(ended_within(&mut hook, PATIENCE).success());
+    assert_eq!(answered(&output(hook)), NOTHING);
 }

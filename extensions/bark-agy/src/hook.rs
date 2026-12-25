@@ -5,7 +5,7 @@ use std::io::{IsTerminal as _, Read as _};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bark_client::{Client, Folders, Process, Reply, Request, Unread};
+use bark_client::{Client, Folders, Reply, Request, Unread};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -93,30 +93,22 @@ fn input(until: Instant) -> Option<Input> {
 }
 
 /// The line about the mailbox of the window, from the node.
+///
+/// The window is the process right above this one: Antigravity starts a hook through a shell, and `setup` writes
+/// the command so that the hook takes the place of that shell, whichever shell it is. The node knows whether
+/// that process has a mailbox, and says nothing about one that has none. Nothing further up is asked about:
+/// there may be the session of another agent, from whose shell this Antigravity was started, and this window
+/// must not hear of that one's mail.
 async fn unread() -> Option<String> {
     let folders = Folders::locate(|name| std::env::var_os(name)).ok()?;
     // It starts no node: without one, no window has a mailbox.
     let mut node = Client::connect(&folders).await.ok()?;
-    let Reply::Processes(sessions) = node.ask(&Request::Processes).await.ok()? else {
-        return None;
-    };
-    let window = window(|process| sessions.iter().any(|(_, its)| *its == process))?;
-    let unread = Request::Unread {
-        session: window.pid,
-    };
+    let window = i32::try_from(std::os::unix::process::parent_id()).ok()?;
+    let unread = Request::Unread { session: window };
     let Reply::Unread(unread) = node.ask(&unread).await.ok()? else {
         return None;
     };
     line(&unread)
-}
-
-/// The window that this hook belongs to: the process right above it, if that has a mailbox. Antigravity starts
-/// a hook through a shell, and `setup` writes the command so that the hook takes the place of that shell,
-/// whichever shell it is. Nothing further up is looked at: there may be the session of another agent, from
-/// whose shell this Antigravity was started, and this window must not hear of that one's mail.
-fn window(has_mailbox: impl Fn(Process) -> bool) -> Option<Process> {
-    let own = i32::try_from(std::process::id()).ok()?;
-    Process::parent(own).filter(|above| has_mailbox(*above))
 }
 
 /// In the words of the part for Claude Code, but without the names of the senders: nothing that a message or

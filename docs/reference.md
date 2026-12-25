@@ -236,22 +236,29 @@ Without an option it shows only what is still to do. When something stops it, it
 is no failure without an option: there it fails only when it could not read the files, or could not make its plan, as without a
 bark to name. `--write` fails over what stops it, and changes nothing then. What stops it:
 
-- a server `bark` that starts no bark. `--remove` leaves it too, says so, and takes out bark's hook
-- anything under the name `bark` among the hooks that bark did not write. `--remove` fails over it too, and you take it out by
-  hand
+- a server `bark` that starts no bark
+- anything under the name `bark` among the hooks that bark did not write
 - a server that starts another bark and has more than `agy mcp add` writes, such as an `env`, or that is turned off. `--remove`
   takes it out and says what it had
-- an `mcp_config.json` that is a link: `agy mcp` would put a file of its own in its place
+- an `mcp_config.json` that is a link: `agy mcp` would put a file of its own in its place. That stops `--remove` too, when a
+  server of bark is behind the link
+
+`--remove` takes out only what is bark's. A server `bark` that starts no bark stays, and so does anything else under that name
+among the hooks: it says so, and you take them out by hand if they shall go.
 
 A server starts a bark when its command has the name `bark` and `mcp` is its only argument, with its keys spelled as Antigravity
 writes them. Antigravity reads `Command` as `command`, and goes to a `url` or a `serverUrl` in place of the command, so an entry
-with one of those is not taken for a bark. `--write` replaces a server that starts another bark and has nothing more. It also
-replaces a hook of bark that is not as bark writes it now, such as one with another `timeout`, and says so. A server or a hook
-of bark that you turned off stays off. If the hook cannot be written after the server went in, it says so, and `setup --write`
-again finishes it.
+with one of those is not taken for a bark. Nor is one whose `disabled` is not true or false, or whose `env` holds something
+that is no text: Antigravity leaves such an entry out. An entry of this bark with keys that setup does not check, such as
+`cwd`, stays as it is, but setup promises nothing about it: `agy mcp list` shows whether Antigravity takes it.
+
+`--write` replaces a server that starts another bark and has nothing more. It also replaces a hook of bark that is not as bark
+writes it now, such as one with another `timeout`. It says what it replaced. A server or a hook of bark that you turned off
+stays off. If the hook cannot be written after the server went in, it says so, and `setup --write` again finishes it.
 
 It writes `hooks.json` whole. Of a key that is there twice it keeps the last, and a number that is too long for a program comes
-back rounded. The bark that it names must be a file that can be run. `bark-agy --version` says which one this is.
+back rounded. The bark that it names must be a file that you can run. It takes `agy` from the PATH, and not from the folder that
+it is started in. `bark-agy --version` says which one this is.
 
 ### `bark-agy hook`
 
@@ -263,8 +270,8 @@ bark: 2 unread, 1 listed before, not acknowledged. The tool `inbox` lists them.
 ```
 
 A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. The hook speaks only
-for the window right above it: its command starts with `exec`, so that no shell stays between them. It wakes no window
-and starts no node. Antigravity takes one JSON object from a hook and nothing else, so it always answers with one and never
+for the window right above it: its command starts with `exec`, so that no shell stays between them. It wakes no window and
+starts no node. Antigravity takes one JSON object from a hook and nothing else, so it always answers with one and never
 fails: with the empty one when there is nothing to say, and whatever goes wrong. It finds the node as `bark mcp` does, from the
 same variables: one that only the server's entry in `mcp_config.json` names does not reach the hook.
 
