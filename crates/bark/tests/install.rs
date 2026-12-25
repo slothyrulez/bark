@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use bark_testkit::process::{run, write_program};
@@ -545,4 +545,230 @@ fn it_loads_only_over_https_and_knows_its_options() {
     fails(&place.install(&["--form", "x"]), "--form");
     fails(&place.install(&["--to"]), "--to");
     assert!(!place.installed().exists());
+}
+
+/// The release 2.0.0, bark 1.0.0 in the folder `real`, and the empty folder `links`, which comes first in the `PATH`
+/// that this gives.
+fn with_an_old_bark() -> (Place, String) {
+    let place = Place::new();
+    place.release("2.0.0");
+    for folder in ["real", "links"] {
+        fs::create_dir(place.path(folder)).unwrap();
+    }
+    write_program(&place.path("real/bark"), "#!/bin/sh\necho bark 1.0.0\n");
+    let path = format!("{}:/usr/bin:/bin", place.path("links").display());
+    (place, path)
+}
+
+fn is_link(file: &Path) -> bool {
+    fs::symlink_metadata(file).unwrap().file_type().is_symlink()
+}
+
+fn entries(folder: &Path) -> usize {
+    fs::read_dir(folder).unwrap().count()
+}
+
+/// The folder `real` has both new programs, and the script named it, by its real name.
+fn the_real_folder_is_updated(place: &Place, ran: &Output) {
+    let said = said(ran);
+    assert!(ran.status.success(), "{said}");
+    let real = fs::canonicalize(place.path("real")).unwrap();
+    let new = fs::read_to_string(real.join("bark")).unwrap();
+    assert!(new.contains("2.0.0"), "{said}");
+    assert!(!is_link(&real.join("bark")));
+    assert!(real.join("bark-claude").exists(), "{said}");
+    assert_eq!(entries(&real), 2);
+    let updated = format!(
+        "Updated {} from bark 1.0.0 to bark 2.0.0",
+        real.join("bark").display()
+    );
+    assert!(said.contains(&updated), "{said}");
+    assert!(!place.installed().exists());
+}
+
+/// `bark setup` writes the real file into the settings of an agent, so that one has to be the new one. The folder is
+/// found through `PATH`, or the user names it.
+#[test]
+fn a_link_to_bark_is_followed_and_stays_a_link() {
+    for named in [false, true] {
+        let (place, path) = with_an_old_bark();
+        let link = place.path("links/bark");
+        symlink(place.path("real/bark"), &link).unwrap();
+        let ran = if named {
+            place.install_with(&["--to", place.path("links").to_str().unwrap()], &path)
+        } else {
+            place.install_with(&[], &path)
+        };
+        the_real_folder_is_updated(&place, &ran);
+        assert!(is_link(&link));
+        assert_eq!(entries(&place.path("links")), 1, "the others are not here");
+        let said = said(&ran);
+        let points = format!("{} is a link to it", link.display());
+        assert!(said.contains(&points), "{said}");
+        for wrong in ["not in your PATH", "still runs"] {
+            assert!(!said.contains(wrong), "{said}");
+        }
+    }
+}
+
+/// The user named the folder of the link, and neither folder is in `PATH`.
+#[test]
+fn a_link_in_a_folder_outside_of_the_path_is_followed_too() {
+    let (place, _) = with_an_old_bark();
+    symlink(place.path("real/bark"), place.path("links/bark")).unwrap();
+    let ran = place.install(&["--to", place.path("links").to_str().unwrap()]);
+    the_real_folder_is_updated(&place, &ran);
+    assert!(is_link(&place.path("links/bark")));
+    let real = fs::canonicalize(place.path("real")).unwrap();
+    let not_found = format!("{} is not in your PATH", real.display());
+    assert!(said(&ran).contains(&not_found), "{}", said(&ran));
+}
+
+/// Not from the folder that the script runs in. And `..` is the folder above the one that the link lies in, not above
+/// the link through which `PATH` reaches that folder.
+#[test]
+fn a_relative_link_is_read_from_its_own_folder() {
+    let (place, _) = with_an_old_bark();
+    let folder = place.path("deep/links");
+    fs::create_dir_all(&folder).unwrap();
+    symlink("../../real/bark", folder.join("bark")).unwrap();
+    symlink(&folder, place.path("first")).unwrap();
+    let path = format!("{}:/usr/bin:/bin", place.path("first").display());
+    let ran = place.install_with(&[], &path);
+    the_real_folder_is_updated(&place, &ran);
+    assert!(is_link(&folder.join("bark")));
+    assert_eq!(entries(&folder), 1);
+}
+
+#[test]
+fn a_chain_of_links_is_followed_to_its_end() {
+    let (place, path) = with_an_old_bark();
+    let folder = place.path("deep/links");
+    fs::create_dir_all(&folder).unwrap();
+    symlink(&folder, place.path("through")).unwrap();
+    // In the same folder, then to a folder that is reached through a link, then up from there.
+    symlink("second", place.path("links/bark")).unwrap();
+    symlink(place.path("through/third"), place.path("links/second")).unwrap();
+    symlink("../../real/bark", folder.join("third")).unwrap();
+    let ran = place.install_with(&[], &path);
+    the_real_folder_is_updated(&place, &ran);
+    for link in ["links/bark", "links/second", "deep/links/third"] {
+        assert!(is_link(&place.path(link)), "{link}");
+    }
+    assert_eq!(entries(&place.path("links")), 2);
+    assert_eq!(entries(&folder), 1);
+}
+
+/// `PATH` does not find such a link, so it is where a new bark would go, or where the user points.
+#[test]
+fn a_link_that_goes_in_a_circle_is_refused() {
+    let (place, _) = with_an_old_bark();
+    let links = place.path("links");
+    symlink("other", links.join("bark")).unwrap();
+    symlink("bark", links.join("other")).unwrap();
+    let ran = place.install(&["--to", links.to_str().unwrap()]);
+    let circle = format!(
+        "{} is a link that goes in a circle",
+        links.join("bark").display()
+    );
+    fails(&ran, &circle);
+    fails(&ran, "Nothing was installed");
+    assert!(is_link(&links.join("bark")) && is_link(&links.join("other")));
+    assert_eq!(entries(&links), 2);
+}
+
+#[test]
+fn a_link_to_nothing_is_refused_and_nothing_is_made() {
+    // The folder is not there, or the folder is there and the file is not.
+    for leads in ["gone/bark", "links/bark"] {
+        let (place, _) = with_an_old_bark();
+        fs::create_dir_all(place.path("home/.local/bin")).unwrap();
+        symlink(place.path(leads), place.installed()).unwrap();
+        let ran = place.install(&[]);
+        let nothing = format!(
+            "{} is a link to {}, which is not there",
+            place.installed().display(),
+            place.path(leads).display()
+        );
+        fails(&ran, &nothing);
+        fails(&ran, "Nothing was installed");
+        assert!(is_link(&place.installed()));
+        assert_eq!(entries(&place.path("home/.local/bin")), 1);
+        assert!(!place.path("gone").exists());
+        assert_eq!(entries(&place.path("links")), 0);
+    }
+}
+
+#[test]
+fn a_real_folder_that_it_may_not_write_to_is_named_and_the_link_stays() {
+    let (place, path) = with_an_old_bark();
+    let link = place.path("links/bark");
+    symlink(place.path("real/bark"), &link).unwrap();
+    let real = fs::canonicalize(place.path("real")).unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o555)).unwrap();
+    let ran = place.install_with(&[], &path);
+    // So that the folder of the test can be removed.
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+    fails(&ran, &format!("cannot write to {}.", real.display()));
+    fails(&ran, "Nothing was installed");
+    assert!(is_link(&link));
+    assert_eq!(entries(&place.path("links")), 1);
+    let old = fs::read_to_string(real.join("bark")).unwrap();
+    assert!(old.contains("1.0.0"));
+    assert_eq!(entries(&real), 1);
+}
+
+/// The new one would lie next to it as `bark`, and the link would go on to the old one.
+#[test]
+fn a_link_to_a_file_of_another_name_is_refused() {
+    let (place, path) = with_an_old_bark();
+    let real = place.path("real/bark-1.0.0");
+    fs::rename(place.path("real/bark"), &real).unwrap();
+    let link = place.path("links/bark");
+    symlink(&real, &link).unwrap();
+    let ran = place.install_with(&[], &path);
+    let other = format!(
+        "{} is a link to {}, which is not named bark",
+        link.display(),
+        fs::canonicalize(&real).unwrap().display()
+    );
+    fails(&ran, &other);
+    fails(&ran, "Nothing was installed");
+    assert!(is_link(&link));
+    assert_eq!(entries(&place.path("links")), 1);
+    assert_eq!(entries(&place.path("real")), 1);
+}
+
+/// It is still another program, and the script says where that one really is.
+#[test]
+fn a_link_to_another_program_of_that_name_is_not_replaced() {
+    let (place, path) = with_an_old_bark();
+    let text = "#!/bin/sh\necho Bark TTS 1.0\n";
+    write_program(&place.path("real/bark"), text);
+    let link = place.path("links/bark");
+    symlink(place.path("real/bark"), &link).unwrap();
+    let real = fs::canonicalize(place.path("real/bark")).unwrap();
+    let ran = place.install_with(&["--to", place.path("links").to_str().unwrap()], &path);
+    fails(&ran, &format!("{} is another program", real.display()));
+    assert!(is_link(&link));
+    assert_eq!(fs::read_to_string(&real).unwrap(), text);
+    assert_eq!(entries(&place.path("links")), 1);
+    assert_eq!(entries(&place.path("real")), 1);
+}
+
+/// The folder of the link is in `PATH`, so nothing has to be added to it. Another bark comes first there.
+#[test]
+fn the_folder_of_the_link_counts_as_in_the_path() {
+    let (place, path) = with_an_old_bark();
+    symlink(place.path("real/bark"), place.path("links/bark")).unwrap();
+    let first = place.path("first");
+    fs::create_dir(&first).unwrap();
+    write_program(&first.join("bark"), "#!/bin/sh\necho bark 0.9.0\n");
+    let path = format!("{}:{path}", first.display());
+    let ran = place.install_with(&["--to", place.path("links").to_str().unwrap()], &path);
+    the_real_folder_is_updated(&place, &ran);
+    let said = said(&ran);
+    let runs = format!("`bark` still runs {}", first.join("bark").display());
+    assert!(said.contains(&runs), "{said}");
+    assert!(!said.contains("not in your PATH"), "{said}");
 }

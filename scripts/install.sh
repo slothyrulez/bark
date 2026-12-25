@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs bark for this user, or updates it: sh install.sh [--from FOLDER|https://…] [--to FOLDER]
 # Without --from it takes the archive that lies next to this script. Without --to it goes where bark is
-# already, or to ~/.local/bin.
+# already, or to ~/.local/bin. Where bark is a link, it goes where the link leads.
 set -eu
 # What the user set for a shell, for tar and for grep must not change what they do here.
 unset CDPATH TAR_OPTIONS GREP_OPTIONS
@@ -95,6 +95,33 @@ if [ -z "$to" ]; then
     *) to=$HOME/.local/bin ;;
     esac
 fi
+# bark may be a link to the real one. That one has to be the new one: `bark setup` writes it into the settings
+# of the agents, and bark looks for the others next to it. So they all go into its folder, and the link stays.
+link=
+if [ -L "$to/bark" ] && ! [ -d "$to/bark" ]; then
+    asked=$(cd -- "$to" && pwd) || fail "cannot open $to. Nothing was installed"
+    link=${asked%/}/bark
+    refused="Nothing was installed. Remove the link, or use --to FOLDER"
+    real=$link
+    hops=0
+    while [ -L "$real" ]; do
+        hops=$((hops + 1))
+        [ "$hops" -le 40 ] || fail "$link is a link that goes in a circle. $refused"
+        leads=$(readlink "$real") || fail "cannot read the link $real. $refused"
+        case $leads in
+        /*) ;;
+        *) leads=${real%/*}/$leads ;;
+        esac
+        # -P, because `..` in a link is the folder above the real one, not above a link that leads to it.
+        real=$(cd -P -- "$(dirname "$leads")" 2>/dev/null && pwd -P) ||
+            fail "$link is a link to $leads, which is not there. $refused"
+        real=${real%/}/$(basename "$leads")
+    done
+    [ -e "$real" ] || fail "$link is a link to $leads, which is not there. $refused"
+    # The new one would lie next to it, and the link would go on to the old one.
+    [ "${real##*/}" = bark ] || fail "$link is a link to $real, which is not named bark. $refused"
+    to=$(dirname "$real")
+fi
 for program in $programs; do
     old=
     if [ -d "$to/$program" ]; then
@@ -125,6 +152,7 @@ new=
 
 if [ -n "$old" ]; then
     echo "Updated $to/bark from $old to $version."
+    [ -z "$link" ] || echo "$link is a link to it."
     echo "The old one runs on until its node stops: \`bark status\` says so."
 else
     echo "Installed $version as $to/bark."
@@ -134,8 +162,10 @@ runs=$(command -v bark || true)
 if [ "$runs" -ef "$to/bark" ]; then
     exit 0
 fi
+# The folder of a link will do as well.
+[ -n "$link" ] || asked=$to
 case :$PATH: in
-*":$to:"*) ;;
+*":$to:"* | *":$asked:"*) ;;
 *) echo "$to is not in your PATH. Add it, or write $to/bark in place of bark." ;;
 esac
 case $runs in
