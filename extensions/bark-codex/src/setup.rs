@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use bark_client::{Answer, Unanswered, ask};
+use bark_client::{Answer, Unanswered, ask, is_version};
 use serde_json::{Map, Value};
 
 use crate::Result;
@@ -382,12 +382,10 @@ pub fn state(program: Option<&Path>) -> String {
         // It is not asked a second time.
         Err(Unanswered::Silent) => return "agent: does not answer\n".into(),
     };
-    // `codex-cli 0.180.0`.
-    let is_number = |word: &&str| {
-        let fits = |byte: u8| byte.is_ascii_digit() || byte == b'.';
-        word.starts_with(|first: char| first.is_ascii_digit()) && word.bytes().all(fits)
-    };
-    let agent = said.split_whitespace().find(is_number);
+    // `codex-cli 0.180.0`, and only a line that is that as a whole: a number somewhere in what Codex prints may
+    // be anything.
+    let version = |line| str::strip_prefix(line, "codex-cli ").filter(|it| is_version(it));
+    let agent = said.lines().find_map(version);
     let agent = agent.unwrap_or("says nothing");
     let stands = stands(asked(&GET), program.and_then(Path::to_str));
     format!("agent: {agent}\nServer: {stands}\n")

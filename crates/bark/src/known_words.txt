@@ -13,6 +13,7 @@ all
 allocate
 allowed
 alone
+alpha
 already
 also
 amd
@@ -45,6 +46,7 @@ been
 before
 believes
 belongs
+beta
 between
 both
 bounds
@@ -321,6 +323,7 @@ queued
 quiet
 quota
 raspi
+rc
 reach
 read
 refused

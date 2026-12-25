@@ -7,14 +7,14 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bark_client::VERSION;
+use bark_client::EXTENSION;
 use clap::{Parser, Subcommand};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// The part of bark that belongs to Codex.
 #[derive(Parser)]
-#[command(version = VERSION.as_str(), arg_required_else_help = true)]
+#[command(version = EXTENSION.as_str(), arg_required_else_help = true)]
 struct Cli {
     /// The bark that Codex shall start, with its full path. Without it, the one next to this program.
     #[arg(long, value_name = "PATH", global = true)]

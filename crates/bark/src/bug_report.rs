@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use rustix::system::uname;
 
 use crate::extension;
-use crate::private::{HIDDEN, Names, version};
+use crate::private::{self, HIDDEN, Names, version};
 use crate::report::{Done, ask_if_running, print};
 use crate::words::refused;
 
@@ -138,7 +138,8 @@ fn odd(reply: Result<Option<Reply>, Box<dyn std::error::Error>>, names: &mut Nam
 }
 
 /// Of bark and of each extension next to it, and for each extension a part with what it says about its agent
-/// program. Their titles are the names of the files, never a word of the extension.
+/// program. Their titles are the names of the files as far as bark knows their words, never a word of the
+/// extension.
 fn versions(node: &str, names: &mut Names) -> (Lines, Vec<(String, Lines)>) {
     let mut lines = vec![format!("bark: {}", version(&VERSION))];
     if !node.is_empty() {
@@ -150,16 +151,18 @@ fn versions(node: &str, names: &mut Names) -> (Lines, Vec<(String, Lines)>) {
         lines.push("Extensions: none next to bark".into());
     }
     for name in extensions {
+        // Not the name as it is: somebody chose it.
+        let file = private::extension(&name);
         match extension::version(&name) {
             Ok(version) => {
-                lines.push(format!("bark-{name}: {version}"));
+                lines.push(format!("{file}: {version}"));
                 let state = extension::state(&name, names);
-                lines.push(format!("bark-{name}, agent program: {}", state.agent));
+                lines.push(format!("{file}, agent program: {}", state.agent));
                 if !state.lines.is_empty() {
-                    parts.push((format!("bark-{name}"), state.lines));
+                    parts.push((file, state.lines));
                 }
             }
-            Err(why) => lines.push(format!("bark-{name}: {why}")),
+            Err(why) => lines.push(format!("{file}: {why}")),
         }
     }
     let release = uname();

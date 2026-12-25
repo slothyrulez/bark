@@ -90,6 +90,18 @@ fn a_claude_that_hangs_or_says_something_else_holds_up_nothing() {
         ("echo 2.x", "says nothing"),
         ("true", "says nothing"),
         ("echo 2.1.7; exit 1", "2.1.7"),
+        ("echo '2.2.0-beta.1 (Claude Code)'", "2.2.0-beta.1"),
+        // Only its own line, whole. A number somewhere may be anything, such as the address of a machine.
+        ("echo '2.1.7 zebra'", "says nothing"),
+        ("echo '2.1.7 (Claude Code) zebra'", "says nothing"),
+        ("echo 192.0.2.77", "says nothing"),
+        ("echo '192.0.2.77 (Claude Code)'", "says nothing"),
+        ("echo '1.2-192.0.2.77 (Claude Code)'", "says nothing"),
+        (
+            "echo 'proxy 192.0.2.77'; echo '2.1.7 (Claude Code)'",
+            "2.1.7",
+        ),
+        ("echo 192.0.2.77; echo '2.1.7 (Claude Code)'", "2.1.7"),
         ("exec sleep 60", "does not answer"),
     ] {
         user.claude(does);

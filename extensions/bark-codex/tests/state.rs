@@ -161,7 +161,7 @@ fn nothing_that_codex_prints_is_in_it() {
         ),
     ] {
         user.codex(
-            "echo 'codex-cli 0.180.0 SECRETWORD'; echo SECRETWORD >&2",
+            "echo SECRETWORD; echo 'codex-cli 0.180.0'; echo SECRETWORD >&2",
             server,
         );
         assert_eq!(user.state(), format!("agent: 0.180.0\nServer: {stands}\n"));
@@ -209,7 +209,20 @@ fn a_codex_that_says_no_version_or_hangs_holds_up_nothing() {
         ("echo zebra", "says nothing"),
         ("echo 'codex-cli v0.180.0'", "says nothing"),
         ("true", "says nothing"),
-        ("echo 0.180.0; exit 1", "0.180.0"),
+        ("echo 'codex-cli 0.180.0'; exit 1", "0.180.0"),
+        ("echo 'codex-cli 0.181.0-alpha.3'", "0.181.0-alpha.3"),
+        // Only its own line, whole. A number somewhere may be anything, such as the address of a machine.
+        ("echo 0.180.0", "says nothing"),
+        ("echo 'zebra 0.180.0'", "says nothing"),
+        ("echo 'codex-cli 0.180.0 zebra'", "says nothing"),
+        ("echo ' codex-cli 0.180.0'", "says nothing"),
+        ("echo 'codex-cli 192.0.2.77'", "says nothing"),
+        ("echo 'codex-cli 1.2-192.0.2.77'", "says nothing"),
+        (
+            "echo 'proxy 192.0.2.77'; echo 'codex-cli 0.180.0'",
+            "0.180.0",
+        ),
+        ("echo 192.0.2.77; echo 'codex-cli 0.180.0'", "0.180.0"),
     ] {
         user.codex(version, MISSING);
         assert_eq!(user.state(), format!("agent: {agent}\nServer: missing\n"));
@@ -221,4 +234,27 @@ fn a_codex_that_says_no_version_or_hangs_holds_up_nothing() {
     assert_eq!(user.calls(), "/: --version\n");
     user.codex("echo 'codex-cli 0.180.0'", "exec sleep 60");
     assert_eq!(user.state(), "agent: 0.180.0\nServer: Codex fails\n");
+}
+
+/// Somebody who asks by hand names no bark. Then it is the one next to this program.
+#[test]
+fn without_a_bark_named_it_takes_the_one_next_to_it() {
+    let user = User::new();
+    let program = user.path("bin/bark-codex");
+    fs::copy(PROGRAM, &program).unwrap();
+    write_program(&user.path("bin/bark"), "#!/bin/sh\n");
+    let state = || {
+        let mut alone = Command::new(&program);
+        let named = user.command();
+        let set = named
+            .get_envs()
+            .filter_map(|(name, value)| Some((name, value?)));
+        alone.arg("state").envs(set).env_remove("CODEX_HOME");
+        said(&mut alone)
+    };
+    user.serves(&user.bark(), true, "null");
+    assert_eq!(state(), "agent: 0.180.0\nServer: starts this bark\n");
+    user.serves("/etc/bark", true, "null");
+    let other = "agent: 0.180.0\nServer: starts another bark than this one\n";
+    assert_eq!(state(), other);
 }

@@ -94,6 +94,14 @@ impl Names {
     }
 }
 
+/// The name of the file of an extension, such as `bark-claude`. Somebody chose that name, and it may be that of
+/// a person or of a customer: it is shown if bark knows each word of it.
+pub fn extension(agent: &str) -> String {
+    let harmless = |part| is_short_number(part) || KNOWN.contains(part);
+    let agent = Some(agent).filter(|agent| agent.split('-').all(harmless));
+    format!("bark-{}", agent.unwrap_or(HIDDEN))
+}
+
 /// From 1.
 fn number<T: PartialEq>(known: &mut Vec<T>, one: T) -> usize {
     let at = known.iter().position(|its| *its == one);
@@ -112,7 +120,7 @@ fn is_short_number(word: &str) -> bool {
     (1..=5).contains(&word.len()) && word.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn is_known(word: &str) -> bool {
+pub fn is_known(word: &str) -> bool {
     let word = word.strip_suffix("'s").unwrap_or(word).to_lowercase();
     let parts = word.split(['-', '_', ':', '(', ')']);
     word.is_ascii()

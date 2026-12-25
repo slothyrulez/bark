@@ -11,9 +11,9 @@ use std::process::{Command, ExitCode};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use bark_node::{Answer, Unanswered, ask};
+use bark_node::{Answer, CONTRACT, Unanswered, ask, is_version};
 
-use crate::private::{Names, version as known};
+use crate::private::{HIDDEN, Names, is_known};
 
 /// How long an extension may take to say which one it is, and to say how its agent program is set up. For
 /// that it asks the agent program, with a limit of its own.
@@ -82,58 +82,67 @@ fn runs(file: &Path) -> bool {
         .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
 }
 
-/// Which one it is, such as `0.2.0 (1a2b3c4)`, or in a few words why that is not known. For a bug report: an
-/// update that stopped half way leaves an older or a newer one.
+/// Which one it is, such as `0.2.0 (1a2b3c4)`, or in a few words why that is not known or why it is not asked
+/// more. For a bug report: an update that stopped half way leaves an older or a newer one.
 ///
 /// This is the first question to a file that only has the right name, so it is the one that every program
 /// knows, without a path of the user. Until the answer is that of an extension, nothing else is asked.
-pub fn version(name: &str) -> Result<String, &'static str> {
+pub fn version(name: &str) -> Result<String, String> {
     let file = file(name).map_err(|_| "does not start")?;
     // Whoever may write it decides what it does, with all that this user may do. Not so for the group: where each
     // user has a group of their own, every program they build or install is open to it, bark too.
     let open = |file: std::fs::Metadata| file.permissions().mode() & 0o002 != 0;
     if file.metadata().is_ok_and(open) {
-        return Err("everybody can write this file, so it was not started");
+        return Err("everybody can write this file, so it was not started".into());
     }
     let mut program = Command::new(file);
     let answer = slowly(name, program.arg("--version"), VERSION).map_err(unanswered)?;
-    let own = answer.said.strip_prefix(&format!("bark-{name} "));
-    let own = own.and_then(|said| said.strip_suffix('\n'));
-    let own = own.filter(|_| answer.well).and_then(own_version);
-    own.ok_or("not an extension of bark")
+    // Two lines and nothing else. Its name and a number is what most programs say: the second line is what
+    // only an extension says, with the number of what bark may expect of it.
+    let mut lines = answer.said.split('\n');
+    let (own, contract) = (lines.next(), lines.next());
+    let whole = answer.well && lines.eq([""]);
+    let own = own.and_then(|own| own.strip_prefix(&format!("bark-{name} ")));
+    let contract = contract.and_then(|line| line.strip_prefix("bark extension "));
+    let is_number =
+        |it: &&str| (1..=5).contains(&it.len()) && it.bytes().all(|it| it.is_ascii_digit());
+    match (own.and_then(own_version), contract.filter(is_number)) {
+        (Some(own), Some(contract)) if whole && contract == CONTRACT.to_string() => Ok(own),
+        (Some(own), Some(_)) if whole => Err(format!("{own}, made for another bark")),
+        _ => Err("not an extension of bark".into()),
+    }
 }
 
-/// The whole of what an extension says after its name, as a report shows it: `0.2.0`, or `0.2.0 (1a2b3c4)` with
-/// the commit it was built from, `-dirty` after it if files were changed. Before a release the version has more,
-/// as in `0.3.0-rc.1`, and of that only words that bark knows are shown.
+/// What an extension says after its name, as a report shows it: `0.2.0`, or `0.2.0 (1a2b3c4)` with the commit it
+/// was built from, `-dirty` after it if files were changed. Nothing else fits, so that nothing else is shown.
 fn own_version(said: &str) -> Option<String> {
     let (version, commit) = match said.split_once(' ') {
         Some((version, commit)) => (version, Some(commit)),
         None => (said, None),
     };
-    let is = |text: &str, fits: fn(u8) -> bool| !text.is_empty() && text.bytes().all(fits);
-    let (number, early) = match version.split_once('-') {
-        Some((number, early)) => (number, Some(early)),
-        None => (version, None),
-    };
-    let is_number = number
-        .split('.')
-        .all(|part| is(part, |it| it.is_ascii_digit()));
-    let is_early = |early: &str| {
-        is(early, |it| {
-            it.is_ascii_lowercase() || it.is_ascii_digit() || it == b'.'
-        })
-    };
     let is_commit = |commit: &str| {
         let commit = commit.strip_prefix('(').and_then(|it| it.strip_suffix(')'));
         let commit = commit.map(|it| it.strip_suffix("-dirty").unwrap_or(it));
-        commit.is_some_and(|it| is(it, |it| it.is_ascii_hexdigit()))
+        let fits = |it: u8| it.is_ascii_digit() || (b'a'..=b'f').contains(&it);
+        commit.is_some_and(|it| (7..=40).contains(&it.len()) && it.bytes().all(fits))
     };
-    if !is_number || !early.is_none_or(is_early) || !commit.is_none_or(is_commit) {
+    if !is_version(version) || !commit.is_none_or(is_commit) {
         return None;
     }
     let commit = commit.map(|commit| format!(" {commit}"));
-    Some(known(version) + &commit.unwrap_or_default())
+    Some(shown(version) + &commit.unwrap_or_default())
+}
+
+/// A version, with the word that it has before a release only if bark knows that word.
+fn shown(version: &str) -> String {
+    let Some((numbers, early)) = version.split_once('-') else {
+        return version.into();
+    };
+    let word = early.trim_end_matches(|it: char| it == '.' || it.is_ascii_digit());
+    match is_known(word) {
+        true => version.into(),
+        false => format!("{numbers}-{HIDDEN}"),
+    }
 }
 
 fn unanswered(why: Unanswered) -> &'static str {
@@ -175,7 +184,9 @@ pub fn state(name: &str, names: &mut Names) -> State {
         .and_then(|line| line.strip_prefix("agent: "))
     {
         Some(agent) if UNSAID.contains(&agent) => agent.to_owned(),
-        Some(agent) => known(agent),
+        // Whatever the extension took for one.
+        Some(agent) if is_version(agent) => shown(agent),
+        Some(_) => "not a version".into(),
         None => "says nothing".into(),
     };
     let mut kept = Vec::new();

@@ -182,7 +182,7 @@ Shows how bark would run as a systemd user service, from your login on, or
 ### `bark report`
 
 Writes a file that helps to find a bug, with nothing private in it. For that it asks each program `bark-<agent>` that lies next
-to bark, and waits up to 15 seconds for one that hangs.
+to bark, and waits about 15 seconds for one that hangs.
 
 ```
 $ bark report

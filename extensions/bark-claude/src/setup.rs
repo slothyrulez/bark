@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-use bark_client::{Client, Folders, Unanswered, ask};
+use bark_client::{Client, Folders, Unanswered, ask, is_version};
 use serde_json::{Map, Value, json};
 
 use crate::PATIENCE;
@@ -155,8 +155,8 @@ pub fn state(program: &Path) -> Vec<String> {
     lines
 }
 
-/// What `claude --version` says first, such as `2.1.7`, or why there is no such word. Only a number goes on:
-/// whatever else Claude Code prints is its own text.
+/// The version in what `claude --version` says, `2.1.7 (Claude Code)`, or why there is none. Only a line that is
+/// that as a whole counts: a number somewhere in what Claude Code prints may be anything.
 fn agent() -> String {
     let mut claude = Command::new("claude");
     let said = match ask(claude.arg("--version"), AGENT, 1000) {
@@ -165,12 +165,12 @@ fn agent() -> String {
         Err(Unanswered::Unstarted) => return "does not start".into(),
         Err(Unanswered::Silent) => return "does not answer".into(),
     };
-    let is_number = |word: &&str| {
-        let fits = |byte: u8| byte.is_ascii_digit() || byte == b'.';
-        word.starts_with(|first: char| first.is_ascii_digit()) && word.bytes().all(fits)
+    let version = |line: &str| {
+        let version = line.strip_suffix(" (Claude Code)").unwrap_or(line);
+        is_version(version).then(|| version.to_owned())
     };
-    let version = said.split_whitespace().next().filter(is_number);
-    version.unwrap_or("says nothing").into()
+    let version = said.lines().find_map(version);
+    version.unwrap_or_else(|| "says nothing".into())
 }
 
 fn is_off(settings: &Object) -> bool {
