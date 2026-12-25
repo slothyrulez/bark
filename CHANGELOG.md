@@ -19,9 +19,10 @@ that, so there is no way back to 0.2.0.
 - **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark-agy setup --write` has Antigravity add bark's server, and
   adds a hook that tells a window at each prompt how much mail is unread. `--remove` takes both out again. It comes with the
   installer and `make install`. bark does not wake an Antigravity window yet
-- **`bark status` says which agent program each mailbox has**: `web (codex): running`, and `agent` in `--json`. The session says
-  it when it enters, from the name that Claude Code, Codex or Antigravity gives itself when it starts bark's server. A mailbox keeps
-  it when its session is gone. A session of another program shows nothing, and nothing of what such a program says is kept
+- **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
+  `codex`. The session says it when it enters, from the name that Claude Code, Codex or Antigravity gives itself when it starts bark's
+  server. A mailbox keeps it when its session is gone. A session of another program shows nothing, and nothing of what such a
+  program says is kept
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear

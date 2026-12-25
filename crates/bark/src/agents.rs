@@ -7,7 +7,6 @@ pub struct Agent {
     /// bark's word for it, which is also in the name of the program that knows it: `bark-<word>`.
     pub word: &'static str,
     /// What people call it.
-    #[expect(dead_code, reason = "for the setup of all agent programs")]
     pub name: &'static str,
     /// The file that starts it, as it is found on the PATH.
     #[expect(dead_code, reason = "for the setup of all agent programs")]
@@ -45,4 +44,11 @@ pub const AGENTS: [Agent; 3] = [
 pub fn of_client(client: &str) -> Option<AgentName> {
     let agent = AGENTS.iter().find(|agent| agent.client == client)?;
     agent.word.parse().ok()
+}
+
+/// What people call an agent program. A newer node may know one that this bark has no name for: then it is
+/// bark's word itself, which has the form of an [`AgentName`] and so is safe to show.
+pub fn name(agent: &AgentName) -> &str {
+    let known = AGENTS.iter().find(|known| known.word == agent.as_str());
+    known.map_or(agent.as_str(), |known| known.name)
 }

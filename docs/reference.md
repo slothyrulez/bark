@@ -29,15 +29,15 @@ Log of the node: /home/you/.local/share/bark/node.log
 History: 26 steps since 2026-12-24 10:18:03, whole when checked just now
 
 Mailboxes:
-  api (claude): a message wakes it, 0 unread, 1 waiting for an acknowledgement
-  web (codex): running
+  api (Claude Code): a message wakes it, 0 unread, 1 waiting for an acknowledgement
+  web (Codex): running
 
 Queued:
   for tests@laptop: 1 message, since 5 min ago
 ```
 
-A pairing is `NEW` for a day. The word in brackets is the agent program of the last session in that mailbox: `claude`, `codex`
-or `agy`, and nothing for a session of another program or of an older bark. `--json` is
+A pairing is `NEW` for a day. In brackets is the agent program of the last session in that mailbox: Claude Code, Codex or
+Antigravity, and nothing for a session of another program or of an older bark. `--json` is
 [for other programs](other-programs.md).
 
 ### `bark log`
