@@ -52,6 +52,12 @@ that, so there is no way back to 0.2.0.
 - **`bark service --write` starts a service again that systemd gave up on**, and `bark service` says where the reason is
 - **`bark service --remove` also ends a service whose file somebody deleted.** It said that bark does not run as a service.
   `bark service` tells about it too
+- **The installer follows a link to bark.** If the `bark` that it finds is a link, it updates the folder of the real file, and the
+  link stays. Before, it put the new program in place of the link, and the real one stayed old: the one that Claude Code starts. It
+  refuses a link that leads to nothing, in a circle, or to a file that is not named `bark`, and it names a program of bark that
+  lies beside the link
+- **The installer writes to the folder that it looked at.** With `--to ../bin` from a folder that you reached through a link, it
+  looked for another program named `bark` in one folder and could replace one in another. It names each folder without links now
 - **`bark log` keeps the order of messages from the same millisecond.** They were the wrong way round
 - **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on
   and the next one shows the mail
