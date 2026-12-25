@@ -324,7 +324,8 @@ apj: refused, no session has this name (`who` lists them)
 Do not send it to the others again.
 ```
 
-**To everybody.** For each session that runs now, here and on the paired machines. It wakes nobody and ends after 24 hours.
+**To everybody.** For each session that runs now, here and on the paired machines. It wakes nobody and ends after 24 hours,
+or after `message_ttl` if that is shorter.
 Just after bark has started it is refused for some seconds, because the sessions are still coming back.
 
 ```

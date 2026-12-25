@@ -582,13 +582,23 @@ async fn status_says_since_when_each_machine_is_paired() {
     let status = parsed(&works(&place, &["status", "--json"]));
     let machines = status["machines"].as_array().unwrap();
     assert_eq!(machines.len(), 3);
+    // A name can change, so each has the key that `bark peers` prints.
+    let peers = works(&place, &["peers"]);
     for machine in machines {
         assert_eq!(machine["connected"], false);
         is_time(&machine["paired_at"]);
+        let (name, key) = (machine["name"].as_str(), machine["key"].as_str());
+        let line = format!(
+            "  {}: not connected, at 192.0.2.7:7710, {}, paired",
+            name.unwrap(),
+            key.unwrap()
+        );
+        assert!(peers.contains(&line), "{line}\n{peers}");
     }
 }
 
-/// By the label that the user gave the machine, and by its key once it is not paired any more.
+/// By the label that the user gave the machine, and by its key once it is not paired any more. For other programs the
+/// key is always beside it, because a label can change.
 #[tokio::test]
 async fn the_log_names_a_session_on_another_machine_by_the_label_of_its_machine() {
     use bark_proto::{Draft, SigningKey, Text};
@@ -645,11 +655,29 @@ async fn the_log_names_a_session_on_another_machine_by_the_label_of_its_machine(
     let froms = [0, 1].map(|at| said["messages"][at]["from"].clone());
     let unpaired = format!("api@{}", machine(3).machine_key());
     assert_eq!(froms, [json!("api@laptop"), json!(unpaired)]);
-    for message in said["messages"].as_array().unwrap() {
+    let keys = [2, 3].map(|by| json!(machine(by).machine_key()));
+    for (message, key) in said["messages"].as_array().unwrap().iter().zip(keys) {
         assert_eq!(message["from_mailbox"], Value::Null);
         assert_eq!(message["to_mailbox"], "1");
         assert_eq!(message["steps"][0]["step"], "arrived");
+        assert_eq!(message["from_machine"], key);
+        // It came to this machine, which needs no key.
+        assert_eq!(message.get("to_machine"), None);
     }
+
+    let sent = id(&web.works("send", json!({"to": "api@laptop", "text": "hello"})));
+    let said = parsed(&works(&place, &["log", "--json", &sent]));
+    let message = &said["messages"][0];
+    assert_eq!(message["to"], "api@laptop");
+    assert_eq!(message["to_machine"], json!(machine(2).machine_key()));
+    assert_eq!(message.get("from_machine"), None);
+
+    works(&place, &["unpair", "laptop"]);
+    let said = parsed(&works(&place, &["log", "--json", &sent]));
+    let message = &said["messages"][0];
+    let unpaired = format!("api@{}", machine(2).machine_key());
+    assert_eq!(message["to"], json!(unpaired));
+    assert_eq!(message["to_machine"], json!(machine(2).machine_key()));
 }
 
 #[test]
@@ -688,8 +716,8 @@ fn each_mailbox_has_its_process_and_only_a_lost_machine_says_why() {
     let of = |number: usize| said["mailboxes"][number].get("process");
     assert_eq!((of(0), of(1), of(2)), (Some(&api), None, Some(&web)));
     let machines = json!([
-        {"name": "attic", "connected": true},
-        {"name": "nook", "connected": false, "why": "it is asleep"},
+        {"name": "attic", "key": key(2), "connected": true},
+        {"name": "nook", "key": key(3), "connected": false, "why": "it is asleep"},
     ]);
     assert_eq!(said["machines"], machines);
     assert_eq!(said["node_version"], "9.9.9 (abcdef0)");

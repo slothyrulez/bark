@@ -48,6 +48,8 @@ struct Mailbox {
 #[derive(Serialize)]
 struct Machine {
     name: String,
+    /// As `bark peers` prints it. It stays when the name changes.
+    key: MachineKey,
     connected: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     why: Option<String>,
@@ -73,9 +75,14 @@ struct Past {
 struct Message {
     id: MessageId,
     from: String,
+    /// Only of another machine, like `to_machine`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_machine: Option<MachineKey>,
     #[serde(skip_serializing_if = "Option::is_none")]
     from_mailbox: Option<String>,
     to: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_machine: Option<MachineKey>,
     #[serde(skip_serializing_if = "Option::is_none")]
     to_mailbox: Option<String>,
     bytes: usize,
@@ -173,6 +180,7 @@ fn machines(status: &Status) -> Vec<Machine> {
     machines
         .map(|machine| Machine {
             name: machine.label.to_string(),
+            key: machine.key,
             connected: machine.is_connected,
             why: machine.why.clone().filter(|_| !machine.is_connected),
             paired_at: machine.since.map(time),
@@ -193,11 +201,14 @@ fn queued(status: &Status) -> Vec<Queued> {
 }
 
 fn message(track: Track, status: &Status) -> Message {
+    let other = |machine: MachineKey| Some(machine).filter(|it| *it != status.machine);
     Message {
         id: track.id,
         from: address(&track.from, &track.from_machine, status),
+        from_machine: other(track.from_machine),
         from_mailbox: track.from_mailbox.map(|id| id.to_string()),
         to: address(&track.to, &track.to_machine, status),
+        to_machine: other(track.to_machine),
         to_mailbox: track.to_mailbox.map(|id| id.to_string()),
         bytes: track.bytes,
         in_reply_to: track.in_reply_to,
