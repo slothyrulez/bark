@@ -241,7 +241,7 @@ The hook, in /home/you/.gemini/config/hooks.json:
   }
 }
 
-`setup --write` adds what is missing, and `setup --remove` takes it out again.
+`bark-agy setup --write` adds what is missing, and `bark-agy setup --remove` takes it out again.
 ```
 
 `agy mcp` itself adds and removes the server, so the rest of that file stays as Antigravity keeps it. The hook goes into
@@ -254,7 +254,7 @@ of its parts:
 |---|---|
 | 0 | `--write` would change something. It prints the plan |
 | 3 | All is there already, also when you turned the server or the hook off. It prints one sentence, and what is turned off |
-| 4 | `agy` is not on the PATH. It says so in one sentence, whatever else is the matter. That is no fault |
+| 4 | `agy` is not on the PATH, and the server is still to add, or it cannot tell what is to do. One sentence. That is no fault |
 | 1 | It cannot say, or `--write` would not do it. The reason is on stderr |
 
 When something stops it, it says what, and what you can do about it. That stops it without an option too, so that the plan it
@@ -281,11 +281,13 @@ that is no text: Antigravity leaves such an entry out. An entry of this bark wit
 
 `--write` replaces a server that starts another bark and has nothing more. It also replaces a hook of bark that is not as bark
 writes it now, such as one with another `timeout`. It says what it replaced. A server or a hook of bark that you turned off
-stays off. If the hook cannot be written after the server went in, it says so, and `setup --write` again finishes it.
+stays off. If the hook cannot be written after the server went in, it says so, and `bark-agy setup --write` again finishes
+it.
 
 It writes `hooks.json` whole. Of a key that is there twice it keeps the last, and a number that is too long for a program comes
-back rounded. The bark that it names must be a file that you can run. It takes `agy` from the PATH, and not from the folder that
-it is started in. `bark-agy --version` says which one this is.
+back rounded. The bark that it names must be a file that you can run. It takes `agy` from the folders that the PATH names with
+their full paths, and so never from the folder that it is started in. Antigravity itself adds the server, so only that needs
+an `agy`: the hook is written without one. `bark-agy --version` says which one this is.
 
 ### `bark-agy hook`
 

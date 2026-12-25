@@ -363,7 +363,7 @@ fn without_an_option_it_shows_what_it_would_do_and_changes_nothing() {
         The server:\n\nagy mcp add bark -- {bark} mcp\n\n\
         Antigravity keeps it in {servers}.\n\n\
         The hook, in {hooks}:\n\n{hook:#}\n\n\
-        `setup --write` adds what is missing, and `setup --remove` takes it out again.\n",
+        `bark-agy setup --write` adds what is missing, and `bark-agy setup --remove` takes it out again.\n",
         bark = home.bark(),
         servers = home.file("mcp_config.json").display(),
         hooks = home.file("hooks.json").display(),
@@ -793,7 +793,7 @@ fn the_entry_of_another_bark_stays_when_somebody_set_more_for_it_and_remove_take
             "the server `bark` in {} starts another bark and has {more}, which `agy mcp add` would not keep",
             home.file("mcp_config.json").display()
         );
-        let then = "`setup --remove` takes it out";
+        let then = "`bark-agy setup --remove` takes it out";
         home.refuses(&[], &refusal(&what, then));
         home.refuses(&["--write"], &refusal(&what, then));
         assert_eq!(home.calls(), "", "{old}");
@@ -822,7 +822,7 @@ fn its_own_entry_stays_as_it_is_with_whatever_somebody_set_for_it() {
 
     home.write("mcp_config.json", &servers(&[]));
     let there = format!(
-        "\n\nThe hook is there already, in {}.\n\n`setup --write` adds",
+        "\n\nThe hook is there already, in {}.\n\n`bark-agy setup --write` adds",
         home.file("hooks.json").display()
     );
     let plan = home.shows();
@@ -970,7 +970,7 @@ fn a_hook_of_bark_that_is_not_as_it_writes_it_now_is_replaced_and_it_says_so() {
         home.write("hooks.json", &pretty(&json!({"bark": old, "lint": {}})));
         let plan = home.shows();
         let replaces = format!(
-            "\n}}\n\nIt would replace a hook of bark {why} that is there now.\n\n`setup --write` adds"
+            "\n}}\n\nIt would replace a hook of bark {why} that is there now.\n\n`bark-agy setup --write` adds"
         );
         assert!(plan.contains(&replaces), "{plan}");
         let replaced = format!("{NOW}It replaced a hook of bark {why} that was there.\n");
@@ -1356,44 +1356,127 @@ fn a_program_that_would_not_know_its_own_hook_again_writes_nothing() {
     }
 }
 
-/// bark asks every extension what it would do, on every machine. Where there is no Antigravity that is no fault,
-/// and bark shall ask and write nothing: it ends with 4, whatever else is the matter.
+const NO_AGY: &str = "bark finds no Antigravity: `agy` is not on the PATH.\n";
+
+/// bark asks every extension what it would do, and reads how `setup` ends without an option: 0 with a plan, 3 when
+/// all is there, 4 when there is no `agy` and one is needed. Then `--write` does just that, in each case.
 #[test]
-fn without_an_option_and_without_agy_it_says_what_it_looked_for_and_ends_with_four() {
+fn how_it_ends_without_an_option_says_what_write_then_does() {
+    for server in ["missing", "old", "current"] {
+        for has_hook in [true, false] {
+            for has_agy in [true, false] {
+                let case = format!("server {server}, hook {has_hook}, agy {has_agy}");
+                let home = Home::new();
+                match server {
+                    "old" => home.write(
+                        "mcp_config.json",
+                        &servers(&[entry("bark", OLD, false, "")]),
+                    ),
+                    "current" => {
+                        let own = entry("bark", &home.bark(), false, "");
+                        home.write("mcp_config.json", &servers(&[own]));
+                    }
+                    _ => {}
+                }
+                if has_hook {
+                    home.write("hooks.json", &home.hooks());
+                }
+                // Without one: nowhere else either, on a machine that has the real one.
+                let path = match has_agy {
+                    true => format!("{}:/usr/bin:/bin", home.text("bin")),
+                    false => home.text("other"),
+                };
+                let before = home.all();
+                let shown = run(home.command(&[]).env("PATH", &path));
+                assert_eq!(home.all(), before, "{case}");
+                let written = run(home.command(&["--write"]).env("PATH", &path));
+                let changed = home.all() != before;
+                // Antigravity itself adds the server, so only that needs an `agy`. The hook is a file.
+                let expected = match (server, has_hook, has_agy) {
+                    ("current", true, _) => 3,
+                    ("current", false, _) | (_, _, true) => 0,
+                    _ => 4,
+                };
+                assert_eq!(shown.status.code(), Some(expected), "{case} {shown:?}");
+                assert!(shown.stderr.is_empty(), "{case} {shown:?}");
+                let shown = String::from_utf8(shown.stdout).unwrap();
+                match expected {
+                    0 => {
+                        assert!(
+                            shown.starts_with("bark needs a server and a hook"),
+                            "{case} {shown}"
+                        );
+                        assert!(written.status.success() && changed, "{case} {written:?}");
+                    }
+                    3 => {
+                        assert_eq!(shown, ALREADY, "{case}");
+                        assert_eq!(said(&written), ALREADY, "{case}");
+                        assert!(!changed, "{case}");
+                    }
+                    _ => {
+                        assert_eq!(shown, NO_AGY, "{case}");
+                        let missing = "bark: `agy` is not on the PATH. Is Antigravity installed?\n";
+                        assert_eq!(failed(&written), missing, "{case}");
+                        assert!(!changed, "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where there is no Antigravity, nothing there is a fault, and bark shall ask and write nothing: also when it
+/// cannot tell what would be to do.
+#[test]
+fn without_agy_it_ends_with_four_also_when_it_cannot_tell_what_is_to_do() {
     let home = Home::new();
     let not_installed = |command: &mut Command| {
-        // Nowhere else either, on a machine that has the real one.
-        let ran = run(command.env("PATH", home.path("bin")));
+        let ran = run(command.env("PATH", home.path("other")));
         assert!(
             ran.status.code() == Some(4) && ran.stderr.is_empty(),
             "{ran:?}"
         );
-        assert_eq!(
-            String::from_utf8(ran.stdout).unwrap(),
-            "bark finds no Antigravity: `agy` is not on the PATH.\n"
-        );
+        assert_eq!(String::from_utf8(ran.stdout).unwrap(), NO_AGY);
     };
-    fs::remove_file(home.path("bin/agy")).unwrap();
-    not_installed(&mut home.command(&[]));
     // A file of that name that cannot be run is not it.
-    fs::write(home.path("bin/agy"), AGY).unwrap();
+    fs::write(home.path("other/agy"), AGY).unwrap();
     not_installed(&mut home.command(&[]));
-    // Before all else: a bark that is no bark, a home that is none, files that stop it or would never end.
+    // A bark that is no bark, a home that is none.
     let mut command = home.program(&home.path("bin/bark-agy"));
     not_installed(command.args(["--bark", "bark", "setup"]));
     not_installed(home.command(&[]).env("HOME", "somewhere"));
+    // A server under the name that is no bark: when somebody has seen to it, the server is still to add.
+    home.write(
+        "mcp_config.json",
+        &servers(&[entry("bark", "/usr/bin/other", false, "")]),
+    );
+    not_installed(&mut home.command(&[]));
+    // Files that stop it, or that would never end.
     home.write("mcp_config.json", "not JSON");
-    fs::remove_file(home.file("hooks.json")).ok();
     let pipe = Command::new("mkfifo").arg(home.file("hooks.json")).status();
     assert!(pipe.unwrap().success());
     not_installed(&mut home.command(&[]));
-    // Only there. Asked to change something, it fails as over anything else.
+    // Only without an option. Asked to change something, it fails as over anything else.
     for args in &MODES[1..] {
         let mut command = home.command(args);
-        let ran = run(command.env("PATH", home.path("bin")));
+        let ran = run(command.env("PATH", home.path("other")));
         assert!(
             ran.status.code() == Some(1) && ran.stdout.is_empty(),
             "{args:?} {ran:?}"
+        );
+    }
+
+    // With the server there, no `agy` is needed, and what stops the hook is said as ever.
+    let home = Home::new();
+    let own = entry("bark", &home.bark(), false, "");
+    home.write("mcp_config.json", &servers(&[own]));
+    home.write("hooks.json", "{\"bark\": 5}");
+    for args in &MODES[..2] {
+        let mut command = home.command(args);
+        let why = failed(&run(command.env("PATH", home.path("other"))));
+        assert!(
+            why.starts_with("bark: the key `bark` in "),
+            "{args:?} {why}"
         );
     }
 }
@@ -1504,7 +1587,8 @@ fn when_the_hook_fails_after_the_server_it_says_how_far_it_came() {
     );
     let mut command = home.command(&["--write"]);
     command.env("AGY_THEN", &breaks);
-    let expected = format!("{odd}. The server is in, the hook is not: run `setup --write` again\n");
+    let expected =
+        format!("{odd}. The server is in, the hook is not: run `bark-agy setup --write` again\n");
     assert_eq!(failed(&run(&mut command)), expected);
     assert_eq!(home.read("mcp_config.json"), Some(servers(&[home.own()])));
 
@@ -1513,7 +1597,7 @@ fn when_the_hook_fails_after_the_server_it_says_how_far_it_came() {
     let mut command = home.command(&["--remove"]);
     command.env("AGY_THEN", &breaks);
     let expected =
-        format!("{odd}. The server is out, the hook is not: run `setup --remove` again\n");
+        format!("{odd}. The server is out, the hook is not: run `bark-agy setup --remove` again\n");
     assert_eq!(failed(&run(&mut command)), expected);
     assert_eq!(home.read("mcp_config.json"), Some(servers(&[])));
 
@@ -1527,7 +1611,7 @@ fn when_the_hook_fails_after_the_server_it_says_how_far_it_came() {
     );
     let expected = format!(
         "bark: the key `bark` in {} holds something that bark did not write (it has more than `enabled` and \
-        `PreInvocation`). The server is in, the hook is not: run `setup --write` again\n",
+        `PreInvocation`). The server is in, the hook is not: run `bark-agy setup --write` again\n",
         file.display()
     );
     assert_eq!(failed(&run(&mut command)), expected);
@@ -1623,11 +1707,13 @@ fn when_only_the_hook_was_to_do_and_cannot_be_written_nothing_changed() {
 }
 
 #[test]
-fn it_finds_agy_also_through_a_folder_that_the_path_names_from_here() {
+fn it_finds_agy_through_a_link_in_a_folder_of_the_path() {
     let home = Home::new();
+    fs::create_dir_all(home.path("links")).unwrap();
+    fs::rename(home.path("bin/agy"), home.path("other/agy")).unwrap();
+    symlink(home.path("other/agy"), home.path("links/agy")).unwrap();
     let mut command = home.command(&["--write"]);
-    // It runs `agy` from another folder than this one.
-    command.env("PATH", "../bin:/usr/bin:/bin");
+    command.env("PATH", format!("{}:/usr/bin:/bin", home.text("links")));
     assert_eq!(said(&run(&mut command)), NOW);
     assert_eq!(home.calls(), home.added());
 }
@@ -1637,7 +1723,15 @@ fn it_takes_no_agy_from_the_folder_that_it_runs_in_and_no_folder_for_one() {
     let home = Home::new();
     let missing = "bark: `agy` is not on the PATH. Is Antigravity installed?\n";
     // Without a PATH, and for an empty part of one, a shell looks into the folder that it is in. An `agy` is there.
-    for path in [None, Some(""), Some(":"), Some("/usr/bin::/bin")] {
+    // A part that is no full path leads there just the same, or into the project next to it.
+    for path in [
+        None,
+        Some(""),
+        Some(":"),
+        Some("/usr/bin::/bin"),
+        Some(".:/usr/bin:/bin"),
+        Some("../bin:/usr/bin:/bin"),
+    ] {
         let mut command = home.command(&["--write"]);
         command.current_dir(home.path("bin"));
         match path {

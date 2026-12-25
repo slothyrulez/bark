@@ -40,7 +40,8 @@ const NOT_THIS: &str = "its command is not `exec`, the full path of a `bark-agy`
 /// there already. bark asks every extension what it would do, and reads how each ends, not its sentences. Not 2,
 /// which a program gives for a command line that it does not know.
 const NOTHING_TO_DO: u8 = 3;
-/// And when there is no Antigravity on this computer. That is no fault of anything.
+/// And when there is no `agy` on this computer and what is to do needs one. That is no fault of anything, and
+/// bark then asks its user nothing and writes nothing.
 const NOT_INSTALLED: u8 = 4;
 
 type Object = Map<String, Value>;
@@ -54,32 +55,40 @@ pub enum Change {
 
 /// What it says when it is done and how it ends then, or why it is not done.
 pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String> {
-    // Before all else, whatever the files hold: bark then asks its user nothing and writes nothing. Only when it
-    // shows: asked to change something, it fails over this as over anything else, and where it needs no `agy`
-    // it does not look for one.
-    if change == Change::Show && found().is_none() {
-        // Not "is not installed": somebody may reach theirs in another way.
-        let none = "bark finds no Antigravity: `agy` is not on the PATH.\n";
-        return Ok((none.into(), NOT_INSTALLED));
-    }
-    let files = Files::locate()?;
-    let named = bark.map(checked).transpose()?;
+    let files = Files::locate();
+    let named = files.and_then(|files| Ok((files, bark.map(checked).transpose()?)));
     if change == Change::Remove {
         // What is taken out is known without a bark, and without the place of this program.
-        return Ok((remove(&files)?, 0));
+        return Ok((remove(&named?.0)?, 0));
     }
-    let own = std::env::current_exe()
-        .map_err(|error| format!("this program does not find itself: {error}{NOTHING}"))?;
-    let bark = match named {
-        Some(bark) => bark,
-        None => beside(&own)?,
-    };
-    let handler = Handler::here(&own)?;
-    let plan = Plan::of(&files, &bark, &handler).map_err(|why| format!("{why}{NOTHING}"))?;
-    match change {
-        Change::Write => Ok((plan.carry_out()?, 0)),
-        _ => plan.shown(),
+    let planned = named.and_then(|(files, named)| {
+        let own = std::env::current_exe()
+            .map_err(|error| format!("this program does not find itself: {error}{NOTHING}"))?;
+        let bark = match named {
+            Some(bark) => bark,
+            None => beside(&own)?,
+        };
+        let handler = Handler::here(&own)?;
+        let plan = Plan::of(&files, &bark, &handler).map_err(|why| format!("{why}{NOTHING}"))?;
+        Ok(match change {
+            Change::Write => plan.carry_out().map(|said| (said, 0)),
+            // Antigravity itself adds the server, so that needs an `agy`. Only when it shows: asked to change
+            // something, it fails over this as over anything else.
+            _ if plan.needs_agy() && found().is_none() => Ok(not_installed()),
+            _ => plan.shown(),
+        })
+    });
+    match planned {
+        // Where it cannot tell what is to do and there is no Antigravity, that is the first thing to say.
+        Err(_) if change == Change::Show && found().is_none() => Ok(not_installed()),
+        planned => planned?,
     }
+}
+
+/// Not "is not installed": somebody may reach theirs in another way.
+fn not_installed() -> (String, u8) {
+    let none = "bark finds no Antigravity: `agy` is not on the PATH.\n";
+    (none.into(), NOT_INSTALLED)
 }
 
 /// For a bug report: the version of Antigravity after `agent: `, then how bark's server and its hook stand
@@ -191,7 +200,7 @@ fn remove(files: &Files) -> Result<String, String> {
     }
     if has_hook {
         let after = match more {
-            Some(_) => ". The server is out, the hook is not: run `setup --remove` again",
+            Some(_) => ". The server is out, the hook is not: run `bark-agy setup --remove` again",
             None => NOTHING,
         };
         rewrite(&files.hooks, None).map_err(|why| format!("{why}{after}"))?;
@@ -404,7 +413,7 @@ impl<'a> Plan<'a> {
                     entry.starts(),
                     entry.more.join(" and ")
                 ),
-                then: "`setup --remove` takes it out".into(),
+                then: "`bark-agy setup --remove` takes it out".into(),
             }),
             server => match (linked(servers, Some(bark)), server) {
                 (Some(link), _) => ServerStep::Blocked(link),
@@ -462,6 +471,12 @@ impl<'a> Plan<'a> {
             _ => None,
         };
         server.into_iter().chain(hook)
+    }
+
+    /// Antigravity itself adds the server, so whatever is to do about that needs an `agy`, also after somebody
+    /// has seen to what stops it. The hook is a file, and is written without one.
+    fn needs_agy(&self) -> bool {
+        !matches!(self.server, ServerStep::Keep { .. })
     }
 
     fn is_done(&self) -> bool {
@@ -554,7 +569,7 @@ impl<'a> Plan<'a> {
         let plan = format!(
             "bark needs a server and a hook in Antigravity. Nothing has changed yet.\n\n\
             {server}\n{hook}\n\
-            `setup --write` adds what is missing, and `setup --remove` takes it out again.\n{notes}"
+            `bark-agy setup --write` adds what is missing, and `bark-agy setup --remove` takes it out again.\n{notes}"
         );
         Ok((plan, 0))
     }
@@ -573,7 +588,7 @@ impl<'a> Plan<'a> {
         }
         if let HookStep::Write { .. } = self.hook {
             let after = if adds {
-                ". The server is in, the hook is not: run `setup --write` again"
+                ". The server is in, the hook is not: run `bark-agy setup --write` again"
             } else {
                 NOTHING
             };
@@ -1056,19 +1071,19 @@ fn through_agy(servers: &Path, bark: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// The `agy` that the PATH names, if it names one that this user can run.
+/// The `agy` that the PATH names, if it names one that this user can run. With its full path: it is started
+/// from another folder than this one.
 fn found() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    // An empty part, or no PATH at all, stands for the folder that this was started in. Not from there.
-    let folders = std::env::split_paths(&path).filter(|folder| !folder.as_os_str().is_empty());
+    // An empty part, or no PATH at all, stands for the folder that this was started in, and a part that is no
+    // full path leads there too, or into the project next to it. Not from there.
+    let folders = std::env::split_paths(&path).filter(|folder| folder.is_absolute());
     let mut named = folders.map(|folder| folder.join("agy"));
     named.find(|agy| runs(agy))
 }
 
-/// That `agy` with its full path: it is started from another folder than this one.
 fn program() -> Result<PathBuf, String> {
-    let found = found().ok_or("`agy` is not on the PATH. Is Antigravity installed?")?;
-    std::path::absolute(&found).map_err(|error| format!("{}: {error}", found.display()))
+    found().ok_or_else(|| "`agy` is not on the PATH. Is Antigravity installed?".into())
 }
 
 /// `agy` as this program starts it: from a folder that is no project, and without an update of Antigravity on the

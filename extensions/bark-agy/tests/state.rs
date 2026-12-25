@@ -140,11 +140,11 @@ fn it_says_the_version_of_antigravity_and_how_server_and_hook_stand() {
     assert_eq!(user.state(), stands("missing", "missing"));
     // Only its version is asked of `agy`, from the root, and without an update of Antigravity on the way.
     assert_eq!(user.calls(), "/|--version|1\n");
-    // The `agy` that the PATH names from the folder that this was started in, as `setup` finds it.
+    // Not the `agy` that the PATH names from the folder that this was started in, as `setup` takes none from there.
     let mut command = user.command();
     command.env("PATH", "bin:/usr/bin:/bin");
     command.current_dir(user.root.path());
-    assert_eq!(said(&mut command), stands("missing", "missing"));
+    assert_eq!(said(&mut command), "agent: not found\n");
 
     let bark = user.text("bin/bark");
     let entry = |command: &str, more: Value| {
