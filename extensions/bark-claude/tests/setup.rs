@@ -233,9 +233,13 @@ fn what_claude_code_says_when_it_fails_is_led_in_and_moved_in() {
     let why = user.fails(&["--write"]);
     is_safe(&why);
     let mut lines = why.lines();
-    let first =
-        "bark: `claude mcp add --scope user bark -- /somewhere/bark mcp` failed. Claude Code said:";
-    assert_eq!(lines.next(), Some(first));
+    // First how the server stands, read from the file, then what failed.
+    let first = format!(
+        "bark: bark's server is not in {}, so nothing changed. `claude mcp add --scope user bark -- \
+        /somewhere/bark mcp` failed. Claude Code said:",
+        user.servers().display()
+    );
+    assert_eq!(lines.next(), Some(&first[..]));
     let rest: Vec<_> = lines.collect();
     let mut expected = vec![
         "    first",
@@ -392,6 +396,8 @@ fn a_path_is_shown_as_one_word_also_before_an_error_of_the_system() {
     if rustix::process::geteuid().is_root() {
         return;
     }
+    let asked = user.root.path().join("asked");
+    user.claude(&format!(": > '{}'", display(&asked)));
     let cannot = |file: &str| {
         let folder = user.home.join(".claude");
         fs::set_permissions(&folder, Permissions::from_mode(0o555)).unwrap();
@@ -402,12 +408,18 @@ fn a_path_is_shown_as_one_word_also_before_an_error_of_the_system() {
         // The new file is named by where the settings really are, which is another path where the folder for
         // tests lies behind a link, as on a Mac.
         assert!(why.starts_with("bark: cannot write '/"), "{why}");
-        assert!(why.contains(&format!("{shown}/{file}': ")), "{why}");
+        // Each run writes under a name of its own: the name, a dot, and its number.
+        let (_, own) = why.split_once(&format!("{shown}/{file}.")).expect(&why);
+        let own = own.trim_start_matches(|sign: char| sign.is_ascii_digit());
+        assert!(own.starts_with("': "), "{why}");
+        // The folder of Claude Code holds what it held: this is found by trying, which leaves nothing.
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "{file}");
+        assert!(!asked.exists(), "{file}: `claude` was started");
     };
     fs::write(user.settings(), "{}").unwrap();
     cannot("settings.json.bark-new");
-    // Nor the copy from before, which lies beside the link when the settings are one. What was made ready by
-    // then is taken away.
+    // Nor the copy from before, which lies beside the link when the settings are one. That is tried as well,
+    // and nothing is left where the settings really are.
     let real = user.root.path().join("real");
     fs::create_dir(&real).unwrap();
     fs::rename(user.settings(), real.join("settings.json")).unwrap();

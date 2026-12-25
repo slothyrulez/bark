@@ -69,19 +69,21 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
 - **What is shown is what `--write` does.** Whatever `--write` would refuse before it changes anything, `setup` alone refuses
   too, with 1: an entry that somebody else made, a file that it cannot read. Nobody shall say yes to a plan that then fails.
   `setup` alone refuses what it can see without writing. That a file cannot be written shows only when `--write` tries: so
-  `--write` makes ready all that it will write before it changes the first thing, and ends with 1 while nothing has changed.
+  `--write` tries whether it can write each file before it changes the first thing, and ends with 1 while nothing has changed.
+  It keeps nothing from that try: the agent program, or another setup, may write there meanwhile. And when it stops half way
+  after all, it reads how things stand and says what is done with what failed.
 - **3 also when somebody turned bark off there** and setup would not turn it on. The sentence says so.
 - **3 is about the files of the agent program.** `--write` may then still do something that fails, and end with 1: the one
   for Claude Code starts the node.
-- **4 only where the agent program is needed.** `bark-codex` always needs `codex`, which keeps the server, so it says 4 first
-  of all, whatever else is wrong. `bark-claude` needs `claude` only when the server has to change: where the server is there,
+- **4 only where the agent program is needed.** `bark-codex` always needs `codex`, which keeps the server, so, started by
+  bark, it says 4 first of all, whatever else is wrong. Started by hand without `--bark`, it first looks for the bark beside it. `bark-claude` needs `claude` only when the server has to change: where the server is there,
   it shows a plan for the hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold.
 - **4 only here.** `--write` without an agent program that it needs ends with 1, before it changes anything. `--remove` takes
   out what it can without it, and ends with 1 if something is left.
 - **4 says what was looked for**, such as that `codex` is not on the PATH, and not that the agent program is not installed:
   somebody may start theirs in another way.
 - **Look for the agent program once, and start the file that was found.** `bark_client::on_path` gives it: the first file
-  with that name that may be run, in a part of the `PATH` that is a full path. An empty part, or one that is no full path,
+  with that name that this user may run, in a part of the `PATH` that is a full path. An empty part, or one that is no full path,
   leads to the folder where somebody stands, and a file with that name in the repository of somebody else is not their agent
   program. Started by a bare name, the system would look again and take that one.
 - **Say in the plan what `--write` will complain about after it has written**, such as that Claude Code has all hooks turned

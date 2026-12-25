@@ -68,10 +68,11 @@ that, so there is no way back to 0.2.0.
   refuses at once what `--write` refused only after you had read the plan: a server `bark` of another bark with variables in
   its `env`
 - **`bark setup --write` leaves alone a server of another bark that has more than Claude Code writes by itself**, such as a
-  `timeout`, and names it. It replaced the entry, and that was gone. It makes the settings ready before it changes the server:
-  where they could not be written, the server was added and the hooks were not. And its errors name the file
-- **`bark setup --remove` takes the hooks out also without a `claude`.** It took nothing out then. If the server is still there
-  it says so, and ends with 1
+  `timeout`, and names it. It replaced the entry, and that was gone. It tries whether it can write the settings before it changes the
+  server: where they could not be written, the server was added and the hooks were not. When it stops half way, it says what
+  is done by then. And its errors name the file
+- **`bark setup --remove` takes the hooks out also without a `claude`.** With the server still there, it took nothing out
+  then. Now it says that the server is still there, and ends with 1
 - **`bark setup` starts only a `claude` that a full path on the `PATH` names.** With an empty part in the `PATH`, or one that
   is no full path, it started a `claude` that lay in the folder where you stood
 - **`bark setup` no longer repeats text from Claude Code's files as it is.** A file that is not the JSON it expects is named

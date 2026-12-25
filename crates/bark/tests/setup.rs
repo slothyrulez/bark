@@ -188,16 +188,7 @@ fn it_adds_only_its_own_and_takes_only_that_out_again() {
     let add = format!("mcp add --scope user bark -- {BARK} mcp\n");
     assert_eq!(home.calls(), add);
 
-    let mut expected: Value = serde_json::from_str(SETTINGS).unwrap();
-    for (event, group) in hooks(BARK) {
-        let groups = &mut expected["hooks"][event];
-        match groups.as_array_mut() {
-            Some(groups) => groups.push(group),
-            None => *groups = json!([group]),
-        }
-    }
-    let written: Value = serde_json::from_str(&home.read()).unwrap();
-    assert_eq!(written, expected);
+    assert_eq!(written(&home), with_hooks(SETTINGS));
     assert_eq!(fs::read_to_string(home.copy()).unwrap(), SETTINGS);
     for file in [home.settings(), home.copy()] {
         assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
@@ -507,61 +498,310 @@ fn without_claude_its_hooks_are_still_taken_out() {
     assert_eq!(home.read(), SETTINGS);
 }
 
-/// The settings are made ready before `claude` is asked for anything: what cannot be written is found while
-/// nothing has changed yet. And they are read again after it, because `claude` ran since.
+/// Before `claude` is asked for anything, it is tried whether the settings can be written: what cannot be is found
+/// while nothing has changed yet. Nothing is kept meanwhile. They are read and written after it, because `claude`
+/// ran since.
 #[test]
 fn the_server_is_not_added_when_the_hooks_cannot_be_written() {
-    // Something else is where the new file is written.
-    let home = Home::with(SETTINGS);
-    let new = home.path("claude/settings.json.bark-new");
-    fs::create_dir(&new).unwrap();
-    let why = home.fails(&["--write"]);
-    assert!(why.contains("settings.json.bark-new"), "{why}");
-    assert_eq!(why.lines().count(), 1, "{why}");
-    assert_eq!(
-        (home.read(), home.calls()),
-        (SETTINGS.into(), String::new())
-    );
-    assert!(!home.servers().exists());
-    assert!(!home.copy().exists());
-    fs::remove_dir(&new).unwrap();
-
     // The settings are a link into a folder that this user may not write to. Whoever may do all can.
     if !rustix::process::geteuid().is_root() {
-        let home = Home::new();
-        fs::create_dir(home.path("closed")).unwrap();
-        let real = home.path("closed/settings.json");
-        fs::write(&real, SETTINGS).unwrap();
-        symlink(&real, home.settings()).unwrap();
-        fs::set_permissions(home.path("closed"), Permissions::from_mode(0o555)).unwrap();
-        let why = home.fails(&["--write"]);
-        fs::set_permissions(home.path("closed"), Permissions::from_mode(0o755)).unwrap();
-        assert!(why.contains("closed/settings.json.bark-new"), "{why}");
-        assert_eq!(home.calls(), "");
-        assert!(!home.servers().exists());
-        assert_eq!(fs::read_to_string(&real).unwrap(), SETTINGS);
-        assert!(
-            !home.copy().exists(),
-            "nothing changed, so there is no before"
-        );
+        for old in [None, Some(server_of("/old/bark"))] {
+            let home = Home::new();
+            fs::create_dir(home.path("closed")).unwrap();
+            let real = home.path("closed/settings.json");
+            fs::write(&real, SETTINGS).unwrap();
+            symlink(&real, home.settings()).unwrap();
+            if let Some(old) = &old {
+                fs::write(home.servers(), old).unwrap();
+            }
+            fs::set_permissions(home.path("closed"), Permissions::from_mode(0o555)).unwrap();
+            let why = home.fails(&["--write"]);
+            fs::set_permissions(home.path("closed"), Permissions::from_mode(0o755)).unwrap();
+            assert!(why.contains("closed/settings.json.bark-new"), "{why}");
+            // Not even to take the old server out.
+            assert_eq!(home.calls(), "", "{old:?}");
+            assert_eq!(fs::read_to_string(home.servers()).ok(), old);
+            assert_eq!(fs::read_to_string(&real).unwrap(), SETTINGS);
+            assert_eq!(names(&home.path("closed")), ["settings.json"]);
+            assert!(
+                !home.copy().exists(),
+                "nothing changed, so there is no before"
+            );
+        }
     }
+
+    // Each run has a name of its own for what it writes, so what lies at another name is not in its way.
+    let home = Home::with(SETTINGS);
+    fs::create_dir(home.path("claude/settings.json.bark-new")).unwrap();
+    home.works(&["--write"]);
+    assert_eq!(written(&home), with_hooks(SETTINGS));
+    fs::remove_dir(home.path("claude/settings.json.bark-new")).unwrap();
+    assert_eq!(names(&home.path("claude")), IN_IT);
 
     // A `claude` that changes the settings while it adds the server: what it wrote stays.
     let home = Home::with(SETTINGS);
-    let settings = home.settings();
-    let changes = format!(
-        "{CLAUDE}sed -i.x 's/\"opus\"/\"haiku\"/' '{}'\nrm -f '{}.x'\n",
-        settings.display(),
-        settings.display()
-    );
-    write_program(&home.path("bin/claude"), &changes);
+    write_program(&home.path("bin/claude"), &claude_that("", CHANGES));
     home.works(&["--write"]);
-    let written = home.read();
-    assert!(written.contains(r#""model": "haiku""#), "{written}");
-    assert!(written.contains("hook unread"), "{written}");
-    assert!(!home.path("claude/settings.json.bark-new").exists());
-    // The copy is the one from before all of it.
-    assert_eq!(fs::read_to_string(home.copy()).unwrap(), SETTINGS);
+    let changed = SETTINGS.replace(r#""opus""#, r#""haiku""#);
+    assert_eq!(written(&home), with_hooks(&changed));
+    // Nothing was kept while `claude` ran, so the copy is of what bark's hooks were put into.
+    assert_eq!(fs::read_to_string(home.copy()).unwrap(), changed);
+    assert_eq!(names(&home.path("claude")), IN_IT);
+}
+
+/// What the folder of Claude Code holds when bark is in it, and nothing was left behind.
+const IN_IT: [&str; 4] = [
+    ".claude.json",
+    "calls",
+    "settings.json",
+    "settings.json.before-bark",
+];
+
+/// Changes the settings as a `claude` may that adds a server, and gives them the mode that they had.
+const CHANGES: &str = r#"if [ "$2" = add ]; then
+    was=$CLAUDE_CONFIG_DIR/settings.json
+    sed 's/"opus"/"haiku"/' "$was" > "$was.x" && rm -f "$was" && mv "$was.x" "$was" && chmod "${MODE:-600}" "$was"
+fi
+"#;
+
+/// The stand-in for `claude`, with something that it does before its own work, when it has noted how it was
+/// called, and something after it.
+fn claude_that(first: &str, then: &str) -> String {
+    let (noted, own) = CLAUDE.split_once("case").unwrap();
+    format!("{noted}{first}case{own}{then}")
+}
+
+fn server_of(command: &str) -> String {
+    let server = json!({"type": "stdio", "command": command, "args": ["mcp"], "env": {}});
+    json!({"mcpServers": {"bark": server}}).to_string()
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let names = fs::read_dir(folder).unwrap();
+    let mut names: Vec<_> = names
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn written(home: &Home) -> Value {
+    serde_json::from_str(&home.read()).unwrap()
+}
+
+/// These settings with the hooks of bark in them, once.
+fn with_hooks(settings: &str) -> Value {
+    let mut expected: Value = serde_json::from_str(settings).unwrap();
+    for (event, group) in hooks(BARK) {
+        let groups = &mut expected["hooks"][event];
+        match groups.as_array_mut() {
+            Some(groups) => groups.push(group),
+            None => *groups = json!([group]),
+        }
+    }
+    expected
+}
+
+/// The mode is the one that the file has when the hooks are put into it, which is after `claude` ran.
+#[test]
+fn the_mode_of_the_settings_stays_also_when_claude_changed_them() {
+    // One that nobody may write to: the new file gets it, and is written all the same.
+    let home = Home::with(SETTINGS);
+    fs::set_permissions(home.settings(), Permissions::from_mode(0o444)).unwrap();
+    write_program(&home.path("bin/claude"), &claude_that("", CHANGES));
+    let mut command = home.command(Path::new(BARK), &["--write"]);
+    said(run(command.env("MODE", "444")));
+    let changed = SETTINGS.replace(r#""opus""#, r#""haiku""#);
+    assert_eq!(written(&home), with_hooks(&changed));
+    for file in [home.settings(), home.copy()] {
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o444);
+    }
+
+    // Settings that `claude` made: they were not there before, and are somebody's all the same.
+    let home = Home::new();
+    let makes = r#"if [ "$2" = add ]; then
+    echo '{"model": "opus"}' > "$CLAUDE_CONFIG_DIR/settings.json"
+    chmod 640 "$CLAUDE_CONFIG_DIR/settings.json"
+fi
+"#;
+    write_program(&home.path("bin/claude"), &claude_that("", makes));
+    home.works(&["--write"]);
+    assert_eq!(written(&home), with_hooks(r#"{"model": "opus"}"#));
+    assert_eq!(
+        fs::read_to_string(home.copy()).unwrap(),
+        "{\"model\": \"opus\"}\n"
+    );
+    for file in [home.settings(), home.copy()] {
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
+    }
+}
+
+/// Where the settings really are is found after `claude` ran: the hooks go into the file that Claude Code reads
+/// then, not into the one that a link led to before.
+#[test]
+fn a_link_that_claude_replaces_with_a_file_is_not_followed() {
+    let home = Home::new();
+    let real = home.path("dotfiles.json");
+    fs::write(&real, SETTINGS).unwrap();
+    symlink(&real, home.settings()).unwrap();
+    let replaces = r#"if [ "$2" = add ]; then
+    was=$CLAUDE_CONFIG_DIR/settings.json
+    cp "$was" "$was.x" && rm -f "$was" && mv "$was.x" "$was"
+fi
+"#;
+    write_program(&home.path("bin/claude"), &claude_that("", replaces));
+    home.works(&["--write"]);
+    assert!(!home.settings().is_symlink());
+    assert_eq!(written(&home), with_hooks(SETTINGS));
+    assert_eq!(fs::read_to_string(real).unwrap(), SETTINGS);
+    assert_eq!(names(&home.path("claude")), IN_IT);
+}
+
+/// Two that run at once each write a file of their own, and neither takes away what the other made.
+#[test]
+fn two_at_once_both_put_bark_there() {
+    for round in 0..3 {
+        let home = Home::with(SETTINGS);
+        // Both are held inside `claude`, so each has read the settings before the other wrote them. The real one
+        // never leaves its file there in part, so this one does not either.
+        let waits = r#": > "$HOME/arrived.$$"
+while [ ! -e "$HOME/go" ]; do sleep 0.05; done
+"#;
+        let whole = r#"mv "$CLAUDE_CONFIG_DIR/.claude.json.$$" "$CLAUDE_CONFIG_DIR/.claude.json"
+"#;
+        let own = claude_that(waits, whole).replace(
+            r#"esac > "$CLAUDE_CONFIG_DIR/.claude.json""#,
+            r#"esac > "$CLAUDE_CONFIG_DIR/.claude.json.$$""#,
+        );
+        assert!(own.contains(".claude.json.$$\"\nmv"), "{own}");
+        write_program(&home.path("bin/claude"), &own);
+        let start = || {
+            let mut command = home.command(Path::new(BARK), &["--write"]);
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            command.spawn().unwrap()
+        };
+        let both = [start(), start()];
+        let arrived = || {
+            let arrived = names(home.root.path());
+            arrived
+                .iter()
+                .filter(|name| name.starts_with("arrived."))
+                .count()
+        };
+        let since = std::time::Instant::now();
+        while arrived() < 2 {
+            assert!(since.elapsed().as_secs() < 60, "round {round}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        fs::write(home.path("go"), "").unwrap();
+        for one in both {
+            let ran = one.wait_with_output().unwrap();
+            assert!(ran.status.success(), "round {round}: {ran:?}");
+        }
+        assert_eq!(written(&home), with_hooks(SETTINGS), "round {round}");
+        assert_eq!(
+            fs::read_to_string(home.copy()).unwrap(),
+            SETTINGS,
+            "round {round}"
+        );
+        assert_eq!(names(&home.path("claude")), IN_IT, "round {round}");
+    }
+}
+
+/// After the first change, whatever fails then: how the server stands is read from the file, and said with what
+/// failed. Not taken from the word of `claude`.
+#[test]
+fn what_is_done_is_said_when_it_stops_half_way() {
+    let old = server_of("/old/bark");
+    let fails = |at: &str| format!("[ \"$2\" = {at} ] && {{ echo broken >&2; exit 1; }}\n");
+    let stands = |claude: &str| {
+        let home = Home::with(SETTINGS);
+        fs::write(home.servers(), &old).unwrap();
+        write_program(&home.path("bin/claude"), claude);
+        home
+    };
+    let remove = "mcp remove --scope user bark\n";
+    let add = format!("mcp add --scope user bark -- {BARK} mcp\n");
+
+    // The old server could not be taken out: bark's is not added over it.
+    let home = stands(&claude_that(&fails("remove"), ""));
+    let why = home.fails(&["--write"]);
+    assert!(
+        why.starts_with("bark: the server that started /old/bark is still in "),
+        "{why}"
+    );
+    assert!(
+        why.contains(", so nothing changed. `claude mcp remove"),
+        "{why}"
+    );
+    assert!(why.ends_with("\n    broken\n"), "{why}");
+    assert_eq!(home.calls(), remove);
+    assert_eq!(fs::read_to_string(home.servers()).unwrap(), old);
+    assert_eq!(home.read(), SETTINGS);
+
+    // It was taken out, and bark's could not be added.
+    let home = stands(&claude_that(&fails("add"), ""));
+    let why = home.fails(&["--write"]);
+    assert!(
+        why.starts_with("bark: the server that started /old/bark is out of "),
+        "{why}"
+    );
+    assert!(
+        why.contains(" now, and bark's is not in it. `claude mcp add"),
+        "{why}"
+    );
+    assert_eq!(home.calls(), format!("{remove}{add}"));
+    assert_eq!(home.read(), SETTINGS);
+    assert_eq!(
+        names(&home.path("claude")),
+        [".claude.json", "calls", "settings.json"]
+    );
+
+    // Nothing was there, and nothing is: that is said too.
+    let home = Home::with(SETTINGS);
+    write_program(&home.path("bin/claude"), &claude_that(&fails("add"), ""));
+    let why = home.fails(&["--write"]);
+    assert!(why.starts_with("bark: bark's server is not in "), "{why}");
+    assert!(
+        why.contains(", so nothing changed. `claude mcp add"),
+        "{why}"
+    );
+
+    // `claude` added the server and then failed: the file counts, and bark is in.
+    let home = stands(&claude_that("", "[ \"$2\" != add ]\n"));
+    let done = home.works(&["--write"]);
+    assert!(
+        done.contains("in place of the server that started /old/bark"),
+        "{done}"
+    );
+    assert_eq!(home.calls(), format!("{remove}{add}"));
+    assert_eq!(written(&home), with_hooks(SETTINGS));
+
+    // And the same when it takes bark out.
+    write_program(&home.path("bin/claude"), &claude_that("", "exit 1\n"));
+    let done = home.works(&["--remove"]);
+    assert!(done.contains("no longer in Claude Code"), "{done}");
+    assert_eq!(home.read(), SETTINGS);
+
+    // The server is in, and then the hooks cannot be written. Whoever may do all can write them.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let closes = "if [ \"$2\" = add ]; then chmod 555 \"$CLAUDE_CONFIG_DIR\"; fi\n";
+    let home = stands(&claude_that("", closes));
+    let why = home.fails(&["--write"]);
+    fs::set_permissions(home.path("claude"), Permissions::from_mode(0o755)).unwrap();
+    assert!(why.starts_with("bark: bark's server is in "), "{why}");
+    assert!(why.contains(" now, but its hooks are not in "), "{why}");
+    assert!(why.contains("settings.json.before-bark"), "{why}");
+    assert!(why.ends_with("`bark setup --write` finishes it\n"), "{why}");
+    assert_eq!(why.lines().count(), 1, "{why}");
+    assert_eq!(home.read(), SETTINGS);
+    // And so it does.
+    write_program(&home.path("bin/claude"), CLAUDE);
+    home.works(&["--write"]);
+    assert_eq!(home.calls(), format!("{remove}{add}"));
+    assert_eq!(written(&home), with_hooks(SETTINGS));
 }
 
 /// Many keep their settings in a repository, behind a link.

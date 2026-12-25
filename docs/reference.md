@@ -134,8 +134,10 @@ takes the first `claude` in a part of the `PATH` that is a full path, never one 
 
 A server `bark` that starts another bark, from an earlier install somewhere else, is replaced, and the plan says so. Not if its
 entry has more than Claude Code writes by itself, such as a `timeout` or variables in `env`: `claude mcp add` would drop
-them, so setup names them and leaves the entry alone, and `bark setup --remove` takes it out. `--write` writes the settings
-beside the old file before it has `claude` change the server, so a file that it cannot write ends it while nothing has changed.
+them, so setup names them and leaves the entry alone, and `bark setup --remove` takes it out. Before `--write` has `claude` change the server, it tries whether it can write the settings, so a file that it cannot write
+ends it while nothing has changed. If it stops half way after that, it says what is done: whether the old server is out,
+whether bark's is in, and that `bark setup --write` again finishes it. It reads that from Claude Code's file, so a `claude`
+that added the server and then failed does not stop it.
 
 ### `bark-codex setup`
 
