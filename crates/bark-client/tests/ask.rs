@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use bark_client::{Unanswered, ask};
+use bark_client::{ASK_SLACK, Unanswered, ask};
 
 const SOON: Duration = Duration::from_secs(20);
 const MOST: usize = 16 * 1024;
@@ -169,4 +169,59 @@ fn an_answer_says_whether_it_was_cut_and_gives_only_whole_lines() {
     assert_eq!(lines("true", 0), (String::new(), false));
     // Only what it printed counts, not what it wrote about errors.
     assert_eq!(lines("echo one; echo zebra >&2", 4), ("one".into(), false));
+}
+
+/// What it wrote about errors is kept to the same length, and it is the start that is kept. Whoever tells
+/// failures apart by the last line of it must know that this line may be gone.
+#[test]
+fn an_answer_says_whether_what_it_wrote_about_errors_was_cut() {
+    let much = "head -c 20000 /dev/zero | tr '\\0' x >&2; echo missing >&2; exit 3";
+    let answer = ask(&mut sh(much), SOON, MOST).unwrap();
+    assert_eq!((answer.aside.len(), answer.well), (MOST, false));
+    assert!(answer.aside_cut && !answer.cut);
+    assert!(!answer.aside.contains("missing"));
+
+    let little = "echo one; echo missing >&2; exit 3";
+    let answer = ask(&mut sh(little), SOON, MOST).unwrap();
+    assert_eq!((answer.aside.as_str(), answer.well), ("missing\n", false));
+    assert!(!answer.aside_cut && !answer.cut);
+    // Each output by itself.
+    let answer = ask(&mut sh(little), SOON, 3).unwrap();
+    assert_eq!(answer.said, "one");
+    assert!(answer.aside_cut && answer.cut);
+    let answer = ask(&mut sh("echo one; exit 3"), SOON, 3).unwrap();
+    assert!(!answer.aside_cut && answer.cut);
+}
+
+/// An extension adds up its limits of time with `ASK_SLACK` for each question, and bark waits only so long
+/// for all of them. So the answer may come no later than that after the patience, by any way out. Here the
+/// longest one that a test can make: the program has ended, and a child that nobody ends holds its output.
+#[test]
+fn the_answer_comes_at_the_latest_so_long_after_the_patience() {
+    let patience = Duration::from_millis(1500);
+    let folder = tempfile::tempdir().unwrap();
+    let note = folder.path().join("child");
+    let does = "my $outer = getpgrp(getppid()); \
+        if (fork() == 0) { setpgrp(0, $outer) or die; \
+            open(my $note, '>', $ARGV[0]); print $note $$; close($note); sleep 61; exit } \
+        select(undef, undef, undef, 0.01) until -s $ARGV[0]; \
+        $| = 1; print \"2.1.7\\n\"";
+    let mut perl = Command::new("perl");
+    perl.args(["-e", does]).arg(&note);
+    let started = Instant::now();
+    let answer = ask(&mut perl, patience, MOST);
+    let took = started.elapsed();
+    let child = fs::read_to_string(&note).unwrap().trim().parse().unwrap();
+    let child = rustix::process::Pid::from_raw(child).unwrap();
+    let _ = rustix::process::kill_process(child, rustix::process::Signal::KILL);
+    assert_eq!(answer.unwrap().said, "2.1.7\n");
+    assert!(took <= patience + ASK_SLACK, "{took:?}");
+
+    // And one that hangs, and is ended.
+    let started = Instant::now();
+    let answer = ask(&mut sh("sleep 61"), patience, MOST);
+    let took = started.elapsed();
+    assert_eq!(answer.unwrap_err(), Unanswered::Silent);
+    assert!(took >= patience, "{took:?}");
+    assert!(took <= patience + ASK_SLACK, "{took:?}");
 }

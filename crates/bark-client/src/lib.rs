@@ -3,6 +3,7 @@
 
 mod ask;
 mod client;
+mod files;
 mod folders;
 mod local;
 mod process;
@@ -11,8 +12,9 @@ pub mod shown;
 mod version;
 mod words;
 
-pub use ask::{ASK_SLACK, Answer, STATE_PATIENCE, Unanswered, ask};
+pub use ask::{ASK_SLACK, Answer, STATE_PATIENCE, STATE_WITHIN, Unanswered, ask};
 pub use client::{Client, ClientError, launch};
+pub use files::{NotRead, read_file, same_file};
 pub use folders::{Exposed, FolderError, Folders, open_private, runtime_in};
 pub use local::{
     ALREADY_RUNNING, Elsewhere, History, LinkState, Machine, Missed, NOT_KNOWN, Outcome,

@@ -211,9 +211,12 @@ pub fn state(name: &str, names: &mut Names) -> State {
     for line in lines.by_ref().take(LINES) {
         kept.push(names.text(&line));
     }
-    let more = lines.count();
-    if more > 0 {
-        kept.push(format!("… ({more} more lines)"));
+    // Of an answer that was cut, bark has not read the rest: there were at least so many lines.
+    match (lines.count(), said.cut) {
+        (0, false) => {}
+        (more, false) => kept.push(format!("… ({more} more lines)")),
+        (0, true) => kept.push("… (cut after 16 KiB)".into()),
+        (more, true) => kept.push(format!("… ({more} more lines, cut after 16 KiB)")),
     }
     State { agent, lines: kept }
 }

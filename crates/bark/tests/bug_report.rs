@@ -770,13 +770,45 @@ fn only_so_much_of_what_an_extension_says_is_kept() {
     let report = user.report();
     // 13 bytes for the first line, then 8 for each. The start of one more is not a line.
     let lines = (16 * 1024 - 13) / 8;
-    holds(&report, &format!("\n… ({} more lines)\n", lines - 20));
+    // There were more than these, and the report says that it does not know how many.
+    holds(
+        &report,
+        &format!("\n… ({} more lines, cut after 16 KiB)\n", lines - 20),
+    );
     // The line that was cut is not shown as if the extension had said it so.
     let filled = "x".repeat(16 * 1024 - 13 - 1 - "Server: starts".len());
     let state = format!("echo 'agent: 4.5.6'; echo {filled}; echo 'Server: starts another bark'");
     user.extension("bark-long", &state);
     let report = user.report();
+    holds(
+        &report,
+        "== bark-long\n\n***\n… (cut after 16 KiB)\n\n== Settings",
+    );
+    // An answer that ends where bark stops reading is whole.
+    let filled = "x".repeat(16 * 1024 - 13 - 1);
+    let state = format!("echo 'agent: 4.5.6'; echo {filled}");
+    user.extension("bark-long", &state);
+    let report = user.report();
     holds(&report, "== bark-long\n\n***\n\n== Settings");
+    // And more lines than are shown, all of them read, are counted to the last.
+    user.extension("bark-long", "echo 'agent: 4.5.6'; yes missing | head -25");
+    let report = user.report();
+    holds(&report, "\n… (5 more lines)\n");
+}
+
+/// bark waits 10 seconds for `state`, and the page for extensions says so. An extension whose agent program
+/// is slow may need most of them.
+#[test]
+fn an_extension_that_answers_late_but_in_time_is_heard() {
+    let user = User::with(&[]);
+    let state = "sleep 7; echo 'agent: 4.5.6'; echo 'Server: starts this bark'";
+    user.extension("bark-slow", state);
+    let started = std::time::Instant::now();
+    let report = user.report();
+    let took = started.elapsed();
+    has(&report, "bark-slow, agent program: 4.5.6");
+    holds(&report, "== bark-slow\n\nServer: starts this bark\n");
+    assert!(took >= std::time::Duration::from_secs(7), "{took:?}");
 }
 
 #[test]

@@ -1,0 +1,150 @@
+//! What an extension reads of its agent program's files, and how it knows a file under two names.
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::Path;
+use std::process::Command;
+use std::sync::mpsc::channel;
+use std::time::Duration;
+
+use bark_client::{NotRead, read_file, same_file};
+
+/// The settings of an agent program may name bark through a link, and bark knows itself by the real file, or
+/// the other way round. Only full paths say which file is meant.
+#[test]
+fn two_paths_are_one_file_through_a_link_or_a_second_name() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    let bark = folder.join("bark");
+    fs::write(&bark, "one").unwrap();
+    fs::create_dir(folder.join("bin")).unwrap();
+    let link = folder.join("bin/bark");
+    symlink(&bark, &link).unwrap();
+    let again = folder.join("link-to-the-link");
+    symlink(&link, &again).unwrap();
+    let second = folder.join("second-name");
+    fs::hard_link(&bark, &second).unwrap();
+    let through = folder.join("bin/../bark");
+    for (one, other) in [
+        (&bark, &bark),
+        (&bark, &link),
+        (&link, &bark),
+        (&again, &bark),
+        (&again, &link),
+        (&second, &bark),
+        (&second, &again),
+        (&through, &bark),
+    ] {
+        assert!(same_file(one, other), "{one:?} {other:?}");
+    }
+
+    // A file with the same content is another file.
+    let copy = folder.join("copy");
+    fs::copy(&bark, &copy).unwrap();
+    // A link to nothing, and what is not there, are no file at all: not even the same as themselves.
+    let nowhere = folder.join("nowhere");
+    let dangling = folder.join("dangling");
+    symlink(&nowhere, &dangling).unwrap();
+    let other_dangling = folder.join("other-dangling");
+    symlink(&nowhere, &other_dangling).unwrap();
+    for (one, other) in [
+        (&bark, &copy),
+        (&link, &copy),
+        (&bark, &nowhere),
+        (&nowhere, &bark),
+        (&nowhere, &nowhere),
+        (&dangling, &bark),
+        (&dangling, &dangling),
+        (&dangling, &other_dangling),
+        (&bark, &folder.to_path_buf()),
+    ] {
+        assert!(!same_file(one, other), "{one:?} {other:?}");
+    }
+}
+
+/// A path that is not full would be looked for from the folder of the extension, and the agent program starts
+/// bark from its own.
+#[test]
+fn a_path_that_is_not_full_names_no_file() {
+    let here = std::env::current_dir().unwrap();
+    let name = "Cargo.toml";
+    let full = here.join(name);
+    assert!(full.is_file());
+    assert!(same_file(&full, &full));
+    for short in [name.to_owned(), format!("./{name}")] {
+        let short = Path::new(&short);
+        assert!(short.is_file());
+        assert!(!same_file(short, &full), "{short:?}");
+        assert!(!same_file(&full, short), "{short:?}");
+        assert!(!same_file(short, short), "{short:?}");
+    }
+}
+
+#[test]
+fn a_file_is_read_whole_or_not_at_all() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    let file = folder.join("settings.json");
+    fs::write(&file, "0123456789").unwrap();
+    assert_eq!(read_file(&file, 10).unwrap().unwrap(), b"0123456789");
+    assert_eq!(read_file(&file, 1 << 20).unwrap().unwrap(), b"0123456789");
+    // Never the start of it: whoever writes the file back would write less than was there.
+    assert!(matches!(read_file(&file, 9), Err(NotRead::TooLong)));
+    assert!(matches!(read_file(&file, 0), Err(NotRead::TooLong)));
+    // Through a link, as a user may keep the file elsewhere.
+    let link = folder.join("link");
+    symlink(&file, &link).unwrap();
+    assert_eq!(read_file(&link, 10).unwrap().unwrap(), b"0123456789");
+    assert!(matches!(read_file(&link, 9), Err(NotRead::TooLong)));
+
+    fs::write(&file, "").unwrap();
+    assert_eq!(read_file(&file, 0).unwrap().unwrap(), b"");
+
+    // No file is not an error. A link to nothing is one: something was meant to be there.
+    assert!(read_file(&folder.join("nowhere"), 10).unwrap().is_none());
+    let dangling = folder.join("dangling");
+    symlink(folder.join("nowhere"), &dangling).unwrap();
+    let Err(NotRead::Failed(error)) = read_file(&dangling, 10) else {
+        panic!("a link to nothing was read");
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+
+    // As root, everything can be read.
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&file).is_err() {
+        let Err(NotRead::Failed(error)) = read_file(&file, 10) else {
+            panic!("a file that may not be read was read");
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+}
+
+/// A pipe under the name of a settings file never ends, and neither does `/dev/zero` behind a link. Nothing
+/// that reads such a file may wait: `bark report` asks, and a report must come.
+#[test]
+fn what_is_no_file_is_not_read_and_nothing_waits() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().to_path_buf();
+    let pipe = folder.join("pipe");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let to_pipe = folder.join("to-pipe");
+    symlink(&pipe, &to_pipe).unwrap();
+    let endless = folder.join("endless");
+    symlink("/dev/zero", &endless).unwrap();
+    for path in [pipe, to_pipe, endless, folder.clone()] {
+        let (done, waits) = channel();
+        let read = path.clone();
+        std::thread::spawn(move || done.send(read_file(&read, 1 << 20)));
+        let answer = waits.recv_timeout(Duration::from_secs(10));
+        assert!(
+            matches!(answer, Ok(Err(NotRead::NotAFile))),
+            "{path:?}: {answer:?}"
+        );
+    }
+}
