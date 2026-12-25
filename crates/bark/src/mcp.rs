@@ -6,10 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bark_node::{
-    Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName, unexpected,
+    AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
+    unexpected,
 };
-use tokio::sync::Mutex;
-use tokio::time::sleep;
+use tokio::sync::{Mutex, watch};
+use tokio::time::{sleep, timeout};
 
 use crate::background::{self, window};
 use crate::claude::{conversation, is_interactive};
@@ -21,6 +22,10 @@ mod tools;
 /// How long the node may take to start.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// How long a session waits for the handshake before it gets its mailbox without it. The handshake is the
+/// first thing that an agent program writes, so this is for one that does not.
+const HANDSHAKE: Duration = Duration::from_secs(2);
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let folder = match std::env::var_os("CLAUDE_PROJECT_DIR") {
@@ -28,6 +33,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         None => std::env::current_dir()?,
     };
     let went_on = Arc::new(AtomicBool::new(false));
+    let (said, agent) = watch::channel(None);
     let session = Arc::new(Mutex::new(Session {
         folders: Folders::locate(|name| std::env::var_os(name))?,
         program: std::env::current_exe()?,
@@ -35,20 +41,25 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         name: None,
         moved: None,
         went_on: Arc::clone(&went_on),
+        agent: agent.clone(),
         used_after: None,
         client: None,
     }));
     // `claude -p` gets a mailbox when it calls a tool. Before, it could take the one of a session that
     // is closed now.
     if is_interactive() {
-        tokio::spawn(stay(Arc::clone(&session)));
+        tokio::spawn(stay(Arc::clone(&session), agent));
     }
-    tools::serve(session, went_on).await
+    tools::serve(session, went_on, said).await
 }
 
 /// Keeps the session in its mailbox, before it calls a tool and after the node was started again.
 /// Otherwise nothing could wake it. If this fails, the next call tells why.
-async fn stay(session: Arc<Mutex<Session>>) {
+async fn stay(session: Arc<Mutex<Session>>, mut agent: watch::Receiver<Option<AgentName>>) {
+    // The handshake tells which agent program the session is, and its mailbox shall say that from the
+    // start. A session is never without a mailbox because of it: after this time it enters as it is, and
+    // names its agent program the next time that it enters, when the node was started again.
+    let _ = timeout(HANDSHAKE, agent.changed()).await;
     loop {
         // Nobody works here any more, and other sessions would write to nobody.
         let moved_to = moved_to().await;
@@ -134,6 +145,9 @@ struct Session {
     /// It moved to the background, and the agent does not know yet. Shared, because `Session` is locked while
     /// the node is asked, and an answer that is ready must not wait for the next one.
     went_on: Arc<AtomicBool>,
+    /// Which agent program it is, in bark's word for it. `None` before the handshake, and for a program
+    /// that bark does not know. Shared, because the handshake does not wait for `Session` either.
+    agent: watch::Receiver<Option<AgentName>>,
     /// The job to which its session had moved when it last got a mailbox. So somebody uses it again.
     used_after: Option<String>,
     client: Option<Client>,
@@ -232,7 +246,7 @@ impl Session {
             before: self.name.clone(),
             conversation: conversation(),
             window,
-            agent: None,
+            agent: self.agent.borrow().clone(),
         };
         let name = match client.ask(&enter).await? {
             Reply::Entered(name) => name,

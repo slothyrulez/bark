@@ -829,7 +829,7 @@ fn agent(name: &str) -> AgentName {
 }
 
 /// A session says which agent program it is when it enters. The mailbox keeps that of its last session, also
-/// while it has none and over a start of the node: one that only enters at its next call can then be woken.
+/// while it has none and over a start of the node.
 #[tokio::test]
 async fn the_agent_of_a_mailbox_is_that_of_its_last_session() {
     let mut node = Node::new().await;
