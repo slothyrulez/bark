@@ -571,6 +571,41 @@ async fn a_queue_says_whose_messages_wait_in_it() {
     assert_eq!(queues[1].senders, expected);
 }
 
+/// Then only the names in the messages tell them apart.
+#[tokio::test]
+async fn senders_whose_mailbox_is_gone_stay_apart_in_a_queue() {
+    let mut here = Here::new().await;
+    let (api, hub, web) = (name("api"), name("hub"), name("web"));
+    here.at(100).leave(&web).await.unwrap();
+    for (at, from, to) in [
+        (200, "web", (2, "db")),
+        (300, "ghost", (2, "db")),
+        (400, "web", (1, "api")),
+    ] {
+        here.queue(at, &message((1, from), to), EXPIRY_MAX).await;
+    }
+    // Its mailbox goes just before the first of these messages runs out.
+    let days = u64::try_from(EXPIRY_MAX.as_millis()).unwrap();
+    here.at(days + 150).sweep().await.unwrap();
+    // The other mailbox gets a new name between two messages for it.
+    here.at(days + 160).rename(&api, &hub).await.unwrap();
+    here.queue(days + 170, &message((1, "ghost"), (1, "hub")), EXPIRY_MAX)
+        .await;
+
+    let Unended { mailboxes, queues } = here.store.unended(&key(1)).await.unwrap();
+    let left: Vec<_> = mailboxes.iter().map(|it| &it.name).collect();
+    assert_eq!(left, [&hub]);
+    let share = |from: &str| Share {
+        mailbox: None,
+        name: name(from),
+        messages: 1,
+    };
+    assert_eq!(queues.len(), 2, "{queues:?}");
+    for queue in queues {
+        assert_eq!(queue.senders, [share("web"), share("ghost")]);
+    }
+}
+
 /// All copies of one say the same, so that they can be put together. A copy from another machine does not
 /// say it: nothing of that is kept once the message has ended.
 #[tokio::test]
