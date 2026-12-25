@@ -10,15 +10,13 @@ use std::process::ExitCode;
 use bark_client::VERSION;
 use clap::{Parser, Subcommand};
 
-use setup::Change;
-
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// The part of bark that belongs to Codex.
 #[derive(Parser)]
 #[command(version = VERSION.as_str(), arg_required_else_help = true)]
 struct Cli {
-    /// The bark that Codex shall start. Without it, the one next to this program.
+    /// The bark that Codex shall start, with its full path. Without it, the one next to this program.
     #[arg(long, value_name = "PATH", global = true)]
     bark: Option<PathBuf>,
     #[command(subcommand)]
@@ -48,12 +46,7 @@ fn main() -> ExitCode {
         }
     };
     let Command::Setup { write, remove } = command;
-    let change = match (write, remove) {
-        (true, _) => Change::Write,
-        (_, true) => Change::Remove,
-        _ => Change::Show,
-    };
-    match run(bark, change) {
+    match run(bark, write, remove) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = writeln!(io::stderr(), "bark: {error}");
@@ -62,12 +55,17 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(bark: Option<PathBuf>, change: Change) -> Result<()> {
-    let bark = match bark {
-        Some(bark) => bark,
-        None => beside()?,
+fn run(bark: Option<PathBuf>, write: bool, remove: bool) -> Result<()> {
+    let said = if remove {
+        // Also without a bark: whoever deleted the program first still gets its entry out of Codex.
+        setup::remove(bark.as_deref())?
+    } else {
+        let bark = match bark {
+            Some(bark) => bark,
+            None => beside()?,
+        };
+        setup::setup(write, &bark)?
     };
-    let said = setup::setup(change, &bark)?;
     Ok(io::stdout().write_all(said.as_bytes())?)
 }
 
@@ -75,13 +73,14 @@ fn run(bark: Option<PathBuf>, change: Change) -> Result<()> {
 fn beside() -> Result<PathBuf> {
     let own = std::env::current_exe()?;
     let mut bark = own.with_file_name("bark");
-    if !bark.exists() {
+    if !bark.is_file() {
         // On a Mac, a program that was started through a link is named by the link.
         bark = own
             .canonicalize()
             .map_or(bark, |real| real.with_file_name("bark"));
     }
-    if bark.exists() {
+    // A folder of that name is no bark.
+    if bark.is_file() {
         return Ok(bark);
     }
     let missing = bark.display();

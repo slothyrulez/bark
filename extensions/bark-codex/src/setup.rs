@@ -22,12 +22,6 @@ const PLACE: &str = "CODEX_HOME";
 
 const OTHER: &str = "Codex has another server with the name bark, so nothing changed";
 
-pub enum Change {
-    Show,
-    Write,
-    Remove,
-}
-
 /// The entry named `bark` among the servers of Codex.
 #[derive(PartialEq)]
 enum Server {
@@ -41,31 +35,30 @@ enum Server {
     },
 }
 
-/// What it says when it is done.
-pub fn setup(change: Change, program: &Path) -> Result<String> {
-    let program = program.to_str().ok_or("the path of bark is not UTF-8")?;
-    if !is_bark(program) {
-        // It would not know its own entry again.
-        return Err(format!("{program} must have the name `bark`, so nothing changed").into());
+/// Takes bark out of Codex, and says what came of it. With a bark only if somebody named one: the entry goes
+/// whichever bark it starts.
+pub fn remove(program: Option<&Path>) -> Result<String> {
+    program.map(checked).transpose()?;
+    let place = place()?;
+    let found = || server(None, place.as_deref());
+    if found()? == Server::Missing {
+        return Ok("bark is not in Codex.\n".into());
     }
+    codex(&REMOVE)?;
+    if found()? != Server::Missing {
+        return Err(still("in", &REMOVE));
+    }
+    Ok("bark is no longer in Codex. Sessions that are open now keep it until they end.\n".into())
+}
+
+/// Shows what bark needs in Codex, or adds it, and says what came of it.
+pub fn setup(write: bool, program: &Path) -> Result<String> {
+    let program = checked(program)?;
     let place = place()?;
     let place = place.as_deref();
-    let found = || server(program, place);
-    let before = found()?;
-    if let Change::Remove = change {
-        if before == Server::Missing {
-            return Ok("bark is not in Codex.\n".into());
-        }
-        codex(&REMOVE)?;
-        if found()? != Server::Missing {
-            return Err(still("in", &REMOVE));
-        }
-        let gone =
-            "bark is no longer in Codex. Sessions that are open now keep it until they end.\n";
-        return Ok(gone.into());
-    }
+    let found = || server(Some(program), place);
     let settings = settings(place)?;
-    let replaced = match before {
+    let replaced = match found()? {
         Server::Missing => None,
         Server::Current { enabled: true } => return Ok("bark is already in Codex.\n".into()),
         Server::Current { enabled: false } => {
@@ -78,16 +71,17 @@ pub fn setup(change: Change, program: &Path) -> Result<String> {
             if let Some(why) = stays(&settings, &command) {
                 let starts =
                     format!("server `bark` in Codex starts {command}, and it is left alone");
-                return match change {
-                    Change::Write => Err(format!("the {starts}, so nothing changed: {why}").into()),
-                    _ => Ok(format!("The {starts}: {why}.\n")),
+                return if write {
+                    Err(format!("the {starts}, so nothing changed: {why}").into())
+                } else {
+                    Ok(format!("The {starts}: {why}.\n"))
                 };
             }
             Some(command)
         }
     };
     let add = add(program, place);
-    if let Change::Show = change {
+    if !write {
         return Ok(plan(&add, replaced.as_deref(), &settings));
     }
     codex(&add)?;
@@ -226,8 +220,25 @@ fn is_bark(path: &str) -> bool {
         .is_some_and(|name| name == "bark")
 }
 
+/// The path of bark as an entry may have it. Codex starts it from the folder of each session and with a PATH of
+/// its own, so only a full path says which file is meant. And it must be there: Codex does not say when it is not.
+fn checked(program: &Path) -> Result<&str> {
+    let path = program.to_str().ok_or("the path of bark is not UTF-8")?;
+    if !program.is_absolute() {
+        return Err(format!("{path} is not the full path of bark, so nothing changed").into());
+    }
+    if !is_bark(path) {
+        // It would not know its own entry again.
+        return Err(format!("{path} must have the name `bark`, so nothing changed").into());
+    }
+    if !program.is_file() {
+        return Err(format!("{path} is no file, so nothing changed").into());
+    }
+    Ok(path)
+}
+
 /// Asks Codex, which may keep its servers in more than one file.
-fn server(program: &str, place: Option<&str>) -> Result<Server> {
+fn server(program: Option<&str>, place: Option<&str>) -> Result<Server> {
     let ran = ran(&GET)?;
     let wrote = String::from_utf8_lossy(&ran.stderr);
     if !ran.status.success() && wrote.lines().next_back() == Some(NO_SERVER) {
@@ -266,7 +277,7 @@ fn server(program: &str, place: Option<&str>) -> Result<Server> {
     if !is_bark(command) || args[..] != ["mcp"] {
         return Err(OTHER.into());
     }
-    Ok(if command == program && names == place {
+    Ok(if Some(command) == program && names == place {
         Server::Current { enabled }
     } else {
         Server::Old {

@@ -91,6 +91,7 @@ impl Home {
             fs::create_dir(home.path(folder)).unwrap();
         }
         write_program(&home.path("bin/codex"), text);
+        fs::write(home.path("bin/bark"), "").unwrap();
         home
     }
 
@@ -125,7 +126,7 @@ impl Home {
         self.root.path().join(name)
     }
 
-    /// The bark that it is told about. Nothing starts it here.
+    /// The bark that it is told about. Nothing starts it here, so it is an empty file.
     fn bark(&self) -> String {
         self.path("bin/bark")
             .into_os_string()
@@ -630,15 +631,46 @@ fn without_codex_it_says_that_codex_is_missing() {
 #[test]
 fn a_bark_with_another_name_is_refused() {
     let home = Home::new();
+    let barker = home.path("bin/barker");
+    fs::write(&barker, "").unwrap();
     for args in ALL {
         let mut command = home.program(PROGRAM);
-        command
-            .args(["--bark", "/usr/bin/barker", "setup"])
-            .args(args);
+        command.arg("--bark").arg(&barker).arg("setup").args(args);
         let why = why(&run(&mut command));
         assert!(why.contains("must have the name `bark`"), "{why}");
     }
     assert_eq!(home.calls(), "");
+}
+
+/// Codex starts what the entry says, from the folder of each session and with a PATH of its own. So the entry
+/// must say where the file is, whoever starts it from wherever.
+#[test]
+fn a_bark_that_is_no_full_path_of_a_file_is_refused() {
+    let home = Home::new();
+    fs::create_dir_all(home.path("folder/bark")).unwrap();
+    let file = home.bark();
+    for bark in [
+        "bark",
+        "./bark",
+        "../bin/bark",
+        &format!("{file}/"),
+        &home.path("nowhere/bark").display().to_string(),
+        &home.path("folder/bark").display().to_string(),
+    ] {
+        for args in ALL {
+            let mut command = home.program(PROGRAM);
+            command.args(["--bark", bark, "setup"]).args(args);
+            // Where the short ones would find it.
+            let why = why(&run(command.current_dir(home.path("bin"))));
+            assert!(why.contains("nothing changed"), "{bark}: {why}");
+            assert!(
+                why.contains("full path") || why.contains("no file"),
+                "{bark}: {why}"
+            );
+        }
+    }
+    assert_eq!(home.calls(), "");
+    assert_eq!(home.kept(), None);
 }
 
 /// Until `bark setup` starts it, somebody runs it by hand, and it lies next to bark.
@@ -647,18 +679,45 @@ fn without_a_bark_it_takes_the_one_next_to_it() {
     let home = Home::new();
     let own = home.path("bin/bark-codex");
     copy_program(Path::new(PROGRAM), &own);
-    let mut alone = home.program(&own);
-    alone.arg("setup");
-    let why = why(&run(&mut alone));
-    assert!(why.contains(&home.bark()), "{why}");
-    assert!(why.contains("--bark"), "{why}");
-
-    write_program(&home.path("bin/bark"), "#!/bin/sh\n");
-    let shown = said(&run(&mut alone));
+    let alone = |args: &[&str]| {
+        let mut alone = home.program(&own);
+        alone.arg("setup").args(args);
+        run(&mut alone)
+    };
+    let shown = said(&alone(&[]));
     assert!(
         shown.contains(&format!("codex mcp add bark -- {} mcp", home.bark())),
         "{shown}"
     );
+
+    // A folder with that name is no bark.
+    fs::remove_file(home.bark()).unwrap();
+    for folder in [false, true] {
+        if folder {
+            fs::create_dir(home.bark()).unwrap();
+        }
+        for args in [&[][..], &["--write"]] {
+            let why = why(&alone(args));
+            assert!(why.contains(&home.bark()), "{why}");
+            assert!(why.contains("--bark"), "{why}");
+        }
+    }
+    assert_eq!(home.calls(), GET);
+}
+
+/// Whoever deleted the program first must still get its entry out of Codex.
+#[test]
+fn it_takes_bark_out_also_when_there_is_no_bark_any_more() {
+    let home = Home::with_old("");
+    fs::remove_file(home.bark()).unwrap();
+    let own = home.path("other/bark-codex");
+    copy_program(Path::new(PROGRAM), &own);
+    let mut alone = home.program(&own);
+    let gone = said(&run(alone.args(["setup", "--remove"])));
+    assert!(gone.contains("no longer in Codex"), "{gone}");
+    assert_eq!(home.kept(), None);
+    let left = said(&run(&mut alone));
+    assert!(left.contains("is not in Codex"), "{left}");
 }
 
 #[test]

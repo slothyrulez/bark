@@ -130,7 +130,8 @@ without an option, and each change is made by `codex mcp` itself, so the rest of
 
 - `bark-codex setup --write` adds it
 - `bark-codex setup --remove` takes it out again
-- `--bark PATH` names the bark that Codex shall start, if it is not the one next to `bark-codex`
+- `--bark PATH` names the bark that Codex shall start, with its full path, if it is not the one next to `bark-codex`.
+  `--remove` needs no bark
 
 ```
 $ bark-codex setup
