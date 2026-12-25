@@ -338,6 +338,12 @@ fn other_programs_get_the_same_as_json() {
     let process = json!({"pid": std::process::id(), "started": started});
     let queued = status["queued"][0].as_object_mut().unwrap();
     is_time(&queued.remove("since").unwrap());
+    let last_step = |status: &mut Value| {
+        let number = status.as_object_mut().unwrap().remove("last_step");
+        number.and_then(|it| it.as_i64()).unwrap()
+    };
+    let before = last_step(&mut status);
+    assert!(before > 0, "{before}");
     let expected = json!({
         "version": 1,
         "running": true,
@@ -349,9 +355,13 @@ fn other_programs_get_the_same_as_json() {
                 "process": process},
         ],
         "machines": [],
-        "queued": [{"to": "api", "messages": 2, "held_back": "mailbox_full"}],
+        "queued": [{"to": "api", "messages": 2, "held_back": "mailbox_full",
+            "senders": [{"mailbox": "1", "name": "web", "messages": 2}]}],
     });
     assert_eq!(status, expected);
+    // Nothing happened since.
+    let mut again = parsed(&works(&place, &["status", "--json"]));
+    assert_eq!(last_step(&mut again), before);
 
     let log = |args: &[&str]| {
         let log = parsed(&works(&place, &[&["log", "--json"], args].concat()));
@@ -393,6 +403,84 @@ fn other_programs_get_the_same_as_json() {
         {"step": "acknowledged"}]);
     assert_eq!(log(&[&first])[0]["steps"], steps);
     assert_eq!(log(&[&answer])[0]["in_reply_to"], *first);
+    // The first was listed and acknowledged, the next one moved up, and the answer went its way.
+    let mut after = parsed(&works(&place, &["status", "--json"]));
+    assert!(last_step(&mut after) >= before + 4, "{after}");
+}
+
+/// The number is asked for first. If it were newer than the rest, whoever waits for the next number would
+/// never see the step in between. A node of 0.2.0 does not know the request: then only the number is missing.
+#[test]
+fn the_number_of_the_last_step_is_read_first_and_an_older_node_has_none() {
+    for known in [true, false] {
+        let place = Place::new();
+        place.folders.prepare().unwrap();
+        let listener = UnixListener::bind(place.folders.socket()).unwrap();
+        let key = bark_proto::SigningKey::from_bytes(&[1; 32]).machine_key();
+        let node = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for _ in 0..4 {
+                let (mut client, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                let mut lines = BufReader::new(client.try_clone().unwrap());
+                lines.read_line(&mut request).unwrap();
+                let unknown = "not a request that this version of bark knows (column 11)";
+                let reply = match request.trim() {
+                    "\"last_step\"" if known => json!({"last_step": 12}),
+                    "\"last_step\"" => json!({"failed": unknown}),
+                    "\"status\"" => json!({"status": {"machine": key, "queues": [],
+                        "log": null, "history": null, "link": null,
+                        "mailboxes": [[{"name": "api", "unread": 0, "waiting": 0}, "away"]]}}),
+                    "\"processes\"" => json!({"processes": []}),
+                    _ => json!({"version": "9.9.9"}),
+                };
+                writeln!(client, "{reply}").unwrap();
+                asked.push(request.trim().to_owned());
+            }
+            asked
+        });
+        let said = parsed(&works(&place, &["status", "--json"]));
+        let mut expected = json!({"version": 1, "running": true, "node_version": "9.9.9",
+            "mailboxes": [{"name": "api", "state": "away", "unread": 0, "waiting": 0}],
+            "machines": [], "queued": []});
+        if known {
+            expected["last_step"] = json!(12);
+        }
+        assert_eq!(said, expected);
+        let asked = node.join().unwrap();
+        assert_eq!(asked[..2], ["\"last_step\"", "\"status\""], "{asked:?}");
+    }
+}
+
+/// So that a program can put the copies of one together.
+#[test]
+fn a_copy_of_a_message_to_everybody_says_which_one_it_is_of() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let listener = UnixListener::bind(place.folders.socket()).unwrap();
+    let key = bark_proto::SigningKey::from_bytes(&[1; 32]).machine_key();
+    let ids = [(); 3].map(|()| bark_proto::MessageId::random());
+    let track = |id, to: &str| {
+        json!({"id": id, "from": "web", "from_machine": key, "to": to, "to_machine": key,
+            "bytes": 5, "behind": null, "steps": [[1000, "queued"]]})
+    };
+    let mut copy = track(ids[0], "api");
+    copy["broadcast"] = json!(ids[2]);
+    let log = json!({"log": [copy, track(ids[1], "api")]});
+    let status = json!({"status": {"machine": key, "queues": [], "log": null, "history": null,
+        "link": null, "mailboxes": []}});
+    let node = std::thread::spawn(move || {
+        for reply in [&log, &status] {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(client.try_clone().unwrap());
+            lines.read_line(&mut String::new()).unwrap();
+            writeln!(client, "{reply}").unwrap();
+        }
+    });
+    let said = parsed(&works(&place, &["log", "--json"]));
+    assert_eq!(said["messages"][0]["broadcast"], json!(ids[2]));
+    assert_eq!(said["messages"][1].get("broadcast"), None);
+    node.join().unwrap();
 }
 
 /// It refuses fields that it does not know, so what it asks for must not get any.
@@ -705,7 +793,11 @@ fn each_mailbox_has_its_process_and_only_a_lost_machine_says_why() {
     );
     let processes = json!({"processes": [["api", api], ["web", web]]});
     let node = std::thread::spawn(move || {
-        for reply in [&status, &processes, &json!({"version": "9.9.9 (abcdef0)"})] {
+        let (last, version) = (
+            json!({"last_step": 3}),
+            json!({"version": "9.9.9 (abcdef0)"}),
+        );
+        for reply in [&last, &status, &processes, &version] {
             let (mut client, _) = listener.accept().unwrap();
             let mut lines = BufReader::new(client.try_clone().unwrap());
             lines.read_line(&mut String::new()).unwrap();
@@ -859,7 +951,7 @@ fn an_older_node_still_gives_json() {
     let node = std::thread::spawn(move || {
         let unknown = "not a request that this version of bark knows (column 11)";
         let unknown = json!({"failed": unknown});
-        for reply in [&status, &unknown, &unknown, &log, &status] {
+        for reply in [&unknown, &status, &unknown, &unknown, &log, &status] {
             let (mut client, _) = listener.accept().unwrap();
             let mut request = String::new();
             let mut lines = BufReader::new(client.try_clone().unwrap());
@@ -870,6 +962,7 @@ fn an_older_node_still_gives_json() {
     let said = parsed(&works(&place, &["status", "--json"]));
     let mailbox = json!({"name": "web", "state": "running", "unread": 0, "waiting": 0});
     assert_eq!(said["mailboxes"], json!([mailbox]));
+    assert_eq!(said.get("last_step"), None);
     let said = parsed(&works(&place, &["log", "--json"]));
     let steps = json!([{"at": "1970-01-01T00:00:00.000Z", "step": "queued"}]);
     let message = json!({"id": id, "from": "web", "to": "web", "bytes": 5, "steps": steps});

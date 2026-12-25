@@ -3,8 +3,8 @@
 //! something else, `VERSION` goes up.
 
 use bark_node::{
-    MachineKey, MessageId, Presence, Process, Reason, Reply, Request, SessionName, Status, Step,
-    Track, unexpected,
+    MachineKey, MessageId, Presence, Process, Reason, Reply, Request, SessionName, Share, Status,
+    Step, Track, unexpected,
 };
 use jiff::Timestamp;
 use serde::Serialize;
@@ -26,6 +26,9 @@ struct Document<T> {
 struct Now {
     #[serde(skip_serializing_if = "Option::is_none")]
     node_version: Option<String>,
+    /// As it was before the rest was read, so the rest has every step up to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_step: Option<i64>,
     mailboxes: Vec<Mailbox>,
     machines: Vec<Machine>,
     queued: Vec<Queued>,
@@ -64,6 +67,16 @@ struct Queued {
     since: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     held_back: Option<Reason>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    senders: Vec<Sender>,
+}
+
+#[derive(Serialize)]
+struct Sender {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mailbox: Option<String>,
+    name: SessionName,
+    messages: usize,
 }
 
 #[derive(Serialize)]
@@ -90,6 +103,9 @@ struct Message {
     in_reply_to: Option<MessageId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     behind: Option<Reason>,
+    /// The same in all copies of one message to everybody.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    broadcast: Option<MessageId>,
     steps: Vec<Taken>,
 }
 
@@ -102,6 +118,12 @@ struct Taken {
 }
 
 pub fn status() -> Done {
+    // First: a number that is newer than the rest would hide a step from whoever waits for the next one.
+    let last_step = match ask_if_running(&Request::LastStep)? {
+        Some(Reply::LastStep(number)) => Some(number),
+        // An older node does not know the question.
+        _ => None,
+    };
     let Some(status) = now()? else {
         return show(None::<Now>);
     };
@@ -112,6 +134,7 @@ pub fn status() -> Done {
     };
     show(Some(Now {
         node_version: version(),
+        last_step,
         mailboxes: mailboxes(&status, &processes),
         machines: machines(&status),
         queued: queued(&status),
@@ -196,8 +219,17 @@ fn queued(status: &Status) -> Vec<Queued> {
             messages: queue.messages,
             since: time(queue.since),
             held_back: queue.held_back.map(Reason::from),
+            senders: queue.senders.iter().map(sender).collect(),
         })
         .collect()
+}
+
+fn sender(share: &Share) -> Sender {
+    Sender {
+        mailbox: share.mailbox.map(|id| id.to_string()),
+        name: share.name.clone(),
+        messages: share.messages,
+    }
 }
 
 fn message(track: Track, status: &Status) -> Message {
@@ -213,6 +245,7 @@ fn message(track: Track, status: &Status) -> Message {
         bytes: track.bytes,
         in_reply_to: track.in_reply_to,
         behind: track.behind.map(Reason::from),
+        broadcast: track.broadcast,
         steps: (track.steps.into_iter())
             .map(|(at, step)| taken(at, step))
             .collect(),
