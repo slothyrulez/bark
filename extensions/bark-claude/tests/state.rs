@@ -1,0 +1,110 @@
+//! `bark-claude state`, which bark asks for a bug report: the version of Claude Code first, then how bark is set
+//! up in it. With a `claude` and a home of its own.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use bark_testkit::process::{run, write_program};
+use tempfile::TempDir;
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-claude");
+
+struct User {
+    root: TempDir,
+}
+
+impl User {
+    fn new() -> Self {
+        let user = Self {
+            root: tempfile::tempdir().unwrap(),
+        };
+        fs::create_dir(user.path("bin")).unwrap();
+        user
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    /// With this as its `claude`.
+    fn claude(&self, does: &str) {
+        write_program(&self.path("bin/claude"), &format!("#!/bin/sh\n{does}\n"));
+    }
+
+    /// What it says, line by line. It never fails for what Claude Code does.
+    fn state(&self) -> Vec<String> {
+        let mut command = Command::new(PROGRAM);
+        command.args(["--bark", "/somewhere/bark", "state"]);
+        command
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+            )
+            .env("HOME", self.root.path())
+            .env_remove("CLAUDE_CONFIG_DIR");
+        let ran = run(&mut command);
+        assert!(ran.status.success(), "{ran:?}");
+        assert!(ran.stderr.is_empty(), "{ran:?}");
+        let said = String::from_utf8(ran.stdout).unwrap();
+        said.lines().map(str::to_owned).collect()
+    }
+}
+
+#[test]
+fn it_says_the_version_of_claude_code_first_and_then_how_bark_is_set_up() {
+    let user = User::new();
+    user.claude("echo '2.1.7 (Claude Code)'");
+    assert_eq!(
+        user.state(),
+        [
+            "agent: 2.1.7",
+            "Server: missing",
+            "Hooks: not as `bark setup` makes them"
+        ]
+    );
+}
+
+/// Only a number goes on. What else Claude Code prints is its own text, and bark would have to hide it.
+#[test]
+fn a_claude_that_hangs_or_says_something_else_holds_up_nothing() {
+    let user = User::new();
+    for (does, agent) in [
+        ("echo zebra 1.2.3", "says nothing"),
+        ("echo 2.x", "says nothing"),
+        ("true", "says nothing"),
+        ("echo 2.1.7; exit 1", "2.1.7"),
+        ("exec sleep 60", "does not answer"),
+    ] {
+        user.claude(does);
+        let state = user.state();
+        assert_eq!(state[0], format!("agent: {agent}"), "{does}");
+        assert_eq!(state.len(), 3, "{state:?}");
+    }
+    fs::write(user.path("bin/claude"), "").unwrap();
+    assert_eq!(user.state()[0], "agent: does not start");
+    fs::remove_file(user.path("bin/claude")).unwrap();
+    assert_eq!(user.state()[0], "agent: not found");
+}
+
+/// Also with a child that has its output open.
+#[test]
+fn it_leaves_no_process_behind() {
+    let user = User::new();
+    let note = user.path("child");
+    for (does, agent) in [
+        (
+            "sleep 61 & echo $! > CHILD; echo '2.1.7 (Claude Code)'",
+            "2.1.7",
+        ),
+        ("sleep 61 & echo $! > CHILD; wait", "does not answer"),
+    ] {
+        user.claude(&does.replace("CHILD", note.to_str().unwrap()));
+        assert_eq!(user.state()[0], format!("agent: {agent}"));
+        let child = fs::read_to_string(&note).unwrap().trim().parse().unwrap();
+        let child = rustix::process::Pid::from_raw(child).unwrap();
+        bark_testkit::wait::poll_until("the child is gone", || {
+            rustix::process::test_kill_process(child).is_err()
+        });
+    }
+}

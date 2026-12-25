@@ -16,6 +16,9 @@ that, so there is no way back to 0.2.0.
   bark by hand, copy both. What `bark setup` wrote stays as it is
 - **`bark-codex`, a third program, puts bark into Codex.** `bark-codex setup --write` has Codex add bark's server, and `--remove` takes it out
   again. It comes with the installer and `make install`. bark does not wake a Codex session yet
+- **`bark report` asks every `bark-<agent>` next to bark**, not only the one for Claude Code. Its lines have changed: `Claude Code:
+  2.1.7` is now `bark-claude, agent program: 2.1.7`, and the part `Claude Code` is the part `bark-claude`. A program with such a
+  name that is no part of bark gets only `--version`, and a file that everybody can write is not started
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear

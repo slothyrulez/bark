@@ -7,14 +7,17 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::Duration;
 
-use bark_client::{Client, Folders};
+use bark_client::{Client, Folders, Unanswered, ask};
 use serde_json::{Map, Value, json};
 
 use crate::PATIENCE;
 
 /// In seconds, 7 days. Claude Code ends a hook after that.
 const WAIT: u32 = 604_800;
+/// How long Claude Code may need to say its version. bark waits a little longer for the whole answer.
+const AGENT: Duration = Duration::from_secs(5);
 
 const ADD: [&str; 6] = ["mcp", "add", "--scope", "user", "bark", "--"];
 const REMOVE: [&str; 5] = ["mcp", "remove", "--scope", "user", "bark"];
@@ -125,11 +128,16 @@ fn own_folder() -> Option<PathBuf> {
     own.map(PathBuf::from)
 }
 
-/// For a bug report. bark takes out what is private.
+/// For a bug report: first the version of Claude Code, then how bark is set up in it. bark takes out what is
+/// private.
 pub fn state(program: &Path) -> Vec<String> {
+    let mut lines = vec![format!("agent: {}", agent())];
     let (servers, settings) = match files() {
         Ok(files) => files,
-        Err(error) => return vec![error.to_string()],
+        Err(error) => {
+            lines.push(error.to_string());
+            return lines;
+        }
     };
     let program = program.to_string_lossy();
     let server = match server(&servers, &program) {
@@ -143,11 +151,29 @@ pub fn state(program: &Path) -> Vec<String> {
         Ok(Some(_)) => "not as `bark setup` makes them".into(),
         Err(error) => error.to_string(),
     };
-    let mut lines = vec![format!("Server: {server}"), format!("Hooks: {hooks}")];
+    lines.extend([format!("Server: {server}"), format!("Hooks: {hooks}")]);
     if read(&settings).is_ok_and(|all| is_off(&all.unwrap_or_default())) {
         lines.push("All hooks are turned off (`disableAllHooks`).".into());
     }
     lines
+}
+
+/// What `claude --version` says first, such as `2.1.7`, or why there is no such word. Only a number goes on:
+/// whatever else Claude Code prints is its own text.
+fn agent() -> String {
+    let mut claude = Command::new("claude");
+    let said = match ask(claude.arg("--version"), AGENT, 1000) {
+        Ok(answer) => answer.said,
+        Err(Unanswered::Missing) => return "not found".into(),
+        Err(Unanswered::Unstarted) => return "does not start".into(),
+        Err(Unanswered::Silent) => return "does not answer".into(),
+    };
+    let is_number = |word: &&str| {
+        let fits = |byte: u8| byte.is_ascii_digit() || byte == b'.';
+        word.starts_with(|first: char| first.is_ascii_digit()) && word.bytes().all(fits)
+    };
+    let version = said.split_whitespace().next().filter(is_number);
+    version.unwrap_or("says nothing").into()
 }
 
 fn is_off(settings: &Object) -> bool {

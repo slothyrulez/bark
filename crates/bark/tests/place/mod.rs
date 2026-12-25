@@ -46,13 +46,27 @@ pub fn extension(agent: &str) -> PathBuf {
     program
 }
 
-/// Copies bark, and next to it the extensions for these agents: what it hands over to.
+/// Puts bark there, and next to it the extensions for these agents: what it hands over to. As another name of
+/// the same file where that works, because bark is large. Else as a copy.
 pub fn copy(bark: &Path, agents: &[&str]) {
-    bark_testkit::process::copy_program(Path::new(BARK), bark);
+    let put = |from: &Path, to: &Path| {
+        if fs::hard_link(from, to).is_err() {
+            bark_testkit::process::copy_program(from, to);
+        }
+    };
+    put(Path::new(BARK), bark);
     for agent in agents {
         let name = format!("bark-{agent}");
-        bark_testkit::process::copy_program(&extension(agent), &bark.with_file_name(name));
+        put(&extension(agent), &bark.with_file_name(name));
     }
+}
+
+/// A folder with bark and these extensions, and nothing else: next to the bark that Cargo built lies whatever
+/// was built last. It is where Cargo builds, so that no test has a copy of its own.
+pub fn beside(agents: &[&str]) -> TempDir {
+    let folder = tempfile::tempdir_in(Path::new(BARK).parent().unwrap()).unwrap();
+    copy(&folder.path().join("bark"), agents);
+    folder
 }
 
 /// Ends the node it finds there when the test is over, whoever started it.
