@@ -812,6 +812,7 @@ impl Node {
                 before,
                 conversation,
                 window,
+                agent,
             } = request
             else {
                 return Ok(Reply::Failed("enter a mailbox first".into()));
@@ -874,9 +875,9 @@ impl Node {
                 held.retain(|name| name != left);
             }
             let known: Vec<_> = had.iter().chain(&its).chain(left).collect();
-            let entered = self
-                .store
-                .enter_one_of(folder, &known, &held, written.as_deref());
+            let entered =
+                self.store
+                    .enter_one_of(folder, &known, &held, written.as_deref(), agent.as_ref());
             let name = entered.await?;
             let went_on = left == Some(&name);
             let mailbox = self.store.leads_to(&name).await?;

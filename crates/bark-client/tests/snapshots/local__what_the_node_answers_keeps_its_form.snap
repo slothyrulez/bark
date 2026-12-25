@@ -23,7 +23,7 @@ expression: lines(replies())
 "replaced"
 "noted"
 "test"
-{"status":{"machine":"(machine)","mailboxes":[[{"name":"web","unread":1,"waiting":2,"mailbox":1,"conversation":"c1"},"listening"],[{"name":"web","unread":1,"waiting":2},"running"],[{"name":"web","unread":1,"waiting":2},"away"]],"queues":[{"to":"api","to_machine":"(machine)","messages":1,"since":5,"held_back":"mailbox_full"}],"log":{"Ok":"/node.log"},"history":{"steps":3,"since":5,"checked":[6,null]},"machines":[{"label":"nook","key":"(machine)","address":"192.0.2.7:7710","is_connected":false,"why":"timed out","since":5},{"label":"nook","key":"(machine)","address":"192.0.2.7:7710","is_connected":false}],"link":{"open":"192.0.2.7:7710"}}}
+{"status":{"machine":"(machine)","mailboxes":[[{"name":"web","unread":1,"waiting":2,"mailbox":1,"conversation":"c1","agent":"codex"},"listening"],[{"name":"web","unread":1,"waiting":2},"running"],[{"name":"web","unread":1,"waiting":2},"away"]],"queues":[{"to":"api","to_machine":"(machine)","messages":1,"since":5,"held_back":"mailbox_full"}],"log":{"Ok":"/node.log"},"history":{"steps":3,"since":5,"checked":[6,null]},"machines":[{"label":"nook","key":"(machine)","address":"192.0.2.7:7710","is_connected":false,"why":"timed out","since":5},{"label":"nook","key":"(machine)","address":"192.0.2.7:7710","is_connected":false}],"link":{"open":"192.0.2.7:7710"}}}
 {"status":{"machine":"(machine)","mailboxes":[],"queues":[],"log":{"Err":"no space"},"history":null,"machines":[],"link":{"closed":"in use"}}}
 {"status":{"machine":"(machine)","mailboxes":[],"queues":[],"log":null,"history":{"steps":3,"since":null,"checked":[6,{"position":2,"why":"changed"}]},"machines":[],"link":"off"}}
 {"processes":[["web",{"pid":42,"started":1234}]]}

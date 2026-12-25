@@ -10,9 +10,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use bark_node::{
-    Acked, BROADCAST_MAX, Broadcast, Client, ClientError, Folders, Node, NodeError, Notices,
-    Outcome, Page, Presence, Reason, Renamed, Reply, Request, Sent, SessionAddress, Unread,
-    Waiting, admit, store_key,
+    Acked, BROADCAST_MAX, Broadcast, Client, ClientError, Folders, Load, Node, NodeError, Notices,
+    Outcome, Page, Presence, Process, Reason, Renamed, Reply, Request, Sent, SessionAddress,
+    Unread, Waiting, admit, store_key,
 };
 use bark_proto::{MessageId, Refusal, SessionName, Text};
 use bark_store::Store;
@@ -105,6 +105,7 @@ async fn enter(client: &mut Client, folder: &str, before: Option<&SessionName>) 
         before: before.cloned(),
         conversation: None,
         window: None,
+        agent: None,
     };
     match client.ask(&request).await.unwrap() {
         Reply::Entered(name) => name,
@@ -253,6 +254,7 @@ async fn a_connection_speaks_only_for_its_own_mailbox() {
         before: None,
         conversation: None,
         window: None,
+        agent: None,
     };
     let reply = client.ask(&again).await.unwrap();
     assert!(matches!(reply, Reply::Failed(_)), "{reply:?}");
@@ -512,6 +514,7 @@ async fn a_folder_whose_name_is_not_unicode_has_a_mailbox_too() {
         before: None,
         conversation: None,
         window: None,
+        agent: None,
     };
     let reply = client.ask(&request).await.unwrap();
     assert_eq!(reply, Reply::Entered("caf".parse().unwrap()));
@@ -1733,6 +1736,7 @@ async fn resume(client: &mut Client, folder: &str, conversation: &str) -> Sessio
         before: None,
         conversation: Some(conversation.into()),
         window: None,
+        agent: None,
     };
     match client.ask(&request).await.unwrap() {
         Reply::Entered(name) => name,
@@ -1816,6 +1820,7 @@ async fn if_the_name_it_had_is_taken_the_conversation_counts() {
             before: Some("web".parse().unwrap()),
             conversation: Some(conversation.into()),
             window: None,
+            agent: None,
         };
         let entered = client.ask(&request).await.unwrap();
         assert_eq!(entered, Reply::Entered(expected.parse().unwrap()));
@@ -1877,6 +1882,7 @@ async fn a_session_that_comes_back_by_name_keeps_the_newer_conversation() {
         before: Some("web-2".parse().unwrap()),
         conversation: Some("2".into()),
         window: None,
+        agent: None,
     };
     let entered = web.ask(&back).await.unwrap();
     assert_eq!(entered, Reply::Entered("web-2".parse().unwrap()));
@@ -1924,6 +1930,155 @@ async fn an_older_node_is_asked_again_without_the_conversation() {
     assert_eq!(enter(&mut client, "/src/web", None).await.as_str(), "web");
     drop(client);
     assert_eq!(older.await.unwrap(), 3, "without one it is asked once");
+}
+
+/// What a mailbox says about the agent program of its last session, by name.
+async fn agents(node: &Running) -> Vec<(String, Option<String>)> {
+    let mut client = node.client().await;
+    let Reply::Status(status) = client.ask(&Request::Status).await.unwrap() else {
+        panic!("no status");
+    };
+    let agent = |(load, _): (Load, _)| (load.name.to_string(), load.agent.map(|it| it.to_string()));
+    status.mailboxes.into_iter().map(agent).collect()
+}
+
+async fn enter_as(client: &mut Client, folder: &str, before: Option<&str>, agent: Option<&str>) {
+    let request = Request::Enter {
+        folder: folder.into(),
+        before: before.map(|it| it.parse().unwrap()),
+        conversation: None,
+        window: None,
+        agent: agent.map(|it| it.parse().unwrap()),
+    };
+    let entered = client.ask(&request).await.unwrap();
+    assert!(matches!(entered, Reply::Entered(_)), "{entered:?}");
+}
+
+/// A session says which agent program it is when it enters. Its mailbox keeps that while it has no session
+/// and over a start of the node, and the next session's word counts, also if that says nothing.
+#[tokio::test]
+async fn a_mailbox_has_the_agent_program_of_its_last_session() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let (mut web, mut api) = (node.client().await, node.client().await);
+    enter_as(&mut web, "/src/web", None, Some("codex")).await;
+    enter_as(&mut api, "/src/api", None, None).await;
+    let both = [("api".into(), None), ("web".into(), Some("codex".into()))];
+    assert_eq!(agents(&node).await, both);
+    drop((web, api));
+    node.stop();
+    let node = start(&folders);
+    assert_eq!(agents(&node).await, both);
+    for (says, has) in [(Some("claude"), Some("claude")), (None, None)] {
+        let mut web = node.client().await;
+        enter_as(&mut web, "/src/web", Some("web"), says).await;
+        let agents = agents(&node).await;
+        assert_eq!(agents[1], ("web".into(), has.map(str::to_owned)));
+    }
+}
+
+/// The session of an older bark: `Enter` as 0.2.0 wrote it, without the newer fields. It gets a mailbox, and
+/// the mailbox has no agent.
+#[tokio::test]
+async fn a_session_of_an_older_bark_enters_and_has_no_agent() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let mut newer = node.client().await;
+    enter_as(&mut newer, "/src/web", None, Some("codex")).await;
+    drop(newer);
+    for (line, name) in [
+        (
+            r#"{"enter":{"folder":{"Unix":[47,115,114,99,47,119,101,98]},"before":"web"}}"#,
+            "web",
+        ),
+        (
+            r#"{"enter":{"folder":{"Unix":[47,115,114,99,47,97,112,105]},"before":null,"conversation":"c1"}}"#,
+            "api",
+        ),
+    ] {
+        let stream = tokio::net::UnixStream::connect(folders.socket())
+            .await
+            .unwrap();
+        let (read, mut write) = stream.into_split();
+        write
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+        let answer = BufReader::new(read).lines().next_line().await.unwrap();
+        assert_eq!(answer.unwrap(), format!(r#"{{"entered":"{name}"}}"#));
+    }
+    // What it had from a newer session before is gone: its last session did not say.
+    assert_eq!(
+        agents(&node).await,
+        [("api".into(), None), ("web".into(), None)]
+    );
+}
+
+/// `Enter` as the node of 0.2.0 read it: it refuses each field that it does not know.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum EnterOf020 {
+    #[allow(dead_code)]
+    Enter {
+        folder: std::ffi::OsString,
+        before: Option<SessionName>,
+        #[serde(default)]
+        conversation: Option<String>,
+    },
+}
+
+/// A newer session with a node of 0.2.0, which may run on after an update. It is asked again with one part
+/// less each time, the newest first, until it knows all of it.
+#[tokio::test]
+async fn a_node_of_an_older_bark_is_asked_again_without_the_agent() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let socket = folders.socket();
+    node.stop();
+    let _ = std::fs::remove_file(&socket);
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let older = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        let mut asked = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let reply = match serde_json::from_str::<EnterOf020>(&line) {
+                Ok(_) => Reply::Entered("web".parse().unwrap()),
+                Err(_) => Reply::Failed("not a request that this version of bark knows".into()),
+            };
+            asked.push(serde_json::from_str::<Request>(&line).unwrap());
+            let reply = serde_json::to_string(&reply).unwrap() + "\n";
+            write.write_all(reply.as_bytes()).await.unwrap();
+        }
+        asked
+    });
+    let enter = |window: Option<Process>, agent: Option<&str>| Request::Enter {
+        folder: "/src/web".into(),
+        before: None,
+        conversation: Some("one".into()),
+        window,
+        agent: agent.map(|it| it.parse().unwrap()),
+    };
+    let window = Process {
+        pid: 42,
+        started: 7,
+    };
+    let mut client = Client::connect(&folders).await.unwrap();
+    let entered = client.ask(&enter(Some(window), Some("codex"))).await;
+    assert_eq!(entered.unwrap(), Reply::Entered("web".parse().unwrap()));
+    drop(client);
+    let asked = [
+        enter(Some(window), Some("codex")),
+        enter(Some(window), None),
+        enter(None, None),
+    ];
+    assert_eq!(older.await.unwrap(), asked);
 }
 
 /// Each version knew one part more. A node gets all that it knows.

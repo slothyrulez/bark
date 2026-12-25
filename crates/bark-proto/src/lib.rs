@@ -20,7 +20,9 @@ pub use frame::{
 pub use keys::{BadSignature, MachineKey, MachineKeyError, Signature, SigningKey};
 pub use message::{Broadcast, DEPTH_MAX, Draft, HOPS_MAX, Message, Unverified, Verified};
 pub use message_id::{MessageId, MessageIdError};
-pub use name::{MachineName, NAME_MAX, NameError, SessionName};
+pub use name::{
+    AGENT_MAX, AgentName, AgentNameError, MachineName, NAME_MAX, NameError, SessionName,
+};
 pub use pairing::{
     Introduction, PAIRING_ALPN, PAIRING_MAX, PairingError, PairingRequest, PairingSecret,
 };
@@ -48,6 +50,7 @@ macro_rules! travels_as_text {
     };
 }
 
+travels_as_text!(AgentName);
 travels_as_text!(ContentType);
 travels_as_text!(MachineKey);
 travels_as_text!(MachineName);

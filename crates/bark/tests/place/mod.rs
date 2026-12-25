@@ -122,6 +122,7 @@ impl Place {
             before: None,
             conversation: None,
             window: None,
+            agent: None,
         };
         let reply = ask(&mut client, &request).await;
         assert!(matches!(reply, Reply::Entered(_)), "{reply:?}");

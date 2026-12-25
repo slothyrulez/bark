@@ -1923,6 +1923,7 @@ async fn an_old_name_does_not_open_the_mailbox_of_a_session_that_runs() {
         before: Some("web".parse().unwrap()),
         conversation: None,
         window: None,
+        agent: None,
     };
     // Nor does it get it as a free one with a default name.
     let mut client = Client::connect(&place.folders).await.unwrap();
@@ -1950,6 +1951,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
             before: Some(before.parse().unwrap()),
             conversation: None,
             window: None,
+            agent: None,
         };
         let entered = ask(&mut client, &enter).await;
         assert_eq!(
@@ -1976,6 +1978,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         before: Some("nobody".parse().unwrap()),
         conversation: None,
         window: None,
+        agent: None,
     };
     let Reply::Entered(name) = ask(&mut unsure, &enter).await else {
         panic!("it did not enter");
@@ -1995,6 +1998,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         before: Some("front".parse().unwrap()),
         conversation: None,
         window: None,
+        agent: None,
     };
     ask(&mut new, &enter).await;
     assert_eq!(ask(&mut new, &Request::IsBack).await, Reply::IsBack(false));

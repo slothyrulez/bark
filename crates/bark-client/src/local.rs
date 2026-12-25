@@ -6,9 +6,9 @@ use std::net::SocketAddr;
 use std::{fmt, io};
 
 use bark_proto::{
-    Acked, Break, Change, Checked, ContentType, Load, MachineKey, MachineName, MessageId, Notices,
-    Page, PairingNews, Presence, Queue, Reason, Renamed, Sent, SessionAddress, SessionName, Text,
-    Track,
+    Acked, AgentName, Break, Change, Checked, ContentType, Load, MachineKey, MachineName,
+    MessageId, Notices, Page, PairingNews, Presence, Queue, Reason, Renamed, Sent, SessionAddress,
+    SessionName, Text, Track,
 };
 use serde::{Deserialize, Serialize};
 use tokio::net::UnixStream;
@@ -38,6 +38,11 @@ pub enum Request {
         /// mailbox that this one has. A node that does not know this refuses it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<Process>,
+        /// Which agent program the session is, if bark knows the one that started it. In bark's own word
+        /// for it, never in that program's. The mailbox has it from then on, and none if this is left out.
+        /// A node that does not know this refuses it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentName>,
     },
     /// All of it is done, or nothing. Asked again with the same ids, it sends nothing again.
     Send {
@@ -158,6 +163,11 @@ impl Request {
         // The newest part goes first.
         if let Self::Wait { says_heard, .. } = &mut older
             && std::mem::take(says_heard)
+        {
+            return Some(older);
+        }
+        if let Self::Enter { agent, .. } = &mut older
+            && agent.take().is_some()
         {
             return Some(older);
         }

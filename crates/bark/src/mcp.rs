@@ -232,6 +232,7 @@ impl Session {
             before: self.name.clone(),
             conversation: conversation(),
             window,
+            agent: None,
         };
         let name = match client.ask(&enter).await? {
             Reply::Entered(name) => name,

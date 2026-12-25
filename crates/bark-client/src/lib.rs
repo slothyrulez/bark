@@ -20,8 +20,8 @@ pub use words::{WENT_ON, unexpected};
 
 // Parts of requests and replies.
 pub use bark_proto::{
-    Acked, Address, Break, Broadcast, Change, Checked, ContentType, DEPTH_MAX, End, Load,
-    MachineKey, MachineName, Message, MessageId, Notice, Notices, Page, PairingNews, Presence,
-    Queue, Reason, Refusal, Renamed, Sent, SessionAddress, SessionName, Step, Text, Track, Waiting,
-    Why,
+    Acked, Address, AgentName, Break, Broadcast, Change, Checked, ContentType, DEPTH_MAX, End,
+    Load, MachineKey, MachineName, Message, MessageId, Notice, Notices, Page, PairingNews,
+    Presence, Queue, Reason, Refusal, Renamed, Sent, SessionAddress, SessionName, Step, Text,
+    Track, Waiting, Why,
 };

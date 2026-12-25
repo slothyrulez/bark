@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
-use bark_proto::{NAME_MAX, Renamed, SessionName};
+use bark_proto::{AgentName, NAME_MAX, Renamed, SessionName};
 use turso::Connection;
 
 use crate::history::{self, Subject};
@@ -25,21 +25,24 @@ impl Store {
         folder: &Path,
         before: Option<&SessionName>,
     ) -> Result<SessionName, StoreError> {
-        self.enter_one_of(folder, before.as_slice(), &[], None)
+        self.enter_one_of(folder, before.as_slice(), &[], None, None)
             .await
     }
 
     /// [`enter`](Self::enter) for a session that may have had one of several. The first free one counts.
     /// The `held` ones are not free: their sessions run, and are only not back yet. `process` is its own, and
-    /// holds the mailbox for it from the same step on: the node may die right after it.
+    /// holds the mailbox for it from the same step on: the node may die right after it. `agent` is the agent
+    /// program that it says it is. The mailbox has that from the same step on too, also when it says none.
     pub async fn enter_one_of(
         &mut self,
         folder: &Path,
         before: &[&SessionName],
         held: &[SessionName],
         process: Option<&str>,
+        agent: Option<&AgentName>,
     ) -> Result<SessionName, StoreError> {
         let (now, live) = (self.now(), &self.live);
+        let agent = agent.map(AgentName::as_str);
         let key = folder.as_os_str().as_bytes().to_vec();
         let name = whole(&mut self.connection, async |step| {
             // It may have been renamed just before the node stopped, so by its old name too.
@@ -70,8 +73,8 @@ impl Store {
                 step.execute(sql, (*position,)).await?;
             }
             if let Some((position, name)) = own.or_else(unnamed) {
-                let sql = "UPDATE mailboxes SET process = ?2 WHERE position = ?1";
-                step.execute(sql, (*position, process)).await?;
+                let sql = "UPDATE mailboxes SET process = ?2, agent = ?3 WHERE position = ?1";
+                step.execute(sql, (*position, process, agent)).await?;
                 touch(step, name, now).await?;
                 return Ok(name.clone());
             }
@@ -86,10 +89,10 @@ impl Store {
                 number += 1;
             };
             // It hears only of pairings that come after it.
-            let sql = "INSERT INTO mailboxes (name, folder, used_at, process, pairings_seen)
-                VALUES (?1, ?2, ?3, ?4, (SELECT last FROM history_ends))";
-            step.execute(sql, (name.to_string(), key.clone(), now, process))
-                .await?;
+            let sql = "INSERT INTO mailboxes (name, folder, used_at, process, agent, pairings_seen)
+                VALUES (?1, ?2, ?3, ?4, ?5, (SELECT last FROM history_ends))";
+            let values = (name.to_string(), key.clone(), now, process, agent);
+            step.execute(sql, values).await?;
             Ok(name)
         })
         .await?;
@@ -256,8 +259,8 @@ impl Store {
             let (own, other): (i64, i64) = (row.get(0)?, row.get(1)?);
             drop(rows);
             for sql in [
-                "UPDATE mailboxes SET titled = '', (used_at, conversation, process) =
-                    (SELECT used_at, conversation, process FROM mailboxes WHERE position = ?1)
+                "UPDATE mailboxes SET titled = '', (used_at, conversation, process, agent) =
+                    (SELECT used_at, conversation, process, agent FROM mailboxes WHERE position = ?1)
                     WHERE position = ?2",
                 "UPDATE inbox SET mailbox = ?2 WHERE mailbox = ?1",
                 "UPDATE outbox SET from_mailbox = ?2 WHERE from_mailbox = ?1",

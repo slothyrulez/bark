@@ -75,12 +75,21 @@ fn requests() -> Vec<Request> {
             before: None,
             conversation: None,
             window: None,
+            agent: None,
         },
         Request::Enter {
             folder: "/home/me".into(),
             before: Some(name("web")),
             conversation: Some("c1".into()),
             window: Some(PROCESS),
+            agent: None,
+        },
+        Request::Enter {
+            folder: "/home/me".into(),
+            before: Some(name("web")),
+            conversation: Some("c1".into()),
+            window: Some(PROCESS),
+            agent: Some("codex".parse().unwrap()),
         },
         Request::Send {
             to: vec![("api".parse().unwrap(), id(1))],
@@ -214,6 +223,7 @@ fn status() -> Status {
         waiting: 2,
         mailbox: number,
         conversation: number.map(|_| "c1".into()),
+        agent: number.map(|_| "codex".parse().unwrap()),
     };
     let machine = |since: Option<i64>| Machine {
         label: label(),
@@ -533,7 +543,7 @@ fn a_request_with_a_field_that_is_not_known_is_refused() {
 /// above, once with it and once without.
 #[test]
 fn an_answer_of_an_older_node_is_understood() {
-    for field in ["delivered", "machines", "history", "link"] {
+    for field in ["delivered", "machines", "history", "link", "agent"] {
         let mut tried = 0;
         for reply in replies() {
             let mut reply = serde_json::to_value(reply).unwrap();

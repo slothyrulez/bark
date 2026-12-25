@@ -97,10 +97,10 @@ impl Store {
     pub async fn unended(&self, own: &MachineKey) -> Result<Unended, StoreError> {
         let now = self.now();
         let sql = "SELECT m.name, count(i.id), coalesce(sum(i.seen), 0), m.position,
-                m.conversation
+                m.conversation, m.agent
             FROM mailboxes m LEFT JOIN inbox i
                 ON i.mailbox = m.position AND i.state = ?1 AND i.expires_at > ?2
-            GROUP BY m.name, m.position, m.conversation ORDER BY m.name";
+            GROUP BY m.name, m.position, m.conversation, m.agent ORDER BY m.name";
         let values = (word(State::Waiting), now);
         let mut rows = self.connection.query(sql, values).await?;
         let mut mailboxes = Vec::new();
@@ -112,6 +112,7 @@ impl Store {
                 waiting: size(waiting),
                 mailbox: Some(row.get(3)?),
                 conversation: row.get(4)?,
+                agent: row.get::<Option<String>>(5)?.and_then(|it| it.parse().ok()),
             });
         }
         let sql = "SELECT to_session, to_machine, count(*), min(queued_at), max(held_for)

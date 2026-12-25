@@ -1,4 +1,4 @@
-use bark_proto::{MachineName, NAME_MAX, NameError, SessionName};
+use bark_proto::{AGENT_MAX, AgentName, Load, MachineName, NAME_MAX, NameError, SessionName};
 
 #[test]
 fn names_print_back_as_they_were_written() {
@@ -98,4 +98,96 @@ fn a_name_that_others_could_take_for_somebody_else_is_known() {
     for name in ["user-api", "users", "web-shop", "web"] {
         assert!(!passes(name), "{name}");
     }
+}
+
+/// The word of bark for an agent program, as in the name of its extension `bark-<agent>`. Nothing else has
+/// this form, and it is short: a program is found by it.
+#[test]
+fn an_agent_has_a_short_name_of_small_letters_and_digits_in_parts() {
+    let longest = "a".repeat(AGENT_MAX);
+    for text in [
+        "claude",
+        "codex",
+        "agy",
+        "open-code",
+        "a",
+        "7",
+        "a-1-b",
+        &longest,
+    ] {
+        assert_eq!(text.parse::<AgentName>().unwrap().to_string(), text);
+        assert_eq!(text.parse::<AgentName>().unwrap().as_str(), text);
+    }
+    let over = "a".repeat(AGENT_MAX + 1);
+    for other in [
+        "",
+        "-",
+        "-a",
+        "a-",
+        "a--b",
+        "Claude",
+        "claude code",
+        "claude_code",
+        "claude.code",
+        "claude/code",
+        "../claude",
+        "claudé",
+        "a\n",
+        "a\0",
+        &over,
+    ] {
+        assert!(other.parse::<AgentName>().is_err(), "{other:?}");
+    }
+    for c in char::MIN..=char::MAX {
+        let plain = matches!(c, 'a'..='z' | '0'..='9');
+        assert_eq!(c.to_string().parse::<AgentName>().is_ok(), plain, "{c:?}");
+        let inside = format!("a{c}b").parse::<AgentName>();
+        assert_eq!(inside.is_ok(), plain || c == '-', "{c:?} inside");
+    }
+}
+
+/// Why it is none says nothing of the text: that may be a word of another program.
+#[test]
+fn the_error_of_an_agent_name_holds_none_of_it() {
+    let error = "Zebra\u{1b}[2K".parse::<AgentName>().unwrap_err();
+    assert_eq!(error.to_string(), "not the name of an agent program");
+}
+
+/// A node tells which agent program the last session of a mailbox was, if that said so. In the form of
+/// 0.2.0 there is no such word, in either direction.
+#[test]
+fn the_load_of_a_mailbox_names_its_agent_and_an_older_one_names_none() {
+    let of_old = r#"{"name":"api","unread":1,"waiting":2,"mailbox":7,"conversation":"c"}"#;
+    let old: Load = serde_json::from_str(of_old).unwrap();
+    assert_eq!(old.agent, None);
+    assert_eq!(serde_json::to_string(&old).unwrap(), of_old);
+
+    let of_new =
+        r#"{"name":"api","unread":1,"waiting":2,"mailbox":7,"conversation":"c","agent":"codex"}"#;
+    let new: Load = serde_json::from_str(of_new).unwrap();
+    assert_eq!(new.agent, Some("codex".parse().unwrap()));
+    assert_eq!(serde_json::to_string(&new).unwrap(), of_new);
+
+    // The other way: `Load` as 0.2.0 had it reads what a newer node says, and leaves the agent out.
+    #[derive(serde::Deserialize)]
+    struct LoadOf020 {
+        name: SessionName,
+        unread: usize,
+        waiting: usize,
+        #[serde(default)]
+        mailbox: Option<i64>,
+        #[serde(default)]
+        conversation: Option<String>,
+    }
+    let read: LoadOf020 = serde_json::from_str(of_new).unwrap();
+    let all = (read.name.as_str(), read.unread, read.waiting);
+    assert_eq!(all, ("api", 1, 2));
+    assert_eq!(
+        (read.mailbox, read.conversation),
+        (Some(7), Some("c".into()))
+    );
+
+    // One that is no name of ours is not read as one.
+    let other = of_new.replace("codex", "Codex CLI");
+    assert!(serde_json::from_str::<Load>(&other).is_err());
 }

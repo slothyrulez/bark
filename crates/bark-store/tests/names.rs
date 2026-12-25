@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use bark_proto::{
-    Draft, End, MachineKey, MessageId, NAME_MAX, Refusal, SessionName, SigningKey, Text, Verified,
+    AgentName, Draft, End, Load, MachineKey, MessageId, NAME_MAX, Refusal, SessionName, SigningKey,
+    Text, Verified,
 };
 use bark_store::{Acked, Limits, Part, Receipt, Received, Renamed, Store, StoreKey, title_name};
 use tempfile::TempDir;
@@ -658,7 +659,9 @@ async fn a_conversation_comes_for_the_first_time_only_once() {
 async fn a_conversation_comes_together_with_the_mailbox_that_it_left_behind() {
     let mut node = Node::new().await;
     let (web, folder) = (name("web"), Path::new("/src/web"));
-    let window = node.store.enter_one_of(folder, &[], &[], Some("window"));
+    let window = node
+        .store
+        .enter_one_of(folder, &[], &[], Some("window"), None);
     assert_eq!(window.await.unwrap(), web);
     let comes = node.store.comes("one", Some("background"), Some(&web));
     comes.await.unwrap();
@@ -684,12 +687,15 @@ async fn a_conversation_of_an_older_bark_does_not_come_for_the_first_time() {
     let made = all
         .iter()
         .position(|step| step.contains("CREATE TABLE conversations"));
-    let older = &all[..made.unwrap()];
-    let mut store = Store::open_with(&path, &key, older).await.unwrap();
-    for folder in ["/src/web", "/src/api"] {
-        store.enter(Path::new(folder), None).await.unwrap();
-    }
-    store.remember(&name("web"), "one").await.unwrap();
+    // As that bark wrote them: today's would name a column that was not there.
+    let mut older = all[..made.unwrap()].to_vec();
+    let filled = format!(
+        "{}; INSERT INTO mailboxes (name, folder, used_at, conversation) VALUES
+        ('web', X'2f7372632f776562', 0, 'one'), ('api', X'2f7372632f617069', 0, NULL)",
+        older[older.len() - 1]
+    );
+    *older.last_mut().unwrap() = &filled;
+    let store = Store::open_with(&path, &key, &older).await.unwrap();
     store.close().await.unwrap();
     let store = Store::open(&path, &key).await.unwrap();
     assert!(store.has_come("one").await.unwrap());
@@ -810,13 +816,120 @@ async fn a_name_that_is_in_use_or_of_another_folder_is_not_taken_over() {
     assert_eq!(node.take_over("web", "web").await, Renamed::Taken);
 }
 
+/// Which agent program each mailbox had last, by name.
+async fn agents(node: &Node) -> Vec<(String, Option<String>)> {
+    let key = SigningKey::from_bytes(&[1; 32]).machine_key();
+    let mailboxes = node.store.unended(&key).await.unwrap().mailboxes;
+    let agent = |load: Load| (load.name.to_string(), load.agent.map(|it| it.to_string()));
+    mailboxes.into_iter().map(agent).collect()
+}
+
+fn agent(name: &str) -> AgentName {
+    name.parse().unwrap()
+}
+
+/// A session says which agent program it is when it enters. The mailbox keeps that of its last session, also
+/// while it has none and over a start of the node: one that only enters at its next call can then be woken.
+#[tokio::test]
+async fn the_agent_of_a_mailbox_is_that_of_its_last_session() {
+    let mut node = Node::new().await;
+    let folder = Path::new("/src/web");
+    let (web, codex, claude) = (name("web"), agent("codex"), agent("claude"));
+    let entered = node
+        .store
+        .enter_one_of(folder, &[], &[], Some("1"), Some(&codex));
+    assert_eq!(entered.await.unwrap(), web);
+    // One that an older session entered, or a program that bark does not know.
+    let other = node.store.enter_one_of(folder, &[], &[], Some("2"), None);
+    assert_eq!(other.await.unwrap(), name("web-2"));
+    let both = [("web".into(), Some("codex".into())), ("web-2".into(), None)];
+    assert_eq!(agents(&node).await, both);
+    node.leave("web").await;
+    node = node.reopen().await;
+    assert_eq!(agents(&node).await, both);
+    // What the next one says counts, also when it says nothing. From the same step on.
+    let said = [
+        (Some(&claude), Some("claude")),
+        (None, None),
+        (Some(&codex), Some("codex")),
+    ];
+    for (said, shown) in said {
+        let before = [&web];
+        let entered = node
+            .store
+            .enter_one_of(folder, &before, &[], Some("3"), said)
+            .await;
+        assert_eq!(entered.unwrap(), web);
+        assert_eq!(agents(&node).await[0].1.as_deref(), shown);
+        node.leave("web").await;
+    }
+    assert_eq!(agents(&node).await[1].1, None);
+}
+
+/// The session keeps what it is when it takes the name and the mail of a closed one.
+#[tokio::test]
+async fn the_agent_goes_along_when_a_session_takes_over_a_mailbox() {
+    let mut node = Node::new().await;
+    let folder = Path::new("/src/web");
+    let (claude, codex) = (agent("claude"), agent("codex"));
+    let closed = node
+        .store
+        .enter_one_of(folder, &[], &[], None, Some(&claude));
+    assert_eq!(closed.await.unwrap(), name("web"));
+    let own = node
+        .store
+        .enter_one_of(folder, &[], &[], None, Some(&codex));
+    assert_eq!(own.await.unwrap(), name("web-2"));
+    node.leave("web").await;
+    assert_eq!(node.take_over("web-2", "web").await, Renamed::Done);
+    assert_eq!(agents(&node).await, [("web".into(), Some("codex".into()))]);
+}
+
+/// A database of 0.2.0 has no agent for any mailbox, and gets one when a session says it.
+#[tokio::test]
+async fn a_database_of_an_older_bark_has_no_agents_and_takes_them() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("bark.db");
+    let key = StoreKey::from_bytes(&[7; 32]);
+    // The nine steps that 0.2.0 had, and a mailbox as it wrote one.
+    let mut older = Store::migrations()[..9].to_vec();
+    let filled = format!(
+        "{}; INSERT INTO mailboxes (name, folder, used_at) VALUES ('web', X'2f7372632f776562', 0)",
+        older[8]
+    );
+    older[8] = &filled;
+    Store::open_with(&path, &key, &older)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    let mut store = Store::open(&path, &key).await.unwrap();
+    let own = SigningKey::from_bytes(&[1; 32]).machine_key();
+    let loads = store.unended(&own).await.unwrap().mailboxes;
+    assert_eq!(loads.len(), 1);
+    assert_eq!((loads[0].name.as_str(), &loads[0].agent), ("web", &None));
+    let web = name("web");
+    let codex = agent("codex");
+    let before = [&web];
+    let entered = store
+        .enter_one_of(Path::new("/src/web"), &before, &[], None, Some(&codex))
+        .await;
+    assert_eq!(entered.unwrap(), web);
+    let loads = store.unended(&own).await.unwrap().mailboxes;
+    assert_eq!(loads[0].agent, Some(codex));
+}
+
 #[tokio::test]
 async fn the_process_of_a_mailbox_is_that_of_its_last_session() {
     let mut node = Node::new().await;
     let web = name("web");
     assert_eq!(node.store.process_of(&web).await.unwrap(), None);
     let folder = Path::new("/src/web");
-    let entered = node.store.enter_one_of(folder, &[], &[], Some("1")).await;
+    let entered = node
+        .store
+        .enter_one_of(folder, &[], &[], Some("1"), None)
+        .await;
     assert_eq!(entered.unwrap(), web);
     assert_eq!(node.rename("web", "front").await, Renamed::Done);
     node = node.reopen().await;
@@ -829,7 +942,7 @@ async fn the_process_of_a_mailbox_is_that_of_its_last_session() {
         node.leave("front").await;
         let entered = node
             .store
-            .enter_one_of(folder, &[&front], &[], process)
+            .enter_one_of(folder, &[&front], &[], process, None)
             .await;
         assert_eq!(entered.unwrap(), name("front"));
         let its = node.store.process_of(&web).await.unwrap();
@@ -919,8 +1032,14 @@ async fn a_mailbox_that_is_held_is_not_free() {
     node.leave("web").await;
     let (web, folder) = (name("web"), Path::new("/src/web"));
     let held = [web.clone()];
-    let other = node.store.enter_one_of(folder, &[&web], &held, None).await;
+    let other = node
+        .store
+        .enter_one_of(folder, &[&web], &held, None, None)
+        .await;
     assert_eq!(other.unwrap(), name("web-2"));
-    let own = node.store.enter_one_of(folder, &[&web], &[], None).await;
+    let own = node
+        .store
+        .enter_one_of(folder, &[&web], &[], None, None)
+        .await;
     assert_eq!(own.unwrap(), web);
 }
