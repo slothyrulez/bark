@@ -45,6 +45,8 @@ bark extension 1
 - **`<version>`** is two or three numbers of at most five digits, with dots between them. Before a release it may go on with
   `-`, a word in small letters and perhaps a number, as in `0.3.0-rc.1`: at most 20 characters after the `-`.
 - **`<commit>`** is 7 to 40 digits and letters from a to f, with `-dirty` after them if it was built from changed files.
+- **The report shows the word before a release only if bark knows it**, as it does `rc`, `alpha` and `beta`. For any other
+  word it shows `***`: `0.3.0-***`.
 - **The second line is `bark extension 1`.** The number is that of this page. It goes up when bark expects of an extension what
   one written for the old number does not do. An extension with another number is asked nothing more, and the report says
   which one it is and `made for another bark`. In bark's repository, `bark_client::EXTENSION` is both lines after the name.
@@ -60,7 +62,8 @@ bark extension 1
 - **The other lines are fixed sentences of the extension**, such as `Server: starts this bark`. No value from a settings file,
   no text that the agent program printed, no path, no address, no token. bark replaces every word that it does not know by
   `***`, and takes out what a terminal would not show as it is. But the extension is the one that knows what is private there.
-- **At most 20 lines of 200 characters.** bark cuts the rest.
+- **At most 20 lines of 200 characters.** bark cuts the rest. It reads 16 KiB at most, and a last line that ends there
+  without its line end is not shown: its start could read as something else.
 - **Within 9 seconds.** The extension asks its agent program with limits of its own, and ends it when they are over. bark
   waits 10 seconds for `state` and 5 for `--version`. Then it ends the extension, and with it what the extension started,
   as far as that has not left the extension's group of processes.
@@ -79,7 +82,7 @@ Server: missing
 
 In the report, each extension has a line with its version, a line with the version of its agent program, and a part with the
 other lines of `state`. The titles are the names of the files. Somebody chose such a name, so one with a word that bark does
-not know is shown as `bark-***`.
+not know is shown as `bark-***`. A number is such a word too: in a name it may be an address or a birthday.
 
 | The extension | The report says |
 |---|---|
