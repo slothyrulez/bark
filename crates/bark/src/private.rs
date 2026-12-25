@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::LazyLock;
 
-use bark_node::{MachineKey, MessageId, SessionName};
+use bark_node::{MachineKey, MessageId, SessionName, is_version};
 
 /// For whatever is not known.
 pub const HIDDEN: &str = "***";
@@ -95,11 +95,58 @@ impl Names {
 }
 
 /// The name of the file of an extension, such as `bark-claude`. Somebody chose that name, and it may be that of
-/// a person or of a customer: it is shown if bark knows each word of it.
+/// a person or of a customer: it is shown if bark knows each word of it. A number is no such word: in a name
+/// it may be an address, a telephone or a birthday.
 pub fn extension(agent: &str) -> String {
-    let harmless = |part| is_short_number(part) || KNOWN.contains(part);
-    let agent = Some(agent).filter(|agent| agent.split('-').all(harmless));
+    let agent = Some(agent).filter(|agent| agent.split('-').all(|part| KNOWN.contains(part)));
     format!("bark-{}", agent.unwrap_or(HIDDEN))
+}
+
+/// Which one bark, its node or an extension says it is: `0.2.0`, or `0.2.0 (1a2b3c4)` with the commit it was
+/// built from, `-dirty` after it if files were changed. `None` if it says anything else.
+pub fn own_version(said: &str) -> Option<String> {
+    let (shown, whole) = own(said);
+    whole.then_some(shown)
+}
+
+/// The same for a line that is always there: what is no version or no commit is hidden.
+pub fn own_version_or_hidden(said: &str) -> String {
+    own(said).0
+}
+
+/// As much of it as may be shown, and whether that is all of it.
+fn own(said: &str) -> (String, bool) {
+    let (version, commit) = match said.split_once(' ') {
+        Some((version, commit)) => (version, Some(commit)),
+        None => (said, None),
+    };
+    let is_commit = |commit: &str| {
+        let commit = commit.strip_prefix('(').and_then(|it| it.strip_suffix(')'));
+        let commit = commit.map(|it| it.strip_suffix("-dirty").unwrap_or(it));
+        let fits = |it: u8| it.is_ascii_digit() || (b'a'..=b'f').contains(&it);
+        commit.is_some_and(|it| (7..=40).contains(&it.len()) && it.bytes().all(fits))
+    };
+    let (is_one, version) = match is_version(version) {
+        true => (true, shown(version)),
+        false => (false, HIDDEN.into()),
+    };
+    match commit {
+        None => (version, is_one),
+        Some(commit) if is_commit(commit) => (format!("{version} {commit}"), is_one),
+        Some(_) => (format!("{version} ({HIDDEN})"), false),
+    }
+}
+
+/// A version, with the word that it has before a release only if bark knows that word.
+pub fn shown(version: &str) -> String {
+    let Some((numbers, early)) = version.split_once('-') else {
+        return version.into();
+    };
+    let word = early.trim_end_matches(|it: char| it == '.' || it.is_ascii_digit());
+    match is_known(word) {
+        true => version.into(),
+        false => format!("{numbers}-{HIDDEN}"),
+    }
 }
 
 /// From 1.
@@ -120,7 +167,7 @@ fn is_short_number(word: &str) -> bool {
     (1..=5).contains(&word.len()) && word.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-pub fn is_known(word: &str) -> bool {
+fn is_known(word: &str) -> bool {
     let word = word.strip_suffix("'s").unwrap_or(word).to_lowercase();
     let parts = word.split(['-', '_', ':', '(', ')']);
     word.is_ascii()
@@ -141,8 +188,8 @@ fn is_place(word: &str) -> bool {
         && at.split(':').all(is_short_number)
 }
 
-/// Of a program or a system: numbers with dots, a commit in brackets, and known words.
-pub fn version(text: &str) -> String {
+/// Which release a system says it is: numbers with dots, a commit in brackets, and known words.
+pub fn release(text: &str) -> String {
     let part = |part: &str| {
         let is_number = part
             .bytes()

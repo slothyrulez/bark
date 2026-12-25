@@ -309,6 +309,43 @@ fn it_works_when_the_node_is_silent() {
     assert!(began.elapsed().as_secs() < 12, "it asks only once");
 }
 
+/// bark, its node and each extension say which one they are in the same form, and the same rule shows it:
+/// a version, and in brackets the commit that it was built from. Whatever else stands there is hidden.
+#[test]
+fn the_version_of_the_node_is_shown_as_that_of_an_extension() {
+    for (says, shown) in [
+        ("0.2.0", "0.2.0"),
+        ("0.2.0 (14df550)", "0.2.0 (14df550)"),
+        ("0.2.0 (14df550-dirty)", "0.2.0 (14df550-dirty)"),
+        ("0.3.0-rc.1 (abc1234)", "0.3.0-rc.1 (abc1234)"),
+        ("0.3.0-zebra.1 (abc1234)", "0.3.0-*** (abc1234)"),
+        ("0.2.0 (zebra)", "0.2.0 (***)"),
+        ("0.2.0 (abc12)", "0.2.0 (***)"),
+        ("0.2.0 (192.0.2.77)", "0.2.0 (***)"),
+        ("0.2.0 (abc1234) zebra", "0.2.0 (***)"),
+        ("0.2.0 abc1234", "0.2.0 (***)"),
+        ("192.0.2.77", "***"),
+        ("192.0.2.77 (abc1234)", "*** (abc1234)"),
+        ("zebra", "***"),
+        ("", "***"),
+    ] {
+        let user = User::new();
+        node(&user.place, vec![("version", json!({"version": says}))]);
+        has(&user.report(), &format!("Node: {shown}"));
+    }
+}
+
+/// As whoever built it named the commit: `make install` says `-dirty` when files were changed.
+#[test]
+fn it_says_which_bark_it_is() {
+    let version = env!("CARGO_PKG_VERSION");
+    let own = match option_env!("BARK_COMMIT") {
+        None | Some("") => version.to_owned(),
+        Some(commit) => format!("{version} ({commit})"),
+    };
+    has(&User::new().report(), &format!("bark: {own}"));
+}
+
 #[test]
 fn it_works_with_an_older_node() {
     let user = User::new();
@@ -380,15 +417,15 @@ fn each_extension_next_to_bark_says_its_version_and_that_of_its_agent_program() 
 
     user.extension("bark-two", "echo 'agent: not found'");
     let state = "printf 'agent: 4.5.6\\nServer: starts this bark\\nHooks: missing\\n'";
-    user.extension("bark-one-1", state);
+    user.extension("bark-one-more", state);
     let report = user.report();
     let lines = [
-        "bark-one-1: 1.2.3 (abc1234)",
-        "bark-one-1, agent program: 4.5.6",
+        "bark-one-more: 1.2.3 (abc1234)",
+        "bark-one-more, agent program: 4.5.6",
         "bark-two: 1.2.3 (abc1234)",
         "bark-two, agent program: not found",
         "System: ",
-        "== bark-one-1\n\nServer: starts this bark\nHooks: missing\n\n== Settings",
+        "== bark-one-more\n\nServer: starts this bark\nHooks: missing\n\n== Settings",
     ];
     let mut rest = report.as_str();
     for line in lines {
@@ -405,7 +442,7 @@ fn each_extension_next_to_bark_says_its_version_and_that_of_its_agent_program() 
         "--version".into(),
         format!("--bark {} state", user.bark().display()),
     ];
-    assert_eq!(user.calls("bark-one-1"), asked);
+    assert_eq!(user.calls("bark-one-more"), asked);
     assert_eq!(user.calls("bark-two"), asked);
 }
 
@@ -460,9 +497,14 @@ fn a_program_with_such_a_name_that_is_not_of_bark_gets_one_question() {
         "echo 'NAME 1.2.3 (-dirty)'; echo 'bark extension 1'",
         "true",
     ];
+    // Names of words that bark knows, so that the report tells them apart.
+    let words = include_str!("../src/known_words.txt").lines();
+    let words: Vec<_> = words
+        .filter(|word| word.len() > 3 && word.bytes().all(|it| it.is_ascii_lowercase()))
+        .collect();
     let name = |at: usize| match at {
         0 => "bark-server".to_owned(),
-        at => format!("bark-a-{at}"),
+        at => format!("bark-a-{}", words[at]),
     };
     for (at, says) in others.iter().enumerate() {
         user.beside(&name(at), &says.replace("NAME", &name(at)));
@@ -556,6 +598,47 @@ fn the_name_of_a_file_is_shown_only_as_far_as_bark_knows_it() {
     user.beside("bark-acme-zebra", "echo 'bark-acme-zebra 0.3.1'");
     has(&user.report(), "bark-***: not an extension of bark");
     fs::remove_file(user.programs.path().join("bark-acme-zebra")).unwrap();
+
+    // A number may be an address, a telephone or a birthday. No part of a name is shown for being one.
+    let numbered = [
+        "bark-192-0-2-77",
+        "bark-34-600-123-456",
+        "bark-zen-24-12-1980",
+        "bark-one-1",
+        "bark-7",
+    ];
+    for name in numbered {
+        user.extension(name, "echo 'agent: 4.5.6'; echo 'Server: missing'");
+    }
+    user.extension(
+        "bark-one-more",
+        "echo 'agent: 4.5.6'; echo 'Server: missing'",
+    );
+    let report = user.report();
+    for part in [
+        "192",
+        "77",
+        "600",
+        "456",
+        "1980",
+        "bark-one-1",
+        "bark-7",
+        "bark-zen",
+    ] {
+        assert!(!report.contains(part), "{part} is in\n{report}");
+    }
+    let shown = |line: &str| report.lines().filter(|its| *its == line).count();
+    assert_eq!(
+        shown("bark-***: 1.2.3 (abc1234)"),
+        numbered.len(),
+        "{report}"
+    );
+    assert_eq!(shown("== bark-***"), numbered.len(), "{report}");
+    has(&report, "bark-one-more: 1.2.3 (abc1234)");
+    has(&report, "== bark-one-more");
+    for name in numbered.iter().chain(&["bark-one-more"]) {
+        fs::remove_file(user.programs.path().join(name)).unwrap();
+    }
 
     user.beside("bark-zebra", "exec sleep 60");
     let ran = user.run();

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use bark_node::{Answer, CONTRACT, Unanswered, ask, is_version};
 
-use crate::private::{HIDDEN, Names, is_known};
+use crate::private::{Names, own_version, shown};
 
 /// How long an extension may take to say which one it is, and to say how its agent program is set up. For
 /// that it asks the agent program, with a limit of its own: `AGENT` in the `setup.rs` of `bark-claude` and of
@@ -111,38 +111,6 @@ pub fn version(name: &str) -> Result<String, String> {
         (Some(own), Some(contract)) if whole && contract == CONTRACT.to_string() => Ok(own),
         (Some(own), Some(_)) if whole => Err(format!("{own}, made for another bark")),
         _ => Err("not an extension of bark".into()),
-    }
-}
-
-/// What an extension says after its name, as a report shows it: `0.2.0`, or `0.2.0 (1a2b3c4)` with the commit it
-/// was built from, `-dirty` after it if files were changed. Nothing else fits, so that nothing else is shown.
-fn own_version(said: &str) -> Option<String> {
-    let (version, commit) = match said.split_once(' ') {
-        Some((version, commit)) => (version, Some(commit)),
-        None => (said, None),
-    };
-    let is_commit = |commit: &str| {
-        let commit = commit.strip_prefix('(').and_then(|it| it.strip_suffix(')'));
-        let commit = commit.map(|it| it.strip_suffix("-dirty").unwrap_or(it));
-        let fits = |it: u8| it.is_ascii_digit() || (b'a'..=b'f').contains(&it);
-        commit.is_some_and(|it| (7..=40).contains(&it.len()) && it.bytes().all(fits))
-    };
-    if !is_version(version) || !commit.is_none_or(is_commit) {
-        return None;
-    }
-    let commit = commit.map(|commit| format!(" {commit}"));
-    Some(shown(version) + &commit.unwrap_or_default())
-}
-
-/// A version, with the word that it has before a release only if bark knows that word.
-fn shown(version: &str) -> String {
-    let Some((numbers, early)) = version.split_once('-') else {
-        return version.into();
-    };
-    let word = early.trim_end_matches(|it: char| it == '.' || it.is_ascii_digit());
-    match is_known(word) {
-        true => version.into(),
-        false => format!("{numbers}-{HIDDEN}"),
     }
 }
 

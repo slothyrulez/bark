@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use rustix::system::uname;
 
 use crate::extension;
-use crate::private::{self, HIDDEN, Names, version};
+use crate::private::{self, HIDDEN, Names, own_version_or_hidden};
 use crate::report::{Done, ask_if_running, print};
 use crate::words::refused;
 
@@ -82,7 +82,7 @@ type Lines = Vec<String>;
 /// asked again.
 fn ask(names: &mut Names) -> (String, Lines, Lines) {
     let node = match ask_if_running(&Request::Version) {
-        Ok(Some(Reply::Version(its))) => version(&its),
+        Ok(Some(Reply::Version(its))) => own_version_or_hidden(&its),
         Ok(Some(_)) => "does not say, so it is an older one".into(),
         Ok(None) => {
             return (
@@ -141,7 +141,7 @@ fn odd(reply: Result<Option<Reply>, Box<dyn std::error::Error>>, names: &mut Nam
 /// program. Their titles are the names of the files as far as bark knows their words, never a word of the
 /// extension.
 fn versions(node: &str, names: &mut Names) -> (Lines, Vec<(String, Lines)>) {
-    let mut lines = vec![format!("bark: {}", version(&VERSION))];
+    let mut lines = vec![format!("bark: {}", own_version_or_hidden(&VERSION))];
     if !node.is_empty() {
         lines.push(format!("Node: {node}"));
     }
@@ -165,8 +165,8 @@ fn versions(node: &str, names: &mut Names) -> (Lines, Vec<(String, Lines)>) {
             Err(why) => lines.push(format!("{file}: {why}")),
         }
     }
-    let release = uname();
-    let release = version(&release.release().to_string_lossy());
+    let system = uname();
+    let release = private::release(&system.release().to_string_lossy());
     let (system, machine) = (std::env::consts::OS, std::env::consts::ARCH);
     lines.push(format!("System: {system} {release}, {machine}"));
     (lines, parts)
