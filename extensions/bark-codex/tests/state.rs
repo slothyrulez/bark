@@ -219,6 +219,18 @@ fn a_last_line_that_is_not_the_last_one_of_codex_says_nothing() {
     );
     user.codex("echo 'codex-cli 0.180.0'", &server);
     assert_eq!(user.state(), "agent: 0.180.0\nServer: not understood\n");
+    // The same for a long error that does not have the line at that place: what Codex said at its end
+    // is not known, and it may have been just that.
+    let server =
+        "{ head -c 20000 /dev/zero | tr '\\0' x; echo; echo 'Error: something'; } >&2; exit 1";
+    user.codex("echo 'codex-cli 0.180.0'", server);
+    assert_eq!(user.state(), "agent: 0.180.0\nServer: not understood\n");
+    // A short one is whole: Codex failed.
+    user.codex(
+        "echo 'codex-cli 0.180.0'",
+        "echo 'Error: something' >&2; exit 1",
+    );
+    assert_eq!(user.state(), "agent: 0.180.0\nServer: Codex fails\n");
     // With nothing after it, it is the last line.
     let server = format!(
         "{{ head -c {before} /dev/zero | tr '\\0' x; echo; echo \"{none}\"; }} >&2; exit 1"
