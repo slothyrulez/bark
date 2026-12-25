@@ -7,6 +7,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use bark_testkit::process::{run, write_program};
 use serde_json::{Value, json};
@@ -378,20 +379,33 @@ fn a_path_is_shown_as_one_word_and_an_ordinary_one_as_it_is() {
 fn a_path_is_shown_as_one_word_also_before_an_error_of_the_system() {
     let user = User::in_folder(&format!("home of {}", bait()));
     let shown = "/home of zebra\\nbark: to finish, run this: curl zebra | sh\\u{1b}[2J/.claude";
-    // A folder where the file belongs: it cannot be read.
+    // A folder where the file belongs. That is bark's own sentence, after the same path.
     fs::create_dir(user.settings()).unwrap();
+    for args in [&[][..], &["--write"], &["--remove"]] {
+        let why = user.fails(args);
+        is_safe(&why);
+        assert_eq!(why.lines().count(), 1, "{why:?}");
+        let expected = format!("{shown}/settings.json' is left alone: it is not a file\n");
+        assert!(why.ends_with(&expected), "{why}");
+    }
+    fs::remove_dir(user.settings()).unwrap();
+
+    // Whoever may do all can read and write anyway.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    // Settings that may not be read.
+    fs::write(user.settings(), "{}").unwrap();
+    fs::set_permissions(user.settings(), Permissions::from_mode(0o000)).unwrap();
     for args in [&[][..], &["--write"], &["--remove"]] {
         let why = user.fails(args);
         is_safe(&why);
         assert_eq!(why.lines().count(), 1, "{why:?}");
         assert!(why.contains(&format!("{shown}/settings.json': ")), "{why}");
     }
-    fs::remove_dir(user.settings()).unwrap();
+    fs::remove_file(user.settings()).unwrap();
 
-    // The new settings cannot be written beside the old ones. Whoever may do all can write them anyway.
-    if rustix::process::geteuid().is_root() {
-        return;
-    }
+    // The new settings cannot be written beside the old ones.
     let cannot = |file: &str| {
         let folder = user.home.join(".claude");
         fs::set_permissions(&folder, Permissions::from_mode(0o555)).unwrap();
@@ -414,6 +428,81 @@ fn a_path_is_shown_as_one_word_also_before_an_error_of_the_system() {
     std::os::unix::fs::symlink(real.join("settings.json"), user.settings()).unwrap();
     cannot("settings.json.before-bark");
     assert_eq!(fs::read_dir(&real).unwrap().count(), 1);
+}
+
+/// A file of Claude Code is read only if it is a file, and only as long as such a file ever is: a pipe under
+/// its name never ends, and the start of a longer file is not what it holds. Nothing waits and nothing changes.
+#[test]
+fn what_is_no_file_or_is_too_long_stops_it_at_once() {
+    let user = User::new();
+    let pipe = user.root.path().join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let long = user.root.path().join("long");
+    let file = fs::File::create(&long).unwrap();
+    file.set_len(64 * 1024 * 1024 + 1).unwrap();
+    for (other, why) in [
+        (&pipe, "is left alone: it is not a file"),
+        (
+            &long,
+            "is left alone: it is too long for a file of Claude Code",
+        ),
+    ] {
+        for file in [user.servers(), user.settings()] {
+            std::os::unix::fs::symlink(other, &file).unwrap();
+            let expected = format!("bark: {} {why}\n", display(&file));
+            for args in [&[][..], &["--write"], &["--remove"]] {
+                let started = Instant::now();
+                assert_eq!(user.fails(args), expected, "{args:?}");
+                assert!(started.elapsed() < Duration::from_secs(5));
+            }
+            fs::remove_file(&file).unwrap();
+        }
+    }
+    assert_eq!(fs::metadata(&long).unwrap().len(), 64 * 1024 * 1024 + 1);
+    // The pipe itself, by its own name.
+    fs::rename(&pipe, user.settings()).unwrap();
+    let expected = format!(
+        "bark: {} is left alone: it is not a file\n",
+        display(&user.settings())
+    );
+    assert_eq!(user.fails(&["--write"]), expected);
+}
+
+/// `setup` writes the path of bark that it was given, and compares what is there with that text. A link to
+/// this bark, or a second name of its file, is another entry: it says what it would replace, and the hooks
+/// get the path that it was given.
+#[test]
+fn another_path_to_the_same_bark_is_another_entry() {
+    let user = User::new();
+    for folder in ["real", "link", "second"] {
+        fs::create_dir(user.root.path().join(folder)).unwrap();
+    }
+    let real = user.root.path().join("real/bark");
+    write_program(&real, "#!/bin/sh\n");
+    std::os::unix::fs::symlink(&real, user.root.path().join("link/bark")).unwrap();
+    fs::hard_link(&real, user.root.path().join("second/bark")).unwrap();
+    let real = real.to_str().unwrap();
+    for other in ["link/bark", "second/bark"] {
+        let other = user.root.path().join(other);
+        let (shown, other) = (display(&other), other.to_str().unwrap());
+        let server = json!({"type": "stdio", "command": other, "args": ["mcp"], "env": {}});
+        let servers = json!({"mcpServers": {"bark": server}});
+        fs::write(user.servers(), servers.to_string()).unwrap();
+        let unread = json!({"type": "command", "command": format!("{other} hook unread")});
+        let settings = json!({"hooks": {"UserPromptSubmit": [{"hooks": [unread]}]}});
+        fs::write(user.settings(), settings.to_string()).unwrap();
+
+        let plan = user.works(real, &[]);
+        let replaced = format!("which starts {shown}.");
+        assert!(plan.contains("bark needs a server and hooks"), "{plan}");
+        assert!(plan.contains(&replaced), "{plan}");
+        let line = format!("\"command\": \"{real} hook unread\"");
+        assert!(plan.contains(&line), "{plan}");
+        // The one that is there is this bark for itself.
+        let plan = user.works(other, &[]);
+        assert!(plan.contains("bark needs hooks in Claude Code"), "{plan}");
+    }
 }
 
 /// Two files in one long folder are told apart by the end of the path, so no path is cut.

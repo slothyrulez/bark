@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use bark_client::shown::{self, path, said, visible};
 use bark_client::{
-    ASK_SLACK, Client, Folders, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, ask,
-    is_version, on_path,
+    ASK_SLACK, Client, Folders, NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_WITHIN, Unanswered,
+    ask, is_version, on_path, read_file, same_file,
 };
 use serde_json::{Map, Value, json};
 
@@ -20,10 +20,12 @@ use crate::PATIENCE;
 
 /// In seconds, 7 days. Claude Code ends a hook after that.
 const WAIT: u32 = 604_800;
-/// How long Claude Code may need to say its version, for `state`. bark does not wait longer than
-/// `STATE_PATIENCE` for all of `state`, so a change that goes over it does not build.
+/// How long Claude Code may need to say its version, for `state`. All of `state` must be done within
+/// `STATE_WITHIN`, so a change that goes over it does not build.
 const AGENT: Duration = Duration::from_secs(5);
-const _: () = assert!((AGENT.as_millis() + ASK_SLACK.as_millis()) < STATE_PATIENCE.as_millis());
+const _: () = assert!((AGENT.as_millis() + ASK_SLACK.as_millis()) <= STATE_WITHIN.as_millis());
+/// More than Claude Code ever keeps in one of its files. A longer one is not read, not even its start.
+const LONGEST: u64 = 64 * 1024 * 1024;
 
 const ADD: [&str; 6] = ["mcp", "add", "--scope", "user", "bark", "--"];
 const REMOVE: [&str; 5] = ["mcp", "remove", "--scope", "user", "bark"];
@@ -73,7 +75,8 @@ fn stands(change: Change, program: &Path) -> Result<Stands<'_>> {
         let program = said(program, true);
         return Err(format!("{program} must have the name `bark`, so nothing changed").into());
     }
-    let server = server(&servers, program)?;
+    // By the text: `setup` writes the path that it was given, and says so when another one is there.
+    let server = server(&servers, |command| command == program)?;
     let hooks = match change {
         Change::Remove => Vec::new(),
         _ => hooks(program),
@@ -257,13 +260,15 @@ pub fn state(program: &Path) -> Vec<String> {
         return lines;
     };
     let program = program.to_string_lossy();
-    let server = match server(&servers, &program) {
+    let server = match server(&servers, |command| is_this(command, &program)) {
         Ok(Server::Missing) => "missing",
         Ok(Server::Old { .. }) => "starts another bark than this one",
         Ok(Server::Current) => "starts this bark",
         Err(_) => "not understood",
     };
-    let hooks = match changed(&settings, &hooks(&program)) {
+    // The settings may name this bark by another path. Then they are as `bark setup` makes them for that one.
+    let named = named(&settings).filter(|named| is_this(named, &program));
+    let hooks = match changed(&settings, &hooks(named.as_deref().unwrap_or(&program))) {
         Ok(None) => "as `bark setup` makes them",
         Ok(Some(_)) => "not as `bark setup` makes them",
         Err(_) => "not understood",
@@ -295,6 +300,18 @@ fn agent() -> String {
     };
     let version = said.lines().find_map(version);
     version.unwrap_or_else(|| "says nothing".into())
+}
+
+/// Whether a path in a file of Claude Code names the bark that asks: by the same text, or because both are
+/// names of one file, through a link or as a second name. For a report, which only looks.
+fn is_this(command: &str, program: &str) -> bool {
+    command == program || same_file(Path::new(command), Path::new(program))
+}
+
+/// The path by which the first hook of bark in these settings names it.
+fn named(settings: &Path) -> Option<String> {
+    let settings = Value::Object(read(settings).ok()??);
+    all_hooks(&settings).find_map(bark_of)
 }
 
 fn is_off(settings: &Object) -> bool {
@@ -387,29 +404,37 @@ fn is_bark(path: &str) -> bool {
 
 /// Whether the hook runs bark and nothing else. The user may have made a longer command of it.
 fn is_own(hook: &Value) -> bool {
+    bark_of(hook).is_some()
+}
+
+/// The path of bark in a hook that runs bark and nothing else.
+fn bark_of(hook: &Value) -> Option<String> {
     let command = hook["command"].as_str().unwrap_or_default();
     let program = command
         .strip_suffix(" hook wait")
-        .or_else(|| command.strip_suffix(" hook unread"));
-    program.is_some_and(|program| {
-        let inner = program
-            .strip_prefix('\'')
-            .and_then(|rest| rest.strip_suffix('\''));
-        let path = inner.map_or_else(|| program.into(), |inner| inner.replace(r"'\''", "'"));
-        is_bark(&path) && quoted(&path) == program
-    })
+        .or_else(|| command.strip_suffix(" hook unread"))?;
+    let inner = program
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''));
+    let path = inner.map_or_else(|| program.into(), |inner| inner.replace(r"'\''", "'"));
+    (is_bark(&path) && quoted(&path) == program).then_some(path)
 }
 
-/// Names the hooks that run bark in some other way, which stay as they are.
-fn similar(settings: &Path) -> Result<String> {
-    let settings = Value::Object(read(settings)?.unwrap_or_default());
+/// Every hook of the events that bark uses, whoever wrote it.
+fn all_hooks(settings: &Value) -> impl Iterator<Item = &Value> {
     let groups = EVENTS
         .iter()
         .filter_map(|event| settings["hooks"][event].as_array());
     let hooks = groups
         .flatten()
         .filter_map(|group| group["hooks"].as_array());
-    let similar = hooks.flatten().filter(|hook| !is_own(hook));
+    hooks.flatten()
+}
+
+/// Names the hooks that run bark in some other way, which stay as they are.
+fn similar(settings: &Path) -> Result<String> {
+    let settings = Value::Object(read(settings)?.unwrap_or_default());
+    let similar = all_hooks(&settings).filter(|hook| !is_own(hook));
     let commands = similar.filter_map(|hook| hook["command"].as_str());
     Ok(commands
         .filter(|command| command.contains("bark hook ") || command.contains("bark\" hook "))
@@ -421,7 +446,8 @@ fn similar(settings: &Path) -> Result<String> {
         .collect())
 }
 
-fn server(file: &Path, program: &str) -> Result<Server> {
+/// `is_this` says whether a path of bark names the one that asks.
+fn server(file: &Path, is_this: impl Fn(&str) -> bool) -> Result<Server> {
     let odd = || format!("{} is not as expected, so nothing changed", path(file));
     let all = read(file)?.unwrap_or_default();
     let servers = match all.get("mcpServers") {
@@ -433,7 +459,7 @@ fn server(file: &Path, program: &str) -> Result<Server> {
     };
     match server["command"].as_str() {
         Some(command) if is_bark(command) && server["args"] == json!(["mcp"]) => {
-            Ok(if command == program {
+            Ok(if is_this(command) {
                 Server::Current
             } else {
                 Server::Old {
@@ -466,16 +492,26 @@ fn own(entry: &Value) -> Vec<String> {
     names
 }
 
+/// What a file of Claude Code holds, or nothing where there is no such file. Only a file is read, and only as
+/// far as such a file is ever long: a pipe under that name would never end, and a start of a file is not what
+/// it holds.
 fn read(file: &Path) -> Result<Option<Object>> {
-    let text = match fs::read(file) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !file.is_symlink() => {
-            return Ok(None);
+    let why = match read_file(file, LONGEST) {
+        Ok(None) => return Ok(None),
+        Ok(Some(text)) => return understood(file, &text).map(Some),
+        Err(NotRead::NotAFile) => " is left alone: it is not a file".to_owned(),
+        Err(NotRead::TooLong) => {
+            " is left alone: it is too long for a file of Claude Code".to_owned()
         }
-        text => text.map_err(|error| format!("{}: {error}", path(file)))?,
+        Err(NotRead::Failed(error)) => format!(": {error}"),
     };
+    Err(format!("{}{why}", path(file)).into())
+}
+
+fn understood(file: &Path, text: &[u8]) -> Result<Object> {
     // Only the place: what the parser says about a wrong value repeats that value. And no place where the
     // parser has none, as for a file that is empty or that is a list as a whole.
-    let object = serde_json::from_slice(&text).map_err(|error| {
+    let object = serde_json::from_slice(text).map_err(|error| {
         let place = match error.column() {
             0 => String::new(),
             column => format!(", at line {}, column {column}", error.line()),
@@ -485,7 +521,7 @@ fn read(file: &Path) -> Result<Option<Object>> {
             path(file)
         )
     })?;
-    Ok(Some(object))
+    Ok(object)
 }
 
 /// The settings with exactly these hooks of bark, or nothing if that is what they have.
