@@ -63,6 +63,9 @@ struct Machine {
 #[derive(Serialize)]
 struct Queued {
     to: String,
+    /// Only of another machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_machine: Option<MachineKey>,
     messages: usize,
     since: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,6 +219,7 @@ fn queued(status: &Status) -> Vec<Queued> {
     queues
         .map(|queue| Queued {
             to: address(&queue.to, &queue.to_machine, status),
+            to_machine: other(queue.to_machine, status),
             messages: queue.messages,
             since: time(queue.since),
             held_back: queue.held_back.map(Reason::from),
@@ -233,14 +237,13 @@ fn sender(share: &Share) -> Sender {
 }
 
 fn message(track: Track, status: &Status) -> Message {
-    let other = |machine: MachineKey| Some(machine).filter(|it| *it != status.machine);
     Message {
         id: track.id,
         from: address(&track.from, &track.from_machine, status),
-        from_machine: other(track.from_machine),
+        from_machine: other(track.from_machine, status),
         from_mailbox: track.from_mailbox.map(|id| id.to_string()),
         to: address(&track.to, &track.to_machine, status),
-        to_machine: other(track.to_machine),
+        to_machine: other(track.to_machine, status),
         to_mailbox: track.to_mailbox.map(|id| id.to_string()),
         bytes: track.bytes,
         in_reply_to: track.in_reply_to,
@@ -268,6 +271,11 @@ fn taken(at: i64, step: Step) -> Taken {
         step,
         reason,
     }
+}
+
+/// The key of a machine, unless it is this one.
+fn other(machine: MachineKey, status: &Status) -> Option<MachineKey> {
+    Some(machine).filter(|it| *it != status.machine)
 }
 
 /// `api@laptop`, or `api@` and the key of a machine that is not paired any more.

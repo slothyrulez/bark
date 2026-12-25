@@ -11,13 +11,13 @@ bark, and never show what a message says.
   had in Claude Code, also when it is `away`. Bark did not verify it, and the same one may be in two folders.
 - **`machines`** are the paired ones: `name`, `key`, `connected`, `paired_at`, and `why` not connected, in words. The `key` is
   the one that `bark peers` prints. It stays the same when you pair the machine again with another name.
-- **`queued`** says how many `messages` are on their way `to` a session, `since` when, and why they are `held_back`.
-  `senders` says whose they are: the `mailbox`, which is the `id` in `mailboxes`, its `name` now, and how many `messages`. The
-  one with the oldest message is first. A sender whose mailbox is gone has no `mailbox`.
+- **`queued`** says how many `messages` are on their way `to` a session, `since` when, and why they are `held_back`. For a
+  session on another machine, `to_machine` is the `key` of that machine. `senders` says whose they are: the `mailbox`, which
+  is the `id` in `mailboxes`, its `name` now, and how many `messages`. The one with the oldest message is first. A sender
+  whose mailbox is gone has no `mailbox`.
 - **`last_step`** is the number of the newest step of any message. It only goes up. A pairing that is made or ended moves it
   too. While it is the same, no message took a step, so ask for the status as often as you like and for the log only after
-  another number. Read the number first and the
-  log after it, never the other way round. What the number does not tell:
+  another number. Read the number first and the log after it, never the other way round. What the number does not tell:
   - A session that comes, goes or gets busy, a new mailbox or name, and a machine that connects or drops are no steps. The
     status shows them.
   - The log and the counts show a message as `expired` from the moment its time is over. The number moves only when bark

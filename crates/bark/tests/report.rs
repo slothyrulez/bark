@@ -864,6 +864,40 @@ fn what_is_queued_names_the_machine_by_its_label() {
     node.join().unwrap();
 }
 
+/// A program that tells machines by their key can place a queue: the label may change.
+#[test]
+fn what_is_queued_for_another_machine_has_the_key_of_that_machine() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let listener = UnixListener::bind(place.folders.socket()).unwrap();
+    let key = |by: u8| bark_proto::SigningKey::from_bytes(&[by; 32]).machine_key();
+    let queue = |to: &str, by| json!({"to": to, "to_machine": key(by), "messages": 2, "since": 0, "held_back": null});
+    let status = json!({"status": {
+        "machine": key(1), "log": null, "history": null, "link": null, "mailboxes": [],
+        "queues": [queue("api", 1), queue("db", 2), queue("old", 3)],
+        "machines": [{"label": "laptop", "key": key(2), "address": "192.0.2.7:7710",
+            "is_connected": false, "why": null}],
+    }});
+    let node = std::thread::spawn(move || {
+        let (last, processes) = (json!({"last_step": 3}), json!({"processes": []}));
+        for reply in [&last, &status, &processes, &json!({"version": "9.9.9"})] {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(client.try_clone().unwrap());
+            lines.read_line(&mut String::new()).unwrap();
+            writeln!(client, "{reply}").unwrap();
+        }
+    });
+    let said = parsed(&works(&place, &["status", "--json"]));
+    let since = "1970-01-01T00:00:00.000Z";
+    let expected = json!([
+        {"to": "api", "messages": 2, "since": since},
+        {"to": "db@laptop", "to_machine": key(2), "messages": 2, "since": since},
+        {"to": format!("old@{}", key(3)), "to_machine": key(3), "messages": 2, "since": since},
+    ]);
+    assert_eq!(said["queued"], expected);
+    node.join().unwrap();
+}
+
 /// An update puts the new program in place, and the old node runs on.
 #[test]
 fn a_node_of_another_version_is_said_to_need_a_restart() {
