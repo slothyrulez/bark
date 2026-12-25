@@ -157,17 +157,18 @@ pub fn state(program: &Path) -> Vec<String> {
 }
 
 /// The version in what `claude --version` says, `2.1.7 (Claude Code)`, or why there is none. Only a line that is
-/// that as a whole counts: a number somewhere in what Claude Code prints may be anything.
+/// that as a whole counts: a number somewhere in what Claude Code prints may be anything, also one on a line
+/// of its own.
 fn agent() -> String {
     let mut claude = Command::new("claude");
     let said = match ask(claude.arg("--version"), AGENT, 1000) {
-        Ok(answer) => answer.said,
+        Ok(answer) => answer,
         Err(Unanswered::Missing) => return "not found".into(),
         Err(Unanswered::Unstarted) => return "does not start".into(),
         Err(Unanswered::Silent) => return "does not answer".into(),
     };
     let version = |line: &str| {
-        let version = line.strip_suffix(" (Claude Code)").unwrap_or(line);
+        let version = line.strip_suffix(" (Claude Code)")?;
         is_version(version).then(|| version.to_owned())
     };
     let version = said.lines().find_map(version);

@@ -140,9 +140,7 @@ pub fn state(name: &str, names: &mut Names) -> State {
         return unsaid("does not start");
     };
     let said = match slowly(name, program.arg("state"), STATE) {
-        Ok(Answer {
-            said, well: true, ..
-        }) => said,
+        Ok(said @ Answer { well: true, .. }) => said,
         Ok(_) => return unsaid("failed"),
         Err(why) => return unsaid(unanswered(why)),
     };

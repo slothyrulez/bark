@@ -22,6 +22,20 @@ pub struct Answer {
     /// for showing.
     pub aside: String,
     pub well: bool,
+    /// It printed more than was kept. `said` is then only the start, and may end in the middle of a line.
+    pub cut: bool,
+}
+
+impl Answer {
+    /// What it printed, line by line. Not a last line that was cut: its start may read as something else,
+    /// as `2.1.7` of `2.1.77`.
+    pub fn lines(&self) -> impl Iterator<Item = &str> {
+        let whole = match self.cut && !self.said.ends_with('\n') {
+            true => self.said.rsplit_once('\n').map_or("", |(whole, _)| whole),
+            false => &self.said,
+        };
+        whole.lines()
+    }
 }
 
 /// Why there is no answer.
@@ -75,22 +89,24 @@ pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Ans
     let text = |(kept, read): Kept| {
         let _ = read.recv_timeout(until.saturating_duration_since(Instant::now()));
         let kept = kept.lock();
-        kept.map(|kept| String::from_utf8_lossy(&kept).into_owned())
+        kept.map(|kept| (String::from_utf8_lossy(&kept.0).into_owned(), kept.1))
             .unwrap_or_default()
     };
+    let ((said, cut), (aside, _)) = (text(said), text(aside));
     Ok(Answer {
-        said: text(said),
-        aside: text(aside),
+        said,
+        aside,
         well: ended.success(),
+        cut,
     })
 }
 
-/// What was read so far, and the news that there is no more.
-type Kept = (Arc<Mutex<Vec<u8>>>, Receiver<()>);
+/// What was read so far and whether there was more than is kept, and the news that there is no more.
+type Kept = (Arc<Mutex<(Vec<u8>, bool)>>, Receiver<()>);
 
 /// Reads an output to its end, also when enough is kept: a program that cannot write does not end.
 fn keep(output: Option<impl Read + Send + 'static>, most: usize) -> Kept {
-    let kept = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::new(Mutex::new((Vec::new(), false)));
     let (done, read) = channel();
     let keeps = Arc::clone(&kept);
     std::thread::spawn(move || {
@@ -98,8 +114,9 @@ fn keep(output: Option<impl Read + Send + 'static>, most: usize) -> Kept {
         let mut output = output;
         while let Some(Ok(length @ 1..)) = output.as_mut().map(|output| output.read(&mut part)) {
             if let Ok(mut kept) = keeps.lock() {
-                let room = most.saturating_sub(kept.len());
-                kept.extend_from_slice(&part[..length.min(room)]);
+                let room = most.saturating_sub(kept.0.len());
+                kept.0.extend_from_slice(&part[..length.min(room)]);
+                kept.1 |= length > room;
             }
         }
         let _ = done.send(());

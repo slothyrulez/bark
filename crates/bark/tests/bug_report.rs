@@ -469,6 +469,7 @@ fn a_program_with_such_a_name_that_is_not_of_bark_gets_one_question() {
         "echo 'bark extension 1'; echo 'NAME 1.2.3 (abc1234)'",
         "echo 'NAME 1.2.3 (abc1234) bark extension 1'",
         "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension 1'; echo zebra",
+        "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension 1'; head -c 20000 /dev/zero",
         "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension 1'; echo",
         "echo 'NAME 1.2.3 (abc1234)'; printf 'bark extension 1'",
         "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension 1'; exit 1",
@@ -762,9 +763,15 @@ fn only_so_much_of_what_an_extension_says_is_kept() {
     let user = User::with(&[]);
     user.extension("bark-long", "echo 'agent: 4.5.6'; yes missing | head -5000");
     let report = user.report();
-    // 13 bytes for the first line, then 8 for each, and the start of one.
-    let lines = (16 * 1024 - 13) / 8 + 1;
+    // 13 bytes for the first line, then 8 for each. The start of one more is not a line.
+    let lines = (16 * 1024 - 13) / 8;
     holds(&report, &format!("\n… ({} more lines)\n", lines - 20));
+    // The line that was cut is not shown as if the extension had said it so.
+    let filled = "x".repeat(16 * 1024 - 13 - 1 - "Server: starts".len());
+    let state = format!("echo 'agent: 4.5.6'; echo {filled}; echo 'Server: starts another bark'");
+    user.extension("bark-long", &state);
+    let report = user.report();
+    holds(&report, "== bark-long\n\n***\n\n== Settings");
 }
 
 #[test]

@@ -377,7 +377,7 @@ pub fn state(program: Option<&Path>) -> String {
         ask(codex.args(args).current_dir("/"), AGENT, MOST)
     };
     let said = match asked(&["--version"]) {
-        Ok(answer) => answer.said,
+        Ok(answer) => answer,
         Err(Unanswered::Missing) => return "agent: not found\n".into(),
         Err(Unanswered::Unstarted) => return "agent: does not start\n".into(),
         // It is not asked a second time.

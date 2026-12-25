@@ -223,6 +223,15 @@ fn a_codex_that_says_no_version_or_hangs_holds_up_nothing() {
             "0.180.0",
         ),
         ("echo 192.0.2.77; echo 'codex-cli 0.180.0'", "0.180.0"),
+        // Of 16384 bytes that are read, these are the last: the line went on, and is not taken for a whole one.
+        (
+            "head -c 16366 /dev/zero | tr '\\0' x; echo; echo 'codex-cli 0.180.07'",
+            "says nothing",
+        ),
+        (
+            "head -c 16366 /dev/zero | tr '\\0' x; echo; printf 'codex-cli 0.180.0'",
+            "0.180.0",
+        ),
     ] {
         user.codex(version, MISSING);
         assert_eq!(user.state(), format!("agent: {agent}\nServer: missing\n"));

@@ -89,8 +89,24 @@ fn a_claude_that_hangs_or_says_something_else_holds_up_nothing() {
         ("echo zebra 1.2.3", "says nothing"),
         ("echo 2.x", "says nothing"),
         ("true", "says nothing"),
-        ("echo 2.1.7; exit 1", "2.1.7"),
+        ("echo '2.1.7 (Claude Code)'; exit 1", "2.1.7"),
         ("echo '2.2.0-beta.1 (Claude Code)'", "2.2.0-beta.1"),
+        // A number alone is not its line, whatever comes after it.
+        ("echo 2.1.7", "says nothing"),
+        ("echo 10.77.12; echo '2.1.7 (Claude Code)'", "2.1.7"),
+        // Of 1000 bytes that are read, these are the last: the line went on, and is not taken for a whole one.
+        (
+            "head -c 980 /dev/zero | tr '\\0' x; echo; echo '2.1.7 (Claude Code) zebra'",
+            "says nothing",
+        ),
+        (
+            "head -c 980 /dev/zero | tr '\\0' x; echo; printf '2.1.7 (Claude Code)'",
+            "2.1.7",
+        ),
+        (
+            "head -c 981 /dev/zero | tr '\\0' x; echo; echo '2.1.7 (Claude Code)'",
+            "says nothing",
+        ),
         // Only its own line, whole. A number somewhere may be anything, such as the address of a machine.
         ("echo '2.1.7 zebra'", "says nothing"),
         ("echo '2.1.7 (Claude Code) zebra'", "says nothing"),

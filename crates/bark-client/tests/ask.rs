@@ -109,8 +109,32 @@ fn of_a_program_that_says_too_much_only_the_start_is_kept() {
     let answer = ask(&mut sh(&does), SOON, 1000).unwrap();
     assert_eq!(answer.said, "x".repeat(1000));
     assert_eq!(answer.aside, "x".repeat(1000));
-    assert!(answer.well);
+    assert!(answer.well && answer.cut);
     // One that never stops is ended like one that hangs.
     let endless = ask(&mut sh("yes"), Duration::from_millis(300), 1000);
     assert_eq!(endless.err(), Some(Unanswered::Silent));
+}
+
+/// Where it was cut, a line may end that the program went on with: `2.1.7` of `2.1.77`. Whoever reads an answer
+/// line by line gets no such line.
+#[test]
+fn an_answer_says_whether_it_was_cut_and_gives_only_whole_lines() {
+    let lines = |does: &str, most| {
+        let answer = ask(&mut sh(does), SOON, most).unwrap();
+        let lines: Vec<_> = answer.lines().map(str::to_owned).collect();
+        (lines.join("|"), answer.cut)
+    };
+    assert_eq!(lines("echo one; echo two", 8), ("one|two".into(), false));
+    assert_eq!(lines("echo one; echo two", 7), ("one".into(), true));
+    assert_eq!(lines("echo one; echo two", 5), ("one".into(), true));
+    // It ends with a line that is whole.
+    assert_eq!(lines("echo one; echo two", 4), ("one".into(), true));
+    assert_eq!(lines("echo one; echo two", 3), (String::new(), true));
+    assert_eq!(lines("echo one; echo two", 0), (String::new(), true));
+    // A program may leave out the end of its last line. Nothing was cut then.
+    assert_eq!(lines("printf 'one\\ntwo'", 7), ("one|two".into(), false));
+    assert_eq!(lines("printf 'one\\ntwo'", 6), ("one".into(), true));
+    assert_eq!(lines("true", 0), (String::new(), false));
+    // Only what it printed counts, not what it wrote about errors.
+    assert_eq!(lines("echo one; echo zebra >&2", 4), ("one".into(), false));
 }
