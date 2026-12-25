@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use bark_client::shown::{self, path, said, visible};
 use bark_client::{
-    Client, Folders, NOT_INSTALLED, NOTHING_TO_DO, NotRead, Unanswered, ask, is_version, on_path,
-    read_file, same_program, state_fits,
+    Client, Folders, NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, Unanswered, ask,
+    is_version, on_path, read_file, same_program, state_fits,
 };
 use serde_json::{Map, Value, json};
 
@@ -26,6 +26,8 @@ const AGENT: Duration = Duration::from_secs(5);
 const _: () = assert!(state_fits(&[AGENT]));
 /// More than Claude Code ever keeps in one of its files. A longer one is not read, not even its start.
 const LONGEST: u64 = 64 * 1024 * 1024;
+/// What `state` says of a file that is longer than it reads.
+const TOO_LONG: &str = "not looked at, the file is too long";
 
 const ADD: [&str; 6] = ["mcp", "add", "--scope", "user", "bark", "--"];
 const REMOVE: [&str; 5] = ["mcp", "remove", "--scope", "user", "bark"];
@@ -260,15 +262,22 @@ pub fn state(program: &Path) -> Vec<String> {
         return lines;
     };
     let program = program.to_string_lossy();
+    // Each file is read once, and less of it than `setup` reads: a report has little time.
+    let read = |file: &Path| read_at_most(file, STATE_READS).map(Option::unwrap_or_default);
     // Not by the text alone, as `setup` does: a report says how things are, and a link to this bark starts it.
-    let server = match server(&servers, |command| same_program(command, &program)) {
+    let server = read(&servers).and_then(|all| {
+        Ok(server_in(&all, &servers, |command| {
+            same_program(command, &program)
+        })?)
+    });
+    let server = match server {
         Ok(Server::Missing) => "missing",
         Ok(Server::Old { .. }) => "starts another bark than this one",
         Ok(Server::Current) => "starts this bark",
-        Err(_) => "not understood",
+        Err(Unread::TooLong) => TOO_LONG,
+        Err(Unread::Other(_)) => "not understood",
     };
-    // Read once: the file may be long, and a report has little time.
-    let all = read(&settings).map(Option::unwrap_or_default);
+    let all = read(&settings);
     let off = all.as_ref().is_ok_and(is_off);
     let hooks = all.and_then(|all| {
         // The settings may name this bark by another path, in their first hook of bark. Then they are as
@@ -276,12 +285,13 @@ pub fn state(program: &Path) -> Vec<String> {
         let named = all_hooks(&all).find_map(bark_of);
         let named = named.filter(|named| same_program(named, &program));
         let wanted = hooks(named.as_deref().unwrap_or(&program));
-        with_hooks(all, &settings, &wanted)
+        Ok(with_hooks(all, &settings, &wanted)?)
     });
     let hooks = match hooks {
         Ok(None) => "as `bark setup` makes them",
         Ok(Some(_)) => "not as `bark setup` makes them",
-        Err(_) => "not understood",
+        Err(Unread::TooLong) => TOO_LONG,
+        Err(Unread::Other(_)) => "not understood",
     };
     lines.extend([format!("Server: {server}"), format!("Hooks: {hooks}")]);
     if off {
@@ -447,8 +457,12 @@ fn similar(settings: &Path) -> Result<String> {
 
 /// `is_this` says whether a path of bark names the one that asks.
 fn server(file: &Path, is_this: impl Fn(&str) -> bool) -> Result<Server> {
+    server_in(&read(file)?.unwrap_or_default(), file, is_this)
+}
+
+/// The same, for what the file was read to hold.
+fn server_in(all: &Object, file: &Path, is_this: impl Fn(&str) -> bool) -> Result<Server> {
     let odd = || format!("{} is not as expected, so nothing changed", path(file));
-    let all = read(file)?.unwrap_or_default();
     let servers = match all.get("mcpServers") {
         None => return Ok(Server::Missing),
         Some(servers) => servers.as_object().ok_or_else(odd)?,
@@ -495,16 +509,38 @@ fn own(entry: &Value) -> Vec<String> {
 /// far as such a file is ever long: a pipe under that name would never end, and a start of a file is not what
 /// it holds.
 fn read(file: &Path) -> Result<Option<Object>> {
-    let why = match read_file(file, LONGEST) {
-        Ok(None) => return Ok(None),
-        Ok(Some(text)) => return understood(file, &text).map(Some),
-        Err(NotRead::NotAFile) => " is left alone: it is not a file".to_owned(),
-        Err(NotRead::TooLong) => {
-            " is left alone: it is too long for a file of Claude Code".to_owned()
+    read_at_most(file, LONGEST).map_err(|unread| match unread {
+        Unread::TooLong => {
+            let file = path(file);
+            format!("{file} is left alone: it is too long for a file of Claude Code").into()
         }
+        Unread::Other(why) => why,
+    })
+}
+
+/// Why a file of Claude Code says nothing: it is longer than was asked for, or anything else, in words for
+/// `setup`.
+enum Unread {
+    TooLong,
+    Other(Box<dyn std::error::Error>),
+}
+
+impl From<Box<dyn std::error::Error>> for Unread {
+    fn from(why: Box<dyn std::error::Error>) -> Self {
+        Self::Other(why)
+    }
+}
+
+/// The same, of a file that has at most so many bytes.
+fn read_at_most(file: &Path, most: u64) -> std::result::Result<Option<Object>, Unread> {
+    let why = match read_file(file, most) {
+        Ok(None) => return Ok(None),
+        Ok(Some(text)) => return Ok(Some(understood(file, &text)?)),
+        Err(NotRead::TooLong) => return Err(Unread::TooLong),
+        Err(NotRead::NotAFile) => " is left alone: it is not a file".to_owned(),
         Err(NotRead::Failed(error)) => format!(": {error}"),
     };
-    Err(format!("{}{why}", path(file)).into())
+    Err(Unread::Other(format!("{}{why}", path(file)).into()))
 }
 
 fn understood(file: &Path, text: &[u8]) -> Result<Object> {

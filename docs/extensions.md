@@ -114,6 +114,9 @@ In bark's repository they are `bark_client::NOTHING_TO_DO` and `bark_client::NOT
 - **Within 9 seconds.** The extension asks its agent program with limits of its own, and ends it when they are over. bark
   waits 10 seconds for `state` and 5 for `--version`. Then it ends the extension, and with it what the extension started,
   as far as that has not left the extension's group of processes.
+- **Read at most 8 MiB of a file.** How long a file takes goes by what it holds, and a longer one was seen to take more
+  than those seconds. Say a fixed sentence for it, such as `Hooks: not looked at, the file is too long`. `setup` may
+  read more: nobody waits there with a limit.
 - **bark must know the words.** It has a list of the words of its own texts. An extension that comes with bark adds the words
   of its sentences there, and the name of its agent, and a test shows that none of them is hidden.
 
@@ -153,7 +156,7 @@ group of processes.
 within them, each with `ASK_SLACK`: let the build fail when they are not, as the extensions here do. `same_program` says
 whether a path in a file names the bark that asks, by its text or because both are names of one file, and `same_file` only
 the second. `read_file` reads only what is a file, and no more than you allow: it gives an error for a longer one, never
-its start. An answer of `ask` says whether its text or its errors were cut: the last line of what was kept is then not the
+its start. `STATE_READS` is the 8 MiB that `state` allows it. An answer of `ask` says whether its text or its errors were cut: the last line of what was kept is then not the
 program's last line.
 
 Its module `shown` is for every text that the extension did not write and prints among its own words: a value from a file of the

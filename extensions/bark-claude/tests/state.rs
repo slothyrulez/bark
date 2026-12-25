@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use bark_client::STATE_WITHIN;
+use bark_client::{STATE_READS, STATE_WITHIN};
 use bark_testkit::process::{make_pipe, other_names, run, write_program};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -93,6 +93,7 @@ const THIS: &str = "starts this bark";
 const OTHER: &str = "starts another bark than this one";
 const MADE: &str = "as `bark setup` makes them";
 const NOT_MADE: &str = "not as `bark setup` makes them";
+const TOO_LONG: &str = "not looked at, the file is too long";
 
 /// A user with a Claude Code, and a bark that has more names than one: through a link, through a link to
 /// its folder, and as a second name of the file. A copy is another file.
@@ -237,6 +238,58 @@ fn what_is_no_file_holds_up_nothing() {
     fs::create_dir(user.path(".claude/settings.json")).unwrap();
     let state = user.after_the_version(&user.path("real/bark"));
     assert_eq!(state, stands("not understood", "not understood"));
+}
+
+/// A report has a few seconds, and how long a file takes goes by what it holds. So `state` reads less of a
+/// file than `setup` does, and says so for a longer one: by its length alone, whatever it holds.
+#[test]
+fn a_file_that_is_longer_than_a_report_reads_is_not_looked_at() {
+    let user = with_names();
+    let bark = user.path("real/bark");
+    // Longer by so much, with spaces after what it holds: it stays the JSON that it was.
+    let longer = |file: &str, by: u64| {
+        let file = fs::OpenOptions::new().append(true).open(user.path(file));
+        let mut file = file.unwrap();
+        let length = file.metadata().unwrap().len();
+        let spaces = usize::try_from(STATE_READS + by - length).unwrap();
+        std::io::Write::write_all(&mut file, &vec![b' '; spaces]).unwrap();
+    };
+    let (servers, settings) = (".claude.json", ".claude/settings.json");
+    for (long, expected) in [
+        (&[][..], stands(THIS, MADE)),
+        (&[servers][..], stands(TOO_LONG, MADE)),
+        (&[settings][..], stands(THIS, TOO_LONG)),
+        (&[servers, settings][..], stands(TOO_LONG, TOO_LONG)),
+    ] {
+        user.has(&bark, &bark);
+        // As long as it may be, it is read.
+        for file in [servers, settings] {
+            longer(file, 0);
+        }
+        assert_eq!(user.after_the_version(&bark), stands(THIS, MADE));
+        for file in long {
+            longer(file, 1);
+        }
+        let started = Instant::now();
+        assert_eq!(user.after_the_version(&bark), expected, "{long:?}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{long:?}");
+    }
+    // Nothing is said about what such a file holds, so not that it turns all hooks off either.
+    user.has(&bark, &bark);
+    fs::write(user.path(settings), r#"{"disableAllHooks": true}"#).unwrap();
+    let off = "All hooks are turned off (`disableAllHooks`).";
+    assert_eq!(user.after_the_version(&bark)[2], off);
+    longer(settings, 1);
+    assert_eq!(user.after_the_version(&bark), stands(THIS, TOO_LONG));
+    // A file of nothing is not read to find that out.
+    let nothing = fs::File::create(user.path(settings)).unwrap();
+    nothing.set_len(STATE_READS + 1).unwrap();
+    assert_eq!(user.after_the_version(&bark), stands(THIS, TOO_LONG));
+    nothing.set_len(STATE_READS).unwrap();
+    assert_eq!(
+        user.after_the_version(&bark),
+        stands(THIS, "not understood")
+    );
 }
 
 #[test]

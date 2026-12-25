@@ -12,7 +12,9 @@ pub mod shown;
 mod version;
 mod words;
 
-pub use ask::{ASK_SLACK, Answer, STATE_PATIENCE, STATE_WITHIN, Unanswered, ask, state_fits};
+pub use ask::{
+    ASK_SLACK, Answer, STATE_PATIENCE, STATE_READS, STATE_WITHIN, Unanswered, ask, state_fits,
+};
 pub use client::{Client, ClientError, launch};
 pub use files::{NotRead, read_file, same_file, same_program};
 pub use folders::{Exposed, FolderError, Folders, open_private, runtime_in};

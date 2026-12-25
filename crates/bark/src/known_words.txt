@@ -221,6 +221,7 @@ log
 logged
 long
 longest
+looked
 looks
 loops
 lost

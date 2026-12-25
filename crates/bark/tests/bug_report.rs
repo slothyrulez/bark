@@ -384,6 +384,14 @@ fn it_says_what_is_wrong_in_claude_code() {
     let report = user.report();
     has(&report, "Server: starts another bark than this one");
     has(&report, "All hooks are turned off (`disableAllHooks`).");
+    // Files that are too long for a report: said in words that are shown.
+    for file in [".claude/settings.json", ".claude.json"] {
+        let file = fs::File::create(home.join(file)).unwrap();
+        file.set_len(8 * 1024 * 1024 + 1).unwrap();
+    }
+    let report = user.report();
+    has(&report, "Server: not looked at, the file is too long");
+    has(&report, "Hooks: not looked at, the file is too long");
 }
 
 /// After `bark setup --write`, with a `claude` that keeps the server as the real one does.

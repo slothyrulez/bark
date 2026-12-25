@@ -475,6 +475,20 @@ fn what_is_no_file_or_is_too_long_stops_it_at_once() {
     assert_eq!(user.fails(&["--write"]), expected);
 }
 
+/// A report reads less of a file than `setup` does. What is too long for a report is still set up: a file
+/// of the user that is refused is worse than a run that takes a while.
+#[test]
+fn a_file_that_is_too_long_for_a_report_is_still_set_up() {
+    let user = User::new();
+    let mut settings = br#"{"disableAllHooks": true}"#.to_vec();
+    settings.resize(usize::try_from(bark_client::STATE_READS).unwrap() + 1, b' ');
+    fs::write(user.settings(), &settings).unwrap();
+    // It says what only the file can tell.
+    let plan = user.works(BARK, &[]);
+    assert!(plan.contains("bark needs a server and hooks"), "{plan}");
+    assert!(plan.contains("`disableAllHooks`"), "{plan}");
+}
+
 /// `setup` writes the path of bark that it was given, and compares what is there with that text. A link to
 /// this bark, or a second name of its file, is another entry: it says what it would replace, and the hooks
 /// get the path that it was given.
