@@ -11,14 +11,17 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 | Antigravity CLI | 1.6.3 |
 | pi | 1.11.0 |
 | Hermes | 1.0.8, a development version |
+| OpenCode | 2.6.7 |
 
 ## What is different
 
 - **bark does not wake them.** A message waits until the agent looks. Tell it: *"Read your bark inbox."*
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
   with: *"Who can you reach with bark?"*
-- **Use one Hermes session at a time.** All of them share one mailbox, because Hermes starts bark once for all. In Codex and pi,
-  each session has its own.
+- **Use one Hermes session at a time.** All of them share one mailbox, because Hermes starts bark once for all.
+- **Use one OpenCode session in each folder.** OpenCode starts bark once for each folder, so its sessions in one folder share a
+  mailbox.
+- In Codex, Antigravity and pi, each session has its own.
 
 ## Add bark
 
@@ -74,6 +77,15 @@ In `~/.pi/agent/mcp.json`, with the full path:
 hermes mcp add bark --command ~/.local/bin/bark --args mcp
 ```
 
+**OpenCode**
+
+```
+opencode mcp add --global bark -- ~/.local/bin/bark mcp
+```
+
+It writes that to `~/.config/opencode/opencode.json`.
+
 ## Take it out
 
-`bark-codex setup --remove`, `agy mcp remove bark` or `hermes mcp remove bark`. For pi, delete the entry in its file.
+`bark-codex setup --remove`, `agy mcp remove bark` or `hermes mcp remove bark`. For pi, delete the entry in its file. For OpenCode,
+delete the entry `bark` under `mcp.servers` in `~/.config/opencode/opencode.json`.

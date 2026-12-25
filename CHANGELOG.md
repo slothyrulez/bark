@@ -69,7 +69,7 @@ that, so there is no way back to 0.2.0.
   "delivered". Before, it said "not delivered yet" each time. If the machine is not connected, it says so
 - **On Linux the node can run as a service**, so a machine receives messages before anybody opens Claude Code: `bark service`
   shows how, and `--write` sets it up. [Start with the computer](docs/install.md#start-with-the-computer)
-- **Codex, Antigravity, pi and Hermes can use bark.** Messages work there, but bark does not wake them: [Other agents](docs/other-agents.md)
+- **Codex, Antigravity, pi, Hermes and OpenCode can use bark.** Messages work there, but bark does not wake them: [Other agents](docs/other-agents.md)
   says how to add it
 
 ## 0.2.0 — 2026-12-23
