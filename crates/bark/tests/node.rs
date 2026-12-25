@@ -4,7 +4,7 @@ mod place;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -245,13 +245,80 @@ async fn its_log_does_not_grow_without_end() {
     });
 }
 
+/// A program in a folder of its own that ends with `code`: at once, or as soon as the file is there.
+fn ends_with(folder: &Path, code: u8, waits: bool) -> (PathBuf, PathBuf) {
+    let (program, go) = (folder.join("bark"), folder.join("bark.go"));
+    let waits = match waits {
+        true => r#"while [ ! -e "$0.go" ]; do sleep 0.01; done"#,
+        false => "",
+    };
+    process::write_program(&program, &format!("#!/bin/sh\n{waits}\nexit {code}\n"));
+    (program, go)
+}
+
+/// Two start a node at the same moment, in a place that never had one. One node gets the lock. The other
+/// one ends and says that a node runs already, before the first one listens. Whoever asked has a node all
+/// the same.
+#[tokio::test]
+async fn a_node_that_another_one_was_faster_than_counts_as_started() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let (program, _) = ends_with(folder.path(), ALREADY_RUNNING, false);
+    let socket = place.folders.socket();
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        std::os::unix::net::UnixListener::bind(socket).unwrap()
+    });
+    let launched = bark_node::launch(&place.folders, &program).await;
+    assert!(launched.unwrap().success());
+    drop(other.join().unwrap());
+}
+
+/// Not for ever: a node that holds the lock and never listens is as good as none.
+#[tokio::test]
+async fn a_node_that_ended_for_another_one_that_never_answers_did_not_start() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let (program, _) = ends_with(folder.path(), ALREADY_RUNNING, false);
+    let began = std::time::Instant::now();
+    let launched = bark_node::launch(&place.folders, &program).await;
+    assert_eq!(launched.unwrap().code(), Some(ALREADY_RUNNING.into()));
+    let took = began.elapsed();
+    assert!(took >= Duration::from_millis(1900), "{took:?}");
+}
+
+/// It said why on its way out. That another node answers, maybe an old one, does not make this one a success.
+#[tokio::test]
+async fn a_node_that_failed_did_not_start_also_when_another_one_answers() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let (program, go) = ends_with(folder.path(), 1, true);
+    let mut launched = std::pin::pin!(bark_node::launch(&place.folders, &program));
+    // It has started the program and waits, since no node answers.
+    tokio::select! {
+        biased;
+        ended = &mut launched => panic!("{ended:?}"),
+        () = std::future::ready(()) => {}
+    }
+    // Nothing of it runs while this thread sleeps. So it sees both at once: the program has ended, and
+    // the other node answers.
+    fs::write(go, "").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let _other = std::os::unix::net::UnixListener::bind(place.folders.socket()).unwrap();
+    assert_eq!(launched.await.unwrap().code(), Some(1));
+}
+
 /// The runtime folder may be wiped while the node runs.
 #[tokio::test]
 async fn a_client_that_cannot_reach_the_running_node_is_told_that_there_is_one() {
     let place = Place::new();
     let mut node = place.node().await;
     fs::remove_file(place.folders.socket()).unwrap();
-    let mut patience = Duration::from_millis(500);
+    // The node that it starts looks for the other one for two seconds before it gives up.
+    let mut patience = Duration::from_secs(3);
     let error = loop {
         match Client::connect_or_start(&place.folders, Path::new(BARK), patience).await {
             // The second one needs longer to start on a busy machine, and has not said anything yet.
@@ -283,16 +350,19 @@ async fn when_no_more_connections_fit_the_others_are_not_slowed_down() {
         let other = tokio::net::UnixStream::connect(place.folders.socket());
         others.push(other.await.unwrap());
     }
-    let started = Instant::now();
     for _ in 0..50 {
         assert!(inbox(&mut api).await.is_empty());
     }
-    let took = started.elapsed();
-    assert!(took < Duration::from_secs(2), "{took:?}");
     drop(others);
     place.session("/src/web").await;
     node.kill().unwrap();
+    // Not by the clock, which a busy computer slows down too. The node takes fewer connections than it
+    // has files for, and the rest wait their turn. If it took all, it would run out of files, and say so.
+    let mut said = String::new();
+    let mut log = node.stderr.take().unwrap();
+    std::io::Read::read_to_string(&mut log, &mut said).unwrap();
     node.wait().unwrap();
+    assert!(!said.contains("cannot accept a connection"), "{said}");
 }
 
 #[tokio::test]

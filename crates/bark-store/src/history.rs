@@ -108,6 +108,12 @@ impl Store {
         Ok((steps, since))
     }
 
+    /// The number of the newest step that was ever written, or 0. It only goes up, also when old rows are
+    /// dropped. So whoever saw this number before has missed no step.
+    pub async fn last_step(&self) -> Result<i64, StoreError> {
+        Ok(Ends::read(&self.connection).await?.last)
+    }
+
     /// For the tests.
     #[doc(hidden)]
     pub async fn history(&self) -> Result<Vec<Entry>, StoreError> {

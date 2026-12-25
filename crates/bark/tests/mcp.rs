@@ -664,6 +664,7 @@ fn a_send_to_another_machine_waits_a_moment_for_what_that_says() {
             from_mailbox: None,
             to_mailbox: None,
             in_reply_to: None,
+            broadcast: None,
         };
         // Not there yet when it asks first. It asks about one that is away too, but only once: that may
         // have taken it just before.

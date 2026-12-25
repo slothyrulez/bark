@@ -22,5 +22,5 @@ pub use tracks::Unended;
 // What it answers with, and the node passes on.
 pub use bark_proto::{
     Acked, Break, Change, Checked, Load, Notice, Notices, Page, PairingNews, Queue, Reason,
-    Renamed, Sent, Step, Track, Waiting, Why,
+    Renamed, Sent, Share, Step, Track, Waiting, Why,
 };

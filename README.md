@@ -80,7 +80,7 @@ More on that, and how to update or remove it: [Install bark](docs/install.md). A
 | Linux | in daily use |
 | macOS | new: the tests pass, and nobody has used it with Claude Code there yet |
 | Claude Code | yes, in a terminal. bark does not wake other ways to run it, such as `claude -p` |
-| Codex CLI, Antigravity CLI, pi, Hermes | messages work, but bark does not wake them: tell them to read their inbox. [Other agents](docs/other-agents.md) |
+| Codex CLI, Antigravity CLI, pi, Hermes, OpenCode | messages work, but bark does not wake them: tell them to read their inbox. [Other agents](docs/other-agents.md) |
 | Other agents that speak MCP | the tools should work, but nobody has tried, and bark does not wake them |
 
 bark is young, and nobody outside the project has reviewed its security yet.
@@ -92,7 +92,7 @@ bark is young, and nobody outside the project has reviewed its security yet.
 - [Reference](docs/reference.md): all commands, tools and kinds of message
 - [How it works](docs/how-it-works.md), with diagrams
 - [Two machines](docs/two-machines.md): pair them, and end it
-- [Other agents](docs/other-agents.md): Codex, Antigravity, pi and Hermes
+- [Other agents](docs/other-agents.md): Codex, Antigravity, pi, Hermes and OpenCode
 - [Can agents trust bark?](docs/security.md) And how to [report a security problem](SECURITY.md)
 - [Settings](docs/settings.md)
 - [When something is wrong](docs/troubleshooting.md)

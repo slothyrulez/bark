@@ -675,6 +675,27 @@ async fn a_history_that_was_broken_is_whole_again_after_30_days() {
     }
 }
 
+/// For somebody who asks again and again whether anything happened: one number that is cheap to read. It
+/// stays when old rows are dropped and when the database is opened again.
+#[tokio::test]
+async fn the_number_of_the_last_step_goes_up_with_each_step_and_never_down() {
+    let mut here = Here::new().await;
+    assert_eq!(here.store.last_step().await.unwrap(), 0);
+    here.fill([START, START + 1]).await;
+    assert_eq!(here.store.last_step().await.unwrap(), 2);
+    here.fill([START + DAY]).await;
+    assert_eq!(here.store.last_step().await.unwrap(), 3);
+    // Each of the three runs out, which is a step, and then nothing is left of the history.
+    here.at(START + 90 * DAY).sweep().await.unwrap();
+    here.at(START + 180 * DAY).sweep().await.unwrap();
+    assert_eq!(here.entries().await, []);
+    assert_eq!(here.store.last_step().await.unwrap(), 6);
+    let mut here = here.edited("UPDATE history_ends SET one = 1").await;
+    assert_eq!(here.store.last_step().await.unwrap(), 6);
+    here.fill([START + 181 * DAY]).await;
+    assert_eq!(here.store.last_step().await.unwrap(), 7);
+}
+
 #[tokio::test]
 async fn rows_are_dropped_after_30_days_and_the_rest_still_checks() {
     let mut here = Here::new().await;
