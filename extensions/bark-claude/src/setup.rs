@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
+use bark_client::shown::{self, path, said, visible};
 use bark_client::{ASK_SLACK, Client, Folders, STATE_PATIENCE, Unanswered, ask, is_version};
 use serde_json::{Map, Value, json};
 
@@ -52,6 +53,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
     let program = program.to_str().ok_or("the path of bark is not UTF-8")?;
     if !is_bark(program) {
         // It would not know its own entries again.
+        let program = said(program, true);
         return Err(format!("{program} must have the name `bark`, so nothing changed").into());
     }
 
@@ -71,7 +73,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
         return Err(format!(
             "the server `bark` in {} has an `env`, which would be lost, so nothing changed. \
             `bark setup --remove` takes it out",
-            servers.display()
+            path(&servers)
         )
         .into());
     }
@@ -95,7 +97,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
                 claude(&REMOVE)?;
             }
             if server != Server::Current {
-                claude(&[&ADD[..], &[program, "mcp"]].concat())?;
+                claude(&add(program))?;
             }
             write(&settings, &hooks)?;
             can_wake(&settings, program)?;
@@ -185,16 +187,26 @@ fn plan(settings: &Path, hooks: &[(&str, Value)], program: &str) -> String {
         .iter()
         .map(|(event, group)| ((*event).into(), json!([group])))
         .collect();
+    // A line for a shell is one only as long as nothing in it had to be written out.
+    let server = if visible(program, true) == program {
+        "The server:"
+    } else {
+        "The server, with what a terminal would not show written out, so not to be typed as it stands:"
+    };
     format!(
         "bark needs a server and hooks in Claude Code. Nothing has changed yet.\n\n\
-        The server:\n\nclaude {} {} mcp\n\n\
+        {server}\n\nclaude {}\n\n\
         The hooks, in {}:\n\n{:#}\n\n\
         `bark setup --write` adds what is missing, and `bark setup --remove` takes it out again.\n",
-        ADD.join(" "),
-        quoted(program),
-        settings.display(),
+        shown::command(&add(program)),
+        path(settings),
         json!({ "hooks": hooks }),
     )
+}
+
+/// What `claude` gets to add the server.
+fn add(program: &str) -> Vec<&str> {
+    [&ADD[..], &[program, "mcp"]].concat()
 }
 
 /// For each event, what bark runs then.
@@ -217,7 +229,8 @@ fn hooks(program: &str) -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// Claude Code gives the command to a shell.
+/// Claude Code gives the command to a shell. This makes what is written into its settings, and `is_own` knows a
+/// hook of bark again by it: for what is only shown there is `shown`, which has other rules.
 fn quoted(path: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+".contains(c);
     if path.chars().all(plain) {
@@ -262,12 +275,15 @@ fn similar(settings: &Path) -> Result<String> {
     let commands = similar.filter_map(|hook| hook["command"].as_str());
     Ok(commands
         .filter(|command| command.contains("bark hook ") || command.contains("bark\" hook "))
-        .map(|command| format!("This hook also runs bark, and is left alone: {command}\n"))
+        .map(|command| {
+            let command = said(command, true);
+            format!("This hook also runs bark, and is left alone: {command}\n")
+        })
         .collect())
 }
 
 fn server(file: &Path, program: &str) -> Result<Server> {
-    let odd = || format!("{} is not as expected, so nothing changed", file.display());
+    let odd = || format!("{} is not as expected, so nothing changed", path(file));
     let all = read(file)?.unwrap_or_default();
     let servers = match all.get("mcpServers") {
         None => return Ok(Server::Missing),
@@ -289,7 +305,7 @@ fn server(file: &Path, program: &str) -> Result<Server> {
         }
         _ => Err(format!(
             "{} has another server with the name bark, so nothing changed",
-            file.display()
+            path(file)
         )
         .into()),
     }
@@ -300,10 +316,17 @@ fn read(file: &Path) -> Result<Option<Object>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound && !file.is_symlink() => {
             return Ok(None);
         }
-        text => text.map_err(|error| format!("{}: {error}", file.display()))?,
+        text => text.map_err(|error| format!("{}: {error}", path(file)))?,
     };
-    let object = serde_json::from_slice(&text);
-    let object = object.map_err(|error| format!("{} is left alone: {error}", file.display()))?;
+    // Only the place: what the parser says about a wrong value repeats that value.
+    let object = serde_json::from_slice(&text).map_err(|error| {
+        format!(
+            "{} is left alone: it is not the JSON that Claude Code keeps there, at line {}, column {}",
+            path(file),
+            error.line(),
+            error.column()
+        )
+    })?;
     Ok(Some(object))
 }
 
@@ -312,7 +335,7 @@ fn changed(file: &Path, wanted: &[(&str, Value)]) -> Result<Option<Changed>> {
     let odd = || {
         format!(
             "{} is left alone: its hooks are not as expected",
-            file.display()
+            path(file)
         )
     };
     let mut settings = read(file)?.unwrap_or_default();
@@ -373,7 +396,7 @@ fn write(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
             let copy = file.with_file_name("settings.json.before-bark");
             if !had && !copy.exists() {
                 fs::copy(&target, &copy)
-                    .map_err(|error| format!("cannot write {}: {error}", copy.display()))?;
+                    .map_err(|error| format!("cannot write {}: {error}", path(&copy)))?;
             }
             let mode = fs::metadata(&target)?.permissions();
             (target, mode)
@@ -405,8 +428,15 @@ fn claude(args: &[&str]) -> Result<()> {
     if ran.status.success() {
         return Ok(());
     }
-    let why = String::from_utf8_lossy(&ran.stderr);
-    Err(format!("`claude {}` failed: {}", args.join(" "), why.trim()).into())
+    // Claude Code repeats what its files say. Led in and moved in, no line of it reads as one of bark.
+    let said = shown::moved_in(&String::from_utf8_lossy(&ran.stderr));
+    let asked = shown::command(args);
+    Err(if said.is_empty() {
+        format!("`claude {asked}` failed, and Claude Code said nothing about it.")
+    } else {
+        format!("`claude {asked}` failed. Claude Code said:{said}")
+    }
+    .into())
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -415,7 +445,7 @@ async fn can_wake(settings: &Path, program: &str) -> Result<()> {
     if is_off(&all) {
         return Err(format!(
             "bark is in Claude Code, but no session can be woken: {} has `disableAllHooks`",
-            settings.display()
+            path(settings)
         )
         .into());
     }
