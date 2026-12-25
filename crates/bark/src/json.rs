@@ -3,8 +3,8 @@
 //! something else, `VERSION` goes up.
 
 use bark_node::{
-    MachineKey, MessageId, Presence, Process, Reason, Reply, Request, SessionName, Status, Step,
-    Track, unexpected,
+    MachineKey, MessageId, Presence, Process, Reason, Reply, Request, SessionName, Share, Status,
+    Step, Track, unexpected,
 };
 use jiff::Timestamp;
 use serde::Serialize;
@@ -26,6 +26,9 @@ struct Document<T> {
 struct Now {
     #[serde(skip_serializing_if = "Option::is_none")]
     node_version: Option<String>,
+    /// As it was before the rest was read, so the rest has every step up to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_step: Option<i64>,
     mailboxes: Vec<Mailbox>,
     machines: Vec<Machine>,
     queued: Vec<Queued>,
@@ -60,10 +63,23 @@ struct Machine {
 #[derive(Serialize)]
 struct Queued {
     to: String,
+    /// Only of another machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_machine: Option<MachineKey>,
     messages: usize,
     since: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     held_back: Option<Reason>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    senders: Vec<Sender>,
+}
+
+#[derive(Serialize)]
+struct Sender {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mailbox: Option<String>,
+    name: SessionName,
+    messages: usize,
 }
 
 #[derive(Serialize)]
@@ -90,6 +106,9 @@ struct Message {
     in_reply_to: Option<MessageId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     behind: Option<Reason>,
+    /// The same in all copies of one message to everybody.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    broadcast: Option<MessageId>,
     steps: Vec<Taken>,
 }
 
@@ -102,6 +121,12 @@ struct Taken {
 }
 
 pub fn status() -> Done {
+    // First: a number that is newer than the rest would hide a step from whoever waits for the next one.
+    let last_step = match ask_if_running(&Request::LastStep)? {
+        Some(Reply::LastStep(number)) => Some(number),
+        // An older node does not know the question.
+        _ => None,
+    };
     let Some(status) = now()? else {
         return show(None::<Now>);
     };
@@ -112,6 +137,7 @@ pub fn status() -> Done {
     };
     show(Some(Now {
         node_version: version(),
+        last_step,
         mailboxes: mailboxes(&status, &processes),
         machines: machines(&status),
         queued: queued(&status),
@@ -193,26 +219,36 @@ fn queued(status: &Status) -> Vec<Queued> {
     queues
         .map(|queue| Queued {
             to: address(&queue.to, &queue.to_machine, status),
+            to_machine: other(queue.to_machine, status),
             messages: queue.messages,
             since: time(queue.since),
             held_back: queue.held_back.map(Reason::from),
+            senders: queue.senders.iter().map(sender).collect(),
         })
         .collect()
 }
 
+fn sender(share: &Share) -> Sender {
+    Sender {
+        mailbox: share.mailbox.map(|id| id.to_string()),
+        name: share.name.clone(),
+        messages: share.messages,
+    }
+}
+
 fn message(track: Track, status: &Status) -> Message {
-    let other = |machine: MachineKey| Some(machine).filter(|it| *it != status.machine);
     Message {
         id: track.id,
         from: address(&track.from, &track.from_machine, status),
-        from_machine: other(track.from_machine),
+        from_machine: other(track.from_machine, status),
         from_mailbox: track.from_mailbox.map(|id| id.to_string()),
         to: address(&track.to, &track.to_machine, status),
-        to_machine: other(track.to_machine),
+        to_machine: other(track.to_machine, status),
         to_mailbox: track.to_mailbox.map(|id| id.to_string()),
         bytes: track.bytes,
         in_reply_to: track.in_reply_to,
         behind: track.behind.map(Reason::from),
+        broadcast: track.broadcast,
         steps: (track.steps.into_iter())
             .map(|(at, step)| taken(at, step))
             .collect(),
@@ -235,6 +271,11 @@ fn taken(at: i64, step: Step) -> Taken {
         step,
         reason,
     }
+}
+
+/// The key of a machine, unless it is this one.
+fn other(machine: MachineKey, status: &Status) -> Option<MachineKey> {
+    Some(machine).filter(|it| *it != status.machine)
 }
 
 /// `api@laptop`, or `api@` and the key of a machine that is not paired any more.

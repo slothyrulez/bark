@@ -26,7 +26,7 @@ pub use pairing::{
 };
 pub use state::{
     Acked, Break, Change, Checked, Load, Notice, Notices, Page, PairingNews, Queue, Reason,
-    Renamed, Sent, Step, Track, Waiting, Why,
+    Renamed, Sent, Share, Step, Track, Waiting, Why,
 };
 pub use text::{TEXT_MAX, Text};
 

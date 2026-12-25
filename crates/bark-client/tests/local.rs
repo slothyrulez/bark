@@ -9,7 +9,7 @@ use bark_client::{
     Acked, Break, Broadcast, Change, Checked, Elsewhere, End, History, LinkState, Load, Machine,
     MachineKey, MachineName, Message, MessageId, Missed, Notice, Notices, Outcome, Page,
     PairingCode, PairingNews, Presence, Process, Queue, Reason, Refusal, Renamed, Reply, Request,
-    Sent, SessionAddress, SessionName, Status, Step, Text, Track, Unread, Waiting, Why,
+    Sent, SessionAddress, SessionName, Share, Status, Step, Text, Track, Unread, Waiting, Why,
 };
 use bark_proto::{Draft, SigningKey};
 use serde::Serialize;
@@ -132,6 +132,7 @@ fn requests() -> Vec<Request> {
         Request::IsBack,
         Request::Status,
         Request::Processes,
+        Request::LastStep,
         Request::Version,
         Request::Log {
             id: Some(id(1)),
@@ -166,6 +167,7 @@ fn requests() -> Vec<Request> {
             | Request::IsBack
             | Request::Status
             | Request::Processes
+            | Request::LastStep
             | Request::Version
             | Request::Log { .. }
             | Request::Check
@@ -204,6 +206,7 @@ fn track() -> Track {
         from_mailbox: Some(1),
         to_mailbox: Some(2),
         in_reply_to: Some(id(2)),
+        broadcast: Some(id(3)),
     }
 }
 
@@ -236,6 +239,18 @@ fn status() -> Status {
             messages: 1,
             since: 5,
             held_back: Some(Refusal::MailboxFull),
+            senders: vec![
+                Share {
+                    mailbox: Some(1),
+                    name: name("web"),
+                    messages: 1,
+                },
+                Share {
+                    mailbox: None,
+                    name: name("old"),
+                    messages: 1,
+                },
+            ],
         }],
         log: Some(Ok("/node.log".into())),
         history: Some(History {
@@ -423,6 +438,7 @@ fn replies() -> Vec<Reply> {
             ..status()
         }),
         Reply::Processes(vec![(name("web"), PROCESS)]),
+        Reply::LastStep(7),
         Reply::Version("0.2.0".into()),
         Reply::Log(vec![
             track(),
@@ -432,6 +448,7 @@ fn replies() -> Vec<Reply> {
                 from_mailbox: None,
                 to_mailbox: None,
                 in_reply_to: None,
+                broadcast: None,
                 ..track()
             },
         ]),
@@ -471,6 +488,7 @@ fn replies() -> Vec<Reply> {
             | Reply::Test
             | Reply::Status(_)
             | Reply::Processes(_)
+            | Reply::LastStep(_)
             | Reply::Version(_)
             | Reply::Log(_)
             | Reply::Checked(_)
@@ -533,7 +551,7 @@ fn a_request_with_a_field_that_is_not_known_is_refused() {
 /// above, once with it and once without.
 #[test]
 fn an_answer_of_an_older_node_is_understood() {
-    for field in ["delivered", "machines", "history", "link"] {
+    for field in ["delivered", "machines", "history", "link", "senders"] {
         let mut tried = 0;
         for reply in replies() {
             let mut reply = serde_json::to_value(reply).unwrap();
@@ -565,6 +583,129 @@ fn remove(value: &mut Value, field: &str) -> bool {
         _ => {}
     }
     found
+}
+
+/// What a session read with bark 0.2.0: the fields of then, and where it refused others it still does. The
+/// words inside are of today, which the list below keeps.
+mod v0_2_0 {
+    // Nothing reads the fields: that they are read from JSON is the test.
+    #![allow(dead_code)]
+
+    use bark_client::{Break, LinkState, MachineKey, MachineName, MessageId, Presence, Refusal};
+    use bark_client::{SessionName, Step};
+    use serde::Deserialize;
+    use std::net::SocketAddr;
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Reply {
+        Status(Box<Status>),
+        Log(Vec<Track>),
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Status {
+        pub machine: MachineKey,
+        pub mailboxes: Vec<(Load, Presence)>,
+        pub queues: Vec<Queue>,
+        pub log: Option<Result<String, String>>,
+        pub history: Option<History>,
+        #[serde(default)]
+        pub machines: Vec<Machine>,
+        pub link: Option<LinkState>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Machine {
+        pub label: MachineName,
+        pub key: MachineKey,
+        pub address: SocketAddr,
+        pub is_connected: bool,
+        #[serde(default)]
+        pub why: Option<String>,
+        #[serde(default)]
+        pub since: Option<i64>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct History {
+        pub steps: usize,
+        pub since: Option<i64>,
+        pub checked: Option<(i64, Option<Break>)>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    pub struct Load {
+        pub name: SessionName,
+        pub unread: usize,
+        pub waiting: usize,
+        #[serde(default)]
+        pub mailbox: Option<i64>,
+        #[serde(default)]
+        pub conversation: Option<String>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    pub struct Queue {
+        pub to: SessionName,
+        pub to_machine: MachineKey,
+        pub messages: usize,
+        pub since: i64,
+        pub held_back: Option<Refusal>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    pub struct Track {
+        pub id: MessageId,
+        pub from: SessionName,
+        pub from_machine: MachineKey,
+        pub to: SessionName,
+        pub to_machine: MachineKey,
+        pub bytes: usize,
+        pub steps: Vec<(i64, Step)>,
+        pub behind: Option<Refusal>,
+        #[serde(default)]
+        pub from_mailbox: Option<i64>,
+        #[serde(default)]
+        pub to_mailbox: Option<i64>,
+        #[serde(default)]
+        pub in_reply_to: Option<MessageId>,
+    }
+}
+
+/// After an update, a session's tools are older than the node until the session starts again. They ask for the
+/// status after each message to another machine, and for the log.
+#[test]
+fn a_session_with_the_tools_of_0_2_0_reads_the_status_and_the_log_of_this_node() {
+    let mut read = 0;
+    for reply in replies() {
+        if !matches!(reply, Reply::Status(_) | Reply::Log(_)) {
+            continue;
+        }
+        let line = serde_json::to_string(&reply).unwrap();
+        let older = serde_json::from_str::<v0_2_0::Reply>(&line);
+        assert!(older.is_ok(), "{older:?}\n{line}");
+        read += 1;
+    }
+    assert_eq!(read, 4);
+}
+
+/// It asks for nothing that it does not know. A node of 0.2.0 that is asked for the number of the last step
+/// says that it does not know the request, which a client reads as any other failure.
+#[test]
+fn the_number_of_the_last_step_is_a_request_of_its_own() {
+    assert_eq!(
+        serde_json::to_string(&Request::LastStep).unwrap(),
+        "\"last_step\""
+    );
+    let unknown = r#"{"failed":"not a request that this version of bark knows (column 11)"}"#;
+    assert!(matches!(
+        serde_json::from_str(unknown),
+        Ok(Reply::Failed(_))
+    ));
 }
 
 /// An older session cannot read an answer with a word that it does not know. So this does not compile with

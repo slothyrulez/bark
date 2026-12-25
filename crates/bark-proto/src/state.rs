@@ -144,6 +144,10 @@ pub struct Track {
     /// The message that it answers. `None` also from an older node, and for an older message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_reply_to: Option<MessageId>,
+    /// What all copies of one message to every session have in common, on the machine that sent
+    /// them. `None` for another message, for a copy from another machine, and from an older node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broadcast: Option<MessageId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +193,19 @@ pub struct Queue {
     pub since: i64,
     /// Why one of them was not taken, if that was only for now.
     pub held_back: Option<Refusal>,
+    /// Whose they are. The one with the oldest message is first. Empty from an older node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub senders: Vec<Share>,
+}
+
+/// What one sender has in a queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Share {
+    /// Its mailbox here. `None` if there is none any more.
+    pub mailbox: Option<i64>,
+    /// The name of that mailbox now. Without one, the name that the messages have.
+    pub name: SessionName,
+    pub messages: usize,
 }
 
 /// What a check of the history found.

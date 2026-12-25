@@ -11,11 +11,27 @@ bark, and never show what a message says.
   had in Claude Code, also when it is `away`. Bark did not verify it, and the same one may be in two folders.
 - **`machines`** are the paired ones: `name`, `key`, `connected`, `paired_at`, and `why` not connected, in words. The `key` is
   the one that `bark peers` prints. It stays the same when you pair the machine again with another name.
-- **`queued`** says how many `messages` are on their way `to` a session, `since` when, and why they are `held_back`.
+- **`queued`** says how many `messages` are on their way `to` a session, `since` when, and why they are `held_back`. For a
+  session on another machine, `to_machine` is the `key` of that machine. `senders` says whose they are: the `mailbox`, which
+  is the `id` in `mailboxes`, its `name` now, and how many `messages`. The one with the oldest message is first. A sender
+  whose mailbox is gone has no `mailbox`.
+- **`last_step`** is the number of the newest step of any message. It only goes up. A pairing that is made or ended
+  and a new name of a mailbox move it too. While it is the same, no message took a step, so ask for the status as often as you
+  like and for the log only after another number. Read the number first and the log after it, never the other way round. What
+  the number does not tell:
+  - A session that comes, goes or gets busy, a new mailbox, and a machine that connects or drops are no steps. The status
+    shows them.
+  - The log and the counts show a message as `expired` from the moment its time is over. The number moves only when bark
+    notes that, up to 5 minutes later. So read the log now and then all the same, if a late `expired` matters to you.
+  - Only the first time that a message is held back for a reason is a step. Later tries only move the time of `held_back`.
+  - With another database the number starts again, and it can come to the same number with another log. So look for another
+    number, not for a higher one, and read the log anew after bark was not `running`.
 - **`messages`** in the log have the names from when they were sent, and `from_mailbox` and `to_mailbox` where the mailbox is
   on this machine. Where it is on another machine, `from_machine` or `to_machine` is the `key` of that machine. The name after
   the `@` is the one that the machine has now, or its key once it is not paired any more. `in_reply_to` is the message that
-  one answers. `behind` says why the one before it is held back, which this one waits for.
+  one answers. `broadcast` is in each copy of a message to everybody, and the same in all copies of one, on the machine that
+  sent it. A copy that came from another machine does not have it. `behind` says why the one before it is held back, which
+  this one waits for.
 - **`steps`** are `queued`, `held_back`, `delivered`, `arrived` (from another machine), `listed`, and one of three that end the
   message: `acknowledged`, `expired` or `refused`. `held_back` and `refused` have a `reason`, if bark
   knows it.
