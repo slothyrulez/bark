@@ -155,8 +155,10 @@ struct Home {
 impl Home {
     /// With an `agy`, a bark, and this program next to that bark.
     fn new() -> Self {
+        // Without a link in it, as the program names it: on a Mac the folder for temporary files is one.
+        let place = std::env::temp_dir().canonicalize().unwrap();
         let home = Self {
-            root: tempfile::tempdir().unwrap(),
+            root: tempfile::tempdir_in(place).unwrap(),
         };
         for folder in ["bin", "other"] {
             fs::create_dir(home.path(folder)).unwrap();
