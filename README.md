@@ -97,6 +97,7 @@ bark is young, and nobody outside the project has reviewed its security yet.
 - [Settings](docs/settings.md)
 - [When something is wrong](docs/troubleshooting.md)
 - [For other programs](docs/other-programs.md): what bark knows, as JSON
+- [Extensions](docs/extensions.md): what bark expects of a program for one agent
 - [Develop](CONTRIBUTING.md)
 
 ## License
