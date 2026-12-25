@@ -117,6 +117,8 @@ pub enum Request {
     Status,
     /// Not a part of `Status`, because an older `bark status` refuses a field that it does not know.
     Processes,
+    /// The number of the newest step of any message. Not a part of `Status`, for the same reason.
+    LastStep,
     /// Which bark the node is. Not in `Status`, which an older command could not read any more then.
     Version,
     Log {
@@ -308,6 +310,8 @@ pub enum Reply {
     Status(Status),
     /// The Claude Code session in each mailbox that has one, where it is known.
     Processes(Vec<(SessionName, Process)>),
+    /// It only goes up. Whoever saw the same number before has missed no step.
+    LastStep(i64),
     Version(String),
     /// The oldest first.
     Log(Vec<Track>),

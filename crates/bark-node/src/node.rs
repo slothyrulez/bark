@@ -780,6 +780,9 @@ impl Node {
             let processes = self.sessions.values().filter_map(known);
             return Ok(Reply::Processes(processes.collect()));
         }
+        if let Request::LastStep = request {
+            return Ok(Reply::LastStep(self.store.last_step().await?));
+        }
         if let Request::Status = request {
             let Unended { mailboxes, queues } = self.store.unended(&own).await?;
             let with_presence = |load: Load| {
@@ -909,6 +912,7 @@ impl Node {
             | Request::IsBack
             | Request::Status
             | Request::Processes
+            | Request::LastStep
             | Request::Version
             | Request::Heard
             | Request::Check

@@ -1,7 +1,7 @@
 //! Where messages are and what happened to them, for the user. Nothing here holds what a message
 //! says, and looking changes nothing.
 
-use bark_proto::{End, Load, MachineKey, MessageId, Queue, Refusal, Sent, Step, Track};
+use bark_proto::{End, Load, MachineKey, MessageId, Queue, Refusal, Sent, Share, Step, Track};
 use serde::{Deserialize, Serialize};
 use turso::Row;
 
@@ -39,7 +39,7 @@ impl Store {
         let sql = "SELECT o.id, o.from_session, ?1, o.to_session, o.to_machine, o.bytes,
                 o.state, o.ended_at, i.state, i.ended_at, i.listed_at,
                 o.queued_at, o.held_at, o.held_for, o.delivered_at, o.reason,
-                o.expires_at, i.expires_at, o.from_mailbox, i.mailbox, o.in_reply_to
+                o.expires_at, i.expires_at, o.from_mailbox, i.mailbox, o.in_reply_to, o.broadcast
             FROM outbox o LEFT JOIN inbox i
                 ON i.from_machine = ?1 AND i.id = o.id
             WHERE ?2 IS NULL OR o.id = ?2
@@ -115,20 +115,30 @@ impl Store {
                 agent: row.get::<Option<String>>(5)?.and_then(|it| it.parse().ok()),
             });
         }
-        let sql = "SELECT to_session, to_machine, count(*), min(queued_at), max(held_for)
-            FROM outbox WHERE state = ?1 AND expires_at > ?2
-            GROUP BY to_machine, to_session ORDER BY min(queued_at)";
+        // Each sender's part of each queue. The mailbox that a message is from may be gone.
+        let sql = "SELECT o.to_session, o.to_machine, count(*), min(o.queued_at), max(o.held_for),
+                m.position, coalesce(m.name, o.from_session)
+            FROM outbox o LEFT JOIN mailboxes m ON m.position = o.from_mailbox
+            WHERE o.state = ?1 AND o.expires_at > ?2
+            GROUP BY o.to_machine, o.to_session, m.position, coalesce(m.name, o.from_session)
+            ORDER BY min(o.queued_at)";
         let values = (word(Sent::Queued), now);
         let mut rows = self.connection.query(sql, values).await?;
         let mut queues: Vec<Queue> = Vec::new();
         while let Some(row) = rows.next().await? {
             let held_back: Option<String> = row.get(4)?;
+            let share = Share {
+                mailbox: row.get(5)?,
+                name: parsed(row.get(6)?)?,
+                messages: size(row.get(2)?),
+            };
             let mut queue = Queue {
                 to: parsed(row.get(0)?)?,
                 to_machine: parsed(row.get(1)?)?,
-                messages: size(row.get(2)?),
+                messages: share.messages,
                 since: row.get(3)?,
                 held_back: held_back.map(from_word).transpose()?,
+                senders: vec![share],
             };
             if queue.to_machine == *own
                 && let Some(name) = self.current_name(now, &queue.to).await?
@@ -142,6 +152,15 @@ impl Store {
                 Some(other) => {
                     other.messages += queue.messages;
                     other.held_back = other.held_back.or(queue.held_back);
+                    for share in queue.senders {
+                        let same = |it: &&mut Share| {
+                            (it.mailbox, &it.name) == (share.mailbox, &share.name)
+                        };
+                        match other.senders.iter_mut().find(same) {
+                            Some(known) => known.messages += share.messages,
+                            None => other.senders.push(share),
+                        }
+                    }
                 }
                 None => queues.push(queue),
             }
@@ -179,6 +198,7 @@ fn sent_track(row: &Row, now: i64, held: &[(Line, Refusal)]) -> Result<Track, St
         from_mailbox: row.get(18)?,
         to_mailbox: row.get(19)?,
         in_reply_to: answered(row, 20)?,
+        broadcast: answered(row, 21)?,
         ..track(row, steps)?
     })
 }
@@ -197,6 +217,7 @@ fn track(row: &Row, steps: Vec<(i64, Step)>) -> Result<Track, StoreError> {
         from_mailbox: None,
         to_mailbox: None,
         in_reply_to: None,
+        broadcast: None,
     })
 }
 
