@@ -27,6 +27,8 @@ that, so there is no way back to 0.2.0.
 - **`bark status --json` and `bark log --json` give the key of another machine**, as `bark peers` prints it: `key` of a paired
   machine, and `from_machine` or `to_machine` of a message. A machine that is paired again with another name keeps it.
   [For other programs](docs/other-programs.md) now also names each `reason`, and says how long a message waits
+- **`make build` and `make install` first look for known vulnerabilities** in the libraries, and stop if there is one. Without
+  cargo-audit they say so and go on
 - **A wrong name in a list no longer stops the message to the others.** `send` says for each name what became of it. An answer to a
   message still goes to all or to nobody, because it also ends the question
 - **A message to everybody reaches the sessions on all paired machines.** `send` to `*` was for one machine only. It still wakes

@@ -37,6 +37,8 @@ make install
 ```
 
 You need [Rust](https://rustup.rs) and a C compiler. The tools that `make doctor` names are only for working on bark.
+If you have [cargo-audit](https://crates.io/crates/cargo-audit), it first looks for known vulnerabilities in the libraries, and stops
+if there is one.
 
 ## Start with the computer
 

@@ -2,7 +2,7 @@
 # .cargo/config.toml names kache. Without it, or if this is set to nothing, Cargo builds on its own.
 RUSTC_WRAPPER ?= $(shell command -v kache || true)
 export RUSTC_WRAPPER
-.PHONY: help doctor build install test test-ci gates audit licenses unused hooks watch clippy fmt fmt-check mutants mutants-test secrets-test fuzz boxes
+.PHONY: help doctor build install test test-ci gates audit audit-first licenses unused hooks watch clippy fmt fmt-check mutants mutants-test secrets-test fuzz boxes
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -21,13 +21,13 @@ doctor: ## Check the tools the build and gates need
 		exit 1; \
 	fi
 
-build: ## Build the whole workspace
+build: audit-first ## Build the whole workspace, after the advisories
 	cargo build --workspace
 
 # bark comes last, because it needs the others. With --force, because Cargo does not replace a program that
 # install.sh put there.
 install: export BARK_COMMIT = $(shell git describe --always --dirty --exclude '*')
-install: ## Install bark for this user, in ~/.cargo/bin
+install: audit-first ## Install bark for this user, in ~/.cargo/bin, after the advisories
 	set -e; for extension in extensions/*/; do cargo install --locked --force --path "$$extension"; done
 	cargo install --locked --force --path crates/bark
 
@@ -43,6 +43,11 @@ audit: ## Check Cargo.lock against the RustSec advisories (ignores: .cargo/audit
 	@cargo audit update-db >/dev/null \
 		|| echo "(couldn't fetch the advisory DB: checking against the copy on disk)"
 	cargo audit --no-fetch
+
+# Before anything is compiled. `make install` needs only Rust and a C compiler, so without cargo-audit it goes on.
+audit-first:
+	@if command -v cargo-audit >/dev/null 2>&1; then $(MAKE) --no-print-directory audit; \
+	else echo "(no cargo-audit here: the libraries are not checked against known advisories)"; fi
 
 licenses: ## Check the licenses of all libraries, and that they come from crates.io (deny.toml)
 	@list() { sed -n "/^$$2 = \[/,/^\]/{s/^$$2 =//;s/#.*//;p;}" $$1 | tr -s '][, \t' '\n' | sed '/^$$/d' | sort; }; \
