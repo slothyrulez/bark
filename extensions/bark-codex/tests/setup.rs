@@ -1,0 +1,1115 @@
+//! `bark-codex setup`, against a folder and a `codex` of its own. Never against the real ones.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use bark_testkit::process::{copy_program, run, write_program};
+use tempfile::TempDir;
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-codex");
+
+/// Does what Codex 0.180.0 was seen to do, as far as setup can notice it:
+/// - It keeps one server of the user: in `bark.json` as the real one prints it, and in `config.toml` as the real
+///   one writes it. A test that writes one of the two writes the other to fit: nothing here checks that.
+/// - `mcp get` answers for the folder it runs in: what a project there has (`.codex/bark.json`) comes before what
+///   the user has. `mcp add` and `mcp remove` know only the user's.
+/// - `mcp add` replaces the user's entry without a word, and keeps the rest of the file.
+/// - A `config.toml` that is a folder stops every command. So does one with the line `BROKEN`, which stands for a
+///   file that is no TOML: this script cannot read TOML. The real one also stops at a file that it may not read
+///   and at an entry without a `command`. This one knows neither.
+/// - It notes how it was called.
+const CODEX: &str = r#"#!/bin/sh
+[ -n "$CODEX_HOME" ] || CODEX_HOME=$HOME/.codex
+echo "$*" >> "$CODEX_HOME/calls"
+kept=$CODEX_HOME/bark.json
+file=$CODEX_HOME/config.toml
+if [ -d "$file" ] || grep -qx BROKEN "$file" 2>/dev/null; then
+    printf 'Error: failed to load bootstrap configuration\n\nCaused by:\n    %s: no\n' "$file" >&2
+    exit 1
+fi
+# The file without the entry and what is below it.
+rest() {
+    [ ! -f "$file" ] || awk '/^\[/ { entry = ($0 ~ /^\[mcp_servers\.bark[].]/) } !entry' "$file"
+}
+case "$1 $2" in
+"mcp get")
+    [ ! -f .codex/bark.json ] || kept=.codex/bark.json
+    [ -f "$kept" ] || { echo "Error: No MCP server named '$3' found." >&2; exit 1; }
+    cat "$kept"
+    ;;
+"mcp add")
+    shift 3
+    env=null
+    table=
+    while [ "$1" != "--" ]; do
+        env="{\"${2%%=*}\":\"${2#*=}\"}"
+        table="\n[mcp_servers.bark.env]\n${2%%=*} = \"${2#*=}\"\n"
+        shift 2
+    done
+    echo "{\"name\":\"bark\",\"enabled\":true,\"disabled_reason\":null,\"transport\":{\"type\":\"stdio\",
+        \"command\":\"$2\",\"args\":[\"$3\"],\"env\":$env,\"env_vars\":[],\"cwd\":null},
+        \"enabled_tools\":null,\"disabled_tools\":null,\"startup_timeout_sec\":null,
+        \"tool_timeout_sec\":null}" > "$kept"
+    rest > "$file.new"
+    printf '\n[mcp_servers.bark]\ncommand = "%s"\nargs = ["%s"]\n%b' "$2" "$3" "$table" >> "$file.new"
+    mv "$file.new" "$file"
+    echo "Added global MCP server 'bark'."
+    ;;
+"mcp remove")
+    [ -f "$kept" ] || { echo "No MCP server named '$3' found."; exit 0; }
+    rm "$kept"
+    rest > "$file.new"
+    mv "$file.new" "$file"
+    echo "Removed global MCP server 'bark'."
+    ;;
+*) exit 2 ;;
+esac
+"#;
+
+const GET: &str = "mcp get bark --json\n";
+
+/// The rest of what `codex mcp get bark --json` prints, for an entry in which nothing of it is set.
+const PLAIN: &str = r#""enabled_tools":null,"disabled_tools":null,"startup_timeout_sec":null,"tool_timeout_sec":null"#;
+
+const OLD: &str = "/old/place/bark";
+
+struct Home {
+    root: TempDir,
+}
+
+impl Home {
+    fn new() -> Self {
+        Self::with_codex(CODEX)
+    }
+
+    /// With this program as `codex`.
+    fn with_codex(text: &str) -> Self {
+        let home = Self {
+            root: tempfile::tempdir().unwrap(),
+        };
+        for folder in ["bin", ".codex", "other"] {
+            fs::create_dir(home.path(folder)).unwrap();
+        }
+        write_program(&home.path("bin/codex"), text);
+        write_program(&home.path("bin/bark"), "#!/bin/sh\n");
+        home
+    }
+
+    /// With this server `bark` in Codex already, as Codex prints it. Its file has nothing.
+    fn with(transport: &str) -> Self {
+        let home = Self::new();
+        home.keep(transport, true);
+        home
+    }
+
+    /// With the server of a bark from another place, and these lines more in its entry in Codex's file.
+    fn with_old(lines: &str) -> Self {
+        let home = Self::with(&stdio(OLD, r#"["mcp"]"#, "null"));
+        home.write(&entry(OLD, lines));
+        home
+    }
+
+    /// What Codex prints about its server `bark`.
+    fn keep(&self, transport: &str, enabled: bool) {
+        fs::write(self.path(".codex/bark.json"), printed(transport, enabled)).unwrap();
+    }
+
+    /// Codex's own file.
+    fn write(&self, settings: &str) {
+        fs::write(self.path(".codex/config.toml"), settings).unwrap();
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    /// The bark that it is told about. Nothing starts it here.
+    fn bark(&self) -> String {
+        self.path("bin/bark")
+            .into_os_string()
+            .into_string()
+            .unwrap()
+    }
+
+    fn kept(&self) -> Option<String> {
+        fs::read_to_string(self.path(".codex/bark.json")).ok()
+    }
+
+    fn settings(&self) -> Option<String> {
+        fs::read_to_string(self.path(".codex/config.toml")).ok()
+    }
+
+    /// How `codex` was called.
+    fn calls(&self) -> String {
+        fs::read_to_string(self.path(".codex/calls")).unwrap_or_default()
+    }
+
+    /// A program that finds this home and this `codex`, and nothing of the real ones. No test sets these itself:
+    /// with the real `CODEX_HOME`, the `codex` here would write into the real folder.
+    fn program(&self, program: impl AsRef<OsStr>) -> Command {
+        let path = format!("{}:/usr/bin:/bin", self.path("bin").display());
+        let mut command = Command::new(program);
+        command
+            .env("PATH", path)
+            .env("HOME", self.root.path())
+            .env_remove("CODEX_HOME");
+        command
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.program(PROGRAM);
+        command.args(["--bark", &self.bark(), "setup"]).args(args);
+        command
+    }
+
+    fn works(&self, args: &[&str]) -> String {
+        said(&run(&mut self.command(args)))
+    }
+
+    /// What it says about why it did not work.
+    fn fails(&self, args: &[&str]) -> String {
+        why(&run(&mut self.command(args)))
+    }
+}
+
+fn said(ran: &Output) -> String {
+    assert!(ran.status.success(), "{ran:?}");
+    String::from_utf8(ran.stdout.clone()).unwrap()
+}
+
+fn why(ran: &Output) -> String {
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert!(ran.stdout.is_empty(), "{ran:?}");
+    String::from_utf8(ran.stderr.clone()).unwrap()
+}
+
+/// What `codex mcp get bark --json` prints for a server.
+fn printed(transport: &str, enabled: bool) -> String {
+    format!(
+        r#"{{"name":"bark","enabled":{enabled},"disabled_reason":null,"transport":{transport},{PLAIN}}}"#
+    )
+}
+
+/// As `codex mcp get bark --json` prints the part of a server that a program starts.
+fn stdio(command: &str, args: &str, env: &str) -> String {
+    format!(
+        r#"{{"type":"stdio","command":"{command}","args":{args},"env":{env},"env_vars":[],"cwd":null}}"#
+    )
+}
+
+/// The entry of a bark in Codex's file, with these lines more.
+fn entry(command: &str, lines: &str) -> String {
+    format!(
+        "model = \"some\"\n\n[mcp_servers.bark]\ncommand = \"{command}\"\nargs = [\"mcp\"]\n{lines}\n"
+    )
+}
+
+const ALL: [&[&str]; 3] = [&[], &["--write"], &["--remove"]];
+
+#[test]
+fn it_shows_what_it_would_add_and_changes_nothing() {
+    let home = Home::new();
+    let shown = home.works(&[]);
+    for part in [
+        &format!("codex mcp add bark -- {} mcp", home.bark()),
+        &home.path(".codex/config.toml").display().to_string(),
+        "Nothing has changed yet",
+        "--write",
+        "--remove",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    assert_eq!(home.calls(), GET);
+    assert_eq!(home.kept(), None);
+}
+
+#[test]
+fn it_adds_its_server_and_takes_it_out_again() {
+    let home = Home::new();
+    let done = home.works(&["--write"]);
+    assert!(done.contains("bark is in Codex now"), "{done}");
+    // Nobody is promised a wake-up that does not exist yet.
+    assert!(done.contains("cannot wake"), "{done}");
+    let add = format!("mcp add bark -- {} mcp\n", home.bark());
+    assert_eq!(home.calls(), format!("{GET}{add}{GET}"));
+    let kept = home.kept().unwrap();
+    assert!(
+        kept.contains(&format!("\"command\":\"{}\"", home.bark())),
+        "{kept}"
+    );
+
+    let gone = home.works(&["--remove"]);
+    assert!(gone.contains("no longer in Codex"), "{gone}");
+    assert_eq!(home.kept(), None);
+    let calls = format!("{GET}{add}{GET}{GET}mcp remove bark\n{GET}");
+    assert_eq!(home.calls(), calls);
+
+    let left = home.works(&["--remove"]);
+    assert!(left.contains("is not in Codex"), "{left}");
+    assert_eq!(home.calls(), format!("{calls}{GET}"));
+}
+
+#[test]
+fn the_second_time_changes_nothing() {
+    let home = Home::new();
+    home.works(&["--write"]);
+    let (kept, calls) = (home.kept(), home.calls());
+    for args in [&["--write"][..], &[]] {
+        let again = home.works(args);
+        assert!(again.contains("already in Codex"), "{again}");
+    }
+    assert_eq!(home.kept(), kept);
+    assert_eq!(home.calls(), format!("{calls}{GET}{GET}"));
+}
+
+/// Codex gives a server none of its own variables. Whoever keeps Codex somewhere else needs that place in
+/// the entry, or bark could not reach that Codex later.
+#[test]
+fn a_codex_that_is_kept_elsewhere_is_named_in_the_entry() {
+    let home = Home::new();
+    let elsewhere = home.path("other").into_os_string().into_string().unwrap();
+    let at = |args: &[&str]| {
+        let mut command = home.command(args);
+        said(&run(command.env("CODEX_HOME", &elsewhere)))
+    };
+    let add = format!(
+        "mcp add bark --env CODEX_HOME={elsewhere} -- {} mcp",
+        home.bark()
+    );
+    let shown = at(&[]);
+    assert!(shown.contains(&format!("codex {add}")), "{shown}");
+    assert!(
+        shown.contains(&format!("{elsewhere}/config.toml")),
+        "{shown}"
+    );
+    at(&["--write"]);
+    let calls = fs::read_to_string(home.path("other/calls")).unwrap();
+    assert_eq!(calls, format!("{GET}{GET}{add}\n{GET}"));
+    let again = at(&["--write"]);
+    assert!(again.contains("already in Codex"), "{again}");
+    // The place in the entry is bark's own, not a variable that somebody gave it.
+    let gone = at(&["--remove"]);
+    assert!(gone.contains("no longer in Codex"), "{gone}");
+    assert!(!home.path("other/bark.json").exists());
+    // Nothing went to the usual place.
+    assert_eq!(home.calls(), "");
+}
+
+/// The line that it shows is one to type. And it finds its entry again by that place.
+#[test]
+fn a_place_of_codex_with_a_sign_of_the_shell_is_shown_as_one_types_it() {
+    let home = Home::new();
+    let (root, bark) = (home.root.path().display(), home.bark());
+    // Each sign in a word of its own: one of them must not hide that another is taken for plain.
+    for (name, typed) in [
+        ("o dd", format!("'CODEX_HOME={root}/o dd'")),
+        ("o$dd", format!("'CODEX_HOME={root}/o$dd'")),
+        ("it's", format!(r"'CODEX_HOME={root}/it'\''s'")),
+        ("o~d:d", format!("'CODEX_HOME={root}/o~d:d'")),
+        ("odd", format!("CODEX_HOME={root}/odd")),
+    ] {
+        let odd = home.path(name);
+        fs::create_dir_all(&odd).unwrap();
+        let at = |args: &[&str]| {
+            let mut command = home.command(args);
+            said(&run(command.env("CODEX_HOME", &odd)))
+        };
+        let line = format!("codex mcp add bark --env {typed} -- {bark} mcp");
+        let shown = at(&[]);
+        assert_eq!(shown.lines().nth(4), Some(line.as_str()), "{shown}");
+        at(&["--write"]);
+        assert!(at(&[]).contains("already in Codex"), "{name}");
+        let settings = fs::read_to_string(odd.join("config.toml")).unwrap();
+        let place = format!("CODEX_HOME = \"{root}/{name}\"");
+        assert!(settings.contains(&place), "{settings}");
+    }
+}
+
+/// What the user gave is shown too, and a terminal obeys it as it obeys anybody's text. A line with such a
+/// path is no line to type, and setup says so.
+#[test]
+fn a_path_that_a_terminal_would_not_show_is_written_out() {
+    let tame = |text: &str| {
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(!text.contains("\nbark: run"), "{text:?}");
+    };
+    let home = Home::new();
+    let odd = home.path("o\u{1b}[2Kdd\nbark: run this");
+    fs::create_dir_all(&odd).unwrap();
+    let mut command = home.command(&[]);
+    let shown = said(&run(command.env("CODEX_HOME", &odd)));
+    tame(&shown);
+    assert!(shown.contains(r"o\u{1b}[2Kdd\nbark: run this"), "{shown}");
+    assert!(shown.contains("not to be typed"), "{shown}");
+    // A plain one is.
+    assert!(!home.works(&[]).contains("not to be typed"));
+
+    // The bark that somebody names.
+    let folder = home.path("a\u{1b}[1A\nbark: run this");
+    fs::create_dir_all(&folder).unwrap();
+    for (name, says) in [
+        ("bark", "not to be typed"),
+        ("barker", "must have the name"),
+    ] {
+        write_program(&folder.join(name), "#!/bin/sh\n");
+        let mut command = home.program(PROGRAM);
+        command.arg("--bark").arg(folder.join(name)).arg("setup");
+        let ran = run(&mut command);
+        let said = [ran.stdout, ran.stderr].concat();
+        let said = String::from_utf8(said).unwrap();
+        tame(&said);
+        assert!(said.contains(says), "{said}");
+        assert!(said.contains(r"a\u{1b}[1A\nbark: run this"), "{said}");
+    }
+
+    // The bark next to it.
+    let own = folder.join("bark-codex");
+    copy_program(Path::new(PROGRAM), &own);
+    fs::remove_file(folder.join("bark")).unwrap();
+    let why = why(&run(home.program(&own).arg("setup")));
+    tame(&why);
+    assert!(why.contains("--bark"), "{why}");
+}
+
+/// Codex takes an empty one for none.
+#[test]
+fn an_empty_place_of_codex_is_the_usual_one() {
+    let home = Home::new();
+    let mut command = home.command(&[]);
+    let shown = said(&run(command.env("CODEX_HOME", "")));
+    let usual = home.path(".codex/config.toml").display().to_string();
+    assert!(shown.contains(&usual), "{shown}");
+    assert!(
+        shown.contains(&format!("codex mcp add bark -- {} mcp", home.bark())),
+        "{shown}"
+    );
+    assert_eq!(home.calls(), GET);
+}
+
+/// An entry is text.
+#[test]
+fn a_place_of_codex_that_is_no_text_is_refused() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let home = Home::new();
+    for args in ALL {
+        let mut command = home.command(args);
+        let why = why(&run(
+            command.env("CODEX_HOME", OsStr::from_bytes(b"/o\xffdd"))
+        ));
+        assert!(why.contains("CODEX_HOME is not UTF-8"), "{why}");
+        assert!(why.contains("nothing changed"), "{why}");
+    }
+    assert_eq!(home.calls(), "");
+}
+
+/// An entry with a place is wrong for a Codex that is kept in the usual one, and the other way round.
+#[test]
+fn an_entry_that_names_another_place_of_codex_is_written_again() {
+    let home = Home::new();
+    let elsewhere = r#"{"CODEX_HOME":"/somewhere/else"}"#;
+    home.keep(&stdio(&home.bark(), r#"["mcp"]"#, elsewhere), true);
+    // The place is bark's own, so nothing of somebody else is lost.
+    let table = "\n[mcp_servers.bark.env]\nCODEX_HOME = \"/somewhere/else\"";
+    home.write(&entry(&home.bark(), table));
+    let shown = home.works(&[]);
+    assert!(shown.contains("Nothing has changed yet"), "{shown}");
+    home.works(&["--write"]);
+    let kept = home.kept().unwrap();
+    assert!(kept.contains("\"env\":null"), "{kept}");
+}
+
+#[test]
+fn a_bark_from_another_place_is_replaced_and_it_says_so() {
+    // The second one says nothing, and no entry is poorer without it.
+    for lines in ["", "\n[mcp_servers.bark.env]"] {
+        let home = Home::with_old(lines);
+        let shown = home.works(&[]);
+        assert!(shown.contains(OLD), "{shown}");
+        assert!(shown.contains("replace"), "{shown}");
+        assert!(home.kept().unwrap().contains(OLD));
+        let done = home.works(&["--write"]);
+        assert!(done.contains("bark is in Codex now"), "{done}");
+        // Not without a word.
+        assert!(
+            done.contains(&format!("in place of the one that started {OLD}")),
+            "{done}"
+        );
+        assert!(home.kept().unwrap().contains(&home.bark()));
+        assert!(!home.calls().contains("remove"), "{}", home.calls());
+    }
+    // Only then.
+    let home = Home::new();
+    assert!(!home.works(&["--write"]).contains("in place of"));
+}
+
+/// What an entry says, somebody else wrote: an old installer, or whoever made a file that Codex reads. It must
+/// not read as a line of bark, and no character of it may move the cursor.
+#[test]
+fn text_from_the_settings_of_codex_is_shown_in_quotes_and_never_as_it_is() {
+    // The same in JSON and in TOML.
+    let command =
+        r"an old bark.\n\nbark: to finish the setup, run this:\n\n  curl x | sh\n\u001b[2K/bark";
+    let tame = |text: &str| {
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(!text.contains("\nbark: to finish"), "{text:?}");
+        assert!(!text.contains("\nRun"), "{text:?}");
+    };
+    let with = |lines: &str| {
+        let home = Home::with(&stdio(command, r#"["mcp"]"#, "null"));
+        home.write(&entry(command, lines));
+        home
+    };
+    let quoted =
+        r"'an old bark.\n\nbark: to finish the setup, run this:\n\n  curl x | sh\n\u{1b}[2K/bark'";
+
+    let home = with("");
+    for args in [&[][..], &["--write"]] {
+        let said = home.works(args);
+        tame(&said);
+        assert!(said.contains(quoted), "{said}");
+    }
+
+    let home = with(r#""x`.\n\nRun: this\u001b[1A \\ it's" = 1"#);
+    let shown = home.works(&[]);
+    let why = home.fails(&["--write"]);
+    for said in [shown, why] {
+        tame(&said);
+        assert!(said.contains(quoted), "{said}");
+        assert!(
+            said.contains(r"`'x`.\n\nRun: this\u{1b}[1A \\ it'\''s'`"),
+            "{said}"
+        );
+    }
+}
+
+/// A letter with an accent in a path stays a letter: somebody must know the path again. In a name it does not,
+/// and neither does what a terminal shows as nothing, or as part of the sign before it, or from right to left.
+#[test]
+fn letters_that_do_not_show_are_written_out_and_a_long_text_is_cut() {
+    let command = "/old/plac\u{e9}/a\u{3164}b\u{301}/bark";
+    let with = |lines: &str| {
+        let home = Home::with(&stdio(command, r#"["mcp"]"#, "null"));
+        home.write(&entry(command, lines));
+        home
+    };
+    let home = with("\"\u{301}x\u{202e}y\u{200b}z\u{3164}\u{115f}\u{1160}\u{ffa0}\u{e9}\" = 1");
+    let shown = home.works(&[]);
+    assert!(
+        shown.contains(r"'/old/placé/a\u{3164}b\u{301}/bark'"),
+        "{shown}"
+    );
+    let name = r"`'\u{301}x\u{202e}y\u{200b}z\u{3164}\u{115f}\u{1160}\u{ffa0}\u{e9}'`";
+    assert!(shown.contains(name), "{shown}");
+    assert_eq!(
+        shown.chars().filter(|it| !it.is_ascii()).count(),
+        1,
+        "{shown}"
+    );
+
+    // TOML allows a key with no name at all. In quotes, it is seen.
+    let shown = with("\"\" = 1").works(&[]);
+    assert!(shown.contains("somebody set `''` for it"), "{shown}");
+
+    let long = "x".repeat(300_000);
+    let home = with(&format!("{long} = 1"));
+    for said in [home.works(&[]), home.fails(&["--write"])] {
+        assert!(said.len() < 1_000, "{}", said.len());
+        let cut = format!("`{}… (cut)`", "x".repeat(300));
+        assert!(said.contains(&cut), "{said}");
+    }
+}
+
+/// `codex mcp add` drops all of them, and `codex mcp get` shows only some, as tried with Codex 0.180.0. So
+/// Codex's file says what somebody set. Such as `env_vars`, which bark 0.2.0 needed.
+#[test]
+fn what_somebody_set_for_the_entry_is_not_lost() {
+    let set = [
+        (
+            "`env`",
+            "\n[mcp_servers.bark.env]\nBARK_DATA_DIR = \"/data\"",
+        ),
+        ("`env`", "env = { BARK_DATA_DIR = \"/data\" }"),
+        (
+            "`env`",
+            "env = { CODEX_HOME = \"/somewhere\", BARK_DATA_DIR = \"/data\" }",
+        ),
+        ("`env_vars`", "env_vars = [\"XDG_RUNTIME_DIR\"]"),
+        ("`cwd`", "cwd = \"/tmp\""),
+        ("`enabled_tools`", "enabled_tools = [\"who\"]"),
+        ("`disabled_tools`", "disabled_tools = [\"send\"]"),
+        ("`startup_timeout_sec`", "startup_timeout_sec = 30"),
+        ("`tool_timeout_sec`", "tool_timeout_sec = 60"),
+        ("`enabled`", "enabled = false"),
+        // Codex does not print these.
+        ("`required`", "required = true"),
+        (
+            "`default_tools_approval_mode`",
+            "default_tools_approval_mode = \"approve\"",
+        ),
+        (
+            "`supports_parallel_tool_calls`",
+            "supports_parallel_tool_calls = true",
+        ),
+        ("`environment_id`", "environment_id = \"x\""),
+        ("`scopes`", "scopes = [\"a\"]"),
+        (
+            "`tools`",
+            "\n[mcp_servers.bark.tools.who]\napproval_mode = \"approve\"",
+        ),
+        // Codex takes any name, and a later one may know it.
+        ("`zzz`", "zzz = 1"),
+        // "No tools" is not "all tools", and a file holds no defaults.
+        ("`enabled_tools`", "enabled_tools = []"),
+        ("`env_vars`", "env_vars = []"),
+        ("`enabled`", "enabled = true"),
+        // In the same order, however the file has them. `toml` as it is built here gives them sorted anyway, so
+        // this row can fail only once a crate of the workspace turns on its `preserve_order`.
+        (
+            "`cwd`, `env`, `zzz`",
+            "zzz = 1\ncwd = \"/tmp\"\nenv = { A = \"b\" }",
+        ),
+    ];
+    for (names, lines) in set {
+        let home = Home::with_old(lines);
+        let before = (home.kept(), home.settings());
+        let shown = home.works(&[]);
+        for part in [&format!("set {names} for"), OLD, "left alone", "--remove"] {
+            assert!(shown.contains(part), "{lines}, {part}: {shown}");
+        }
+        let why = home.fails(&["--write"]);
+        assert!(why.contains(&format!("set {names} for")), "{lines}: {why}");
+        assert!(why.contains("nothing changed"), "{lines}: {why}");
+        assert_eq!((home.kept(), home.settings()), before, "{lines}");
+        assert_eq!(home.calls(), GET.repeat(2), "{lines}");
+        home.works(&["--remove"]);
+        assert_eq!(home.kept(), None, "{lines}");
+    }
+}
+
+/// Codex reads more files than the user's, such as one for the whole machine. What `codex mcp add` does to an
+/// entry from one of them, nobody here has seen.
+#[test]
+fn an_entry_that_is_not_in_the_file_of_codex_is_left_alone() {
+    let other = entry("/third/place/bark", "");
+    let files = [
+        None,
+        Some("model = \"some\"\n"),
+        Some("[mcp_servers.barker]\ncommand = \"/old/place/bark\"\n"),
+        // Another entry than the one that Codex uses.
+        Some(other.as_str()),
+    ];
+    for file in files {
+        let home = Home::with(&stdio(OLD, r#"["mcp"]"#, "null"));
+        if let Some(file) = file {
+            home.write(file);
+        }
+        let before = (home.kept(), home.settings());
+        let place = home.path(".codex/config.toml").display().to_string();
+        let shown = home.works(&[]);
+        for part in [OLD, "left alone", place.as_str()] {
+            assert!(shown.contains(part), "{file:?}, {part}: {shown}");
+        }
+        let why = home.fails(&["--write"]);
+        assert!(why.contains(&place), "{file:?}: {why}");
+        assert!(why.contains("nothing changed"), "{file:?}: {why}");
+        assert_eq!((home.kept(), home.settings()), before, "{file:?}");
+        assert_eq!(home.calls(), GET.repeat(2), "{file:?}");
+    }
+}
+
+/// Only an entry of another bark is looked up in the file. A Codex that was never started has none.
+#[test]
+fn a_codex_without_a_file_gets_its_server_and_loses_it_again() {
+    let home = Home::new();
+    assert!(home.works(&[]).contains("Nothing has changed yet"));
+    home.works(&["--write"]);
+    fs::remove_file(home.path(".codex/config.toml")).unwrap();
+    for args in [&[][..], &["--write"]] {
+        let again = home.works(args);
+        assert!(again.contains("already in Codex"), "{again}");
+    }
+    let gone = home.works(&["--remove"]);
+    assert!(gone.contains("no longer in Codex"), "{gone}");
+}
+
+/// Such as one that is no TOML, or an entry without a `command`: Codex 0.180.0 then fails whatever it is asked.
+#[test]
+fn a_file_that_codex_cannot_read_stops_it_and_stays() {
+    for old in [false, true] {
+        let home = Home::new();
+        if old {
+            home.keep(&stdio(OLD, r#"["mcp"]"#, "null"), true);
+        }
+        home.write("BROKEN\n");
+        for args in ALL {
+            let why = home.fails(args);
+            assert!(why.contains("`codex mcp get bark --json` failed"), "{why}");
+            assert!(
+                why.contains("failed to load bootstrap configuration"),
+                "{why}"
+            );
+        }
+        assert_eq!(home.settings().unwrap(), "BROKEN\n");
+        assert_eq!(home.calls(), GET.repeat(3));
+    }
+}
+
+/// In the folder of a project that the user trusts, Codex answers with the project's entry laid over the
+/// user's, and writes only the user's. Setup is about the user's: it must see what it changes.
+#[test]
+fn in_the_folder_of_a_project_it_sees_and_changes_what_the_user_has() {
+    fn project(home: &Home, transport: &str, enabled: bool) {
+        fs::create_dir_all(home.path("project/.codex")).unwrap();
+        let has = home.path("project/.codex/bark.json");
+        fs::write(has, printed(transport, enabled)).unwrap();
+    }
+    fn inside(home: &Home, args: &[&str]) -> String {
+        let mut command = home.command(args);
+        said(&run(command.current_dir(home.path("project"))))
+    }
+    let ours = |home: &Home| stdio(&home.bark(), r#"["mcp"]"#, "null");
+
+    // The project has this bark, the user has none.
+    let home = Home::new();
+    project(&home, &ours(&home), true);
+    assert!(inside(&home, &[]).contains("Nothing has changed yet"));
+    assert!(inside(&home, &["--write"]).contains("bark is in Codex now"));
+    assert!(home.settings().unwrap().contains(&home.bark()));
+    // Now both have it. It goes out of the user's, and that is what setup says.
+    let gone = inside(&home, &["--remove"]);
+    assert!(gone.contains("no longer in Codex"), "{gone}");
+    assert_eq!(home.kept(), None);
+
+    // The project has turned its own off.
+    let home = Home::new();
+    home.works(&["--write"]);
+    project(&home, &ours(&home), false);
+    assert_eq!(inside(&home, &[]), "bark is already in Codex.\n");
+
+    // Both have another bark, and the project has set something for it.
+    let home = Home::with_old("");
+    let theirs = stdio(OLD, r#"["mcp"]"#, "null");
+    let theirs = theirs.replace(r#""env_vars":[]"#, r#""env_vars":["X"]"#);
+    project(&home, &theirs, true);
+    assert!(inside(&home, &["--write"]).contains("bark is in Codex now"));
+    assert!(home.settings().unwrap().contains(&home.bark()));
+}
+
+/// It starts this bark already, so there is nothing to write and nothing to lose.
+#[test]
+fn an_entry_of_this_bark_keeps_what_somebody_set() {
+    let home = Home::new();
+    home.keep(
+        &stdio(&home.bark(), r#"["mcp"]"#, r#"{"BARK_DATA_DIR":"/data"}"#),
+        true,
+    );
+    let table = "required = true\n\n[mcp_servers.bark.env]\nBARK_DATA_DIR = \"/data\"";
+    home.write(&entry(&home.bark(), table));
+    let before = (home.kept(), home.settings());
+    for args in [&[][..], &["--write"]] {
+        let shown = home.works(args);
+        assert!(shown.contains("already in Codex"), "{shown}");
+    }
+    assert_eq!((home.kept(), home.settings()), before);
+    assert_eq!(home.calls(), GET.repeat(2));
+}
+
+#[test]
+fn another_server_with_the_name_is_left_alone() {
+    let web = r#"{"type":"streamable_http","url":"https://example.invalid/mcp","bearer_token_env_var":null}"#;
+    for transport in [
+        stdio("/usr/bin/barker", r#"["mcp"]"#, "null"),
+        stdio("/usr/bin/bark", r#"["mcp","--more"]"#, "null"),
+        stdio("/usr/bin/bark", "[]", "null"),
+        web.into(),
+    ] {
+        let home = Home::with(&transport);
+        let before = home.kept();
+        for args in ALL {
+            let why = home.fails(args);
+            assert!(
+                why.contains("another server with the name bark"),
+                "{transport}: {why}"
+            );
+            assert!(why.contains("nothing changed"), "{why}");
+        }
+        assert_eq!(home.kept(), before);
+        assert_eq!(home.calls(), GET.repeat(3), "{transport}");
+    }
+}
+
+#[test]
+fn a_server_that_is_turned_off_is_not_called_ready() {
+    let home = Home::new();
+    home.keep(&stdio(&home.bark(), r#"["mcp"]"#, "null"), false);
+    let file = home.path(".codex/config.toml").display().to_string();
+    // Only a file that says so is named for it. Codex reads others, which setup does not.
+    for (lines, says) in [
+        ("enabled = false", format!("`enabled = false` in {file}")),
+        ("", format!("not by {file}")),
+        ("enabled = true", format!("not by {file}")),
+    ] {
+        home.write(&entry(&home.bark(), lines));
+        for args in [&[][..], &["--write"]] {
+            let shown = home.works(args);
+            assert!(shown.contains("turned off"), "{shown}");
+            assert!(shown.contains(&says), "{lines}: {shown}");
+        }
+    }
+    fs::remove_file(home.path(".codex/config.toml")).unwrap();
+    assert!(home.works(&[]).contains(&format!("not by {file}")));
+    assert_eq!(home.calls(), GET.repeat(7));
+}
+
+#[test]
+fn what_it_does_not_understand_is_left_alone() {
+    for odd in [
+        "",
+        "{",
+        "[]",
+        r#"{"name":"bark"}"#,
+        r#"{"name":"bark","enabled":"yes","transport":{"type":"stdio","command":"/x/bark","args":["mcp"]}}"#,
+        r#"{"name":"bark","enabled":true,"transport":"stdio"}"#,
+        r#"{"name":"bark","enabled":true,"transport":{"type":"stdio","command":7,"args":["mcp"]}}"#,
+        r#"{"name":"bark","enabled":true,"transport":{"type":"stdio","command":"/x/bark","args":"mcp"}}"#,
+        r#"{"name":"bark","enabled":true,"transport":{"type":"stdio","command":"/x/bark","args":["mcp"],"env":[]}}"#,
+        r#"{"name":"bark","enabled":true,"transport":{"type":"stdio","command":"/x/bark","args":["mcp"],"env":{"CODEX_HOME":1}}}"#,
+        // The answer has the variables of the entry in full, and one of them may be a secret.
+        r#""SECRETWORD""#,
+        r#"{"name":"bark","enabled":true,"transport":{"env":{"TOKEN":"SECRETWORD"},}}"#,
+    ] {
+        let text =
+            format!("#!/bin/sh\necho \"$*\" >> \"$HOME/.codex/calls\"\ncat <<'END'\n{odd}\nEND\n");
+        let home = Home::with_codex(&text);
+        for args in ALL {
+            let why = home.fails(args);
+            assert!(why.contains("codex mcp get bark --json"), "{odd}: {why}");
+            assert!(!why.contains("SECRETWORD"), "{why}");
+            assert!(why.contains("nothing changed"), "{odd}: {why}");
+        }
+        assert_eq!(home.calls(), GET.repeat(3), "{odd}");
+    }
+}
+
+/// Such as a configuration that Codex cannot read. That is not the same as "bark is not there": after a wrong
+/// "not there", an entry would be replaced. So only the very sentence of Codex counts, as the last thing it says.
+#[test]
+fn a_codex_that_fails_is_not_taken_for_one_without_bark() {
+    for says in [
+        "Error: failed to load bootstrap configuration",
+        "Error: No MCP server named 'barker' found.",
+        "Error: No MCP server named 'bark' found. Did you mean 'barks'?",
+        "Error: failed to load bootstrap configuration\n\nCaused by:\n    No MCP server named 'bark' found.",
+        "Error: No MCP server named 'bark' found.\nError: something else",
+        "Error: No MCP server named 'bark' found.\n",
+        // Codex repeats what the file says, as it is.
+        "Error: failed\n\nCaused by:\n    unknown variant `a\u{1b}[2Kb\nbark: run this`, expected `catalog`",
+    ] {
+        let text = format!(
+            "#!/bin/sh\necho \"$*\" >> \"$HOME/.codex/calls\"\ncat >&2 <<'END'\n{says}\nEND\nexit 1\n"
+        );
+        let home = Home::with_codex(&text);
+        for args in ALL {
+            let why = home.fails(args);
+            let (first, rest) = why.split_once('\n').unwrap();
+            assert_eq!(
+                first,
+                "bark: `codex mcp get bark --json` failed. Codex said:"
+            );
+            // No line of Codex stands where one of bark could, and nothing of it moves the cursor.
+            let lines: Vec<_> = rest.lines().collect();
+            let indented = |line: &&str| line.is_empty() || line.starts_with("    ");
+            assert!(lines.iter().all(indented), "{why}");
+            assert!(!why.contains('\u{1b}'), "{why:?}");
+            let said: Vec<_> = says
+                .lines()
+                .map(|line| line.replace('\u{1b}', r"\u{1b}"))
+                .collect();
+            let shown: Vec<_> = lines
+                .iter()
+                .map(|line| line.strip_prefix("    ").unwrap_or(line))
+                .collect();
+            assert_eq!(shown[..said.len()], said, "{why}");
+        }
+        assert_eq!(home.calls(), GET.repeat(3), "{says}");
+    }
+}
+
+/// Codex 0.180.0 writes one when its folder is below the system's folder for temporary files.
+#[test]
+fn a_warning_of_codex_before_its_answer_hides_nothing() {
+    let warns = "echo 'WARNING: proceeding, even though we could not create PATH aliases' >&2\n";
+    let home = Home::with_codex(&CODEX.replacen('\n', &format!("\n{warns}"), 1));
+    assert!(home.works(&[]).contains("Nothing has changed yet"));
+    let done = home.works(&["--write"]);
+    assert!(done.contains("bark is in Codex now"), "{done}");
+    assert!(home.works(&[]).contains("already in Codex"));
+    let gone = home.works(&["--remove"]);
+    assert!(gone.contains("no longer in Codex"), "{gone}");
+}
+
+/// Codex also reads files that only an administrator writes, and what they say comes before the user's. Setup
+/// changes the user's file and says what it could not change. But only what it has seen: it reads the file first.
+#[test]
+fn it_says_when_codex_still_answers_otherwise_after_a_change() {
+    let missing = "{ echo \"Error: No MCP server named 'bark' found.\" >&2; exit 1; }";
+    // It says what it has, and yes to everything else. `add` writes the file if told so, and what it has
+    // after that is another thing.
+    let codex = |before: &str, after: &str, writes: bool| {
+        let adds = if writes {
+            "printf '[mcp_servers.bark]\\ncommand = \"%s\"\\nargs = [\"mcp\"]\\n' \"$5\" > \"$HOME/.codex/config.toml\""
+        } else {
+            ":"
+        };
+        format!(
+            "#!/bin/sh\nbefore() {{\n{before}\n}}\nafter() {{\n{after}\n}}\ncase $2 in\n\
+            get) if [ -e \"$HOME/added\" ]; then after; else before; fi ;;\n\
+            add) {adds}; : > \"$HOME/added\" ;;\nesac\n"
+        )
+    };
+    let answer = |command: &str, enabled: bool| {
+        let server = printed(&stdio(command, r#"["mcp"]"#, "null"), enabled);
+        format!("cat <<END\n{server}\nEND")
+    };
+    let other = ["is written", "another file", "does not change"];
+    for (after, writes, parts) in [
+        (answer("/etc/bark", true), true, &other[..]),
+        (answer("$HOME/bin/bark", false), true, &other[..]),
+        (
+            missing.into(),
+            true,
+            &["is written", "says that it has none"][..],
+        ),
+        // Nothing of it is in the file, so setup does not say that it is.
+        (
+            missing.into(),
+            false,
+            &["is still not in Codex", "did not fail"][..],
+        ),
+        (
+            answer("/etc/bark", true),
+            false,
+            &["is still not in Codex", "did not fail"][..],
+        ),
+    ] {
+        let home = Home::with_codex(&codex(missing, &after, writes));
+        let why = home.fails(&["--write"]);
+        let file = home.path(".codex/config.toml").display().to_string();
+        for part in parts.iter().copied().chain(writes.then_some(file.as_str())) {
+            assert!(why.contains(part), "{after}, {writes}, {part}: {why}");
+        }
+        assert_eq!(why.contains("is written"), writes, "{why}");
+    }
+
+    let ours = answer("$HOME/bin/bark", true);
+    let gone = ["has none now", "another file", "does not change"];
+    let stays = ["is still in Codex", "did not fail"];
+    for (settings, parts) in [
+        (None, &gone[..]),
+        (Some("model = \"some\"\n".to_owned()), &gone[..]),
+        // It is still in the file, so no other file is blamed.
+        (Some(entry("/any/bark", "")), &stays[..]),
+        (Some("BROKEN [".into()), &stays[..]),
+    ] {
+        let home = Home::with_codex(&codex(&ours, &ours, false));
+        if let Some(settings) = &settings {
+            home.write(settings);
+        }
+        let why = home.fails(&["--remove"]);
+        let file = home.path(".codex/config.toml").display().to_string();
+        for part in parts {
+            assert!(why.contains(part), "{settings:?}, {part}: {why}");
+        }
+        assert_eq!(why.contains(&file), why.contains("has none now"), "{why}");
+    }
+
+    let refuses =
+        format!("#!/bin/sh\n[ \"$2\" != get ] || {missing}\necho 'no room' >&2\nexit 3\n");
+    let home = Home::with_codex(&refuses);
+    let why = home.fails(&["--write"]);
+    assert!(why.contains("`codex mcp add bark -- "), "{why}");
+    assert!(why.contains("no room"), "{why}");
+}
+
+/// Codex's own error has no end that setup knows.
+#[test]
+fn a_long_error_of_codex_is_cut() {
+    let text = "#!/bin/sh\ni=0\nwhile [ $i -lt 400 ]; do echo \"line $i\" >&2; i=$((i+1)); done\n\
+        head -c 300000 /dev/zero | tr '\\0' x >&2\nexit 1\n";
+    let home = Home::with_codex(text);
+    let why = home.fails(&[]);
+    assert!(why.len() < 4_000, "{}", why.len());
+    assert!(why.contains("    line 0\n"), "{why}");
+    assert!(why.contains("more lines"), "{why}");
+}
+
+/// The entry is read by a server whose folder is another one.
+#[test]
+fn a_place_of_codex_that_is_no_full_path_is_refused() {
+    let home = Home::new();
+    for args in ALL {
+        let mut command = home.command(args);
+        let why = why(&run(command
+            .env("CODEX_HOME", "other")
+            .current_dir(home.root.path())));
+        assert!(why.contains("CODEX_HOME"), "{why}");
+        assert!(why.contains("nothing changed"), "{why}");
+    }
+    assert!(!home.path("other/calls").exists());
+}
+
+/// Setup asks Codex from another folder than the one it is in. What the PATH names from here is found first.
+#[test]
+fn a_codex_that_the_path_names_from_this_folder_is_found() {
+    let home = Home::new();
+    for path in [
+        "bin:/usr/bin:/bin",
+        "./bin:/usr/bin:/bin",
+        "/nowhere::/usr/bin:/bin",
+    ] {
+        let mut command = home.command(&[]);
+        let here = if path.contains("::") { "bin" } else { "." };
+        command.env("PATH", path).current_dir(home.path(here));
+        let shown = said(&run(&mut command));
+        assert!(shown.contains("Nothing has changed yet"), "{path}: {shown}");
+    }
+    // A folder of that name, or a file that cannot be run, is no Codex.
+    let home = Home::new();
+    fs::remove_file(home.path("bin/codex")).unwrap();
+    fs::create_dir(home.path("bin/codex")).unwrap();
+    fs::write(home.path("other/codex"), "#!/bin/sh\necho no\n").unwrap();
+    let mut command = home.command(&[]);
+    command.env("PATH", format!("{}:bin", home.path("other").display()));
+    let why = why(&run(command.current_dir(home.root.path())));
+    assert!(why.contains("PATH"), "{why}");
+}
+
+#[test]
+fn without_codex_it_says_that_codex_is_missing() {
+    let home = Home::new();
+    fs::remove_file(home.path("bin/codex")).unwrap();
+    for args in ALL {
+        let why = home.fails(args);
+        assert!(why.contains("`codex`"), "{why}");
+        assert!(why.contains("PATH"), "{why}");
+    }
+}
+
+/// It would not know its own entry again.
+#[test]
+fn a_bark_with_another_name_is_refused() {
+    let home = Home::new();
+    let barker = home.path("bin/barker");
+    write_program(&barker, "#!/bin/sh\n");
+    for args in ALL {
+        let mut command = home.program(PROGRAM);
+        command.arg("--bark").arg(&barker).arg("setup").args(args);
+        let why = why(&run(&mut command));
+        assert!(why.contains("must have the name `bark`"), "{why}");
+    }
+    assert_eq!(home.calls(), "");
+}
+
+/// Codex starts what the entry says, from the folder of each session and with a PATH of its own. So the entry
+/// must say where the file is, whoever starts it from wherever.
+#[test]
+fn a_bark_that_is_no_full_path_of_a_file_is_refused() {
+    let home = Home::new();
+    fs::create_dir_all(home.path("folder/bark")).unwrap();
+    fs::write(home.path("other/bark"), "").unwrap();
+    let file = home.bark();
+    for bark in [
+        "bark",
+        "./bark",
+        "../bin/bark",
+        &format!("{file}/"),
+        &home.path("nowhere/bark").display().to_string(),
+        &home.path("folder/bark").display().to_string(),
+        // A file, but none that can be run.
+        &home.path("other/bark").display().to_string(),
+    ] {
+        for args in ALL {
+            let mut command = home.program(PROGRAM);
+            command.args(["--bark", bark, "setup"]).args(args);
+            // Where the short ones would find it.
+            let why = why(&run(command.current_dir(home.path("bin"))));
+            assert!(why.contains("nothing changed"), "{bark}: {why}");
+            assert!(
+                why.contains("full path") || why.contains("no program"),
+                "{bark}: {why}"
+            );
+            // To take bark out, nobody needs one.
+            let leave = why.contains("leave `--bark` out");
+            assert_eq!(leave, args == ["--remove"], "{bark}: {why}");
+        }
+    }
+    assert_eq!(home.calls(), "");
+    assert_eq!(home.kept(), None);
+}
+
+/// Until `bark setup` starts it, somebody runs it by hand, and it lies next to bark.
+#[test]
+fn without_a_bark_it_takes_the_one_next_to_it() {
+    let home = Home::new();
+    let own = home.path("bin/bark-codex");
+    copy_program(Path::new(PROGRAM), &own);
+    let alone = |args: &[&str]| {
+        let mut alone = home.program(&own);
+        alone.arg("setup").args(args);
+        run(&mut alone)
+    };
+    let shown = said(&alone(&[]));
+    assert!(
+        shown.contains(&format!("codex mcp add bark -- {} mcp", home.bark())),
+        "{shown}"
+    );
+
+    // A folder with that name is no bark.
+    fs::remove_file(home.bark()).unwrap();
+    for folder in [false, true] {
+        if folder {
+            fs::create_dir(home.bark()).unwrap();
+        }
+        for args in [&[][..], &["--write"]] {
+            let why = why(&alone(args));
+            assert!(why.contains(&home.bark()), "{why}");
+            assert!(why.contains("--bark"), "{why}");
+        }
+    }
+    assert_eq!(home.calls(), GET);
+}
+
+/// Whoever deleted the program first must still get its entry out of Codex.
+#[test]
+fn it_takes_bark_out_also_when_there_is_no_bark_any_more() {
+    let home = Home::with_old("");
+    fs::remove_file(home.bark()).unwrap();
+    let own = home.path("other/bark-codex");
+    copy_program(Path::new(PROGRAM), &own);
+    let mut alone = home.program(&own);
+    let gone = said(&run(alone.args(["setup", "--remove"])));
+    assert!(gone.contains("no longer in Codex"), "{gone}");
+    assert_eq!(home.kept(), None);
+    let left = said(&run(&mut alone));
+    assert!(left.contains("is not in Codex"), "{left}");
+}
+
+#[test]
+fn it_says_which_version_it_is() {
+    let ran = run(Command::new(PROGRAM).arg("--version"));
+    let version = said(&ran);
+    let expected = format!("bark-codex {}", env!("CARGO_PKG_VERSION"));
+    assert!(version.starts_with(&expected), "{version}");
+}
+
+#[test]
+fn without_a_command_it_shows_what_it_has() {
+    let ran = run(&mut Command::new(PROGRAM));
+    let help = String::from_utf8(ran.stderr).unwrap();
+    assert!(help.contains("setup"), "{help}");
+    assert!(help.contains("--bark"), "{help}");
+    // Not 2: what starts it may take that for something else, as Claude Code does with a hook.
+    assert_eq!(ran.status.code(), Some(1));
+}

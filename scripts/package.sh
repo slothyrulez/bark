@@ -24,7 +24,26 @@ trap 'rm -rf "$work"' EXIT
 cp LICENSE "$work/"
 # cargo-about knows only packages. Rust's standard library is in every program, and musl in those for Linux.
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/RUST-NOTICES.html"
-programs="bark bark-claude"
+# Each folder in extensions/ is a program, with the name of its folder.
+programs=bark
+for extension in extensions/*/; do
+    [ -f "${extension}Cargo.toml" ] || { echo "package.sh: $extension has no Cargo.toml" >&2; exit 1; }
+    name=$(basename "$extension")
+    # grep reads lines: a name of two lines would pass with one of them, and the other would go to cargo.
+    case $name in
+    *"
+"*)
+        echo "package.sh: the name of a folder in extensions/ has a line break" >&2
+        exit 1
+        ;;
+    esac
+    # install.sh takes from the archive only what has such a name, and leaves out the rest without a word.
+    if ! printf '%s\n' "$name" | LC_ALL=C grep -Eqx 'bark(-[a-z0-9]+)+'; then
+        echo "package.sh: install.sh would not install a program with the name \"$name\": bark-, then a-z, 0-9 and -" >&2
+        exit 1
+    fi
+    programs="$programs $name"
+done
 files="$programs LICENSE THIRD-PARTY-NOTICES RUST-NOTICES.html"
 
 case "$*" in
@@ -41,7 +60,7 @@ for target in "$@"; do
     *-linux-musl) cargo auditable zigbuild --release --locked $(printf ' -p %s' $programs) --target "$target" ;;
     *) cargo auditable build --release --locked $(printf ' -p %s' $programs) --target "$target" ;;
     esac
-    # bark-claude has no library that bark does not have.
+    # The extensions have no library that bark does not have.
     cargo about generate --locked --fail --target "$target" -m crates/bark/Cargo.toml about.hbs \
         -o "$work/THIRD-PARTY-NOTICES"
     case $target in

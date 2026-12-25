@@ -17,7 +17,8 @@ sh install.sh
 
 It checks that the archive is whole, tries the program, and puts it where you have a bark already, or in `~/.local/bin`.
 `--to FOLDER` puts it somewhere else. Next to `bark` it puts `bark-claude`, the part for Claude Code, which bark starts by
-itself. It does not replace another program that has one of these names.
+itself, and `bark-codex`, the part for [Codex](other-agents.md#add-bark). It does not replace another program that has one of these
+names.
 Then [set it up](../README.md#start).
 
 **It does not prove who made the archive.** The checksum lies next to it, so it only shows that nothing broke on the way. Take
@@ -79,9 +80,10 @@ With the place of your bark, if it is another one:
 
 ```
 bark setup --remove          # out of Claude Code
+bark-codex setup --remove    # out of Codex, if you put it there
 bark service --remove        # if it runs as a service
 pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
-rm ~/.local/bin/bark ~/.local/bin/bark-claude
+rm ~/.local/bin/bark ~/.local/bin/bark-claude ~/.local/bin/bark-codex
 ```
 
 Your messages and keys stay in `~/.local/share/bark` and `~/.config/bark`. Remove those folders too if you want them gone. The

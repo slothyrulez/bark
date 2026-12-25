@@ -123,6 +123,40 @@ Shows what bark needs in Claude Code: one server and some hooks. It changes noth
 - `bark setup --write` adds it
 - `bark setup --remove` takes it out again
 
+### `bark-codex setup`
+
+The part for Codex is a program of its own, next to `bark`. It shows what bark needs in Codex: one server. It changes nothing
+without an option, and each change is made by `codex mcp` itself, so the rest of Codex's settings stays as it is.
+
+- `bark-codex setup --write` adds it
+- `bark-codex setup --remove` takes it out again
+- `--bark PATH` names the bark that Codex shall start, with the full path of the program, if it is not the one next to
+  `bark-codex`.
+  `--remove` needs no bark
+
+```
+$ bark-codex setup
+bark needs a server in Codex. Nothing has changed yet.
+
+The server:
+
+codex mcp add bark -- /home/you/.local/bin/bark mcp
+
+Codex keeps it in /home/you/.codex/config.toml.
+`setup --write` adds it, and `setup --remove` takes it out again.
+```
+
+It leaves a server `bark` alone that is not bark's. An entry that starts another bark is replaced only if Codex's `config.toml`
+has nothing for it but `command`, `args` and a `CODEX_HOME` in its `env`. Comments in that entry go with it, and `--write` says
+what it replaced. Whatever else somebody set there, such as `env_vars`, `codex mcp add` would drop: `bark-codex setup` names it
+and leaves the entry alone, and `--remove` takes the entry out.
+
+All of this is about your own settings of Codex. A server `bark` in the `.codex/config.toml` of a project is not seen and not
+changed, wherever you run `bark-codex`. Codex also reads files that only an administrator writes, for the whole machine, such
+as `/etc/codex/config.toml`. Setup does not change them: an entry of another bark from one of them is left alone, and when
+Codex still answers otherwise after a change, setup says so. If you keep Codex somewhere else, with `CODEX_HOME`, the entry
+names that place. `bark-codex --version` says which one this is.
+
 ### `bark service`
 
 Shows how bark would run as a systemd user service, from your login on, or

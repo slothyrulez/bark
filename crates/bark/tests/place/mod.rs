@@ -17,7 +17,8 @@ use tempfile::TempDir;
 pub const BARK: &str = env!("CARGO_BIN_EXE_bark");
 
 /// What bark hands over to, next to it. Cargo builds it only with `--workspace`, and otherwise leaves an old one
-/// there, which would hide a mistake.
+/// there, which would hide a mistake. And only because `bark-claude` has a test in its `tests/`: without one,
+/// Cargo builds no program for it, and a new clone has none here. Nothing here needs `bark-codex`.
 pub fn extension() -> PathBuf {
     let why = "run the tests with --workspace";
     let program = Path::new(BARK).with_file_name("bark-claude");

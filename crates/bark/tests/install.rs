@@ -131,7 +131,7 @@ fn it_installs_and_says_what_comes_next() {
     let left: Vec<_> = fs::read_dir(place.path("home/.local/bin"))
         .unwrap()
         .collect();
-    assert_eq!(left.len(), 2, "{left:?}");
+    assert_eq!(left.len(), PROGRAMS.len(), "{left:?}");
 }
 
 /// Claude Code's settings name the program by its place, and the old node still runs from it.
