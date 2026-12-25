@@ -18,7 +18,7 @@ use bark_proto::{
 };
 use bark_store::Store;
 use bark_testkit::network::own_address;
-use bark_testkit::wait::DEADLINE;
+use bark_testkit::wait::{DEADLINE, LONG};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -131,7 +131,7 @@ impl Computer {
 
 async fn ask(client: &mut Client, request: Request) -> Reply {
     // The node waits up to 10 seconds for another machine.
-    timeout(3 * DEADLINE, client.ask(&request))
+    timeout(LONG, client.ask(&request))
         .await
         .expect("no answer")
         .unwrap()
@@ -280,7 +280,7 @@ async fn a_code_works_once_and_only_whole() {
     let (label, mut asking) = ("desk".parse().unwrap(), third.client().await);
     let join = Request::Join { code, label };
     let joined = asking.ask(&join);
-    let said = why(timeout(3 * DEADLINE, joined).await.unwrap().unwrap());
+    let said = why(timeout(LONG, joined).await.unwrap().unwrap());
     assert!(said.contains("used or too old"), "{said}");
     assert_eq!(labels(&one.paired().await), ["laptop"]);
     assert_eq!(third.paired().await, []);
@@ -797,9 +797,7 @@ async fn a_message_that_expired_while_it_waited_never_arrives_and_its_sender_hea
             sleep(Duration::from_millis(20)).await;
         }
     };
-    timeout(3 * DEADLINE, so)
-        .await
-        .expect("they never connected");
+    timeout(LONG, so).await.expect("they never connected");
     sleep(Duration::from_millis(500)).await;
     assert_eq!(arrived_now(&mut web).await.len(), 0);
     for _ in 0..2 {
@@ -1114,7 +1112,7 @@ impl Peer {
             .await
             .unwrap();
         // The node dials it.
-        let connection = timeout(3 * DEADLINE, link.accept()).await.unwrap().unwrap();
+        let connection = timeout(LONG, link.accept()).await.unwrap().unwrap();
         Self {
             link,
             connection,
@@ -1323,9 +1321,7 @@ async fn a_message_for_a_full_mailbox_goes_again_once_there_is_room() {
             sleep(Duration::from_millis(50)).await;
         }
     };
-    timeout(3 * DEADLINE, so)
-        .await
-        .expect("it was not offered again");
+    timeout(LONG, so).await.expect("it was not offered again");
 }
 
 #[tokio::test]
@@ -1358,7 +1354,7 @@ async fn a_message_that_a_full_mailbox_refused_waits_before_it_goes_again() {
     peer.say(Frame::Refused { id, reason }).await;
     let soon = timeout(Duration::from_secs(3), peer.connection.receive()).await;
     assert!(soon.is_err(), "it came again at once: {soon:?}");
-    let again = timeout(3 * DEADLINE, peer.connection.receive()).await;
+    let again = timeout(LONG, peer.connection.receive()).await;
     assert_eq!(id_of(&again.expect("it never came again").unwrap()), id);
 }
 

@@ -7,13 +7,15 @@ use std::time::{Duration, Instant};
 
 use bark_link::{Code, LinkSecret, PairingPort};
 use bark_proto::PAIRING_ALPN;
+use bark_testkit::wait::{DEADLINE, LONG};
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode};
 use rustls::NamedGroup;
 use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
-const SOON: Duration = Duration::from_secs(5);
+/// For what will come.
+const SOON: Duration = DEADLINE;
 
 fn here() -> SocketAddr {
     "127.0.0.1:0".parse().unwrap()
@@ -86,7 +88,7 @@ async fn what_comes_after_too_many_is_dropped() {
             connection.closed().await;
         }
     };
-    timeout(SOON * 6, use_up).await.expect("in time");
+    timeout(LONG, use_up).await.expect("in time");
     let ended = timeout(SOON, port.next()).await;
     assert!(ended.expect("in time").is_none());
 

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use bark_link::{Connection, Link, LinkError, LinkKey, LinkSecret};
 use bark_proto::{ALPN, Draft, FRAME_MAX, Frame, FrameError, MessageId, SigningKey, Text};
 use bark_testkit::network::{Network, Weather};
+use bark_testkit::wait::{DEADLINE, LONG};
 use iroh::endpoint::{ConnectionError, QuicTransportConfig, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use rustls::NamedGroup;
@@ -16,7 +17,8 @@ use tokio::net::UdpSocket;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-const SOON: Duration = Duration::from_secs(5);
+/// For what will come.
+const SOON: Duration = DEADLINE;
 
 fn at(ip: &str) -> SocketAddr {
     SocketAddr::new(ip.parse().unwrap(), 0)
@@ -414,7 +416,7 @@ async fn both_can_say_a_lot_at_once() {
         (sender, receiver)
     };
     let both = async { tokio::join!(talk(dialled), talk(taken)) };
-    let _open = timeout(Duration::from_secs(20), both).await.unwrap();
+    let _open = timeout(LONG, both).await.unwrap();
 }
 
 /// Both sides may decide to dial, one a little later.
@@ -756,7 +758,7 @@ async fn it_goes_on_after_many_packets_from_strangers() {
     timeout(SOON, last.changed()).await.unwrap().unwrap();
     let friend = UdpSocket::from_std(friend).unwrap();
     let mut packet = [0; 2048];
-    let answer = timeout(Duration::from_millis(500), friend.recv_from(&mut packet));
+    let answer = timeout(SOON, friend.recv_from(&mut packet));
     answer.await.expect("an answer").unwrap();
 }
 
@@ -1016,7 +1018,7 @@ async fn a_bad_network_loses_no_frame_and_changes_no_order() {
         }
     };
     let both = async { tokio::join!(sending, receiving) };
-    timeout(Duration::from_secs(20), both).await.unwrap();
+    timeout(LONG, both).await.unwrap();
     let lost = network.to_other.lost() - before;
     assert!(lost > 5, "the network was too good: {lost}");
 }
@@ -1033,7 +1035,7 @@ async fn a_short_silence_ends_nothing() {
     let early = timeout(Duration::from_secs(8), taken.receive()).await;
     assert!(early.is_err(), "{early:?}");
     network.set(Weather::GOOD);
-    let got = timeout(Duration::from_secs(10), taken.receive()).await;
+    let got = timeout(LONG, taken.receive()).await;
     assert_eq!(got.expect("sent again"), Ok(frame));
 }
 

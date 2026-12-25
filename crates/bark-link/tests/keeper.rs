@@ -6,13 +6,15 @@ use std::time::{Duration, Instant};
 use bark_link::{Connection, Event, Keeper, LinkError, LinkKey, LinkSecret};
 use bark_proto::{Frame, MessageId};
 use bark_testkit::network::{Network, Weather};
+use bark_testkit::wait::{DEADLINE, LONG};
 use iroh::endpoint::presets;
 use iroh::{Endpoint, RelayMode, SecretKey};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
-const SOON: Duration = Duration::from_secs(5);
+/// For what will come.
+const SOON: Duration = DEADLINE;
 /// Nothing more happens after this long, unless something waits.
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -76,7 +78,7 @@ impl Two {
                 }
             }
         };
-        let settled = timeout(Duration::from_secs(20), settled).await;
+        let settled = timeout(LONG, settled).await;
         settled.expect("they find each other");
         let [Some(mut one), Some(mut other)] = held else {
             unreachable!("both are there");
