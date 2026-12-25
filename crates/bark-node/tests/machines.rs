@@ -1771,6 +1771,10 @@ async fn a_machine_that_speaks_another_version_is_reported() {
 /// answers or more took over 200 ms, and they were a fifth of the time. One late answer says only how
 /// busy the computer is. And it is their time that counts, not their number: a node that serves nobody
 /// for a while gives one late answer, and many quick ones after it.
+///
+/// So this catches a node that waits for a machine: with 300 ms on each thing a machine does, it fails
+/// in a few seconds. It does not catch a node that only got slower: with 100 ms it passes. A lower mark
+/// than 200 ms would fail good code on a busy computer, where the middle answer takes 70 ms.
 async fn asks_until(over: &Cell<bool>, api: &mut Client, pause: Duration) {
     let (began, mut late, mut waited) = (std::time::Instant::now(), 0, Duration::ZERO);
     let mut after = 0;
