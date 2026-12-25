@@ -42,7 +42,6 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         moved: None,
         went_on: Arc::clone(&went_on),
         agent: Arc::clone(&said),
-        told: false,
         used_after: None,
         client: None,
     }));
@@ -147,8 +146,6 @@ struct Session {
     went_on: Arc<AtomicBool>,
     /// Shared, because the handshake does not wait for `Session` either.
     agent: Said,
-    /// The session said which agent program it is when it entered the node of this connection.
-    told: bool,
     /// The job to which its session had moved when it last got a mailbox. So somebody uses it again.
     used_after: Option<String>,
     client: Option<Client>,
@@ -239,19 +236,14 @@ impl Session {
         Ok(reply)
     }
 
-    /// The handshake has come. If the session entered before it, its mailbox does not say yet which agent
-    /// program it is: the node hears it now, over the connection that has the mailbox. Whatever the node
-    /// answers: an older one says that it does not know the request, and reads on. Without a connection
-    /// there is nothing to do, since the session says it when it enters.
-    ///
-    /// Only for the first handshake, so it is asked once.
+    /// The first handshake has come. A session that entered before it has a mailbox that does not say
+    /// yet which agent program it is: the node hears it now, over the connection that has the mailbox.
+    /// Whatever the node answers: an older one says that it does not know the request, and reads on.
+    /// Without a connection there is nothing to do, since the session says it when it enters.
     async fn says(&mut self) {
         let Some(agent) = self.agent.get().cloned().flatten() else {
             return;
         };
-        if self.told {
-            return;
-        }
         let Some(client) = self.client.take() else {
             return;
         };
@@ -261,16 +253,14 @@ impl Session {
     async fn enter(&mut self) -> Result<(Client, SessionName), ClientError> {
         let mut client = Client::connect_or_start(&self.folders, &self.program, PATIENCE).await?;
         let window = tokio::task::spawn_blocking(window).await.ok().flatten();
-        let agent = self.agent.get().cloned().flatten();
         let enter = Request::Enter {
             folder: self.folder.clone().into(),
             before: self.name.clone(),
             conversation: conversation(),
             window,
-            agent: agent.clone(),
+            // If the handshake comes later, `says` tells this node.
+            agent: self.agent.get().cloned().flatten(),
         };
-        // If the handshake comes later, `says` tells this node.
-        self.told = agent.is_some();
         let name = match client.ask(&enter).await? {
             Reply::Entered(name) => name,
             Reply::WentOn(name) => {
