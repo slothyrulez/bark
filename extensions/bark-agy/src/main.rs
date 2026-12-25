@@ -60,8 +60,8 @@ fn main() -> ExitCode {
         }
     };
     let said = match command {
-        Command::Hook => Ok(hook::answer()),
-        Command::State => Ok(setup::state(bark.as_deref())),
+        Command::Hook => Ok((hook::answer(), 0)),
+        Command::State => Ok((setup::state(bark.as_deref()), 0)),
         Command::Setup { write, remove } => {
             let change = match (write, remove) {
                 (true, _) => Change::Write,
@@ -72,9 +72,10 @@ fn main() -> ExitCode {
         }
     };
     match said {
-        Ok(said) => {
+        // `setup` alone says with how it ends what `--write` would do.
+        Ok((said, code)) => {
             let _ = io::stdout().write_all(said.as_bytes());
-            ExitCode::SUCCESS
+            ExitCode::from(code)
         }
         Err(error) => {
             let _ = writeln!(io::stderr(), "bark: {error}");

@@ -36,6 +36,13 @@ const NOT_FOUND: &str = "not found";
 const NOT_ONE: &str = "its `PreInvocation` is not a list of one hook";
 const NOT_THIS: &str = "its command is not `exec`, the full path of a `bark-agy`, and `hook`";
 
+/// How `setup` ends when it only shows, beside 0 for a plan and 1 for what it cannot do: all that bark needs is
+/// there already. bark asks every extension what it would do, and reads how each ends, not its sentences. Not 2,
+/// which a program gives for a command line that it does not know.
+const NOTHING_TO_DO: u8 = 3;
+/// And when there is no Antigravity on this computer. That is no fault of anything.
+const NOT_INSTALLED: u8 = 4;
+
 type Object = Map<String, Value>;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -45,13 +52,21 @@ pub enum Change {
     Remove,
 }
 
-/// What it says when it is done, or why it is not.
-pub fn setup(change: Change, bark: Option<&Path>) -> Result<String, String> {
+/// What it says when it is done and how it ends then, or why it is not done.
+pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String> {
+    // Before all else, whatever the files hold: bark then asks its user nothing and writes nothing. Only when it
+    // shows: asked to change something, it fails over this as over anything else, and where it needs no `agy`
+    // it does not look for one.
+    if change == Change::Show && found().is_none() {
+        // Not "is not installed": somebody may reach theirs in another way.
+        let none = "bark finds no Antigravity: `agy` is not on the PATH.\n";
+        return Ok((none.into(), NOT_INSTALLED));
+    }
     let files = Files::locate()?;
     let named = bark.map(checked).transpose()?;
     if change == Change::Remove {
         // What is taken out is known without a bark, and without the place of this program.
-        return remove(&files);
+        return Ok((remove(&files)?, 0));
     }
     let own = std::env::current_exe()
         .map_err(|error| format!("this program does not find itself: {error}{NOTHING}"))?;
@@ -62,8 +77,8 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<String, String> {
     let handler = Handler::here(&own)?;
     let plan = Plan::of(&files, &bark, &handler).map_err(|why| format!("{why}{NOTHING}"))?;
     match change {
-        Change::Write => plan.carry_out(),
-        _ => Ok(plan.shown()),
+        Change::Write => Ok((plan.carry_out()?, 0)),
+        _ => plan.shown(),
     }
 }
 
@@ -264,7 +279,7 @@ fn beside(own: &Path) -> Result<String, String> {
     bark.map_err(|_| format!("the path of bark is not UTF-8{NOTHING}"))
 }
 
-/// Something that stops a change, and that somebody has to see to. Without an option it is only shown.
+/// Something that stops a change, and that somebody has to see to.
 struct Blocker {
     what: String,
     /// What somebody does about it.
@@ -277,10 +292,6 @@ impl Blocker {
         let mut letters = self.what.chars();
         let first = letters.next().map(|first| first.to_ascii_uppercase());
         first.into_iter().chain(letters).collect()
-    }
-
-    fn shown(&self) -> String {
-        format!("{}: {}.\n", self.what(), self.then)
     }
 
     /// For `--remove`, which takes out only what is bark's.
@@ -504,13 +515,14 @@ impl<'a> Plan<'a> {
         }
     }
 
-    fn shown(&self) -> String {
-        let blockers: String = self.blockers().map(Blocker::shown).collect();
-        if !blockers.is_empty() {
-            return blockers;
+    /// What `--write` would do, and how `setup` ends with that. What `--write` would refuse is refused here too:
+    /// nobody shall say yes to a plan that then fails.
+    fn shown(&self) -> Result<(String, u8), String> {
+        if let Some(blocker) = self.blockers().next() {
+            return Err(blocker.refusal());
         }
         if self.is_done() {
-            return self.already();
+            return Ok((self.already(), NOTHING_TO_DO));
         }
         let notes = self.notes();
         let (servers, hooks) = (self.files.servers.display(), self.files.hooks.display());
@@ -539,11 +551,12 @@ impl<'a> Plan<'a> {
             }
             _ => format!("The hook is there already, in {hooks}.\n"),
         };
-        format!(
+        let plan = format!(
             "bark needs a server and a hook in Antigravity. Nothing has changed yet.\n\n\
             {server}\n{hook}\n\
             `setup --write` adds what is missing, and `setup --remove` takes it out again.\n{notes}"
-        )
+        );
+        Ok((plan, 0))
     }
 
     /// The server first: a hook without it would tell about mail that no tool can read.
@@ -1043,14 +1056,18 @@ fn through_agy(servers: &Path, bark: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// The `agy` that the PATH names, with its full path: it is started from another folder than this one.
-fn program() -> Result<PathBuf, String> {
+/// The `agy` that the PATH names, if it names one that this user can run.
+fn found() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     // An empty part, or no PATH at all, stands for the folder that this was started in. Not from there.
     let folders = std::env::split_paths(&path).filter(|folder| !folder.as_os_str().is_empty());
     let mut named = folders.map(|folder| folder.join("agy"));
-    let found = named.find(|agy| runs(agy));
-    let found = found.ok_or("`agy` is not on the PATH. Is Antigravity installed?")?;
+    named.find(|agy| runs(agy))
+}
+
+/// That `agy` with its full path: it is started from another folder than this one.
+fn program() -> Result<PathBuf, String> {
+    let found = found().ok_or("`agy` is not on the PATH. Is Antigravity installed?")?;
     std::path::absolute(&found).map_err(|error| format!("{}: {error}", found.display()))
 }
 

@@ -247,9 +247,18 @@ The hook, in /home/you/.gemini/config/hooks.json:
 `agy mcp` itself adds and removes the server, so the rest of that file stays as Antigravity keeps it. The hook goes into
 `hooks.json` under the name `bark`, and the file from before bark is kept once beside it, as `hooks.json.before-bark`.
 
-Without an option it shows only what is still to do. When something stops it, it says what, and what you can do about it. That
-is no failure without an option: there it fails only when it could not read the files, or could not make its plan, as without a
-bark to name. `--write` fails over what stops it, and changes nothing then. What stops it:
+Without an option it shows only what is still to do, and how it ends says which case it is. bark reads that when it asks each
+of its parts:
+
+| It ends with | When |
+|---|---|
+| 0 | `--write` would change something. It prints the plan |
+| 3 | All is there already, also when you turned the server or the hook off. It prints one sentence, and what is turned off |
+| 4 | `agy` is not on the PATH. It says so in one sentence, whatever else is the matter. That is no fault |
+| 1 | It cannot say, or `--write` would not do it. The reason is on stderr |
+
+When something stops it, it says what, and what you can do about it. That stops it without an option too, so that the plan it
+shows is one that `--write` carries out. `--write` and `--remove` end with 0, or with 1 and change nothing then. What stops it:
 
 - a server `bark` that starts no bark
 - anything under the name `bark` among the hooks that bark did not write

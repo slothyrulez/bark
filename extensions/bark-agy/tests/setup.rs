@@ -281,13 +281,27 @@ impl Home {
         assert_eq!(self.all(), before, "{args:?}");
     }
 
-    /// What it says without an option, which changes nothing and does not call `agy`.
+    /// The plan that it shows without an option, which changes nothing and does not call `agy`.
     #[track_caller]
     fn shows(&self) -> String {
         let before = self.all();
         let shown = self.works(&[]);
         assert_eq!(self.all(), before);
         shown
+    }
+
+    /// What it says without an option when all is there. It ends with 3 then, so that bark, which asks every
+    /// extension, knows that without reading the sentence.
+    #[track_caller]
+    fn has_all(&self) -> String {
+        let before = self.all();
+        let ran = run(&mut self.command(&[]));
+        assert!(
+            ran.status.code() == Some(3) && ran.stderr.is_empty(),
+            "{ran:?}"
+        );
+        assert_eq!(self.all(), before);
+        String::from_utf8(ran.stdout).unwrap()
     }
 
     /// Everything in the home but the programs, also how `agy` was called, to see that nothing changed.
@@ -326,15 +340,9 @@ fn failed(ran: &Output) -> String {
     String::from_utf8(ran.stderr.clone()).unwrap()
 }
 
-/// What stops it, as it says it when it was asked to change something.
+/// What stops it. Without an option it says the same as when it was asked to change something.
 fn refusal(what: &str, then: &str) -> String {
     format!("{what}, so nothing changed: {then}")
-}
-
-/// The same, as it shows it without an option.
-fn shown(what: &str, then: &str) -> String {
-    let (first, rest) = what.split_at(1);
-    format!("{}{rest}: {then}.\n", first.to_uppercase())
 }
 
 const NOT_ONE: &str = "its `PreInvocation` is not a list of one hook";
@@ -397,7 +405,7 @@ fn a_second_write_changes_nothing_and_says_so() {
     home.works(&["--write"]);
     let before = home.all();
     assert_eq!(home.works(&["--write"]), ALREADY);
-    assert_eq!(home.works(&[]), ALREADY);
+    assert_eq!(home.has_all(), ALREADY);
     assert_eq!(home.all(), before);
     assert_eq!(home.calls(), home.added());
 }
@@ -552,8 +560,8 @@ fn a_link_to_the_file_of_the_servers_stops_it_because_antigravity_would_replace_
         the link by hand, and then run this again",
         home.bark()
     );
-    // It can say how things are, so that is no failure.
-    assert_eq!(home.shows(), shown(&what, &then));
+    // Without an option too: nobody shall say yes to a plan that then fails.
+    home.refuses(&[], &refusal(&what, &then));
     home.refuses(&["--write"], &refusal(&what, &then));
     assert!(file.is_symlink());
 
@@ -684,7 +692,7 @@ fn a_server_bark_that_starts_no_bark_is_left_alone() {
             file.display()
         );
         let then = "give it another name there or take it out by hand, and then run this again";
-        assert_eq!(home.shows(), shown(&what, then), "{other}");
+        home.refuses(&[], &refusal(&what, then));
         home.refuses(&["--write"], &refusal(&what, then));
         // `--remove` takes out only a bark, and says what stays.
         let before = home.all();
@@ -786,7 +794,7 @@ fn the_entry_of_another_bark_stays_when_somebody_set_more_for_it_and_remove_take
             home.file("mcp_config.json").display()
         );
         let then = "`setup --remove` takes it out";
-        assert_eq!(home.shows(), shown(&what, then), "{old}");
+        home.refuses(&[], &refusal(&what, then));
         home.refuses(&["--write"], &refusal(&what, then));
         assert_eq!(home.calls(), "", "{old}");
         // Somebody who wants it gone gets it gone, and hears what went with it.
@@ -866,7 +874,7 @@ fn of_its_own_entry_with_keys_that_it_does_not_check_it_promises_nothing() {
         );
         assert_eq!(home.read("hooks.json"), Some(home.hooks()));
         assert_eq!(home.works(&["--write"]), server);
-        assert_eq!(home.shows(), server);
+        assert_eq!(home.has_all(), server);
         assert!(!format!("{plan}{written}").contains("SECRET"), "{plan}");
         assert_eq!(home.calls(), "");
         assert_eq!(home.read("mcp_config.json"), Some(servers(&[own, zeta()])));
@@ -878,7 +886,7 @@ fn of_its_own_entry_with_keys_that_it_does_not_check_it_promises_nothing() {
     home.write("mcp_config.json", &servers(&[off]));
     home.write("hooks.json", &home.hooks());
     let server = format!("bark's server is there, with `cwd`, {check}{SERVER_OFF}");
-    assert_eq!(home.shows(), server);
+    assert_eq!(home.has_all(), server);
     assert_eq!(home.works(&["--write"]), server);
     let gone = format!(
         "{GONE}The server had `disabled` and something that this program does not know, which bark does not \
@@ -897,7 +905,8 @@ fn a_server_that_is_turned_off_stays_off_and_it_says_so() {
     assert!(plan.ends_with(&format!("again.\n{SERVER_OFF}")), "{plan}");
     assert_eq!(home.works(&["--write"]), format!("{}{SERVER_OFF}", NOW));
     assert_eq!(home.works(&["--write"]), format!("{ALREADY}{SERVER_OFF}"));
-    assert_eq!(home.works(&[]), format!("{ALREADY}{SERVER_OFF}"));
+    // Also when somebody turned it off: setup would not turn it on.
+    assert_eq!(home.has_all(), format!("{ALREADY}{SERVER_OFF}"));
     assert_eq!(home.calls(), "");
     assert_eq!(home.read("mcp_config.json"), Some(servers(&[off])));
 }
@@ -913,7 +922,7 @@ fn a_hook_that_is_turned_off_stays_off_and_it_says_so() {
         home.file("hooks.json").display()
     );
     assert_eq!(home.works(&["--write"]), format!("{}{hook_off}", NOW));
-    assert_eq!(home.works(&[]), format!("{ALREADY}{hook_off}"));
+    assert_eq!(home.has_all(), format!("{ALREADY}{hook_off}"));
     assert_eq!(home.read("hooks.json"), Some(pretty(&json!({"bark": off}))));
 
     // Also when the program is in another place now.
@@ -1055,7 +1064,7 @@ fn something_else_under_the_name_bark_among_the_hooks_is_left_alone() {
             "the key `bark` in {} holds something that bark did not write ({why})",
             home.file("hooks.json").display()
         );
-        assert_eq!(home.shows(), shown(&what, BY_HAND), "{other}");
+        home.refuses(&[], &refusal(&what, BY_HAND));
         home.refuses(&["--write"], &refusal(&what, BY_HAND));
         // `--remove` takes out only what is bark's, and says what stays.
         let before = home.all();
@@ -1344,6 +1353,48 @@ fn a_program_that_would_not_know_its_own_hook_again_writes_nothing() {
         let mut command = home.program(&program);
         command.args(["setup", "--remove"]);
         assert_eq!(said(&run(&mut command)), NOT);
+    }
+}
+
+/// bark asks every extension what it would do, on every machine. Where there is no Antigravity that is no fault,
+/// and bark shall ask and write nothing: it ends with 4, whatever else is the matter.
+#[test]
+fn without_an_option_and_without_agy_it_says_what_it_looked_for_and_ends_with_four() {
+    let home = Home::new();
+    let not_installed = |command: &mut Command| {
+        // Nowhere else either, on a machine that has the real one.
+        let ran = run(command.env("PATH", home.path("bin")));
+        assert!(
+            ran.status.code() == Some(4) && ran.stderr.is_empty(),
+            "{ran:?}"
+        );
+        assert_eq!(
+            String::from_utf8(ran.stdout).unwrap(),
+            "bark finds no Antigravity: `agy` is not on the PATH.\n"
+        );
+    };
+    fs::remove_file(home.path("bin/agy")).unwrap();
+    not_installed(&mut home.command(&[]));
+    // A file of that name that cannot be run is not it.
+    fs::write(home.path("bin/agy"), AGY).unwrap();
+    not_installed(&mut home.command(&[]));
+    // Before all else: a bark that is no bark, a home that is none, files that stop it or would never end.
+    let mut command = home.program(&home.path("bin/bark-agy"));
+    not_installed(command.args(["--bark", "bark", "setup"]));
+    not_installed(home.command(&[]).env("HOME", "somewhere"));
+    home.write("mcp_config.json", "not JSON");
+    fs::remove_file(home.file("hooks.json")).ok();
+    let pipe = Command::new("mkfifo").arg(home.file("hooks.json")).status();
+    assert!(pipe.unwrap().success());
+    not_installed(&mut home.command(&[]));
+    // Only there. Asked to change something, it fails as over anything else.
+    for args in &MODES[1..] {
+        let mut command = home.command(args);
+        let ran = run(command.env("PATH", home.path("bin")));
+        assert!(
+            ran.status.code() == Some(1) && ran.stdout.is_empty(),
+            "{args:?} {ran:?}"
+        );
     }
 }
 
