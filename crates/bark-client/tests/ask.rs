@@ -10,6 +10,13 @@ use bark_client::{Unanswered, ask};
 const SOON: Duration = Duration::from_secs(20);
 const MOST: usize = 16 * 1024;
 
+/// For a program that hangs. Long enough that it has written its note before, also on a busy computer:
+/// ended earlier, it would leave no note, or one from before it did what the test is about.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// It hangs for 61 seconds. This says that it was ended, and leaves room for a busy computer.
+const ENDED: Duration = Duration::from_secs(20);
+
 fn sh(does: &str) -> Command {
     let mut sh = Command::new("sh");
     sh.args(["-c", does]);
@@ -59,9 +66,9 @@ fn a_program_that_hangs_is_ended_with_its_children() {
     let note = folder.path().join("child");
     let does = format!("sleep 61 & echo $! > {}; echo early; wait", note.display());
     let started = Instant::now();
-    let silent = ask(&mut sh(&does), Duration::from_millis(300), MOST);
+    let silent = ask(&mut sh(&does), PATIENCE, MOST);
     assert_eq!(silent.err(), Some(Unanswered::Silent));
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < ENDED, "{:?}", started.elapsed());
     gone(&note);
 }
 
@@ -70,14 +77,15 @@ fn a_program_that_hangs_is_ended_with_its_children() {
 fn a_program_that_hangs_in_another_group_is_ended_too() {
     let folder = tempfile::tempdir().unwrap();
     let note = folder.path().join("child");
-    let does = "open(my $note, '>', $ARGV[0]); print $note $$; close($note); \
-        setpgrp(0, getpgrp(getppid())) or die; sleep 61";
+    // The note comes after the other group: where there is one, the program had left its own.
+    let does = "setpgrp(0, getpgrp(getppid())) or die; \
+        open(my $note, '>', $ARGV[0]); print $note $$; close($note); sleep 61";
     let mut perl = Command::new("perl");
     perl.args(["-e", does]).arg(&note);
     let started = Instant::now();
-    let silent = ask(&mut perl, Duration::from_millis(300), MOST);
+    let silent = ask(&mut perl, PATIENCE, MOST);
     assert_eq!(silent.err(), Some(Unanswered::Silent));
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < ENDED, "{:?}", started.elapsed());
     gone(&note);
 }
 
