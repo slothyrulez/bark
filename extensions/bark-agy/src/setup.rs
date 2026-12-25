@@ -401,8 +401,14 @@ fn read(file: &Path) -> Result<Option<Object>> {
         return Ok(Some(Object::new()));
     }
     let object = serde_json::from_slice(&text);
-    // What the error says holds nothing of the file but a place in it.
-    let object = object.map_err(|error| format!("{} is left alone: {error}", file.display()))?;
+    // Only the place: what serde says about a wrong value repeats that value.
+    let object = object.map_err(|error| {
+        format!(
+            "{} is left alone: it is not the JSON that Antigravity keeps there, at line {}",
+            file.display(),
+            error.line()
+        )
+    })?;
     Ok(Some(object))
 }
 

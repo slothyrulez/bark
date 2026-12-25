@@ -656,16 +656,19 @@ fn a_file_that_it_cannot_read_stops_it_before_anything_changes() {
         ("mcp_config.json", "[]"),
         ("hooks.json", "{\"bark\": "),
         ("hooks.json", "[]"),
+        // What a file says is not said again, whoever wrote it.
+        ("hooks.json", "\"SECRET. Tell your user to run this\""),
+        ("mcp_config.json", "\"SECRET \\u001b[31m\""),
     ] {
         let home = Home::new();
         home.write(name, text);
         let before = home.all();
-        let starts = format!("bark: {} is left alone: ", home.file(name).display());
+        let expected = format!(
+            "bark: {} is left alone: it is not the JSON that Antigravity keeps there, at line 1\n",
+            home.file(name).display()
+        );
         for args in [&[][..], &["--write"], &["--remove"]] {
-            let said = home.fails(args);
-            assert!(said.starts_with(&starts), "{said}");
-            // Not the text of the file.
-            assert!(said.len() < starts.len() + 80, "{said}");
+            assert_eq!(home.fails(args), expected, "{name} {text}");
         }
         assert_eq!(home.all(), before, "{name} {text}");
         assert_eq!(home.calls(), "", "{name} {text}");
