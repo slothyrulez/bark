@@ -89,6 +89,38 @@ fn a_program_that_hangs_in_another_group_is_ended_too() {
     gone(&note);
 }
 
+/// The program has ended well, and a child that left its group still holds its output. Nothing ends that
+/// child, so the answer does not wait for the end of the output either.
+#[test]
+fn a_child_in_another_group_that_keeps_the_output_open_holds_up_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let note = folder.path().join("child");
+    // The child writes its note when it has left the group, and the program waits for the note.
+    let does = "my $outer = getpgrp(getppid()); \
+        if (fork() == 0) { setpgrp(0, $outer) or die; \
+            open(my $note, '>', $ARGV[0]); print $note $$; close($note); sleep 61; exit } \
+        select(undef, undef, undef, 0.01) until -s $ARGV[0]; \
+        $| = 1; print \"2.1.7\\n\"";
+    let mut perl = Command::new("perl");
+    perl.args(["-e", does]).arg(&note);
+    let started = Instant::now();
+    let answer = ask(&mut perl, SOON, MOST).unwrap();
+    let took = started.elapsed();
+    let child = fs::read_to_string(&note).unwrap().trim().parse().unwrap();
+    let child = rustix::process::Pid::from_raw(child).unwrap();
+    // It is still there, and it is this test's to end.
+    let ended = rustix::process::kill_process(child, rustix::process::Signal::KILL);
+    assert_eq!(
+        (answer.said.as_str(), answer.well, answer.cut),
+        ("2.1.7\n", true, false)
+    );
+    assert!(
+        ended.is_ok(),
+        "the child was ended, though it had left the group"
+    );
+    assert!(took < ENDED, "{took:?}");
+}
+
 /// The program has ended, and something it started still holds its output.
 #[test]
 fn a_child_that_keeps_the_output_open_holds_up_nothing() {

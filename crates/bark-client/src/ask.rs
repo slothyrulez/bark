@@ -10,9 +10,19 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process_group};
 
-/// After the program was killed, for its end. And after that, for what it printed last.
+/// After the program was killed, for its end. Or after it ended by itself, for what it printed last.
 const GRACE: Duration = Duration::from_secs(1);
 const INTERVAL: Duration = Duration::from_millis(10);
+
+/// How much later than its `patience` the answer of [`ask`] comes at the latest: `GRACE`, and half a second for
+/// the steps between.
+pub const ASK_SLACK: Duration = GRACE.saturating_add(Duration::from_millis(500));
+
+/// How long bark waits for an extension to say how its agent program is set up, which is `state`. For that
+/// the extension asks its agent program, each time with a patience of its own. All of them together, each
+/// with [`ASK_SLACK`], must be over before this: an extension of this repository checks its sum when it is
+/// built.
+pub const STATE_PATIENCE: Duration = Duration::from_secs(10);
 
 /// What a program printed, as far as it was kept, and whether it ended with 0.
 #[derive(Debug)]
@@ -51,7 +61,7 @@ pub enum Unanswered {
 /// Runs the program and gives what it printed. It gets no input, and at most `most` bytes are kept of each of its
 /// two outputs. When it has ended, or when `patience` is over, it is killed, and with it what it started and left
 /// in its group: a child may hold its output open. A child that moved to a group of its own stays. So the answer
-/// comes at the latest two seconds after `patience`, whatever the program does.
+/// comes at the latest [`ASK_SLACK`] after `patience`, whatever the program does.
 pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Answer, Unanswered> {
     command
         .stdin(Stdio::null())

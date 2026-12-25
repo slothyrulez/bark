@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use bark_client::{Answer, Unanswered, ask, is_version};
+use bark_client::{ASK_SLACK, Answer, STATE_PATIENCE, Unanswered, ask, is_version};
 use serde_json::{Map, Value};
 
 use crate::Result;
@@ -29,10 +29,10 @@ const OTHER: &str = "Codex has another server with the name bark, so nothing cha
 const LONGEST: usize = 300;
 const MOST_LINES: usize = 20;
 
-/// For `state`: how long Codex may need for each of its two answers, and how much of one is read. `ask` may take
-/// a second more for the first and two for the second, which makes 9. bark waits 10 for the whole answer, `STATE`
-/// in its `extension.rs`: whoever changes one looks at the other.
+/// For `state`: how long Codex may need for each of its two answers, and how much of one is read. bark does not
+/// wait longer than `STATE_PATIENCE` for all of `state`, so a change that goes over it does not build.
 const AGENT: Duration = Duration::from_secs(3);
+const _: () = assert!(2 * (AGENT.as_millis() + ASK_SLACK.as_millis()) < STATE_PATIENCE.as_millis());
 const MOST: usize = 16 * 1024;
 
 /// The entry named `bark` among the servers of Codex.

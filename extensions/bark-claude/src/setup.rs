@@ -9,16 +9,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-use bark_client::{Client, Folders, Unanswered, ask, is_version};
+use bark_client::{ASK_SLACK, Client, Folders, STATE_PATIENCE, Unanswered, ask, is_version};
 use serde_json::{Map, Value, json};
 
 use crate::PATIENCE;
 
 /// In seconds, 7 days. Claude Code ends a hook after that.
 const WAIT: u32 = 604_800;
-/// How long Claude Code may need to say its version. `ask` may take two seconds more, which makes 7. bark waits
-/// 10 for the whole answer, `STATE` in its `extension.rs`: whoever changes one looks at the other.
+/// How long Claude Code may need to say its version, for `state`. bark does not wait longer than
+/// `STATE_PATIENCE` for all of `state`, so a change that goes over it does not build.
 const AGENT: Duration = Duration::from_secs(5);
+const _: () = assert!((AGENT.as_millis() + ASK_SLACK.as_millis()) < STATE_PATIENCE.as_millis());
 
 const ADD: [&str; 6] = ["mcp", "add", "--scope", "user", "bark", "--"];
 const REMOVE: [&str; 5] = ["mcp", "remove", "--scope", "user", "bark"];

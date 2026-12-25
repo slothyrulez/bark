@@ -11,15 +11,13 @@ use std::process::{Command, ExitCode};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use bark_node::{Answer, CONTRACT, Unanswered, ask, is_version};
+use bark_node::{Answer, CONTRACT, STATE_PATIENCE, Unanswered, ask, is_version};
 
 use crate::private::{Names, own_version, shown};
 
-/// How long an extension may take to say which one it is, and to say how its agent program is set up. For
-/// that it asks the agent program, with a limit of its own: `AGENT` in the `setup.rs` of `bark-claude` and of
-/// `bark-codex`, which come to 7 and 9 seconds at most. Whoever changes one looks at the others.
+/// How long an extension may take to say which one it is. For how its agent program is set up it has
+/// `STATE_PATIENCE`, which the extensions know too.
 const VERSION: Duration = Duration::from_secs(5);
-const STATE: Duration = Duration::from_secs(10);
 /// After this long, somebody who waits is told for what.
 const SLOW: Duration = Duration::from_secs(1);
 /// What is kept of an answer: bytes, then lines and the characters of each.
@@ -139,7 +137,7 @@ pub fn state(name: &str, names: &mut Names) -> State {
     let Ok(mut program) = with_bark(name) else {
         return unsaid("does not start");
     };
-    let said = match slowly(name, program.arg("state"), STATE) {
+    let said = match slowly(name, program.arg("state"), STATE_PATIENCE) {
         Ok(said @ Answer { well: true, .. }) => said,
         Ok(_) => return unsaid("failed"),
         Err(why) => return unsaid(unanswered(why)),
