@@ -4,7 +4,9 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
+use bark_client::STATE_WITHIN;
 use bark_testkit::process::{run, write_program};
 use tempfile::TempDir;
 
@@ -245,6 +247,20 @@ fn a_codex_that_says_no_version_or_hangs_holds_up_nothing() {
     assert_eq!(user.calls(), "/: --version\n");
     user.codex("echo 'codex-cli 0.180.0'", "exec sleep 60");
     assert_eq!(user.state(), "agent: 0.180.0\nServer: Codex fails\n");
+}
+
+/// bark waits 10 seconds for all of `state`, and the page for extensions gives an extension 9 of them. Codex is
+/// asked twice. The longest way is a version that comes late and a second question that gets no answer.
+#[test]
+fn a_codex_that_is_slow_twice_is_done_within_what_bark_allows() {
+    let user = User::new();
+    user.codex("sleep 2; echo 'codex-cli 0.180.0'", "exec sleep 60");
+    let started = Instant::now();
+    assert_eq!(user.state(), "agent: 0.180.0\nServer: Codex fails\n");
+    let took = started.elapsed();
+    assert!(took <= STATE_WITHIN, "{took:?}");
+    // It waited for both.
+    assert!(took >= Duration::from_secs(4), "{took:?}");
 }
 
 /// Somebody who asks by hand names no bark. Then it is the one next to this program.

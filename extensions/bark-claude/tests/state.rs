@@ -4,7 +4,9 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
+use bark_client::STATE_WITHIN;
 use bark_testkit::process::{run, write_program};
 use tempfile::TempDir;
 
@@ -161,6 +163,20 @@ fn a_claude_that_hangs_or_says_something_else_holds_up_nothing() {
     assert_eq!(user.state()[0], "agent: does not start");
     fs::remove_file(user.path("bin/claude")).unwrap();
     assert_eq!(user.state()[0], "agent: not found");
+}
+
+/// bark waits 10 seconds for all of `state`, and the page for extensions gives an extension 9 of them. Claude
+/// Code is asked once, and the longest way is that it gives no answer.
+#[test]
+fn a_claude_that_hangs_is_done_within_what_bark_allows() {
+    let user = User::new();
+    user.claude("exec sleep 60");
+    let started = Instant::now();
+    assert_eq!(user.state()[0], "agent: does not answer");
+    let took = started.elapsed();
+    assert!(took <= STATE_WITHIN, "{took:?}");
+    // It did wait.
+    assert!(took >= Duration::from_secs(2), "{took:?}");
 }
 
 /// Also with a child that has its output open.
