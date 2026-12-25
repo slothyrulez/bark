@@ -25,7 +25,7 @@ const NOTHING: &str = ", so nothing changed";
 /// all of `state`, and `ask` answers at the latest two seconds after this. Nothing else there waits.
 const AGENT: Duration = Duration::from_secs(3);
 const MOST: usize = 16 * 1024;
-/// The longest file of Antigravity that is read for a report: far more than it keeps there.
+/// The longest file of Antigravity that is read: far more than it keeps there.
 const LONGEST: u64 = 1024 * 1024;
 
 /// What `agent: ` says when there is no Antigravity. Then nothing more is said.
@@ -87,7 +87,9 @@ pub fn state(bark: Option<&Path>) -> String {
         bark.as_deref()
             .is_some_and(|bark| is_same(command, Path::new(bark)))
     };
-    let server = read_shortly(&files.servers).and_then(|all| Server::of(&all, bark.as_deref()));
+    let server = read(&files.servers)
+        .ok()
+        .and_then(|all| Server::of(&all, bark.as_deref()));
     let server = match server {
         None => "not understood",
         Some(Server::Missing) => "missing",
@@ -100,7 +102,7 @@ pub fn state(bark: Option<&Path>) -> String {
             (false, _) => "starts another bark than this one",
         },
     };
-    let hook = match read_shortly(&files.hooks).map(|all| Hook::of(&all)) {
+    let hook = match read(&files.hooks).ok().map(|all| Hook::of(&all)) {
         None => "not understood".to_owned(),
         Some(Hook::Missing) => "missing".to_owned(),
         Some(Hook::Foreign(_)) => "another hook has the name".to_owned(),
@@ -880,12 +882,6 @@ fn is_named(path: impl AsRef<Path>, name: &str) -> bool {
     path.is_absolute() && path.file_name().is_some_and(|its| its == name)
 }
 
-/// What a file of Antigravity holds. One that is not there holds nothing, and neither does an empty one:
-/// Antigravity takes it so. The error is what is the matter with the file.
-fn read(file: &Path) -> Result<Object, String> {
-    understood(file, fs::read(file))
-}
-
 /// Whether the two are names of one file: the same path, a link to it, or a second name for it. Only full paths
 /// say that: another one would be looked for from the folder of this program, and Antigravity starts it from its
 /// own. Where one of them cannot be looked at, they are not known to be the same.
@@ -897,32 +893,32 @@ fn is_same(one: &Path, other: &Path) -> bool {
     file(one).is_some_and(|one| Some(one) == file(other))
 }
 
-/// For a report, which must not wait and has no use for a file that is no file: only as much as Antigravity
-/// would ever keep there. A pipe under that name would never end, and neither would a link to one.
-fn read_shortly(file: &Path) -> Option<Object> {
+/// What a file of Antigravity holds. One that is not there holds nothing, and neither does an empty one:
+/// Antigravity takes it so. The error is what is the matter with the file.
+///
+/// Only a file, and only as much as Antigravity would ever keep there: a pipe under that name would never end,
+/// and neither would a link to one. Nothing here may wait, least of all for a report.
+fn read(file: &Path) -> Result<Object, String> {
     if fs::metadata(file).is_ok_and(|it| !it.is_file()) {
-        return None;
+        return Err(format!("{} is not a file", file.display()));
     }
     let text = File::open(file).and_then(|file| {
         let mut text = Vec::new();
         file.take(LONGEST + 1).read_to_end(&mut text)?;
         Ok(text)
     });
-    let is_longer = |text: &Vec<u8>| u64::try_from(text.len()).is_ok_and(|it| it > LONGEST);
-    if text.as_ref().is_ok_and(is_longer) {
-        return None;
-    }
-    understood(file, text).ok()
-}
-
-/// What was read of the file, as an object.
-fn understood(file: &Path, text: io::Result<Vec<u8>>) -> Result<Object, String> {
     let text = match text {
         Err(error) if error.kind() == io::ErrorKind::NotFound && !file.is_symlink() => {
             return Ok(Object::new());
         }
         text => text.map_err(|error| format!("{} cannot be read: {error}", file.display()))?,
     };
+    if u64::try_from(text.len()).is_ok_and(|it| it > LONGEST) {
+        return Err(format!(
+            "{} is too long for a file of Antigravity",
+            file.display()
+        ));
+    }
     if text.iter().all(u8::is_ascii_whitespace) {
         return Ok(Object::new());
     }

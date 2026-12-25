@@ -1152,6 +1152,67 @@ fn a_file_that_it_cannot_read_stops_it_before_anything_changes() {
     assert_eq!(home.calls(), "");
 }
 
+/// A pipe under the name of a file never ends, and neither does a link to one. And what is longer than anything
+/// that Antigravity keeps there is not its file. It says so at once, before anything changes.
+#[test]
+fn what_is_no_file_or_too_long_stops_it_at_once() {
+    use std::os::unix::fs::FileTypeExt as _;
+    for name in ["mcp_config.json", "hooks.json"] {
+        let home = Home::new();
+        fs::create_dir_all(home.path(".gemini/config")).unwrap();
+        let file = home.file(name);
+        let pipe = Command::new("mkfifo").arg(&file).status();
+        assert!(pipe.unwrap().success());
+        let before = std::time::Instant::now();
+        let not_a_file = format!(
+            "bark: {} is not a file, so nothing changed\n",
+            file.display()
+        );
+        for args in MODES {
+            assert_eq!(home.fails(args), not_a_file, "{name} {args:?}");
+        }
+        assert!(before.elapsed() < std::time::Duration::from_secs(9));
+        assert!(fs::symlink_metadata(&file).unwrap().file_type().is_fifo());
+        assert_eq!(home.calls(), "");
+
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        for args in MODES {
+            home.refuses(
+                args,
+                &format!("{} is not a file, so nothing changed", file.display()),
+            );
+        }
+        fs::remove_dir(&file).unwrap();
+        // All of it spaces, which would be an empty file. One byte less is read.
+        fs::write(&file, " ".repeat(1024 * 1024 + 1)).unwrap();
+        let why = format!(
+            "{} is too long for a file of Antigravity, so nothing changed",
+            file.display()
+        );
+        for args in MODES {
+            home.refuses(args, &why);
+        }
+        fs::write(&file, " ".repeat(1024 * 1024)).unwrap();
+        assert!(
+            home.shows()
+                .starts_with("bark needs a server and a hook in Antigravity.")
+        );
+    }
+    // Behind a link too, for the hooks: at a link among the servers it stops for another reason.
+    let home = Home::new();
+    fs::create_dir_all(home.path(".gemini/config")).unwrap();
+    symlink("/dev/zero", home.file("hooks.json")).unwrap();
+    let why = format!(
+        "bark: {} is not a file, so nothing changed\n",
+        home.file("hooks.json").display()
+    );
+    for args in MODES {
+        assert_eq!(home.fails(args), why, "{args:?}");
+    }
+    assert_eq!(home.calls(), "");
+}
+
 #[test]
 fn it_takes_only_the_full_path_of_a_file_named_bark() {
     let home = Home::new();

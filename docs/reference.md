@@ -255,6 +255,8 @@ bark to name. `--write` fails over what stops it, and changes nothing then. What
 - anything under the name `bark` among the hooks that bark did not write
 - a server that starts another bark and has more than `agy mcp add` writes, such as an `env`, or that is turned off. `--remove`
   takes it out and says what it had
+- an `mcp_config.json` or a `hooks.json` that is no file, such as a pipe, or that is longer than 1 MiB. That stops `--remove`
+  too
 - an `mcp_config.json` that is a link: `agy mcp` would put a file of its own in its place. That stops `--remove` too, when a
   server of bark is behind the link
 
