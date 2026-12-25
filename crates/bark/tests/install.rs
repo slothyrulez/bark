@@ -712,9 +712,10 @@ fn twenty_links_are_followed_and_one_more_is_not() {
         let (place, path) = with_an_old_bark();
         let mut from = place.path("links/bark");
         for next in 1..links {
-            let to = place.path(&format!("links/{next}"));
-            symlink(&to, &from).unwrap();
-            from = to;
+            // Not with the full path: where the temporary folder is behind a link itself, as on a Mac, each
+            // of them would count twice, and the computer gives up before the script does.
+            symlink(next.to_string(), &from).unwrap();
+            from = place.path(&format!("links/{next}"));
         }
         symlink(place.path("real/bark"), &from).unwrap();
         let ran = place.install_with(&[], &path);
