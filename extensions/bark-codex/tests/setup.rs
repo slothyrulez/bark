@@ -10,14 +10,30 @@ use tempfile::TempDir;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-codex");
 
-/// Keeps one server: in `bark.json` as the real one prints it, and in `config.toml` as the real one writes it.
-/// It notes how it was called. `mcp add` replaces what is there without a word, as the real one does.
+/// Does what Codex 0.180.0 was seen to do, as far as setup can notice it:
+/// - It keeps one server of the user: in `bark.json` as the real one prints it, and in `config.toml` as the real
+///   one writes it. A test that writes one of the two writes the other to fit: nothing here checks that.
+/// - `mcp get` answers for the folder it runs in: what a project there has (`.codex/bark.json`) comes before what
+///   the user has. `mcp add` and `mcp remove` know only the user's.
+/// - `mcp add` replaces the user's entry without a word, and keeps the rest of the file.
+/// - A file that it cannot read stops every command. It cannot read TOML, so the line `BROKEN` stands for that.
+/// - It notes how it was called.
 const CODEX: &str = r#"#!/bin/sh
 [ -n "$CODEX_HOME" ] || CODEX_HOME=$HOME/.codex
 echo "$*" >> "$CODEX_HOME/calls"
 kept=$CODEX_HOME/bark.json
+file=$CODEX_HOME/config.toml
+if [ -d "$file" ] || grep -qx BROKEN "$file" 2>/dev/null; then
+    printf 'Error: failed to load bootstrap configuration\n\nCaused by:\n    %s: no\n' "$file" >&2
+    exit 1
+fi
+# The file without the entry and what is below it.
+rest() {
+    [ ! -f "$file" ] || awk '/^\[/ { entry = ($0 ~ /^\[mcp_servers\.bark[].]/) } !entry' "$file"
+}
 case "$1 $2" in
 "mcp get")
+    [ ! -f .codex/bark.json ] || kept=.codex/bark.json
     [ -f "$kept" ] || { echo "Error: No MCP server named '$3' found." >&2; exit 1; }
     cat "$kept"
     ;;
@@ -34,11 +50,16 @@ case "$1 $2" in
         \"command\":\"$2\",\"args\":[\"$3\"],\"env\":$env,\"env_vars\":[],\"cwd\":null},
         \"enabled_tools\":null,\"disabled_tools\":null,\"startup_timeout_sec\":null,
         \"tool_timeout_sec\":null}" > "$kept"
-    printf '[mcp_servers.bark]\ncommand = "%s"\nargs = ["%s"]\n%b' "$2" "$3" "$table" > "$CODEX_HOME/config.toml"
+    rest > "$file.new"
+    printf '\n[mcp_servers.bark]\ncommand = "%s"\nargs = ["%s"]\n%b' "$2" "$3" "$table" >> "$file.new"
+    mv "$file.new" "$file"
     echo "Added global MCP server 'bark'."
     ;;
 "mcp remove")
-    rm -f "$kept" "$CODEX_HOME/config.toml"
+    [ -f "$kept" ] || { echo "No MCP server named '$3' found."; exit 0; }
+    rm "$kept"
+    rest > "$file.new"
+    mv "$file.new" "$file"
     echo "Removed global MCP server 'bark'."
     ;;
 *) exit 2 ;;
@@ -367,28 +388,24 @@ fn what_somebody_set_for_the_entry_is_not_lost() {
     }
 }
 
-/// Codex reads more files than this one, such as a project's. What `codex mcp add` does to an entry from one
-/// of them, nobody here has seen.
+/// Codex reads more files than the user's, such as one for the whole machine. What `codex mcp add` does to an
+/// entry from one of them, nobody here has seen.
 #[test]
 fn an_entry_that_is_not_in_the_file_of_codex_is_left_alone() {
     let other = entry("/third/place/bark", "");
     let files = [
         None,
         Some("model = \"some\"\n"),
-        Some("mcp_servers = 1\n"),
-        Some("[mcp_servers]\nbark = 1\n"),
         Some("[mcp_servers.barker]\ncommand = \"/old/place/bark\"\n"),
         // Another entry than the one that Codex uses.
         Some(other.as_str()),
-        Some("[mcp_servers.bark]\nargs = [\"mcp\"]\n"),
-        Some("no TOML ["),
     ];
     for file in files {
         let home = Home::with(&stdio(OLD, r#"["mcp"]"#, "null"));
         if let Some(file) = file {
             home.write(file);
         }
-        let before = home.kept();
+        let before = (home.kept(), home.settings());
         let place = home.path(".codex/config.toml").display().to_string();
         let shown = home.works(&[]);
         for part in [OLD, "left alone", place.as_str()] {
@@ -397,38 +414,45 @@ fn an_entry_that_is_not_in_the_file_of_codex_is_left_alone() {
         let why = home.fails(&["--write"]);
         assert!(why.contains(&place), "{file:?}: {why}");
         assert!(why.contains("nothing changed"), "{file:?}: {why}");
-        assert_eq!(home.kept(), before, "{file:?}");
+        assert_eq!((home.kept(), home.settings()), before, "{file:?}");
         assert_eq!(home.calls(), GET.repeat(2), "{file:?}");
     }
-    // A file that cannot be read.
-    let home = Home::with(&stdio(OLD, r#"["mcp"]"#, "null"));
-    fs::create_dir(home.path(".codex/config.toml")).unwrap();
-    assert!(home.works(&[]).contains("left alone"));
-    assert!(home.fails(&["--write"]).contains("nothing changed"));
-    assert_eq!(home.calls(), GET.repeat(2));
 }
 
 /// Only an entry of another bark is looked up in the file. A Codex that was never started has none.
 #[test]
-fn a_file_of_codex_that_is_missing_or_odd_stops_nothing_else() {
-    for file in [None, Some("no TOML [")] {
-        let home = Home::new();
-        let odd = || file.into_iter().for_each(|file| home.write(file));
-        odd();
-        assert!(home.works(&[]).contains("Nothing has changed yet"));
-        home.works(&["--write"]);
-        odd();
-        for args in [&[][..], &["--write"]] {
-            let again = home.works(args);
-            assert!(again.contains("already in Codex"), "{again}");
-        }
-        let gone = home.works(&["--remove"]);
-        assert!(gone.contains("no longer in Codex"), "{gone}");
+fn a_codex_without_a_file_gets_its_server_and_loses_it_again() {
+    let home = Home::new();
+    assert!(home.works(&[]).contains("Nothing has changed yet"));
+    home.works(&["--write"]);
+    fs::remove_file(home.path(".codex/config.toml")).unwrap();
+    for args in [&[][..], &["--write"]] {
+        let again = home.works(args);
+        assert!(again.contains("already in Codex"), "{again}");
+    }
+    let gone = home.works(&["--remove"]);
+    assert!(gone.contains("no longer in Codex"), "{gone}");
+}
 
-        let home = Home::with(&stdio(OLD, r#"["mcp"]"#, "null"));
-        odd();
-        let gone = home.works(&["--remove"]);
-        assert!(gone.contains("no longer in Codex"), "{gone}");
+/// Such as one that is no TOML, or an entry without a `command`: Codex 0.180.0 then fails whatever it is asked.
+#[test]
+fn a_file_that_codex_cannot_read_stops_it_and_stays() {
+    for old in [false, true] {
+        let home = Home::new();
+        if old {
+            home.keep(&stdio(OLD, r#"["mcp"]"#, "null"), true);
+        }
+        home.write("BROKEN\n");
+        for args in ALL {
+            let why = home.fails(args);
+            assert!(why.contains("`codex mcp get bark --json` failed"), "{why}");
+            assert!(
+                why.contains("failed to load bootstrap configuration"),
+                "{why}"
+            );
+        }
+        assert_eq!(home.settings().unwrap(), "BROKEN\n");
+        assert_eq!(home.calls(), GET.repeat(3));
     }
 }
 
