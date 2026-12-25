@@ -54,8 +54,9 @@ that, so there is no way back to 0.2.0.
 - **`bark service --write` starts a service again that systemd gave up on**, and `bark service` says where the reason is
 - **`bark service --remove` also ends a service whose file somebody deleted.** It said that bark does not run as a service.
   `bark service` tells about it too
-- **`bark service --write` waits longer for the node on a busy computer**: up to twenty seconds while systemd says that the
-  service is active. After five it said that systemd did not start the node, while the node was still starting
+- **`bark service --write` waits longer for the node on a busy computer**: up to twenty seconds, while systemd says that the
+  service is active or being started. After five it said that systemd did not start the node, while the node was still
+  starting. If no node answers by then, it says that the service was started and its node does not answer yet
 - **`bark start-node` no longer fails when another node was faster.** If two started one at the same moment, it could end with
   3 although a node ran
 - **The installer follows a link to bark.** If the `bark` that it finds is a link, it updates the folder of the real file, and the
