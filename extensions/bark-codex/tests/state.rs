@@ -18,7 +18,9 @@ struct User {
 impl User {
     fn new() -> Self {
         let user = Self {
-            root: tempfile::tempdir().unwrap(),
+            // In the real place: the temporary folder may be a link, as on a Mac, and a program names itself
+            // by its real path.
+            root: tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap(),
         };
         fs::create_dir(user.path("bin")).unwrap();
         fs::create_dir(user.path(".codex")).unwrap();

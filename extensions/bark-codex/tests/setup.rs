@@ -87,7 +87,9 @@ impl Home {
     /// With this program as `codex`.
     fn with_codex(text: &str) -> Self {
         let home = Self {
-            root: tempfile::tempdir().unwrap(),
+            // In the real place: the temporary folder may be a link, as on a Mac, and a program names itself
+            // by its real path.
+            root: tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap(),
         };
         for folder in ["bin", ".codex", "other"] {
             fs::create_dir(home.path(folder)).unwrap();
