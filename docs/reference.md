@@ -130,7 +130,8 @@ without an option, and each change is made by `codex mcp` itself, so the rest of
 
 - `bark-codex setup --write` adds it
 - `bark-codex setup --remove` takes it out again
-- `--bark PATH` names the bark that Codex shall start, with its full path, if it is not the one next to `bark-codex`.
+- `--bark PATH` names the bark that Codex shall start, with the full path of the program, if it is not the one next to
+  `bark-codex`.
   `--remove` needs no bark
 
 ```
@@ -151,9 +152,10 @@ what it replaced. Whatever else somebody set there, such as `env_vars`, `codex m
 and leaves the entry alone, and `--remove` takes the entry out.
 
 All of this is about your own settings of Codex. A server `bark` in the `.codex/config.toml` of a project is not seen and not
-changed, wherever you run `bark-codex`. An entry that Codex has from yet another file, such as one for the whole machine, is
-left alone. If you keep Codex somewhere else, with `CODEX_HOME`, the entry names that place. `bark-codex --version` says which
-one this is.
+changed, wherever you run `bark-codex`. Codex also reads files that only an administrator writes, for the whole machine, such
+as `/etc/codex/config.toml`. Setup does not change them: an entry of another bark from one of them is left alone, and when
+Codex still answers otherwise after a change, setup says so. If you keep Codex somewhere else, with `CODEX_HOME`, the entry
+names that place. `bark-codex --version` says which one this is.
 
 ### `bark service`
 

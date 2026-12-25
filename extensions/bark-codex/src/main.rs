@@ -73,17 +73,17 @@ fn run(bark: Option<PathBuf>, write: bool, remove: bool) -> Result<()> {
 fn beside() -> Result<PathBuf> {
     let own = std::env::current_exe()?;
     let mut bark = own.with_file_name("bark");
-    if !bark.is_file() {
+    if !setup::runs(&bark) {
         // On a Mac, a program that was started through a link is named by the link.
         bark = own
             .canonicalize()
             .map_or(bark, |real| real.with_file_name("bark"));
     }
-    // A folder of that name is no bark.
-    if bark.is_file() {
+    // A folder of that name is no bark, nor a file that cannot be run.
+    if setup::runs(&bark) {
         return Ok(bark);
     }
-    let missing = bark.display();
+    let missing = setup::path(&bark);
     Err(
         format!("there is no bark next to this program: {missing}. Name yours with `--bark`")
             .into(),
