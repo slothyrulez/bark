@@ -40,7 +40,8 @@ impl Answer {
     /// What it printed, line by line. Not a last line that was cut: its start may read as something else,
     /// as `2.1.7` of `2.1.77`.
     pub fn lines(&self) -> impl Iterator<Item = &str> {
-        let whole = match self.cut && !self.said.ends_with('\n') {
+        let whole = match self.cut {
+            // After the last line end stands the start of a line, or nothing.
             true => self.said.rsplit_once('\n').map_or("", |(whole, _)| whole),
             false => &self.said,
         };
