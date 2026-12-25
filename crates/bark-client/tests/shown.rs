@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use bark_client::shown::{command, moved_in, path, said, visible};
+use bark_client::shown::{command, json, moved_in, path, said, visible};
 
 #[test]
 fn a_text_that_a_terminal_shows_as_it_is_stays_as_it_is() {
@@ -65,6 +65,8 @@ fn it_is_said_as_one_word_and_only_its_start() {
     assert_eq!(said("it's", false), r"'it'\''s'");
     assert_eq!(said("a\nb", false), r"'a\nb'");
     assert_eq!(said("añil", true), "'añil'");
+    // A shell makes a folder of it.
+    assert_eq!(said("~/bin/bark", true), "'~/bin/bark'");
     assert_eq!(said("añil", false), r"'a\u{f1}il'");
     assert_eq!(said(&"x".repeat(300), false), "x".repeat(300));
     assert_eq!(
@@ -89,6 +91,9 @@ fn a_path_keeps_its_letters_and_an_ordinary_one_has_no_quotes() {
         path(Path::new("/home/a\nbark: b\u{1b}[2J")),
         r"'/home/a\nbark: b\u{1b}[2J'"
     );
+    // Never cut: its end names the file, and two files in one long folder would read the same.
+    let long = format!("/{}/settings.json", "x".repeat(400));
+    assert_eq!(path(Path::new(&long)), long);
 }
 
 #[test]
@@ -107,9 +112,14 @@ fn a_command_is_shown_word_by_word_and_whole() {
     // It is bark's own, so nothing of it is cut.
     let long = "x".repeat(400);
     assert_eq!(command(&[&long]), long);
+    // A path may be among the words, so its letters stay.
+    assert_eq!(
+        command(&["add", "/home/añil/bark"]),
+        "add '/home/añil/bark'"
+    );
 }
 
-/// After a sentence of bark that leads it in. Moved in, no line of it reads as a line of bark.
+/// After a sentence of bark that leads it in. Moved in, it stands apart from the lines of bark.
 #[test]
 fn what_a_program_printed_is_moved_in_line_by_line() {
     assert_eq!(moved_in(""), "");
@@ -128,4 +138,32 @@ fn what_a_program_printed_is_moved_in_line_by_line() {
     let more = "line\n".repeat(22);
     let cut = format!("{}\n    … (2 more lines)", "\n    line".repeat(20));
     assert_eq!(moved_in(&more), cut);
+    let one = "line\n".repeat(21);
+    let cut = format!("{}\n    … (1 more lines)", "\n    line".repeat(20));
+    assert_eq!(moved_in(&one), cut);
+}
+
+/// `serde_json` writes out only the signs below the space. A terminal hides, or follows, some more.
+#[test]
+fn json_is_shown_with_every_sign_that_would_not_show_written_as_json_writes_it() {
+    let value = serde_json::json!({
+        "command": "/a\u{9b}2J\u{85}b\u{2028}c\u{202e}d\u{200b}e\u{a0}/añil 日本/😀 \"x\" \\ \n",
+        "ñ": [1, true, null],
+    });
+    let pretty = format!("{value:#}");
+    let shown = json(&pretty);
+    let expected = r#"{
+  "command": "/a\u009b2J\u0085b\u2028c\u202ed\u200be\u00a0/añil 日本/\ud83d\ude00 \"x\" \\ \n",
+  "ñ": [
+    1,
+    true,
+    null
+  ]
+}"#;
+    assert_eq!(shown, expected);
+    // The same JSON to whoever reads it.
+    let read: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(read, value);
+    // And nothing to do where nothing hides.
+    assert_eq!(json(r#"{"a": "b c"}"#), r#"{"a": "b c"}"#);
 }

@@ -196,11 +196,12 @@ fn plan(settings: &Path, hooks: &[(&str, Value)], program: &str) -> String {
     format!(
         "bark needs a server and hooks in Claude Code. Nothing has changed yet.\n\n\
         {server}\n\nclaude {}\n\n\
-        The hooks, in {}:\n\n{:#}\n\n\
+        The hooks, in {}:\n\n{}\n\n\
         `bark setup --write` adds what is missing, and `bark setup --remove` takes it out again.\n",
         shown::command(&add(program)),
         path(settings),
-        json!({ "hooks": hooks }),
+        // The path of bark is in it, and JSON alone writes out only some of what a terminal does not show.
+        shown::json(&format!("{:#}", json!({ "hooks": hooks }))),
     )
 }
 
@@ -276,7 +277,8 @@ fn similar(settings: &Path) -> Result<String> {
     Ok(commands
         .filter(|command| command.contains("bark hook ") || command.contains("bark\" hook "))
         .map(|command| {
-            let command = said(command, true);
+            // No path: nobody has to know its letters again.
+            let command = said(command, false);
             format!("This hook also runs bark, and is left alone: {command}\n")
         })
         .collect())
@@ -318,13 +320,16 @@ fn read(file: &Path) -> Result<Option<Object>> {
         }
         text => text.map_err(|error| format!("{}: {error}", path(file)))?,
     };
-    // Only the place: what the parser says about a wrong value repeats that value.
+    // Only the place: what the parser says about a wrong value repeats that value. And no place where the
+    // parser has none, as for a file that is empty or that is a list as a whole.
     let object = serde_json::from_slice(&text).map_err(|error| {
+        let place = match error.column() {
+            0 => String::new(),
+            column => format!(", at line {}, column {column}", error.line()),
+        };
         format!(
-            "{} is left alone: it is not the JSON that Claude Code keeps there, at line {}, column {}",
-            path(file),
-            error.line(),
-            error.column()
+            "{} is left alone: it is not the JSON that Claude Code keeps there{place}",
+            path(file)
         )
     })?;
     Ok(Some(object))
@@ -428,8 +433,10 @@ fn claude(args: &[&str]) -> Result<()> {
     if ran.status.success() {
         return Ok(());
     }
-    // Claude Code repeats what its files say. Led in and moved in, no line of it reads as one of bark.
-    let said = shown::moved_in(&String::from_utf8_lossy(&ran.stderr));
+    // Claude Code repeats what its files say, so it is led in and moved in. It may say why on either output.
+    let said = [&ran.stderr, &ran.stdout].map(|it| shown::moved_in(&String::from_utf8_lossy(it)));
+    let [errors, printed] = said;
+    let said = if errors.is_empty() { printed } else { errors };
     let asked = shown::command(args);
     Err(if said.is_empty() {
         format!("`claude {asked}` failed, and Claude Code said nothing about it.")
@@ -449,13 +456,15 @@ async fn can_wake(settings: &Path, program: &str) -> Result<()> {
         )
         .into());
     }
-    let folders = Folders::locate(|name| std::env::var_os(name))?;
+    // The reason names folders, and has what the node wrote when it did not start, which names more of them.
+    let why = |what: &str, error: &dyn Error| {
+        let why = shown::moved_in(&error.to_string());
+        format!("bark is in Claude Code, but no session can be woken, because {what}:{why}")
+    };
+    let folders = Folders::locate(|name| std::env::var_os(name))
+        .map_err(|error| why("bark does not find its folders", &error))?;
     let node = Client::connect_or_start(&folders, Path::new(program), PATIENCE).await;
-    node.map_err(|error| {
-        format!(
-            "bark is in Claude Code, but no session can be woken: the node does not run: {error}"
-        )
-    })?;
+    node.map_err(|error| why("the node does not run", &error))?;
     Ok(())
 }
 

@@ -444,7 +444,7 @@ fn printed(args: &[impl AsRef<str>], ran: &Output) -> Result<String> {
     if ran.status.success() {
         return Ok(String::from_utf8_lossy(&ran.stdout).into_owned());
     }
-    // Codex repeats what its files say. Led in and moved in, no line of it reads as one of bark.
+    // Codex repeats what its files say, so it is led in and moved in.
     let said = shown::moved_in(&String::from_utf8_lossy(&ran.stderr));
     let asked = shown::command(args);
     Err(format!("`codex {asked}` failed. Codex said:{said}").into())

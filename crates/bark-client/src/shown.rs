@@ -1,9 +1,10 @@
 //! How bark and its extensions show a text that somebody else wrote, among their own words: a file that an
 //! agent reads, the agent about such a file, the name of a folder, or the user. A project's files are written by
-//! whoever wrote the repository, so none of it may pass for a line of bark or reach the terminal as it is.
+//! whoever wrote the repository, so a line break or a code for the terminal in them is written out.
 //!
 //! Only for what is shown. What is written into a file of an agent, or given to a shell, is not made here.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 /// How much is shown of a text that somebody else wrote, in characters, and of what a program printed, in lines.
@@ -11,7 +12,9 @@ const LONGEST: usize = 300;
 const MOST_LINES: usize = 20;
 
 /// Whether a terminal shows this character as itself and in its own place. Letters of other alphabets only in a
-/// path, which somebody must know again. But not those that show as nothing, or on the sign before them.
+/// path, which somebody must know again. But not the few here that show as nothing, and not the marks of the
+/// Latin letters that sit on the sign before them. This is no full list: other alphabets have such marks too,
+/// and they pass as letters.
 fn shows(it: char, letters: bool) -> bool {
     let unseen = matches!(it, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}')
         || matches!(it, '\u{300}'..='\u{36F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}')
@@ -55,9 +58,9 @@ pub fn said(text: &str, letters: bool) -> String {
     format!("{}{cut}", word(&visible(&start, letters)))
 }
 
-/// A path that somebody must know again.
+/// A path that somebody must know again, whole: the system limits how long one is, and its end names the file.
 pub fn path(path: &Path) -> String {
-    said(&path.to_string_lossy(), true)
+    word(&visible(&path.to_string_lossy(), true))
 }
 
 /// A command of bark's own with what it was given, as somebody would type it in a shell, as long as nothing in
@@ -68,7 +71,8 @@ pub fn command(args: &[impl AsRef<str>]) -> String {
 }
 
 /// What another program printed, for after a sentence of bark that leads it in. Such a program repeats what its
-/// files say. Each line is moved in, so none of it reads as a line of bark. Nothing, if it printed nothing.
+/// files say. Each line is moved in by four spaces, so that it stands apart from the lines of bark: in a narrow
+/// window a long one still wraps to the left edge. Nothing, if it printed nothing.
 pub fn moved_in(printed: &str) -> String {
     let mut lines = printed.trim().lines();
     let mut said = String::new();
@@ -84,6 +88,24 @@ pub fn moved_in(printed: &str) -> String {
         said.push_str(&format!("\n    … ({more} more lines)"));
     }
     said
+}
+
+/// JSON to show, in which a sign that a terminal would not show as itself is written as JSON writes one, such as
+/// `\u009b`. `serde_json` does that only for the signs below the space. This is for JSON that `serde_json` wrote:
+/// there such a sign can only be inside a text, so it is the same JSON to whoever reads it. In JSON of somebody
+/// else a tab may stand between two values, and written out it would be none.
+pub fn json(json: &str) -> String {
+    let mut plain = String::with_capacity(json.len());
+    for it in json.chars() {
+        if it == '\n' || shows(it, true) {
+            plain.push(it);
+        } else {
+            for unit in it.encode_utf16(&mut [0; 2]) {
+                let _ = write!(plain, "\\u{unit:04x}");
+            }
+        }
+    }
+    plain
 }
 
 fn word(text: &str) -> String {

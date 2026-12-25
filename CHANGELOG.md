@@ -63,8 +63,8 @@ that, so there is no way back to 0.2.0.
   and the next one shows the mail
 - **`bark setup` no longer repeats text from Claude Code's files as it is.** A file that is not the JSON it expects is named
   with line and column, not with what it holds. A hook of somebody else that runs bark is shown as one word in quotes, and what
-  `claude` says when it fails is moved in under a line of bark. In all of it and in the paths, line breaks and codes for the
-  terminal are written out, so nothing in them can pass for a line of bark
+  `claude` says when it fails, or the node when it does not start, is moved in under a line of bark. There and in the paths,
+  line breaks and codes for the terminal are written out
 - **A message that wakes a session no longer looks like an error there.** Run `bark setup --write` once after the update, and
   start your sessions again
 - **`send` says what happened to a message for another machine.** It waits up to a second for that machine, so it normally says
