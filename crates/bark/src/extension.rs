@@ -38,7 +38,8 @@ const UNSAID: [&str; 4] = [
 pub fn run(name: &str, args: &[&str]) -> Result<ExitCode, Box<dyn Error>> {
     let mut program = with_bark(name)?;
     let error = program.args(args).exec();
-    let file = Path::new(program.get_program()).display();
+    // The folder has the name that somebody gave it.
+    let file = bark_node::shown::path(Path::new(program.get_program()));
     Err(match error.kind() {
         ErrorKind::NotFound => format!(
             "the program `bark-{name}` is missing: {file}. It comes with bark and belongs next to it. \

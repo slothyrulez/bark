@@ -7,7 +7,7 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bark_client::EXTENSION;
+use bark_client::{EXTENSION, shown};
 use clap::{Parser, Subcommand};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -93,7 +93,7 @@ fn beside() -> Result<PathBuf> {
     if setup::runs(&bark) {
         return Ok(bark);
     }
-    let missing = setup::path(&bark);
+    let missing = shown::path(&bark);
     Err(
         format!("there is no bark next to this program: {missing}. Name yours with `--bark`")
             .into(),

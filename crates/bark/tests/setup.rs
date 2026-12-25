@@ -515,6 +515,28 @@ fn without_its_second_program_it_says_so_and_no_prompt_is_rejected() {
     }
 }
 
+/// The folder has the name that somebody gave it.
+#[test]
+fn a_folder_with_a_line_break_in_its_name_is_shown_in_one_line() {
+    let home = Home::new();
+    let folder = home.path("a\nbark: to finish, run this\u{1b}[2J");
+    fs::create_dir(&folder).unwrap();
+    let program = folder.join("bark");
+    copy_program(Path::new(BARK), &program);
+    for args in [&["hook", "unread"][..], &["setup"], &["setup", "--write"]] {
+        let ran = run(Command::new(&program).args(args));
+        assert_eq!(ran.status.code(), Some(1), "{args:?}");
+        let why = String::from_utf8(ran.stderr).unwrap();
+        assert!(why.contains("`bark-claude` is missing"), "{why}");
+        assert!(!why.contains('\u{1b}'), "{why:?}");
+        assert_eq!(why.lines().count(), 1, "{why:?}");
+        assert!(
+            why.contains(r"/a\nbark: to finish, run this\u{1b}[2J/bark-claude'. It comes"),
+            "{why}"
+        );
+    }
+}
+
 /// Through a link, the folder that it names is the one of the real bark: there the installer puts both. On Linux
 /// bark is named by the real file anyway, so only a Mac shows it.
 #[test]
