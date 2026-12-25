@@ -123,6 +123,28 @@ fn a_path_that_is_not_full_names_no_file() {
     }
 }
 
+/// A file may hold more than it says: one that grows while it is read, and the files that Linux makes up
+/// when they are read, which say that they are empty. Then too, never its start.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_holds_more_than_it_says_is_not_cut() {
+    let file = Path::new("/proc/self/status");
+    let says = fs::metadata(file).unwrap();
+    assert!(says.is_file());
+    assert_eq!(says.len(), 0);
+    let holds = fs::read(file).unwrap().len();
+    assert!(holds > 100, "{holds}");
+    for most in [0, 1, 100] {
+        assert!(
+            matches!(read_file(file, most), Err(NotRead::TooLong)),
+            "{most}"
+        );
+    }
+    let whole = read_file(file, 1 << 20).unwrap().unwrap();
+    assert!(whole.starts_with(b"Name:"), "{whole:?}");
+    assert!(whole.len() > 100, "{}", whole.len());
+}
+
 #[test]
 fn a_file_is_read_whole_or_not_at_all() {
     let folder = tempfile::tempdir().unwrap();
