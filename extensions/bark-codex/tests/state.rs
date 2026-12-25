@@ -63,8 +63,13 @@ impl User {
     }
 
     fn command(&self) -> Command {
+        self.asked_by(&self.bark())
+    }
+
+    /// For a bark that names itself so.
+    fn asked_by(&self, bark: &str) -> Command {
         let mut command = Command::new(PROGRAM);
-        command.args(["--bark", &self.bark(), "state"]);
+        command.args(["--bark", bark, "state"]);
         command
             .env(
                 "PATH",
@@ -139,6 +144,87 @@ fn it_says_the_version_of_codex_and_how_the_server_of_bark_stands() {
     assert_eq!(elsewhere, "agent: 0.180.0\nServer: starts this bark\n");
     let nowhere = said(user.command().env("CODEX_HOME", "other"));
     assert_eq!(nowhere, "agent: 0.180.0\nServer: not understood\n");
+}
+
+/// The entry names bark by the path that `setup` was given. The bark that asks for a report may name itself by
+/// another one: through a link, or by a second name of the file. It is the same bark, so the report says so.
+/// Only what can be looked at counts, and only a full path.
+#[test]
+fn an_entry_that_names_this_bark_by_another_path_starts_this_bark() {
+    use std::os::unix::fs::symlink;
+    let user = User::new();
+    let real = user.bark();
+    write_program(&user.path("bin/bark"), "#!/bin/sh\n");
+    for folder in ["link", "second", "copy", "gone", "folder"] {
+        fs::create_dir(user.path(folder)).unwrap();
+    }
+    symlink(&real, user.path("link/bark")).unwrap();
+    symlink(user.path("bin"), user.path("folder/bin")).unwrap();
+    fs::hard_link(&real, user.path("second/bark")).unwrap();
+    fs::copy(&real, user.path("copy/bark")).unwrap();
+    symlink(user.path("nowhere/bark"), user.path("gone/bark")).unwrap();
+    let state = |bark: &str| said(&mut user.asked_by(bark));
+    let stands = |stands: &str| format!("agent: 0.180.0\nServer: {stands}\n");
+    let path = |name: &str| user.path(name).into_os_string().into_string().unwrap();
+
+    for other in ["link/bark", "folder/bin/bark", "second/bark"] {
+        let other = path(other);
+        user.serves(&other, true, "null");
+        assert_eq!(state(&real), stands("starts this bark"), "{other}");
+        user.serves(&other, false, "null");
+        let off = stands("starts this bark, turned off");
+        assert_eq!(state(&real), off, "{other}");
+        // The place of Codex is compared as before.
+        user.serves(&other, true, r#"{"CODEX_HOME":"/other"}"#);
+        let apart = stands("starts another bark than this one");
+        assert_eq!(state(&real), apart, "{other}");
+        // And the other way round.
+        user.serves(&real, true, "null");
+        assert_eq!(state(&other), stands("starts this bark"), "{other}");
+    }
+    // By the same text also where there is no file, or a link to nothing.
+    for same in ["gone/bark", "nowhere/bark"] {
+        let same = path(same);
+        user.serves(&same, true, "null");
+        assert_eq!(state(&same), stands("starts this bark"), "{same}");
+    }
+    // Another file, a link to nothing, a file that is gone.
+    for other in ["copy/bark", "gone/bark", "nowhere/bark"] {
+        let other = path(other);
+        let apart = stands("starts another bark than this one");
+        user.serves(&other, true, "null");
+        assert_eq!(state(&real), apart, "{other}");
+        user.serves(&real, true, "null");
+        assert_eq!(state(&other), apart, "{other}");
+    }
+    // A path that is not full names no file: Codex starts it from the folder of each session.
+    user.serves("bin/bark", true, "null");
+    let inside = said(user.asked_by(&real).current_dir(user.root.path()));
+    assert_eq!(inside, stands("starts another bark than this one"));
+    user.serves(&real, true, "null");
+    let inside = said(user.asked_by("bin/bark").current_dir(user.root.path()));
+    assert_eq!(inside, stands("starts another bark than this one"));
+}
+
+/// Codex says in the last line of its errors that it has no server `bark`. Where it wrote more than is kept,
+/// the last line that was kept is not its last line, and says nothing about that.
+#[test]
+fn a_last_line_that_is_not_the_last_one_of_codex_says_nothing() {
+    let user = User::new();
+    let none = "Error: No MCP server named 'bark' found.";
+    // The line ends exactly where the 16 KiB end, and something else comes after it.
+    let before = 16 * 1024 - none.len() - 2;
+    let server = format!(
+        "{{ head -c {before} /dev/zero | tr '\\0' x; echo; echo \"{none}\"; echo 'Error: it is there, but broken'; }} >&2; exit 1"
+    );
+    user.codex("echo 'codex-cli 0.180.0'", &server);
+    assert_eq!(user.state(), "agent: 0.180.0\nServer: not understood\n");
+    // With nothing after it, it is the last line.
+    let server = format!(
+        "{{ head -c {before} /dev/zero | tr '\\0' x; echo; echo \"{none}\"; }} >&2; exit 1"
+    );
+    user.codex("echo 'codex-cli 0.180.0'", &server);
+    assert_eq!(user.state(), "agent: 0.180.0\nServer: missing\n");
 }
 
 /// Codex prints the variables of an entry in full, and repeats its files in its errors. bark hides words that it

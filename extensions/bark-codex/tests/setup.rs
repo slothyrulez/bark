@@ -458,6 +458,30 @@ fn a_bark_from_another_place_is_replaced_and_it_says_so() {
     assert!(!home.works(&["--write"]).contains("in place of"));
 }
 
+/// `setup` writes the path of bark that it was given, and compares the entry with that text. A link to this
+/// bark, or a second name of its file, is another entry: it says what it would replace.
+#[test]
+fn another_path_to_the_same_bark_is_another_entry() {
+    for name in ["link", "second"] {
+        let home = Home::new();
+        let other = home.path("other/bark");
+        match name {
+            "link" => std::os::unix::fs::symlink(home.bark(), &other).unwrap(),
+            _ => fs::hard_link(home.bark(), &other).unwrap(),
+        }
+        let other = other.to_str().unwrap();
+        home.keep(&stdio(other, r#"["mcp"]"#, "null"), true);
+        home.write(&entry(other, ""));
+        let shown = home.works(&[]);
+        assert!(shown.contains(other), "{shown}");
+        assert!(shown.contains("replace"), "{shown}");
+        let done = home.works(&["--write"]);
+        let said = format!("in place of the one that started {other}");
+        assert!(done.contains(&said), "{done}");
+        assert!(home.kept().unwrap().contains(&home.bark()));
+    }
+}
+
 /// What an entry says, somebody else wrote: an old installer, or whoever made a file that Codex reads. It must
 /// not read as a line of bark, and no character of it may move the cursor.
 #[test]
