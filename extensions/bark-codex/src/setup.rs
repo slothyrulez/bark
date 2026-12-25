@@ -318,6 +318,10 @@ fn ran(args: &[impl AsRef<str>]) -> Result<Output> {
     codex
         .args(args.iter().map(AsRef::as_ref))
         .stdin(Stdio::null());
+    // Codex lays the settings of a project over the user's: of the folder it runs in and those above it, if
+    // the user trusts them. But it writes only the user's. From the root it reads what it writes, so setup
+    // sees what it changes. No option of Codex 0.180.0 turns that off.
+    codex.current_dir("/");
     let ran = codex.output().map_err(|error| {
         format!("`codex` does not start: {error}. Is Codex installed, and on the PATH?")
     })?;

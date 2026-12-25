@@ -111,10 +111,7 @@ impl Home {
 
     /// What Codex prints about its server `bark`.
     fn keep(&self, transport: &str, enabled: bool) {
-        let server = format!(
-            r#"{{"name":"bark","enabled":{enabled},"disabled_reason":null,"transport":{transport},{PLAIN}}}"#
-        );
-        fs::write(self.path(".codex/bark.json"), server).unwrap();
+        fs::write(self.path(".codex/bark.json"), printed(transport, enabled)).unwrap();
     }
 
     /// Codex's own file.
@@ -184,6 +181,13 @@ fn why(ran: &Output) -> String {
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
     assert!(ran.stdout.is_empty(), "{ran:?}");
     String::from_utf8(ran.stderr.clone()).unwrap()
+}
+
+/// What `codex mcp get bark --json` prints for a server.
+fn printed(transport: &str, enabled: bool) -> String {
+    format!(
+        r#"{{"name":"bark","enabled":{enabled},"disabled_reason":null,"transport":{transport},{PLAIN}}}"#
+    )
 }
 
 /// As `codex mcp get bark --json` prints the part of a server that a program starts.
@@ -503,6 +507,47 @@ fn a_file_that_codex_cannot_read_stops_it_and_stays() {
         assert_eq!(home.settings().unwrap(), "BROKEN\n");
         assert_eq!(home.calls(), GET.repeat(3));
     }
+}
+
+/// In the folder of a project that the user trusts, Codex answers with the project's entry laid over the
+/// user's, and writes only the user's. Setup is about the user's: it must see what it changes.
+#[test]
+fn in_the_folder_of_a_project_it_sees_and_changes_what_the_user_has() {
+    fn project(home: &Home, transport: &str, enabled: bool) {
+        fs::create_dir_all(home.path("project/.codex")).unwrap();
+        let has = home.path("project/.codex/bark.json");
+        fs::write(has, printed(transport, enabled)).unwrap();
+    }
+    fn inside(home: &Home, args: &[&str]) -> String {
+        let mut command = home.command(args);
+        said(&run(command.current_dir(home.path("project"))))
+    }
+    let ours = |home: &Home| stdio(&home.bark(), r#"["mcp"]"#, "null");
+
+    // The project has this bark, the user has none.
+    let home = Home::new();
+    project(&home, &ours(&home), true);
+    assert!(inside(&home, &[]).contains("Nothing has changed yet"));
+    assert!(inside(&home, &["--write"]).contains("bark is in Codex now"));
+    assert!(home.settings().unwrap().contains(&home.bark()));
+    // Now both have it. It goes out of the user's, and that is what setup says.
+    let gone = inside(&home, &["--remove"]);
+    assert!(gone.contains("no longer in Codex"), "{gone}");
+    assert_eq!(home.kept(), None);
+
+    // The project has turned its own off.
+    let home = Home::new();
+    home.works(&["--write"]);
+    project(&home, &ours(&home), false);
+    assert_eq!(inside(&home, &[]), "bark is already in Codex.\n");
+
+    // Both have another bark, and the project has set something for it.
+    let home = Home::with_old("");
+    let theirs = stdio(OLD, r#"["mcp"]"#, "null");
+    let theirs = theirs.replace(r#""env_vars":[]"#, r#""env_vars":["X"]"#);
+    project(&home, &theirs, true);
+    assert!(inside(&home, &["--write"]).contains("bark is in Codex now"));
+    assert!(home.settings().unwrap().contains(&home.bark()));
 }
 
 /// It starts this bark already, so there is nothing to write and nothing to lose.

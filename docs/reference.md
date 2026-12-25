@@ -146,11 +146,14 @@ Codex keeps it in /home/you/.codex/config.toml.
 ```
 
 It leaves a server `bark` alone that is not bark's. An entry that starts another bark is replaced only if Codex's `config.toml`
-has nothing for it but `command`, `args` and a `CODEX_HOME` in its `env`. Comments in that entry go with it, and
-`--write` says what it replaced. Whatever else somebody set there, such as `env_vars`,
-`codex mcp add` would drop: `bark-codex setup` names it and leaves the entry alone, and `--remove` takes the entry out. An entry
-that Codex has from another file is left alone too. If you keep Codex somewhere else, with `CODEX_HOME`, the entry names that
-place. `bark-codex --version` says which one this is.
+has nothing for it but `command`, `args` and a `CODEX_HOME` in its `env`. Comments in that entry go with it, and `--write` says
+what it replaced. Whatever else somebody set there, such as `env_vars`, `codex mcp add` would drop: `bark-codex setup` names it
+and leaves the entry alone, and `--remove` takes the entry out.
+
+All of this is about your own settings of Codex. A server `bark` in the `.codex/config.toml` of a project is not seen and not
+changed, wherever you run `bark-codex`. An entry that Codex has from yet another file, such as one for the whole machine, is
+left alone. If you keep Codex somewhere else, with `CODEX_HOME`, the entry names that place. `bark-codex --version` says which
+one this is.
 
 ### `bark service`
 
