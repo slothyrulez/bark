@@ -16,6 +16,9 @@ that, so there is no way back to 0.2.0.
   bark by hand, copy both. What `bark setup` wrote stays as it is
 - **`bark-codex`, a third program, puts bark into Codex.** `bark-codex setup --write` has Codex add bark's server, and `--remove` takes it out
   again. It comes with the installer and `make install`. bark does not wake a Codex session yet
+- **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark-agy setup --write` has Antigravity add bark's server, and
+  adds a hook that tells a window at each prompt how much mail is unread. `--remove` takes both out again. It comes with the
+  installer and `make install`. bark does not wake an Antigravity window yet
 - **`bark status` says which agent program each mailbox has**: `web (codex): running`, and `agent` in `--json`. The session says
   it when it enters, from the name that Claude Code, Codex or Antigravity gives itself when it starts bark's server. A mailbox keeps
   it when its session is gone. A session of another program shows nothing, and nothing of what such a program says is kept
