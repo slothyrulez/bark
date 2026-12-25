@@ -7,14 +7,19 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::Duration;
 
-use bark_client::{Client, Folders};
+use bark_client::{ASK_SLACK, Client, Folders, STATE_PATIENCE, Unanswered, ask, is_version};
 use serde_json::{Map, Value, json};
 
 use crate::PATIENCE;
 
 /// In seconds, 7 days. Claude Code ends a hook after that.
 const WAIT: u32 = 604_800;
+/// How long Claude Code may need to say its version, for `state`. bark does not wait longer than
+/// `STATE_PATIENCE` for all of `state`, so a change that goes over it does not build.
+const AGENT: Duration = Duration::from_secs(5);
+const _: () = assert!((AGENT.as_millis() + ASK_SLACK.as_millis()) < STATE_PATIENCE.as_millis());
 
 const ADD: [&str; 6] = ["mcp", "add", "--scope", "user", "bark", "--"];
 const REMOVE: [&str; 5] = ["mcp", "remove", "--scope", "user", "bark"];
@@ -125,29 +130,50 @@ fn own_folder() -> Option<PathBuf> {
     own.map(PathBuf::from)
 }
 
-/// For a bug report. bark takes out what is private.
+/// For a bug report: first the version of Claude Code, then how bark is set up in it. Only sentences from here:
+/// an error of a file names its path and what was found in it, and none of that belongs in a report.
 pub fn state(program: &Path) -> Vec<String> {
-    let (servers, settings) = match files() {
-        Ok(files) => files,
-        Err(error) => return vec![error.to_string()],
+    let mut lines = vec![format!("agent: {}", agent())];
+    let Ok((servers, settings)) = files() else {
+        lines.push("Settings: not found".into());
+        return lines;
     };
     let program = program.to_string_lossy();
     let server = match server(&servers, &program) {
-        Ok(Server::Missing) => "missing".into(),
-        Ok(Server::Old { .. }) => "starts another bark than this one".into(),
-        Ok(Server::Current) => "starts this bark".into(),
-        Err(error) => error.to_string(),
+        Ok(Server::Missing) => "missing",
+        Ok(Server::Old { .. }) => "starts another bark than this one",
+        Ok(Server::Current) => "starts this bark",
+        Err(_) => "not understood",
     };
     let hooks = match changed(&settings, &hooks(&program)) {
-        Ok(None) => "as `bark setup` makes them".into(),
-        Ok(Some(_)) => "not as `bark setup` makes them".into(),
-        Err(error) => error.to_string(),
+        Ok(None) => "as `bark setup` makes them",
+        Ok(Some(_)) => "not as `bark setup` makes them",
+        Err(_) => "not understood",
     };
-    let mut lines = vec![format!("Server: {server}"), format!("Hooks: {hooks}")];
+    lines.extend([format!("Server: {server}"), format!("Hooks: {hooks}")]);
     if read(&settings).is_ok_and(|all| is_off(&all.unwrap_or_default())) {
         lines.push("All hooks are turned off (`disableAllHooks`).".into());
     }
     lines
+}
+
+/// The version in what `claude --version` says, `2.1.7 (Claude Code)`, or why there is none. Only a line that is
+/// that as a whole counts: a number somewhere in what Claude Code prints may be anything, also one on a line
+/// of its own.
+fn agent() -> String {
+    let mut claude = Command::new("claude");
+    let said = match ask(claude.arg("--version"), AGENT, 1000) {
+        Ok(answer) => answer,
+        Err(Unanswered::Missing) => return "not found".into(),
+        Err(Unanswered::Unstarted) => return "does not start".into(),
+        Err(Unanswered::Silent) => return "does not answer".into(),
+    };
+    let version = |line: &str| {
+        let version = line.strip_suffix(" (Claude Code)")?;
+        is_version(version).then(|| version.to_owned())
+    };
+    let version = said.lines().find_map(version);
+    version.unwrap_or_else(|| "says nothing".into())
 }
 
 fn is_off(settings: &Object) -> bool {

@@ -1114,13 +1114,18 @@ impl Peer {
             .unwrap();
         // The node dials it.
         let connection = timeout(LONG, link.accept()).await.unwrap().unwrap();
-        Self {
+        let mut peer = Self {
             link,
             connection,
             node_link: partner.link,
             signs,
             node: partner.machine,
-        }
+        };
+        // The node learns of it a moment later, and until then it asks this machine nothing. It answers once it
+        // knows.
+        peer.say(Frame::Who {}).await;
+        assert!(matches!(peer.hear().await, Frame::Sessions { .. }));
+        peer
     }
 
     async fn hear(&mut self) -> Frame {

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use bark_client::VERSION;
+use bark_client::EXTENSION;
 use clap::{Parser, Subcommand};
 
 use setup::Change;
@@ -19,7 +19,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The part of bark that belongs to Claude Code. bark starts it, not you.
 #[derive(Parser)]
-#[command(version = VERSION.as_str(), arg_required_else_help = true)]
+#[command(version = EXTENSION.as_str(), arg_required_else_help = true)]
 struct Cli {
     /// The bark that started this. Claude Code gets its path, and it starts the node.
     #[arg(long, value_name = "PATH")]
@@ -40,7 +40,7 @@ enum Command {
         #[arg(long, conflicts_with = "write")]
         remove: bool,
     },
-    /// What `bark report` says about Claude Code, with everything private still in it.
+    /// What `bark report` says about Claude Code. bark asks for it.
     State,
 }
 

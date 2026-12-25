@@ -57,7 +57,7 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
-        place::extension();
+        place::extension("claude");
         let home = Self {
             place: Place::new(),
             root: tempfile::tempdir().unwrap(),
@@ -119,12 +119,6 @@ impl Home {
         assert_eq!(ran.status.code(), Some(1), "{ran:?}");
         String::from_utf8(ran.stderr).unwrap()
     }
-}
-
-/// bark, and next to it what it hands over to.
-fn copy(program: &Path) {
-    copy_program(Path::new(BARK), program);
-    copy_program(&place::extension(), &program.with_file_name("bark-claude"));
 }
 
 fn said(ran: Output) -> String {
@@ -368,7 +362,7 @@ fn a_path_with_a_space_or_a_quote_works() {
     let folder = home.path("it's a dir");
     fs::create_dir(&folder).unwrap();
     let program = folder.join("bark");
-    copy(&program);
+    place::copy(&program, &["claude"]);
     said(run(&mut home.command(&program, &["--write"])));
     let written: Value = serde_json::from_str(&home.read()).unwrap();
     let hook = &written["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"];
@@ -422,7 +416,7 @@ fn a_longer_command_of_the_user_stays_and_is_named() {
 fn a_program_with_another_name_is_refused() {
     let home = Home::with(SETTINGS);
     let program = home.path("bark-0.2.0");
-    copy(&program);
+    place::copy(&program, &["claude"]);
     let link = home.path("bark");
     symlink(&program, &link).unwrap();
     // Only on Linux a program that is started through a link has the name of the file behind it.
@@ -519,6 +513,28 @@ fn without_its_second_program_it_says_so_and_no_prompt_is_rejected() {
             "{why}"
         );
     }
+}
+
+/// Through a link, the folder that it names is the one of the real bark: there the installer puts both. On Linux
+/// bark is named by the real file anyway, so only a Mac shows it.
+#[test]
+fn through_a_link_it_says_that_its_second_program_is_missing_next_to_the_real_bark() {
+    let home = Home::new();
+    for folder in ["real", "links"] {
+        fs::create_dir(home.path(folder)).unwrap();
+    }
+    copy_program(Path::new(BARK), &home.path("real/bark"));
+    let link = home.path("links/bark");
+    symlink(home.path("real/bark"), &link).unwrap();
+    let ran = run(Command::new(&link).arg("setup"));
+    assert_eq!(ran.status.code(), Some(1));
+    let why = String::from_utf8(ran.stderr).unwrap();
+    let missing = home.root.path().canonicalize().unwrap();
+    let missing = format!(
+        "is missing: {}. ",
+        missing.join("real/bark-claude").display()
+    );
+    assert!(why.contains(&missing), "{why}");
 }
 
 /// On a Mac a program that was started through a link is named by the link, on Linux by the file behind it.

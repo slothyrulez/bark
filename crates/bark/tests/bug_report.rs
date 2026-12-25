@@ -7,12 +7,12 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
 use bark_testkit::process;
-use place::{BARK, Place};
+use place::Place;
 use serde_json::{Value, json};
 use server::Server;
 use tempfile::TempDir;
@@ -23,14 +23,21 @@ const PRIVATE: &str = "zebra";
 struct User {
     place: Place,
     root: TempDir,
+    /// bark and its extensions, in a folder of their own.
+    programs: TempDir,
 }
 
 impl User {
     fn new() -> Self {
-        place::extension();
+        Self::with(&["claude"])
+    }
+
+    /// With the extensions for these agents next to bark, as Cargo built them.
+    fn with(agents: &[&str]) -> Self {
         let user = Self {
             place: Place::new(),
             root: tempfile::tempdir().unwrap(),
+            programs: place::beside(agents),
         };
         user.place.folders.prepare().unwrap();
         for folder in ["zebra-home", "bin", "here"] {
@@ -49,21 +56,65 @@ impl User {
         process::write_program(&self.path("bin/claude"), &does);
     }
 
+    fn bark(&self) -> PathBuf {
+        self.programs.path().join("bark")
+    }
+
+    /// A program next to bark that does this, and notes each time with what it was started.
+    fn beside(&self, name: &str, does: &str) -> PathBuf {
+        let program = self.programs.path().join(name);
+        let does = format!("#!/bin/sh\necho \"$*\" >> \"$0.calls\"\n{does}\n");
+        process::write_program(&program, &does);
+        program
+    }
+
+    /// An extension of that name, which says this about its agent program.
+    fn extension(&self, name: &str, state: &str) -> PathBuf {
+        let does = format!(
+            "case \"$*\" in\n--version) echo '{name} 1.2.3 (abc1234)'; echo 'bark extension 1' ;;\n\
+            \"--bark {} state\") {state} ;;\n*) exit 9 ;;\nesac",
+            self.bark().display()
+        );
+        self.beside(name, &does)
+    }
+
+    /// With what a program next to bark was started.
+    fn calls(&self, name: &str) -> Vec<String> {
+        let calls = fs::read_to_string(self.programs.path().join(format!("{name}.calls")));
+        calls
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     fn configure(&self, config: &str) {
         fs::write(self.place.folders.config.join("config.toml"), config).unwrap();
     }
 
     fn run(&self) -> Output {
-        let mut command = Command::new(BARK);
-        command.arg("report").envs(self.place.environment());
+        self.run_as(&self.bark())
+    }
+
+    /// With bark started by this path.
+    fn run_as(&self, bark: &Path) -> Output {
+        process::run(self.command(bark).arg("report"))
+    }
+
+    fn command(&self, bark: &Path) -> Command {
+        let mut command = Command::new(bark);
+        command.envs(self.place.environment());
         command.env("HOME", self.path("zebra-home"));
-        command.env_remove("CLAUDE_CONFIG_DIR");
+        command
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME");
         command.env("USER", "zebra").env("HOSTNAME", "zebra-desk");
         command.env(
             "PATH",
             format!("{}:/usr/bin:/bin", self.path("bin").display()),
         );
-        process::run(command.current_dir(self.path("here")))
+        command.current_dir(self.path("here"));
+        command
     }
 
     /// What is in the file, which must be the only one.
@@ -107,6 +158,10 @@ fn has(report: &str, line: &str) {
         report.lines().any(|its| its == line),
         "{line:?} is not in\n{report}"
     );
+}
+
+fn holds(report: &str, part: &str) {
+    assert!(report.contains(part), "{part:?} is not in\n{report}");
 }
 
 #[test]
@@ -173,9 +228,10 @@ fn nothing_private_is_in_it() {
         assert!(!report.contains(&id.to_string()), "{report}");
     }
 
+    let own = format!("bark-claude: {}", own());
     for line in [
-        "Claude Code: 2.1.7",
-        concat!("bark-claude: ", env!("CARGO_PKG_VERSION")),
+        own.as_str(),
+        "bark-claude, agent program: 2.1.7",
         "Node: 9.9.9 (***)",
         "listen: set, port 7000",
         "message_ttl: 43200 s",
@@ -254,6 +310,47 @@ fn it_works_when_the_node_is_silent() {
     assert!(began.elapsed().as_secs() < 12, "it asks only once");
 }
 
+/// bark, its node and each extension say which one they are in the same form, and the same rule shows it:
+/// a version, and in brackets the commit that it was built from. Whatever else stands there is hidden.
+#[test]
+fn the_version_of_the_node_is_shown_as_that_of_an_extension() {
+    for (says, shown) in [
+        ("0.2.0", "0.2.0"),
+        ("0.2.0 (14df550)", "0.2.0 (14df550)"),
+        ("0.2.0 (14df550-dirty)", "0.2.0 (14df550-dirty)"),
+        ("0.3.0-rc.1 (abc1234)", "0.3.0-rc.1 (abc1234)"),
+        ("0.3.0-zebra.1 (abc1234)", "0.3.0-*** (abc1234)"),
+        ("0.2.0 (zebra)", "0.2.0 (***)"),
+        ("0.2.0 (abc12)", "0.2.0 (***)"),
+        ("0.2.0 (192.0.2.77)", "0.2.0 (***)"),
+        ("0.2.0 (abc1234) zebra", "0.2.0 (***)"),
+        ("0.2.0 abc1234", "0.2.0 (***)"),
+        ("192.0.2.77", "***"),
+        ("192.0.2.77 (abc1234)", "*** (abc1234)"),
+        ("zebra", "***"),
+        ("", "***"),
+    ] {
+        let user = User::new();
+        node(&user.place, vec![("version", json!({"version": says}))]);
+        has(&user.report(), &format!("Node: {shown}"));
+    }
+}
+
+/// Which one this build says it is: with the commit, if whoever built it named one.
+fn own() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match option_env!("BARK_COMMIT") {
+        None | Some("") => version.to_owned(),
+        Some(commit) => format!("{version} ({commit})"),
+    }
+}
+
+/// As whoever built it named the commit: `make install` says `-dirty` when files were changed.
+#[test]
+fn it_says_which_bark_it_is() {
+    has(&User::new().report(), &format!("bark: {}", own()));
+}
+
 #[test]
 fn it_works_with_an_older_node() {
     let user = User::new();
@@ -289,6 +386,24 @@ fn it_says_what_is_wrong_in_claude_code() {
     has(&report, "All hooks are turned off (`disableAllHooks`).");
 }
 
+/// After `bark setup --write`, with a `claude` that keeps the server as the real one does.
+#[test]
+fn it_says_that_claude_code_is_set_up() {
+    let user = User::new();
+    user.claude(
+        "case \"$1 $2\" in\n'--version '*) echo '2.1.7 (Claude Code)' ;;\n'mcp add')\n\
+        echo \"{\\\"mcpServers\\\":{\\\"bark\\\":{\\\"type\\\":\\\"stdio\\\",\\\"command\\\":\\\"$7\\\",\\\"args\\\":[\\\"$8\\\"]}}}\" \\\n\
+        > \"$HOME/.claude.json\" ;;\nesac",
+    );
+    let set = process::run(user.command(&user.bark()).args(["setup", "--write"]));
+    assert!(set.status.success(), "{set:?}");
+    let report = user.report();
+    holds(
+        &report,
+        "== bark-claude\n\nServer: starts this bark\nHooks: as `bark setup` makes them\n\n== ",
+    );
+}
+
 /// A mistake in the settings is shown with the line that has it.
 #[test]
 fn a_mistake_in_the_settings_does_not_show_them() {
@@ -299,37 +414,495 @@ fn a_mistake_in_the_settings_does_not_show_them() {
     assert!(!report.contains("example"), "{report}");
 }
 
+/// bark asks whatever extension lies next to it, in the order of their names. It knows none of them by name.
 #[test]
-fn a_claude_that_hangs_or_says_something_else_holds_up_nothing() {
-    let user = User::new();
-    user.claude("echo zebra 1.2.3");
-    has(&user.report(), "Claude Code: ***");
-    user.claude("exec sleep 60");
-    has(&user.report(), "Claude Code: does not answer");
-    fs::remove_file(user.path("bin/claude")).unwrap();
-    has(&user.report(), "Claude Code: not found");
+fn each_extension_next_to_bark_says_its_version_and_that_of_its_agent_program() {
+    let user = User::with(&[]);
+    has(&user.report(), "Extensions: none next to bark");
+
+    user.extension("bark-two", "echo 'agent: not found'");
+    let state = "printf 'agent: 4.5.6\\nServer: starts this bark\\nHooks: missing\\n'";
+    user.extension("bark-one-more", state);
+    let report = user.report();
+    let lines = [
+        "bark-one-more: 1.2.3 (abc1234)",
+        "bark-one-more, agent program: 4.5.6",
+        "bark-two: 1.2.3 (abc1234)",
+        "bark-two, agent program: not found",
+        "System: ",
+        "== bark-one-more\n\nServer: starts this bark\nHooks: missing\n\n== Settings",
+    ];
+    let mut rest = report.as_str();
+    for line in lines {
+        let at = rest
+            .find(line)
+            .unwrap_or_else(|| panic!("{line} is not in\n{rest}"));
+        rest = &rest[at + line.len()..];
+    }
+    assert!(!report.contains("Extensions:"), "{report}");
+    // One that has nothing more to say gets no part.
+    assert!(!report.contains("== bark-two"), "{report}");
+    // First which one it is, without a path of the user. Only then the rest, with the bark that asks.
+    let asked = [
+        "--version".into(),
+        format!("--bark {} state", user.bark().display()),
+    ];
+    assert_eq!(user.calls("bark-one-more"), asked);
+    assert_eq!(user.calls("bark-two"), asked);
 }
 
-/// Also with a child that has its output open.
+/// The folder is one that others put programs in, and there is a well-known other Bark. Such a program gets the
+/// one question that every program knows, and nothing of what it says is kept.
 #[test]
-fn it_leaves_no_process_behind() {
-    let user = User::new();
-    let note = user.path("child");
-    for (does, expected) in [
-        (
-            "sleep 61 & echo $! > CHILD; echo '2.1.7 (Claude Code)'",
-            "2.1.7",
-        ),
-        ("sleep 61 & echo $! > CHILD; wait", "does not answer"),
-    ] {
-        user.claude(&does.replace("CHILD", note.to_str().unwrap()));
-        has(&user.report(), &format!("Claude Code: {expected}"));
-        let child = fs::read_to_string(&note).unwrap().trim().parse().unwrap();
-        let child = rustix::process::Pid::from_raw(child).unwrap();
-        bark_testkit::wait::poll_until("the child is gone", || {
-            rustix::process::test_kill_process(child).is_err()
-        });
+fn a_program_with_such_a_name_that_is_not_of_bark_gets_one_question() {
+    let user = User::with(&[]);
+    // What it prints, with NAME for the name of its file. A name and a number is what most programs say, so the
+    // first line alone makes no extension.
+    let others = [
+        "echo 'Bark Server zebra 2.1.7'",
+        "echo 'NAME 0.3.1'",
+        "echo 'NAME 1.2.3 (abc1234)'",
+        "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension'",
+        "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension one'",
+        "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension 1 zebra'",
+        "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension 1.0'",
+        "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension -1'",
+        "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension 123456'",
+        "echo 'NAME 1.2.3 (abc1234)'; echo 'Bark extension 1'",
+        "echo 'NAME 1.2.3 (abc1234)'; echo ' bark extension 1'",
+        "echo 'NAME 1.2.3 (abc1234)'; echo; echo 'bark extension 1'",
+        "echo 'bark extension 1'; echo 'NAME 1.2.3 (abc1234)'",
+        "echo 'NAME 1.2.3 (abc1234) bark extension 1'",
+        "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension 1'; echo zebra",
+        "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension 1'; head -c 20000 /dev/zero",
+        "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension 1'; echo",
+        "echo 'NAME 1.2.3 (abc1234)'; printf 'bark extension 1'",
+        "echo 'NAME 1.2.3 (abc1234)'; echo 'bark extension 1'; exit 1",
+        // Another number, but the first line is not that of an extension.
+        "echo 'NAME zebra'; echo 'bark extension 2'",
+        "echo 'NAME 1.2.3 (abc1234) zebra'; echo 'bark extension 1'",
+        "echo 'NAME zebra'; echo 'bark extension 1'",
+        "echo 'NAME 1.2.3 (zebra)'; echo 'bark extension 1'",
+        "echo 'NAMEe 1.2.3'; echo 'bark extension 1'",
+        "echo 'NAME  1.2.3'; echo 'bark extension 1'",
+        "echo 'NAME 1..3'; echo 'bark extension 1'",
+        "echo 'NAME 1.2.3 (abc1234-zebra)'; echo 'bark extension 1'",
+        "echo 'NAME 1.2.3-Zebra'; echo 'bark extension 1'",
+        "echo 'NAME 1.2.3- (abc1234)'; echo 'bark extension 1'",
+        "echo 'NAME 1.2.3 ()'; echo 'bark extension 1'",
+        // The address of a machine is no version, also not where a word may stand.
+        "echo 'NAME 192.0.2.77'; echo 'bark extension 1'",
+        "echo 'NAME 1.2-192.0.2.77'; echo 'bark extension 1'",
+        "echo 'NAME 1'; echo 'bark extension 1'",
+        "echo 'NAME 123456.1'; echo 'bark extension 1'",
+        "echo 'NAME 1.2.3-abcdefghijklmnopqrstu'; echo 'bark extension 1'",
+        // A commit is 7 to 40 digits and letters to f.
+        "echo 'NAME 1.2.3 (abc123)'; echo 'bark extension 1'",
+        "echo 'NAME 1.2.3 (abcdef0123abcdef0123abcdef0123abcdef01234)'; echo 'bark extension 1'",
+        "echo 'NAME 1.2.3 (abc1234-dirty-dirty)'; echo 'bark extension 1'",
+        "echo 'NAME 1.2.3 (-dirty)'; echo 'bark extension 1'",
+        "true",
+    ];
+    // Names of words that bark knows, so that the report tells them apart.
+    let words = include_str!("../src/known_words.txt").lines();
+    let words: Vec<_> = words
+        .filter(|word| word.len() > 3 && word.bytes().all(|it| it.is_ascii_lowercase()))
+        .collect();
+    let name = |at: usize| match at {
+        0 => "bark-server".to_owned(),
+        at => format!("bark-a-{}", words[at]),
+    };
+    for (at, says) in others.iter().enumerate() {
+        user.beside(&name(at), &says.replace("NAME", &name(at)));
     }
+    // Their names do not even say that they could be one, so they are not started.
+    let unnamed = [
+        "bark-One",
+        "bark-",
+        "bark-a_b",
+        "bark-a--b",
+        "barks",
+        "bark-é",
+    ];
+    for name in unnamed {
+        user.beside(name, "echo zebra");
+    }
+    fs::create_dir(user.programs.path().join("bark-folder")).unwrap();
+    fs::write(
+        user.programs.path().join("bark-file"),
+        "#!/bin/sh\necho zebra\n",
+    )
+    .unwrap();
+    // These are extensions. Without a commit: so says one that was built by hand. From changed files, as
+    // `make install` says it. Before a release, with a word that bark knows and with one that it does not.
+    let extension = |name: &str, version: &str| {
+        let says = format!(
+            "[ \"$1\" != --version ] || {{ echo '{name} {version}'; echo 'bark extension 1'; }}"
+        );
+        user.beside(name, &says);
+    };
+    extension("bark-plain", "0.2.0");
+    extension("bark-old", "0.2.0 (abc1234-dirty)");
+    extension(
+        "bark-next",
+        "0.3.0-rc.1 (abcdef0123abcdef0123abcdef0123abcdef0123)",
+    );
+    extension("bark-more", "0.3.0-zebra.1 (abc1234)");
+    // One for a bark that expects something else of it. Which one it is, is still said.
+    let another = "echo 'bark-other 0.9.0 (abc1234)'; echo 'bark extension 2'";
+    user.beside("bark-other", another);
+    user.beside(
+        "bark-none",
+        "echo 'bark-none 0.1.0'; echo 'bark extension 0'",
+    );
+
+    let report = user.report();
+    for (at, says) in others.iter().enumerate() {
+        let name = name(at);
+        has(&report, &format!("{name}: not an extension of bark"));
+        assert_eq!(user.calls(&name), ["--version"], "{says}");
+    }
+    has(&report, "bark-plain: 0.2.0");
+    has(&report, "bark-old: 0.2.0 (abc1234-dirty)");
+    has(
+        &report,
+        "bark-next: 0.3.0-rc.1 (abcdef0123abcdef0123abcdef0123abcdef0123)",
+    );
+    has(&report, "bark-more: 0.3.0-*** (abc1234)");
+    has(
+        &report,
+        "bark-other: 0.9.0 (abc1234), made for another bark",
+    );
+    has(&report, "bark-none: 0.1.0, made for another bark");
+    for name in ["bark-other", "bark-none"] {
+        assert_eq!(user.calls(name), ["--version"], "{name}");
+    }
+    assert!(!report.contains("== bark-"), "{report}");
+    for name in unnamed.iter().chain(&["bark-folder", "bark-file"]) {
+        assert!(!report.contains(&format!("{name}:")), "{name}: {report}");
+        assert_eq!(user.calls(name), [""; 0], "{name}");
+    }
+}
+
+/// The name of a file may be that of a person or of a customer. It is shown as far as bark knows its words, as
+/// all else, whether the program is an extension or not.
+#[test]
+fn the_name_of_a_file_is_shown_only_as_far_as_bark_knows_it() {
+    let user = User::with(&[]);
+    user.extension(
+        "bark-zebra-desk",
+        "echo 'agent: 4.5.6'; echo 'Server: missing'",
+    );
+    let report = user.report();
+    holds(
+        &report,
+        "\nbark-***: 1.2.3 (abc1234)\nbark-***, agent program: 4.5.6\nSystem: ",
+    );
+    holds(&report, "\n== bark-***\n\nServer: missing\n");
+    fs::remove_file(user.programs.path().join("bark-zebra-desk")).unwrap();
+
+    user.beside("bark-acme-zebra", "echo 'bark-acme-zebra 0.3.1'");
+    has(&user.report(), "bark-***: not an extension of bark");
+    fs::remove_file(user.programs.path().join("bark-acme-zebra")).unwrap();
+
+    // A number may be an address, a telephone or a birthday. No part of a name is shown for being one.
+    let numbered = [
+        "bark-192-0-2-77",
+        "bark-34-600-123-456",
+        "bark-zen-24-12-1980",
+        "bark-one-1",
+        "bark-7",
+    ];
+    for name in numbered {
+        user.extension(name, "echo 'agent: 4.5.6'; echo 'Server: missing'");
+    }
+    user.extension(
+        "bark-one-more",
+        "echo 'agent: 4.5.6'; echo 'Server: missing'",
+    );
+    let report = user.report();
+    for part in [
+        "192",
+        "77",
+        "600",
+        "456",
+        "1980",
+        "bark-one-1",
+        "bark-7",
+        "bark-zen",
+    ] {
+        assert!(!report.contains(part), "{part} is in\n{report}");
+    }
+    let shown = |line: &str| report.lines().filter(|its| *its == line).count();
+    assert_eq!(
+        shown("bark-***: 1.2.3 (abc1234)"),
+        numbered.len(),
+        "{report}"
+    );
+    assert_eq!(shown("== bark-***"), numbered.len(), "{report}");
+    has(&report, "bark-one-more: 1.2.3 (abc1234)");
+    has(&report, "== bark-one-more");
+    for name in numbered.iter().chain(&["bark-one-more"]) {
+        fs::remove_file(user.programs.path().join(name)).unwrap();
+    }
+
+    user.beside("bark-zebra", "exec sleep 60");
+    let ran = user.run();
+    let report = fs::read_dir(user.path("here")).unwrap().next().unwrap();
+    let report = fs::read_to_string(report.unwrap().path()).unwrap();
+    has(&report, "bark-***: does not answer");
+    // Whoever waits sits at this machine, and is told the name as it is.
+    let told = String::from_utf8(ran.stderr).unwrap();
+    assert_eq!(told, "bark: waiting for bark-zebra\n");
+}
+
+/// Whoever may write the file decides what it does. The group may: where each user has a group of their own,
+/// all that they build is open to it.
+#[test]
+fn a_file_that_everybody_can_write_is_not_started() {
+    let user = User::with(&[]);
+    let modes = [
+        ("bark-all", 0o757),
+        ("bark-open", 0o777),
+        ("bark-same", 0o775),
+        ("bark-plain", 0o755),
+    ];
+    for (name, mode) in modes {
+        let program = user.extension(name, "echo 'agent: 4.5.6'");
+        fs::set_permissions(program, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let report = user.report();
+    for name in ["bark-all", "bark-open"] {
+        let line = format!("{name}: everybody can write this file, so it was not started");
+        has(&report, &line);
+        assert_eq!(user.calls(name), [""; 0]);
+    }
+    has(&report, "bark-same, agent program: 4.5.6");
+    has(&report, "bark-plain, agent program: 4.5.6");
+}
+
+/// What it says goes to people who do not know this machine, and they read it on a terminal.
+#[test]
+fn what_an_extension_says_is_shown_only_as_far_as_bark_knows_it() {
+    let user = User::with(&[]);
+    for (state, agent) in [
+        ("echo 'agent: 2.1.7'", "2.1.7"),
+        ("echo 'agent: 0.181.0-alpha.3'", "0.181.0-alpha.3"),
+        ("echo 'agent: 0.181.0-zebra.3'", "0.181.0-***"),
+        // Whatever the extension took for a version: bark looks at it again.
+        ("echo 'agent: zebra'", "not a version"),
+        ("echo 'agent: 2.1.7 zebra'", "not a version"),
+        ("echo 'agent: 192.0.2.77'", "not a version"),
+        ("echo 'agent: 1.2-192.0.2.77'", "not a version"),
+        ("echo 'agent: 2.1.7 (abc1234)'", "not a version"),
+        ("echo 'agent: '", "not a version"),
+        ("echo 'agent: does not answer'", "does not answer"),
+        ("echo 'agent: not found'", "not found"),
+        ("echo 'agent: does not start'", "does not start"),
+        ("echo 'agent: says nothing'", "says nothing"),
+        ("echo 'Server: missing'", "says nothing"),
+        ("true", "says nothing"),
+        (
+            "echo 'Server: missing'; echo 'agent: 2.1.7'",
+            "says nothing",
+        ),
+        ("echo 'agent: 2.1.7'; exit 3", "not said"),
+    ] {
+        user.extension("bark-one", state);
+        let line = format!("bark-one, agent program: {agent}");
+        has(&user.report(), &line);
+        fs::remove_file(user.programs.path().join("bark-one")).unwrap();
+    }
+    user.extension("bark-fails", "echo 'agent: 2.1.7'; echo zebra; exit 3");
+    holds(&user.report(), "== bark-fails\n\n`state` failed.\n");
+    fs::remove_file(user.programs.path().join("bark-fails")).unwrap();
+
+    let state = "echo 'agent: 2.1.7'\n\
+        printf 'Server: \\033[2Kmiss\\342\\200\\256ing\\n'\n\
+        echo 'Hooks: zebra-desk /home/zebra 192.0.2.7'\n\
+        yes missing | head -100 | tr '\\n' ' '; echo\n\
+        printf 'Server: \\342\\200\\256 missing \\342\\200\\217\\n'\n\
+        i=0; while [ $i -lt 300 ]; do echo \"Server: missing\"; i=$((i+1)); done";
+    user.extension("bark-long", state);
+    let report = user.report();
+    has(&report, "bark-long, agent program: 2.1.7");
+    let part = report.split("== bark-long\n\n").nth(1).unwrap();
+    let part: Vec<_> = part.split("\n\n== ").next().unwrap().lines().collect();
+    // Neither the escape code nor the sign that turns the text around. What is left of them is no word.
+    assert_eq!(part[0], "Server: [***");
+    assert_eq!(part[1], "Hooks: *** *** address-1", "{report}");
+    // 200 characters of it.
+    assert_eq!(part[2], ["missing"; 25].join(" "));
+    // Such a sign alone is dropped too, and is not a word that would be hidden.
+    assert_eq!(part[3], "Server: missing");
+    assert_eq!(part.len(), 21, "{part:#?}");
+    assert_eq!(part[20], "… (284 more lines)");
+    assert!(!report.contains('\u{1b}') && !report.contains('\u{202e}'));
+}
+
+/// What is given to bark is not passed on: an extension, and what it asks, may read until the end.
+#[test]
+fn an_extension_gets_no_input() {
+    let user = User::with(&[]);
+    let does = "case \"$*\" in\n\
+        --version) cat > \"$0.first\"; echo 'bark-one 1.2.3'; echo 'bark extension 1' ;;\n\
+        *) cat > \"$0.second\"; echo 'agent: 4.5.6' ;;\nesac";
+    let program = user.beside("bark-one", does);
+    let mut command = user.command(&user.bark());
+    command.arg("report").stdin(Stdio::piped());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut bark = command.spawn().unwrap();
+    bark.stdin.take().unwrap().write_all(b"zebra\n").unwrap();
+    let ran = process::output(bark);
+    assert!(ran.status.success(), "{ran:?}");
+    for asked in ["first", "second"] {
+        let got = fs::read(format!("{}.{asked}", program.display())).unwrap();
+        assert_eq!(got, b"", "{asked}");
+    }
+}
+
+/// Twenty lines are shown, but an extension may print without end. Only 16 KiB of it are read: the lines after
+/// that are not even counted.
+#[test]
+fn only_so_much_of_what_an_extension_says_is_kept() {
+    let user = User::with(&[]);
+    user.extension("bark-long", "echo 'agent: 4.5.6'; yes missing | head -5000");
+    let report = user.report();
+    // 13 bytes for the first line, then 8 for each. The start of one more is not a line.
+    let lines = (16 * 1024 - 13) / 8;
+    holds(&report, &format!("\n… ({} more lines)\n", lines - 20));
+    // The line that was cut is not shown as if the extension had said it so.
+    let filled = "x".repeat(16 * 1024 - 13 - 1 - "Server: starts".len());
+    let state = format!("echo 'agent: 4.5.6'; echo {filled}; echo 'Server: starts another bark'");
+    user.extension("bark-long", &state);
+    let report = user.report();
+    holds(&report, "== bark-long\n\n***\n\n== Settings");
+}
+
+#[test]
+fn an_extension_that_hangs_holds_up_nothing() {
+    let user = User::with(&[]);
+    user.beside("bark-slow", "exec sleep 60");
+    let ran = user.run();
+    let report = fs::read_dir(user.path("here")).unwrap().next().unwrap();
+    let report = fs::read_to_string(report.unwrap().path()).unwrap();
+    has(&report, "bark-slow: does not answer");
+    assert_eq!(user.calls("bark-slow"), ["--version"]);
+    // Whoever waits for the report is told for what.
+    let told = String::from_utf8(ran.stderr).unwrap();
+    assert_eq!(told, "bark: waiting for bark-slow\n");
+}
+
+/// Its children go with it, also one that holds its output open.
+#[test]
+fn an_extension_that_hangs_later_leaves_no_process_behind() {
+    let user = User::with(&[]);
+    let note = user.path("child");
+    let state = format!("sleep 61 & echo $! > {}; wait", note.display());
+    user.extension("bark-slow", &state);
+    let report = user.report();
+    holds(
+        &report,
+        "bark-slow: 1.2.3 (abc1234)\nbark-slow, agent program: not said\n",
+    );
+    holds(&report, "== bark-slow\n\n`state` does not answer.\n");
+    let child = fs::read_to_string(&note).unwrap().trim().parse().unwrap();
+    let child = rustix::process::Pid::from_raw(child).unwrap();
+    bark_testkit::wait::poll_until("the child is gone", || {
+        rustix::process::test_kill_process(child).is_err()
+    });
+}
+
+/// The extension for Codex as Cargo built it, with a `codex` of the test: bark knows every word of its sentences,
+/// so none of them is hidden.
+#[test]
+fn what_the_extension_for_codex_says_is_shown_in_full() {
+    let user = User::with(&["codex"]);
+    let report = user.report();
+    has(&report, "bark-codex, agent program: not found");
+    assert!(!report.contains("== bark-codex"), "{report}");
+
+    let bark = user.bark();
+    let server = |command: &str, enabled: bool| {
+        format!(
+            "cat <<'END'\n{{\"enabled\":{enabled},\"transport\":{{\"type\":\"stdio\",\"command\":\"{command}\",\
+            \"args\":[\"mcp\"],\"env\":{{\"TOKEN\":\"zebra\"}}}}}}\nEND"
+        )
+    };
+    for (does, stands) in [
+        (
+            "echo \"Error: No MCP server named 'bark' found.\" >&2; exit 1".to_owned(),
+            "missing",
+        ),
+        (server(bark.to_str().unwrap(), true), "starts this bark"),
+        (
+            server(bark.to_str().unwrap(), false),
+            "starts this bark, turned off",
+        ),
+        (
+            server("/home/zebra/bark", true),
+            "starts another bark than this one",
+        ),
+        (
+            server("/home/zebra/other", true),
+            "another server has the name",
+        ),
+        ("echo zebra".to_owned(), "not understood"),
+        ("exec sleep 60".to_owned(), "Codex fails"),
+    ] {
+        let does = format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'codex-cli 0.180.0' ;;\nmcp)\n{does}\n;;\nesac\n"
+        );
+        process::write_program(&user.path("bin/codex"), &does);
+        let report = user.report();
+        has(&report, "bark-codex, agent program: 0.180.0");
+        holds(
+            &report,
+            &format!("== bark-codex\n\nServer: {stands}\n\n== "),
+        );
+    }
+}
+
+/// On a Mac, bark is started through a link, and its extensions lie next to the real file. bark is named by the
+/// link there, and on Linux by the real file: so only a Mac shows whether it looks in both places.
+#[test]
+fn through_a_link_it_finds_the_extensions_next_to_the_real_bark() {
+    let user = User::with(&[]);
+    let link = user.path("bin/bark");
+    std::os::unix::fs::symlink(user.bark(), &link).unwrap();
+    user.beside("bark-one", &with_any_bark("echo 'agent: 4.5.6'"));
+    let ran = user.run_as(&link);
+    assert!(ran.status.success(), "{ran:?}");
+    let report = fs::read_dir(user.path("here")).unwrap().next().unwrap();
+    let report = fs::read_to_string(report.unwrap().path()).unwrap();
+    has(&report, "bark-one, agent program: 4.5.6");
+    // The bark that it names is the one that was started, by either name.
+    let asked = user.calls("bark-one");
+    let named = [&link, &user.bark()].map(|bark| format!("--bark {} state", bark.display()));
+    assert!(named.contains(&asked[1]), "{asked:?}");
+}
+
+/// What an extension does, whatever bark names itself.
+fn with_any_bark(state: &str) -> String {
+    format!(
+        "case \"$1 $3\" in\n'--version '*) echo \"$(basename \"$0\") 1.2.3\"; echo 'bark extension 1' ;;\n\
+        '--bark state') {state} ;;\n*) exit 9 ;;\nesac"
+    )
+}
+
+/// Beside the link lies a file of that name which is no program. The extension next to the real bark is the one.
+#[test]
+fn a_file_beside_the_link_that_cannot_be_run_does_not_hide_the_extension() {
+    let user = User::with(&[]);
+    user.beside("bark-one", &with_any_bark("echo 'agent: 4.5.6'"));
+    let link = user.path("bin/bark");
+    std::os::unix::fs::symlink(user.bark(), &link).unwrap();
+    fs::write(user.path("bin/bark-one"), "notes\n").unwrap();
+    let ran = user.run_as(&link);
+    assert!(ran.status.success(), "{ran:?}");
+    let report = fs::read_dir(user.path("here")).unwrap().next().unwrap();
+    let report = fs::read_to_string(report.unwrap().path()).unwrap();
+    has(&report, "bark-one, agent program: 4.5.6");
 }
 
 /// Where bark crashed stays in it. What only looks like that does not.

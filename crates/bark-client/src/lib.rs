@@ -1,6 +1,7 @@
 //! What a program needs to talk to the node of its machine: where that is, what one can ask it, and a
 //! connection. It knows neither the database nor the network.
 
+mod ask;
 mod client;
 mod folders;
 mod local;
@@ -8,6 +9,7 @@ mod process;
 mod version;
 mod words;
 
+pub use ask::{ASK_SLACK, Answer, STATE_PATIENCE, Unanswered, ask};
 pub use client::{Client, ClientError, launch};
 pub use folders::{Exposed, FolderError, Folders, open_private, runtime_in};
 pub use local::{
@@ -15,7 +17,7 @@ pub use local::{
     PairingCode, Reply, Request, Status, Unread, admit, check, line,
 };
 pub use process::{Process, started_by};
-pub use version::VERSION;
+pub use version::{CONTRACT, EXTENSION, VERSION, is_version};
 pub use words::{WENT_ON, unexpected};
 
 // Parts of requests and replies.

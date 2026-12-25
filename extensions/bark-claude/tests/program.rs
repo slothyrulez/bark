@@ -8,13 +8,21 @@ use std::process::Command;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-claude");
 
+/// The whole of it: bark asks an extension nothing else until this is exactly what it says.
 #[test]
-fn it_says_which_version_it_is() {
+fn it_says_which_version_it_is_and_that_it_is_an_extension_of_bark() {
     let ran = Command::new(PROGRAM).arg("--version").output().unwrap();
     assert!(ran.status.success(), "{ran:?}");
     let version = String::from_utf8(ran.stdout).unwrap();
-    let expected = format!("bark-claude {}", env!("CARGO_PKG_VERSION"));
-    assert!(version.starts_with(&expected), "{version}");
+    let commit = match option_env!("BARK_COMMIT") {
+        None | Some("") => String::new(),
+        Some(commit) => format!(" ({commit})"),
+    };
+    let expected = format!(
+        "bark-claude {}{commit}\nbark extension 1\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(version, expected);
 }
 
 #[test]

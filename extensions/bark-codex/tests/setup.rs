@@ -87,7 +87,9 @@ impl Home {
     /// With this program as `codex`.
     fn with_codex(text: &str) -> Self {
         let home = Self {
-            root: tempfile::tempdir().unwrap(),
+            // In the real place: the temporary folder may be a link, as on a Mac, and a program names itself
+            // by its real path.
+            root: tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap(),
         };
         for folder in ["bin", ".codex", "other"] {
             fs::create_dir(home.path(folder)).unwrap();
@@ -1096,12 +1098,19 @@ fn it_takes_bark_out_also_when_there_is_no_bark_any_more() {
     assert!(left.contains("is not in Codex"), "{left}");
 }
 
+/// The whole of it: bark asks an extension nothing else until this is exactly what it says.
 #[test]
-fn it_says_which_version_it_is() {
+fn it_says_which_version_it_is_and_that_it_is_an_extension_of_bark() {
     let ran = run(Command::new(PROGRAM).arg("--version"));
-    let version = said(&ran);
-    let expected = format!("bark-codex {}", env!("CARGO_PKG_VERSION"));
-    assert!(version.starts_with(&expected), "{version}");
+    let commit = match option_env!("BARK_COMMIT") {
+        None | Some("") => String::new(),
+        Some(commit) => format!(" ({commit})"),
+    };
+    let expected = format!(
+        "bark-codex {}{commit}\nbark extension 1\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(said(&ran), expected);
 }
 
 #[test]
