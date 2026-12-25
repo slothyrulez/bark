@@ -591,7 +591,7 @@ fn place(file: &Path) -> Result<Place> {
 
 impl Place {
     /// Where the new settings are written before they are put in the place of the old ones.
-    fn new(&self) -> PathBuf {
+    fn new_file(&self) -> PathBuf {
         self.target.with_file_name("settings.json.bark-new")
     }
 
@@ -610,10 +610,14 @@ fn fresh(file: &Path) -> Result<(PathBuf, File)> {
     let mut name = file.file_name().unwrap_or_default().to_owned();
     name.push(format!(".{}", std::process::id()));
     let new = file.with_file_name(name);
-    let mut made = OpenOptions::new();
-    let made = made.write(true).create_new(true).mode(0o600).open(&new);
-    let made = made.map_err(cannot("write", &new))?;
+    let made = made(&new).map_err(cannot("write", &new))?;
     Ok((new, made))
+}
+
+/// A file that was not there, for this user alone until it is filled.
+fn made(new: &Path) -> io::Result<File> {
+    let mut made = OpenOptions::new();
+    made.write(true).create_new(true).mode(0o600).open(new)
 }
 
 /// Writes all of it into a new file, which gets this mode.
@@ -632,7 +636,10 @@ fn tried(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
         return Ok(());
     };
     let place = place(file)?;
-    for file in [Some(place.new()), place.copy(file, had)].iter().flatten() {
+    for file in [Some(place.new_file()), place.copy(file, had)]
+        .iter()
+        .flatten()
+    {
         let (made, _) = fresh(file)?;
         let _ = fs::remove_file(made);
     }
@@ -641,12 +648,25 @@ fn tried(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
 
 /// Keeps the settings as they are before bark changes them. Written whole under a name of its own and then put
 /// in place, and only if no copy is there: so a copy is never there in part, and the first one stays.
+///
+/// It is put in place with a second name for the same file, which some file systems do not have. There it is
+/// written in its place, and taken away if that fails: a missing link never stops a setup. No test makes such a
+/// link fail, which takes a file system of that kind.
 fn keep(place: &Place, copy: &Path) -> Result<()> {
+    let fill = |new: File| {
+        File::open(&place.target).and_then(|settings| filled(new, settings, &place.mode))
+    };
+    // Another setup that ran at once kept them: that is no fault.
+    let there = |error: &io::Error| error.kind() == io::ErrorKind::AlreadyExists;
     let (first, new) = fresh(copy)?;
-    let kept = File::open(&place.target).and_then(|settings| filled(new, settings, &place.mode));
-    let kept = kept.and_then(|()| match fs::hard_link(&first, copy) {
-        // Another setup that ran at once kept them.
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+    let kept = fill(new).and_then(|()| match fs::hard_link(&first, copy) {
+        Err(error) if !there(&error) => match made(copy) {
+            Ok(new) => fill(new).inspect_err(|_| {
+                let _ = fs::remove_file(copy);
+            }),
+            Err(error) if there(&error) => Ok(()),
+            Err(error) => Err(error),
+        },
         _ => Ok(()),
     });
     let _ = fs::remove_file(&first);
@@ -666,7 +686,7 @@ fn write(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
     let mut text = serde_json::to_string_pretty(&settings)?;
     text.push('\n');
     // Sessions read it at any time, so it is never there in part.
-    let (new, made) = fresh(&place.new())?;
+    let (new, made) = fresh(&place.new_file())?;
     let written = filled(made, text.as_bytes(), &place.mode).map_err(cannot("write", &new));
     let placed = written.and_then(|()| {
         let what = format!("put {} in the place of", path(&new));

@@ -271,15 +271,21 @@ fn what_claude_code_says_when_it_fails_is_led_in_and_moved_in() {
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
     let why = String::from_utf8(ran.stderr).unwrap();
     is_safe(&why);
-    let first = "bark: `claude mcp add --scope user bark -- '/some\\u{1b}[2Jwhere/my tools/bark' mcp` failed. \
-        Claude Code said:";
-    assert_eq!(why.lines().next(), Some(first));
+    let first = format!(
+        "bark: bark's server is not in {}, so nothing changed. `claude mcp add --scope user bark -- \
+        '/some\\u{{1b}}[2Jwhere/my tools/bark' mcp` failed. Claude Code said:",
+        user.servers().display()
+    );
+    assert_eq!(why.lines().next(), Some(&first[..]));
 
     // Nothing to repeat.
     user.claude("exit 1");
     let why = user.fails(&["--write"]);
-    let nothing = "bark: `claude mcp add --scope user bark -- /somewhere/bark mcp` failed, and Claude Code said \
-        nothing about it.\n";
+    let nothing = format!(
+        "bark: bark's server is not in {}, so nothing changed. `claude mcp add --scope user bark -- \
+        /somewhere/bark mcp` failed, and Claude Code said nothing about it.\n",
+        user.servers().display()
+    );
     assert_eq!(why, nothing);
 }
 

@@ -76,8 +76,9 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
 - **3 is about the files of the agent program.** `--write` may then still do something that fails, and end with 1: the one
   for Claude Code starts the node.
 - **4 only where the agent program is needed.** `bark-codex` always needs `codex`, which keeps the server, so, started by
-  bark, it says 4 first of all, whatever else is wrong. Started by hand without `--bark`, it first looks for the bark beside it. `bark-claude` needs `claude` only when the server has to change: where the server is there,
-  it shows a plan for the hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold.
+  bark, it says 4 first of all, whatever else is wrong. Started by hand without `--bark`, it first looks for the bark beside
+  it. `bark-claude` needs `claude` only when the server has to change: where the server is there, it shows a plan for the
+  hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold.
 - **4 only here.** `--write` without an agent program that it needs ends with 1, before it changes anything. `--remove` takes
   out what it can without it, and ends with 1 if something is left.
 - **4 says what was looked for**, such as that `codex` is not on the PATH, and not that the agent program is not installed:
