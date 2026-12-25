@@ -28,7 +28,13 @@ cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/RUST-
 programs=bark
 for extension in extensions/*/; do
     [ -f "${extension}Cargo.toml" ] || { echo "package.sh: $extension has no Cargo.toml" >&2; exit 1; }
-    programs="$programs $(basename "$extension")"
+    name=$(basename "$extension")
+    # install.sh takes from the archive only what has such a name, and leaves out the rest without a word.
+    if ! printf '%s\n' "$name" | LC_ALL=C grep -Eqx 'bark(-[a-z0-9]+)+'; then
+        echo "package.sh: install.sh would not install a program with the name \"$name\": bark-, then a-z, 0-9 and -" >&2
+        exit 1
+    fi
+    programs="$programs $name"
 done
 files="$programs LICENSE THIRD-PARTY-NOTICES RUST-NOTICES.html"
 
