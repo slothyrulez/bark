@@ -155,7 +155,10 @@ fn nothing_that_codex_prints_is_in_it() {
             r#"echo '{"enabled":true,"transport":{"type":"SECRETWORD"}}'"#,
             "another server has the name",
         ),
-        ("echo SECRETWORD; echo SECRETWORD >&2; exit 1", "missing"),
+        (
+            "echo SECRETWORD; echo SECRETWORD >&2; exit 1",
+            "Codex fails",
+        ),
     ] {
         user.codex(
             "echo 'codex-cli 0.180.0 SECRETWORD'; echo SECRETWORD >&2",
@@ -165,31 +168,36 @@ fn nothing_that_codex_prints_is_in_it() {
     }
 }
 
-/// Without what Codex writes about its errors, its own file says whether there is a server to miss.
+/// Only Codex's own sentence for it means that there is no server. After any other failure, `setup` would not
+/// take the server for missing either.
 #[test]
 fn a_codex_that_fails_is_told_from_one_without_bark() {
     let user = User::new();
-    user.codex(
-        "echo 'codex-cli 0.180.0'",
-        "echo 'Error: failed to load' >&2; exit 1",
-    );
-    let settings = user.path(".codex/config.toml");
-    for (file, stands) in [
-        (None, "missing"),
-        (Some("model = \"some\"\n"), "missing"),
+    let sentence = "Error: No MCP server named 'bark' found.";
+    for (server, stands) in [
+        (format!("echo \"{sentence}\" >&2; exit 1"), "missing"),
+        // A warning may come before it.
         (
-            Some("[mcp_servers.bark]\ncommand = \"/any/bark\"\n"),
+            format!("echo 'WARNING: no aliases' >&2; echo \"{sentence}\" >&2; exit 1"),
+            "missing",
+        ),
+        (format!("echo \"{sentence}\" >&2"), "not understood"),
+        (format!("echo \"{sentence}\"; exit 1"), "Codex fails"),
+        (
+            format!("echo \"{sentence}\" >&2; echo 'and more' >&2; exit 1"),
             "Codex fails",
         ),
-        (Some("no TOML ["), "Codex fails"),
+        (
+            "echo 'Error: failed to load bootstrap configuration' >&2; exit 1".into(),
+            "Codex fails",
+        ),
+        ("exit 1".into(), "Codex fails"),
     ] {
-        if let Some(file) = file {
-            fs::write(&settings, file).unwrap();
-        }
+        user.codex("echo 'codex-cli 0.180.0'", &server);
         assert_eq!(
             user.state(),
             format!("agent: 0.180.0\nServer: {stands}\n"),
-            "{file:?}"
+            "{server}"
         );
     }
 }

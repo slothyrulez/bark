@@ -62,9 +62,10 @@ pub fn copy(bark: &Path, agents: &[&str]) {
 }
 
 /// A folder with bark and these extensions, and nothing else: next to the bark that Cargo built lies whatever
-/// was built last. It is where Cargo builds, so that no test has a copy of its own.
+/// was built last. It is in the folder that Cargo has for tests, on the same disk, so that no test has a copy of
+/// its own.
 pub fn beside(agents: &[&str]) -> TempDir {
-    let folder = tempfile::tempdir_in(Path::new(BARK).parent().unwrap()).unwrap();
+    let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     copy(&folder.path().join("bark"), agents);
     folder
 }

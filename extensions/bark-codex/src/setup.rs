@@ -364,7 +364,7 @@ fn checked(program: &Path) -> Result<&str> {
 
 /// For a bug report: the version of Codex after `agent: `, then how bark's server stands there. Only sentences
 /// from here, and the number of the version: Codex prints the variables of an entry in full and repeats its files
-/// in its errors, and none of that belongs in a report. So what it writes about errors is not even read.
+/// in its errors, and none of that belongs in a report.
 pub fn state(program: Option<&Path>) -> String {
     // Every machine gets every extension, so this is the usual case.
     let Ok(codex) = self::program() else {
@@ -403,10 +403,8 @@ fn stands(answer: std::result::Result<Answer, Unanswered>, program: Option<&str>
     };
     let place = place.as_deref();
     if !answer.well {
-        // Without Codex's own words for it: whether its file has a server that it could have named.
-        let has_none =
-            |file: PathBuf| matches!(file.try_exists(), Ok(false)) || entry(&file) == Ok(None);
-        return match settings(place).is_ok_and(has_none) {
+        // As `server` tells them apart. What Codex wrote is compared here, and goes nowhere.
+        return match answer.aside.lines().next_back() == Some(NO_SERVER) {
             true => "missing",
             false => "Codex fails",
         };

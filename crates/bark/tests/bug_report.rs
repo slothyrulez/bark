@@ -403,6 +403,10 @@ fn a_program_with_such_a_name_that_is_not_of_bark_gets_one_question() {
         ("bark-h", "echo 'bark-h  1.2.3'"),
         ("bark-i", "echo 'bark-i 1..3'"),
         ("bark-j", "true"),
+        ("bark-k", "echo 'bark-k 1.2.3 (abc1234-zebra)'"),
+        ("bark-l", "echo 'bark-l 1.2.3-Zebra'"),
+        ("bark-m", "echo 'bark-m 1.2.3- (abc1234)'"),
+        ("bark-n", "echo 'bark-n 1.2.3 ()'"),
     ] {
         user.beside(name, says);
     }
@@ -430,12 +434,27 @@ fn a_program_with_such_a_name_that_is_not_of_bark_gets_one_question() {
         "[ \"$1\" != --version ] || echo 'bark-plain 0.2.0'",
     );
 
+    user.beside(
+        "bark-dirty",
+        "[ \"$1\" != --version ] || echo 'bark-dirty 0.2.0 (abc1234-dirty)'",
+    );
+    user.beside(
+        "bark-early",
+        "[ \"$1\" != --version ] || echo 'bark-early 0.3.0-rc.1 (abc1234)'",
+    );
+
     let report = user.report();
-    for name in ["server", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j"] {
+    for name in [
+        "server", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n",
+    ] {
         has(&report, &format!("bark-{name}: not an extension of bark"));
         assert_eq!(user.calls(&format!("bark-{name}")), ["--version"], "{name}");
     }
     has(&report, "bark-plain: 0.2.0");
+    // So do one that was built from changed files, as `make install` says it, and one before a release. Of that
+    // one, bark shows the words that it knows.
+    has(&report, "bark-dirty: 0.2.0 (abc1234-dirty)");
+    has(&report, "bark-early: 0.3.0-*** (abc1234)");
     for name in others.iter().chain(&["bark-folder", "bark-file"]) {
         assert!(!report.contains(&format!("{name}:")), "{name}: {report}");
         assert_eq!(user.calls(name), [""; 0], "{name}");
@@ -567,7 +586,10 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
         )
     };
     for (does, stands) in [
-        ("exit 1".to_owned(), "missing"),
+        (
+            "echo \"Error: No MCP server named 'bark' found.\" >&2; exit 1".to_owned(),
+            "missing",
+        ),
         (server(bark.to_str().unwrap(), true), "starts this bark"),
         (
             server(bark.to_str().unwrap(), false),
@@ -597,7 +619,8 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
     }
 }
 
-/// On a Mac, bark is started through a link, and its extensions lie next to the real file.
+/// On a Mac, bark is started through a link, and its extensions lie next to the real file. On Linux the system
+/// names the real file to bark anyway, so this shows there only that a link does no harm.
 #[test]
 fn through_a_link_it_finds_the_extensions_next_to_the_real_bark() {
     let user = User::with(&[]);

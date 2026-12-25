@@ -32,7 +32,10 @@ same process, so what Claude Code writes to a hook and the hook's exit code pass
 The folder next to bark is often one that other programs are in too, and one of them may be called `bark-something`. So the
 first thing bark asks a file is `--version`, with no other argument: the one question that every program knows, and no path of
 yours in it. Only when the whole answer is `bark-<agent> <version>` or `bark-<agent> <version> (<commit>)`, and the program ends
-with 0, does bark ask it anything else. `<version>` is digits and dots, `<commit>` digits and the letters a to f.
+with 0, does bark ask it anything else.
+
+- `<version>` is digits and dots. Before a release it may go on with `-` and small letters, digits and dots, as in `0.3.0-rc.1`.
+- `<commit>` is digits and the letters a to f, with `-dirty` after them if it was built from changed files.
 
 ## `state`
 
@@ -44,8 +47,10 @@ with 0, does bark ask it anything else. `<version>` is digits and dots, `<commit
   no text that the agent program printed, no path, no address, no token. bark replaces every word that it does not know by
   `***`, and takes out what a terminal would not show as it is. But the extension is the one that knows what is private there.
 - **At most 20 lines of 200 characters.** bark cuts the rest.
-- **Within 6 seconds.** The extension asks its agent program with a limit of its own, 5 seconds at most, and ends it with all
-  that it started. bark waits 10 seconds for `state` and 5 for `--version`, then ends the extension the same way.
+- **Within 8 seconds.** The extension asks its agent program with limits of its own, and ends it with all that it started.
+  bark waits 10 seconds for `state` and 5 for `--version`, then ends the extension the same way.
+- **bark must know the words.** It has a list of the words of its own texts. An extension that comes with bark adds the words
+  of its sentences there, and a test shows that none of them is hidden.
 
 An example, from `bark-codex`:
 
@@ -71,4 +76,5 @@ other lines of `state`. The titles are the names of the files.
 ## What it may use
 
 An extension in bark's repository depends on the library `bark-client` and on no other part of bark: a test checks that. It has
-the requests to the node, the connection, and `ask`, which runs another program with a limit of time and size.
+the requests to the node, the connection, and `ask`, which runs another program with a limit of time and size and keeps what
+it writes about errors apart.

@@ -31,6 +31,8 @@ fn gone(note: &Path) {
 fn it_gives_what_the_program_printed_and_whether_it_ended_well() {
     let answer = ask(&mut sh("echo one; echo two; echo aside >&2"), SOON, MOST).unwrap();
     assert_eq!((answer.said.as_str(), answer.well), ("one\ntwo\n", true));
+    // What it wrote about errors is kept apart.
+    assert_eq!(answer.aside, "aside\n");
     let answer = ask(&mut sh("echo one; exit 3"), SOON, MOST).unwrap();
     assert_eq!((answer.said.as_str(), answer.well), ("one\n", false));
     // Nobody types an answer.
@@ -78,9 +80,11 @@ fn a_child_that_keeps_the_output_open_holds_up_nothing() {
 
 #[test]
 fn of_a_program_that_says_too_much_only_the_start_is_kept() {
-    let does = "head -c 300000 /dev/zero | tr '\\0' x; echo; echo end >&2";
-    let answer = ask(&mut sh(does), SOON, 1000).unwrap();
+    let much = "head -c 300000 /dev/zero | tr '\\0' x";
+    let does = format!("{much}; {much} >&2; echo; echo end >&2");
+    let answer = ask(&mut sh(&does), SOON, 1000).unwrap();
     assert_eq!(answer.said, "x".repeat(1000));
+    assert_eq!(answer.aside, "x".repeat(1000));
     assert!(answer.well);
     // One that never stops is ended like one that hangs.
     let endless = ask(&mut sh("yes"), Duration::from_millis(300), 1000);

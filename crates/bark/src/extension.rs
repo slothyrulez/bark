@@ -99,22 +99,41 @@ pub fn version(name: &str) -> Result<String, &'static str> {
     let answer = slowly(name, program.arg("--version"), VERSION).map_err(unanswered)?;
     let own = answer.said.strip_prefix(&format!("bark-{name} "));
     let own = own.and_then(|said| said.strip_suffix('\n'));
-    own.filter(|said| answer.well && is_version(said))
-        .map(str::to_owned)
-        .ok_or("not an extension of bark")
+    let own = own.filter(|_| answer.well).and_then(own_version);
+    own.ok_or("not an extension of bark")
 }
 
-/// `0.2.0`, or `0.2.0 (1a2b3c4)` with the commit it was built from. The whole of it.
-fn is_version(said: &str) -> bool {
-    let (number, commit) = said
-        .split_once(' ')
-        .map_or((said, None), |(number, commit)| (number, Some(commit)));
-    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+/// The whole of what an extension says after its name, as a report shows it: `0.2.0`, or `0.2.0 (1a2b3c4)` with
+/// the commit it was built from, `-dirty` after it if files were changed. Before a release the version has more,
+/// as in `0.3.0-rc.1`, and of that only words that bark knows are shown.
+fn own_version(said: &str) -> Option<String> {
+    let (version, commit) = match said.split_once(' ') {
+        Some((version, commit)) => (version, Some(commit)),
+        None => (said, None),
+    };
+    let is = |text: &str, fits: fn(u8) -> bool| !text.is_empty() && text.bytes().all(fits);
+    let (number, early) = match version.split_once('-') {
+        Some((number, early)) => (number, Some(early)),
+        None => (version, None),
+    };
+    let is_number = number
+        .split('.')
+        .all(|part| is(part, |it| it.is_ascii_digit()));
+    let is_early = |early: &str| {
+        is(early, |it| {
+            it.is_ascii_lowercase() || it.is_ascii_digit() || it == b'.'
+        })
+    };
     let is_commit = |commit: &str| {
         let commit = commit.strip_prefix('(').and_then(|it| it.strip_suffix(')'));
-        commit.is_some_and(|it| !it.is_empty() && it.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        let commit = commit.map(|it| it.strip_suffix("-dirty").unwrap_or(it));
+        commit.is_some_and(|it| is(it, |it| it.is_ascii_hexdigit()))
     };
-    number.split('.').all(is_number) && commit.is_none_or(is_commit)
+    if !is_number || !early.is_none_or(is_early) || !commit.is_none_or(is_commit) {
+        return None;
+    }
+    let commit = commit.map(|commit| format!(" {commit}"));
+    Some(known(version) + &commit.unwrap_or_default())
 }
 
 fn unanswered(why: Unanswered) -> &'static str {
@@ -143,7 +162,9 @@ pub fn state(name: &str, names: &mut Names) -> State {
         return unsaid("does not start");
     };
     let said = match slowly(name, program.arg("state"), STATE) {
-        Ok(Answer { said, well: true }) => said,
+        Ok(Answer {
+            said, well: true, ..
+        }) => said,
         Ok(_) => return unsaid("failed"),
         Err(why) => return unsaid(unanswered(why)),
     };

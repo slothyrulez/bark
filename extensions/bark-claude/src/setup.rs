@@ -128,28 +128,25 @@ fn own_folder() -> Option<PathBuf> {
     own.map(PathBuf::from)
 }
 
-/// For a bug report: first the version of Claude Code, then how bark is set up in it. bark takes out what is
-/// private.
+/// For a bug report: first the version of Claude Code, then how bark is set up in it. Only sentences from here:
+/// an error of a file names its path and what was found in it, and none of that belongs in a report.
 pub fn state(program: &Path) -> Vec<String> {
     let mut lines = vec![format!("agent: {}", agent())];
-    let (servers, settings) = match files() {
-        Ok(files) => files,
-        Err(error) => {
-            lines.push(error.to_string());
-            return lines;
-        }
+    let Ok((servers, settings)) = files() else {
+        lines.push("Settings: not found".into());
+        return lines;
     };
     let program = program.to_string_lossy();
     let server = match server(&servers, &program) {
-        Ok(Server::Missing) => "missing".into(),
-        Ok(Server::Old { .. }) => "starts another bark than this one".into(),
-        Ok(Server::Current) => "starts this bark".into(),
-        Err(error) => error.to_string(),
+        Ok(Server::Missing) => "missing",
+        Ok(Server::Old { .. }) => "starts another bark than this one",
+        Ok(Server::Current) => "starts this bark",
+        Err(_) => "not understood",
     };
     let hooks = match changed(&settings, &hooks(&program)) {
-        Ok(None) => "as `bark setup` makes them".into(),
-        Ok(Some(_)) => "not as `bark setup` makes them".into(),
-        Err(error) => error.to_string(),
+        Ok(None) => "as `bark setup` makes them",
+        Ok(Some(_)) => "not as `bark setup` makes them",
+        Err(_) => "not understood",
     };
     lines.extend([format!("Server: {server}"), format!("Hooks: {hooks}")]);
     if read(&settings).is_ok_and(|all| is_off(&all.unwrap_or_default())) {

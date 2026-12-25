@@ -65,6 +65,22 @@ fn it_says_the_version_of_claude_code_first_and_then_how_bark_is_set_up() {
     );
 }
 
+/// An error of a file names its path and what was found in it. The report gets a sentence in its place.
+#[test]
+fn files_of_claude_code_that_cannot_be_read_are_not_shown() {
+    let user = User::new();
+    user.claude("echo '2.1.7 (Claude Code)'");
+    fs::create_dir(user.path(".claude")).unwrap();
+    fs::write(user.path(".claude.json"), "{\"zebra\": SECRETWORD").unwrap();
+    fs::write(user.path(".claude/settings.json"), "[\"SECRETWORD\"]").unwrap();
+    let state = [
+        "agent: 2.1.7",
+        "Server: not understood",
+        "Hooks: not understood",
+    ];
+    assert_eq!(user.state(), state);
+}
+
 /// Only a number goes on. What else Claude Code prints is its own text, and bark would have to hide it.
 #[test]
 fn a_claude_that_hangs_or_says_something_else_holds_up_nothing() {
