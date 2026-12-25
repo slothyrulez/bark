@@ -2,6 +2,7 @@
 //! up in it. With a `claude` and a home of its own.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -125,7 +126,9 @@ fn a_claude_that_hangs_or_says_something_else_holds_up_nothing() {
         assert_eq!(state[0], format!("agent: {agent}"), "{does}");
         assert_eq!(state.len(), 3, "{state:?}");
     }
-    fs::write(user.path("bin/claude"), "").unwrap();
+    // Not an empty file: a Mac takes one for a script of the shell, and starts it.
+    let nobody = fs::Permissions::from_mode(0o600);
+    fs::set_permissions(user.path("bin/claude"), nobody).unwrap();
     assert_eq!(user.state()[0], "agent: does not start");
     fs::remove_file(user.path("bin/claude")).unwrap();
     assert_eq!(user.state()[0], "agent: not found");
