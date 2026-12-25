@@ -515,6 +515,28 @@ fn without_its_second_program_it_says_so_and_no_prompt_is_rejected() {
     }
 }
 
+/// Through a link, the folder that it names is the one of the real bark: there the installer puts both. On Linux
+/// bark is named by the real file anyway, so only a Mac shows it.
+#[test]
+fn through_a_link_it_says_that_its_second_program_is_missing_next_to_the_real_bark() {
+    let home = Home::new();
+    for folder in ["real", "links"] {
+        fs::create_dir(home.path(folder)).unwrap();
+    }
+    copy_program(Path::new(BARK), &home.path("real/bark"));
+    let link = home.path("links/bark");
+    symlink(home.path("real/bark"), &link).unwrap();
+    let ran = run(Command::new(&link).arg("setup"));
+    assert_eq!(ran.status.code(), Some(1));
+    let why = String::from_utf8(ran.stderr).unwrap();
+    let missing = home.root.path().canonicalize().unwrap();
+    let missing = format!(
+        "is missing: {}. ",
+        missing.join("real/bark-claude").display()
+    );
+    assert!(why.contains(&missing), "{why}");
+}
+
 /// On a Mac a program that was started through a link is named by the link, on Linux by the file behind it.
 #[test]
 fn through_a_link_in_another_folder_it_finds_its_second_program() {

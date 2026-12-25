@@ -231,15 +231,14 @@ pub fn program(name: &str) -> std::io::Result<Command> {
 fn file(name: &str) -> std::io::Result<PathBuf> {
     let bark = std::env::current_exe()?;
     let beside = |bark: &Path| bark.with_file_name(format!("bark-{name}"));
-    let places = [
-        Some(beside(&bark)),
-        bark.canonicalize().ok().map(|real| beside(&real)),
-    ];
+    let real = bark.canonicalize().ok().map(|real| beside(&real));
+    let places = [Some(beside(&bark)), real];
     // As `all` finds them: one that can be run, in either place. Else one that is there, so that whoever starts
-    // it hears what is wrong with it.
-    let found = |fits: fn(&Path) -> bool| places.iter().flatten().find(|it| fits(it)).cloned();
+    // it hears what is wrong with it. Else it is missing next to the real bark, where the installer puts both.
+    let found = |fits: fn(&Path) -> bool| places.iter().flatten().find(|it| fits(it));
     let found = found(runs).or_else(|| found(|it| it.exists()));
-    Ok(found.unwrap_or_else(|| beside(&bark)))
+    let found = found.or_else(|| places.iter().flatten().next_back());
+    Ok(found.cloned().unwrap_or_else(|| beside(&bark)))
 }
 
 /// With the bark that starts it as its first argument: the agent program gets that path, and it starts the node.
