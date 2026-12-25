@@ -247,8 +247,9 @@ bark: 2 unread, 1 listed before, not acknowledged. The tool `inbox` lists them.
 ```
 
 A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. It wakes no window
-and starts no node. It finds the node as `bark mcp` does, from the same variables: one that only the server's entry in
-`mcp_config.json` names does not reach the hook.
+and starts no node. Antigravity takes one JSON object from a hook and nothing else, so it always answers with one and never
+fails: with the empty one when there is nothing to say, and whatever goes wrong. It finds the node as `bark mcp` does, from the
+same variables: one that only the server's entry in `mcp_config.json` names does not reach the hook.
 
 ## Tools
 

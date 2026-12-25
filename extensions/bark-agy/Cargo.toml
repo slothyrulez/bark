@@ -15,7 +15,7 @@ clap.workspace = true
 serde.workspace = true
 # In order, because `setup` writes a file of Antigravity back.
 serde_json = { workspace = true, features = ["preserve_order"] }
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
 bark-testkit.workspace = true

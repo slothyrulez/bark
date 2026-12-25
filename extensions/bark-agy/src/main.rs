@@ -42,8 +42,17 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // Antigravity runs `bark-agy hook` and takes one JSON object for an answer, whatever else is on the line.
+    let is_hook = std::env::args_os()
+        .nth(1)
+        .is_some_and(|first| first == "hook");
     let Cli { bark, command } = match Cli::try_parse() {
         Ok(cli) => cli,
+        // But somebody who asks for help gets it.
+        Err(error) if is_hook && error.use_stderr() => {
+            let _ = io::stdout().write_all(hook::NOTHING.as_bytes());
+            return ExitCode::SUCCESS;
+        }
         Err(error) => {
             let _ = error.print();
             // Not clap's 2, as in the other parts: what starts this may take 2 for something else.
@@ -51,7 +60,6 @@ fn main() -> ExitCode {
         }
     };
     let said = match command {
-        // Whatever happens, Antigravity gets an answer that it can read.
         Command::Hook => Ok(hook::answer()),
         Command::Setup { write, remove } => {
             let change = match (write, remove) {

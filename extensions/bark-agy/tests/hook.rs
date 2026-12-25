@@ -7,12 +7,13 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use bark_client::{Client, Folders, NOT_KNOWN, Process, Reply, Request, SessionName, Unread, line};
-use bark_testkit::process::{LIMIT, output, run, write_program};
-use bark_testkit::wait::{INTERVAL, poll_until, poll_until_for};
+use bark_testkit::process::{LIMIT, ended_within, output, run, write_program};
+use bark_testkit::wait::{poll_until, poll_until_for};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -23,9 +24,17 @@ const PATIENCE: Duration = Duration::from_secs(4);
 
 const NOTHING: &str = "{}\n";
 
+/// The conversation that the user started.
+const ROOT: &str = "ec33ebf9-0cba-4100-8142-c61503f6c587";
+
 /// The bark that gives these tests a node and a server. Cargo builds it only with `--workspace`, and otherwise
-/// leaves an old one there, or none.
-fn bark() -> PathBuf {
+/// leaves an old one there, or none. It is looked at once.
+fn bark() -> &'static Path {
+    static BARK: OnceLock<PathBuf> = OnceLock::new();
+    BARK.get_or_init(fresh)
+}
+
+fn fresh() -> PathBuf {
     let why = "run the tests with --workspace";
     let program = Path::new(PROGRAM).with_file_name("bark");
     let changed = |file: &Path| fs::metadata(file).and_then(|it| it.modified());
@@ -99,7 +108,7 @@ impl Place {
 
     /// In the foreground, as a service would run it.
     fn start(&mut self) {
-        let mut node = self.program(&bark());
+        let mut node = self.program(bark());
         node.arg("node")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -144,7 +153,7 @@ impl Place {
     /// The window: a server that this test started, in the folder `web`. Antigravity gives it no word about
     /// itself, so it gets its mailbox with its first call.
     fn window(&self) -> Server {
-        let mut command = self.program(&bark());
+        let mut command = self.program(bark());
         command.arg("mcp").current_dir(self.path("web"));
         let mut server = Server::start(command);
         assert_eq!(server.name(), "web");
@@ -303,7 +312,7 @@ impl Drop for Server {
 fn input(number: u64, conversation: &str) -> Value {
     json!({
         "conversationId": conversation,
-        "rootConversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+        "rootConversationId": ROOT,
         "hookEventName": "PreInvocation",
         "invocationNum": number,
         "initialNumSteps": 10,
@@ -318,7 +327,7 @@ fn input(number: u64, conversation: &str) -> Value {
 
 /// The first model call of a turn that the user started.
 fn turn() -> String {
-    input(0, "ec33ebf9-0cba-4100-8142-c61503f6c587").to_string()
+    input(0, ROOT).to_string()
 }
 
 /// Runs it with this on its input, which is closed then.
@@ -458,37 +467,46 @@ fn it_also_says_what_ended_without_an_acknowledgement() {
     let mut web = place.window();
     let mut api = place.other();
     web.send("api", "hello");
-    let expected =
-        tells("bark: 1 of yours ended without an acknowledgement. The tool `inbox` lists them.");
-    poll_until_for("the message has expired", LIMIT, || {
-        // The first makes the node look at the mailbox, and the second tell the sender.
+    // The first makes the node look at the mailbox, and the second tell the sender.
+    let mut looks = || {
         api.inbox();
         let id = "00000000-0000-4000-8000-000000000000";
         api.ask(
             "tools/call",
             &json!({"name": "ack", "arguments": {"ids": [id]}}),
         );
-        place.says(&turn()) == expected
+    };
+    // This test is the window, so the node would not tell it what the hook is told. Its log says when.
+    let log = Request::Log {
+        id: None,
+        at_most: 10,
+    };
+    poll_until_for("the message has expired", LIMIT, || {
+        looks();
+        let log = place.ask(&log).map(|log| line(&log));
+        log.is_some_and(|log| String::from_utf8_lossy(&log).contains("\"expired\""))
     });
+    looks();
+    let expected =
+        "bark: 1 of yours ended without an acknowledgement. The tool `inbox` lists them.";
+    assert_eq!(place.says(&turn()), tells(expected));
 }
 
 #[test]
 fn it_says_it_only_before_the_first_model_call_of_a_turn_that_the_user_started() {
-    let place = Place::with_node();
-    let _web = place.window();
-    place.other().send("web", "hello");
-    let root = "ec33ebf9-0cba-4100-8142-c61503f6c587";
-    assert_eq!(place.says(&input(0, root).to_string()), unread(1));
+    let place = Place::new();
+    let _node = mail(&place);
+    assert_eq!(place.says(&input(0, ROOT).to_string()), unread(1));
     // After each tool call of the turn it runs again.
     for number in [1, 2, 11] {
-        assert_eq!(place.says(&input(number, root).to_string()), NOTHING);
+        assert_eq!(place.says(&input(number, ROOT).to_string()), NOTHING);
     }
     // In a conversation that an agent started for a part of its work.
     let part = "7d1a2f66-3f0e-4c57-9b1c-0c1d2e3f4a5b";
     assert_eq!(place.says(&input(0, part).to_string()), NOTHING);
     // On another event, the answer would have another shape.
     for event in ["SessionStart", "Stop", "PreToolUse", ""] {
-        let mut other = input(0, root);
+        let mut other = input(0, ROOT);
         other["hookEventName"] = event.into();
         assert_eq!(place.says(&other.to_string()), NOTHING, "{event}");
     }
@@ -496,26 +514,24 @@ fn it_says_it_only_before_the_first_model_call_of_a_turn_that_the_user_started()
 
 #[test]
 fn it_takes_an_input_without_the_fields_that_antigravity_may_leave_out() {
-    let place = Place::with_node();
-    let _web = place.window();
-    place.other().send("web", "hello");
+    let place = Place::new();
+    let _node = mail(&place);
     // A number that is 0 is often not written, and one field is in no documentation.
     for missing in ["invocationNum", "rootConversationId", "hookEventName"] {
-        let mut input = input(0, "ec33ebf9-0cba-4100-8142-c61503f6c587");
+        let mut input = input(0, ROOT);
         input.as_object_mut().unwrap().shift_remove(missing);
         assert_eq!(place.says(&input.to_string()), unread(1), "{missing}");
     }
     // And one with more than it knows.
-    let mut more = input(0, "ec33ebf9-0cba-4100-8142-c61503f6c587");
+    let mut more = input(0, ROOT);
     more["somethingNew"] = json!({"a": [1, 2]});
     assert_eq!(place.says(&more.to_string()), unread(1));
 }
 
 #[test]
 fn whatever_it_is_given_it_answers_what_antigravity_can_read() {
-    let place = Place::with_node();
-    let _web = place.window();
-    place.other().send("web", "hello");
+    let place = Place::new();
+    let _node = mail(&place);
     let inputs = [
         "",
         "\n",
@@ -538,18 +554,52 @@ fn whatever_it_is_given_it_answers_what_antigravity_can_read() {
 }
 
 #[test]
+fn whatever_else_is_on_its_line_it_answers_what_antigravity_can_read() {
+    let place = Place::new();
+    let _node = mail(&place);
+    for more in [&["--anything"][..], &["more"], &["--bark"], &["hook"]] {
+        let mut hook = place.hook(0);
+        hook.args(more);
+        assert_eq!(answered(&given(hook, &turn())), NOTHING, "{more:?}");
+    }
+}
+
+#[test]
+fn it_answers_also_when_it_can_open_nothing() {
+    let place = Place::new();
+    let _node = mail(&place);
+    let mut hook = place.program(Path::new("sh"));
+    // Its input, its two outputs, and one more.
+    hook.args(["-c", "ulimit -n 4; exec \"$0\" hook", PROGRAM]);
+    hook.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    assert_eq!(answered(&given(hook, &turn())), NOTHING);
+}
+
+#[test]
+fn a_call_that_is_not_the_first_of_a_turn_does_not_reach_for_the_node() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let node = UnixListener::bind(place.folders.socket()).unwrap();
+    assert_eq!(place.says(&input(1, ROOT).to_string()), NOTHING);
+    assert_eq!(place.says("not JSON"), NOTHING);
+    node.set_nonblocking(true).unwrap();
+    let came = node.accept().map(|_| ());
+    assert_eq!(
+        came.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::WouldBlock)
+    );
+}
+
+#[test]
 fn it_does_not_wait_for_an_input_that_never_ends() {
-    let place = Place::with_node();
-    let _web = place.window();
-    place.other().send("web", "hello");
+    let place = Place::new();
+    let _node = mail(&place);
     let mut hook = place.hook(1).spawn().unwrap();
     // Not closed while it runs.
     let stdin = hook.stdin.take().unwrap();
-    let started = Instant::now();
-    while hook.try_wait().unwrap().is_none() {
-        assert!(started.elapsed() < PATIENCE, "it still waits");
-        std::thread::sleep(INTERVAL);
-    }
+    assert!(ended_within(&mut hook, PATIENCE).success());
     drop(stdin);
     assert_eq!(answered(&output(hook)), NOTHING);
 }
@@ -588,28 +638,31 @@ fn a_node_that_does_not_answer_costs_the_user_a_moment_and_no_more() {
     });
 }
 
-/// Something that stands for a node, and answers each request on its first connection with the next of these
-/// lines. It gives back what it was asked.
+/// Something that stands for a node, and answers each request on a connection with the next of these lines.
+/// It serves one hook after the other, and gives back what each asked.
 fn stand_in(place: &Place, replies: Vec<Vec<u8>>) -> Receiver<Vec<String>> {
     place.folders.prepare().unwrap();
     let listener = UnixListener::bind(place.folders.socket()).unwrap();
     let (sender, asked) = channel();
     std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
-        let mut requests = Vec::new();
-        let mut lines = BufReader::new(&stream).lines();
-        let mut replies = replies.into_iter();
-        while let Some(Ok(request)) = lines.next() {
-            requests.push(request);
-            match replies.next() {
-                Some(reply) => (&stream).write_all(&reply).unwrap(),
-                // It says no more, and keeps the connection.
-                None => {
-                    let _ = (&stream).read(&mut [0; 1]);
+        for stream in listener.incoming().map_while(Result::ok) {
+            let mut requests = Vec::new();
+            let mut lines = BufReader::new(&stream).lines();
+            let mut replies = replies.iter();
+            while let Some(Ok(request)) = lines.next() {
+                requests.push(request);
+                match replies.next() {
+                    Some(reply) => (&stream).write_all(reply).unwrap(),
+                    // It says no more, and keeps the connection.
+                    None => {
+                        let _ = (&stream).read(&mut [0; 1]);
+                    }
                 }
             }
+            if sender.send(requests).is_err() {
+                break;
+            }
         }
-        let _ = sender.send(requests);
     });
     asked
 }
@@ -626,6 +679,19 @@ fn own() -> Process {
 fn sessions(of: Process) -> Vec<u8> {
     let name: SessionName = "web".parse().unwrap();
     line(&Reply::Processes(vec![(name, of)]))
+}
+
+/// A stand-in for a node in which this test is a window with one unread message. For the tests that are about
+/// what the hook is given, and not about the node.
+fn mail(place: &Place) -> Receiver<Vec<String>> {
+    let reply = Reply::Unread(Unread {
+        from: vec![("api".into(), 1)],
+        notices: 0,
+        listed: 0,
+        pairings: Vec::new(),
+        went_on: false,
+    });
+    stand_in(place, vec![sessions(own()), line(&reply)])
 }
 
 #[test]
@@ -647,6 +713,22 @@ fn it_asks_for_the_mailbox_of_the_window_and_for_no_other() {
         text(&Request::Unread { session }),
     ];
     assert_eq!(asked, expected);
+}
+
+#[test]
+fn it_says_each_kind_from_the_first_one_on() {
+    let place = Place::new();
+    let reply = Reply::Unread(Unread {
+        from: Vec::new(),
+        notices: 1,
+        listed: 1,
+        pairings: Vec::new(),
+        went_on: false,
+    });
+    let _node = stand_in(&place, vec![sessions(own()), line(&reply)]);
+    let expected = "bark: 1 of yours ended without an acknowledgement, 1 listed before, not acknowledged. The \
+        tool `inbox` lists them.";
+    assert_eq!(place.says(&turn()), tells(expected));
 }
 
 #[test]
@@ -681,14 +763,29 @@ fn an_answer_that_it_cannot_read_is_no_news() {
         vec![sessions(own()), b"{\"unread\": 5}\n".to_vec()],
         vec![sessions(own()), line(&Reply::Failed("no".into()))],
         vec![sessions(own()), line(&Reply::Noted)],
-        // It never answers.
-        vec![],
-        vec![sessions(own())],
     ] {
         let place = Place::new();
         let _asked = stand_in(&place, replies.clone());
-        let started = Instant::now();
         assert_eq!(place.says(&turn()), NOTHING, "{replies:?}");
-        assert!(started.elapsed() < PATIENCE, "{replies:?}");
+    }
+}
+
+#[test]
+fn a_node_that_never_answers_costs_the_user_a_moment_and_no_more() {
+    // To the first question, and to the second. Side by side: each takes all the time that the hook has.
+    let waits = [vec![], vec![sessions(own())]].map(|replies| {
+        let place = Place::new();
+        let asked = stand_in(&place, replies);
+        let mut hook = place.hook(1).spawn().unwrap();
+        hook.stdin
+            .take()
+            .unwrap()
+            .write_all(turn().as_bytes())
+            .unwrap();
+        (place, asked, hook)
+    });
+    for (_place, _asked, mut hook) in waits {
+        assert!(ended_within(&mut hook, PATIENCE).success());
+        assert_eq!(answered(&output(hook)), NOTHING);
     }
 }

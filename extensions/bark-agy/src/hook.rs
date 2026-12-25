@@ -1,8 +1,9 @@
 //! What Antigravity runs before a model call. It takes one JSON object for an answer and nothing else, so this
 //! always writes one, and never fails: at worst the empty one, which changes nothing.
 
-use std::io::IsTerminal as _;
-use std::time::Duration;
+use std::io::{IsTerminal as _, Read as _};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use bark_client::{Client, Folders, Process, Reply, Request, Unread};
 use serde::Deserialize;
@@ -10,6 +11,13 @@ use serde_json::json;
 
 /// For all of it, also for what Antigravity writes to it. The user waits for the model meanwhile.
 const LIMIT: Duration = Duration::from_secs(2);
+
+/// How many processes above the hook may be its window. Antigravity 1.6.4 starts a hook through `sh -c`, which
+/// makes the window the second one. Where that shell runs the program in its own place, it is the first.
+const ABOVE: usize = 2;
+
+/// The answer that changes nothing.
+pub const NOTHING: &str = "{}\n";
 
 /// What Antigravity tells the hook. A number that is 0 is written by 1.6.4, but need not be.
 #[derive(Deserialize)]
@@ -40,22 +48,56 @@ impl Input {
     }
 }
 
-/// What Antigravity gets: the line for the model, if there is something to say.
-#[tokio::main(flavor = "current_thread")]
-pub async fn answer() -> String {
-    let said = tokio::time::timeout(LIMIT, said()).await;
-    let answer = match said.ok().flatten() {
+/// What Antigravity gets: the line for the model, if there is something to say. Nothing below can make it
+/// anything else, not even a panic.
+pub fn answer() -> String {
+    // Antigravity reads what a hook writes, so a panic says nothing either.
+    std::panic::set_hook(Box::new(|_| {}));
+    match std::panic::catch_unwind(said) {
         // Only this shape. Over another one, Antigravity breaks the turn of the user.
-        Some(line) => json!({"injectSteps": [{"systemMessage": {"systemMessage": line}}]}),
-        None => json!({}),
-    };
-    format!("{answer}\n")
+        Ok(Some(line)) => {
+            let answer = json!({"injectSteps": [{"systemMessage": {"systemMessage": line}}]});
+            format!("{answer}\n")
+        }
+        _ => NOTHING.into(),
+    }
 }
 
-async fn said() -> Option<String> {
-    if !input().await?.starts_a_turn() {
+fn said() -> Option<String> {
+    let until = Instant::now() + LIMIT;
+    if !input(until)?.starts_a_turn() {
         return None;
     }
+    // Only now: most calls are not the first of a turn, and those need nothing more.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    // The limit is made inside: it needs the clock of the runtime.
+    let line = runtime.block_on(async { tokio::time::timeout_at(until.into(), unread()).await });
+    line.ok().flatten()
+}
+
+/// What Antigravity wrote to the hook.
+fn input(until: Instant) -> Option<Input> {
+    if std::io::stdin().is_terminal() {
+        return None;
+    }
+    let (sender, text) = mpsc::channel();
+    // On a thread of its own: nothing else could give up on it.
+    let reads = move || {
+        let mut text = Vec::new();
+        let read = std::io::stdin().lock().read_to_end(&mut text);
+        let _ = sender.send(read.map(|_| text));
+    };
+    std::thread::Builder::new().spawn(reads).ok()?;
+    let left = until.saturating_duration_since(Instant::now());
+    let text = text.recv_timeout(left).ok()?.ok()?;
+    serde_json::from_slice(&text).ok()
+}
+
+/// The line about the mailbox of the window, from the node.
+async fn unread() -> Option<String> {
     let folders = Folders::locate(|name| std::env::var_os(name)).ok()?;
     // It starts no node: without one, no window has a mailbox.
     let mut node = Client::connect(&folders).await.ok()?;
@@ -72,28 +114,18 @@ async fn said() -> Option<String> {
     line(&unread)
 }
 
-async fn input() -> Option<Input> {
-    if std::io::stdin().is_terminal() {
-        return None;
-    }
-    let (sender, input) = tokio::sync::oneshot::channel();
-    // On a thread of its own: nothing else could give up on it.
-    std::thread::spawn(move || {
-        let _ = sender.send(serde_json::from_reader::<_, Input>(std::io::stdin().lock()));
-    });
-    input.await.ok()?.ok()
-}
-
-/// The window that this hook belongs to: the nearest process above it that has a mailbox. Antigravity starts
-/// the hook through a shell, so the window is two above. Only those two are looked at: further up may be the
-/// session of another agent, from whose shell this Antigravity was started.
+/// The window that this hook belongs to: the nearest process above it that has a mailbox. No more than `ABOVE`
+/// are looked at: further up may be the session of another agent, from whose shell this Antigravity was started.
 fn window(has_mailbox: impl Fn(Process) -> bool) -> Option<Process> {
-    let own = i32::try_from(std::process::id()).ok()?;
-    let parent = Process::parent(own)?;
-    if has_mailbox(parent) {
-        return Some(parent);
+    let mut below = i32::try_from(std::process::id()).ok()?;
+    for _ in 0..ABOVE {
+        let above = Process::parent(below)?;
+        if has_mailbox(above) {
+            return Some(above);
+        }
+        below = above.pid;
     }
-    Process::parent(parent.pid).filter(|above| has_mailbox(*above))
+    None
 }
 
 /// In the words of the part for Claude Code, but without the names of the senders: nothing that a message or
