@@ -460,6 +460,13 @@ fn what_is_no_file_or_is_too_long_stops_it_at_once() {
         }
     }
     assert_eq!(fs::metadata(&long).unwrap().len(), 64 * 1024 * 1024 + 1);
+    // One byte less is a file that is read: here settings that turn all hooks off, and a lot of nothing.
+    let mut whole = b"{\"disableAllHooks\": true}".to_vec();
+    whole.resize(64 * 1024 * 1024, b' ');
+    fs::write(user.settings(), whole).unwrap();
+    let plan = user.works(BARK, &[]);
+    assert!(plan.contains("`disableAllHooks`"), "{plan}");
+    fs::remove_file(user.settings()).unwrap();
     // The pipe itself, by its own name.
     fs::rename(&pipe, user.settings()).unwrap();
     let expected = format!(
