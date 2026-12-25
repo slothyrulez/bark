@@ -29,6 +29,14 @@ programs=bark
 for extension in extensions/*/; do
     [ -f "${extension}Cargo.toml" ] || { echo "package.sh: $extension has no Cargo.toml" >&2; exit 1; }
     name=$(basename "$extension")
+    # grep reads lines: a name of two lines would pass with one of them, and the other would go to cargo.
+    case $name in
+    *"
+"*)
+        echo "package.sh: the name of a folder in extensions/ has a line break" >&2
+        exit 1
+        ;;
+    esac
     # install.sh takes from the archive only what has such a name, and leaves out the rest without a word.
     if ! printf '%s\n' "$name" | LC_ALL=C grep -Eqx 'bark(-[a-z0-9]+)+'; then
         echo "package.sh: install.sh would not install a program with the name \"$name\": bark-, then a-z, 0-9 and -" >&2
