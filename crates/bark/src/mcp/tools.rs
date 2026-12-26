@@ -115,7 +115,8 @@ struct Inbox {
     /// To list more: the `next` of the call before.
     #[serde(default)]
     after: i64,
-    /// The id of a message that you sent, to hear what became of it. Then nothing is listed.
+    /// The id of a message that you sent, to hear what became of it. Then nothing is listed. Look once
+    /// when you need to know, not again and again.
     sent: Option<String>,
 }
 
@@ -406,15 +407,22 @@ impl Server {
             return Err("Nothing was done: `sent` lists nothing, so not with `after`.".into());
         }
         let id = id(sent)?;
-        let name = match self.ask(&Request::Who, context).await {
-            Ok(Reply::Who { name, .. }) => name,
-            other => return Err(unexpected(other)),
-        };
         let folders = self.session.lock().await.folders.clone();
-        tokio::select! {
-            said = look_up(&folders, &name, id) => said,
-            () = context.ct.cancelled() => Err(Failure::Cancelled.to_string()),
+        // The session's own `rename` may come between the two questions.
+        for _ in 0..2 {
+            let name = match self.ask(&Request::Who, context).await {
+                Ok(Reply::Who { name, .. }) => name,
+                other => return Err(unexpected(other)),
+            };
+            let said = tokio::select! {
+                said = look_up(&folders, &name, id) => said?,
+                () = context.ct.cancelled() => return Err(Failure::Cancelled.to_string()),
+            };
+            if let Some(said) = said {
+                return Ok(said);
+            }
         }
+        Err("Your mailbox has just got another name. Call it again.".into())
     }
 
     async fn try_ack(&self, ids: &[String], context: &RequestContext<RoleServer>) -> Answer {
@@ -615,7 +623,7 @@ fn sent_to_all(
     }
     lines.push(
         "A broadcast wakes nobody. The others hear of it at their user's next prompt, or when they call \
-         `inbox`. It ends after 24 hours at the latest, and you will not hear who read it."
+         `inbox`. It ends after 24 hours at the latest, and bark does not tell you on its own who read it."
             .into(),
     );
     Ok(lines.join("\n"))
@@ -713,9 +721,9 @@ fn by_presence(
     lines
 }
 
-const ENDED_HERE: &str = "your user ended the pairing with that machine. As far as bark knows, your \
+pub const ENDED_HERE: &str = "your user ended the pairing with that machine. As far as bark knows, your \
     message had not arrived there";
-const ENDED_THERE: &str = "your user ended the pairing with that machine. Your message had arrived \
+pub const ENDED_THERE: &str = "your user ended the pairing with that machine. Your message had arrived \
     there and may have been read, but no answer will come";
 
 /// JSON, so that a text cannot look like something that bark says about it.
