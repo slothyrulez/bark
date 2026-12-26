@@ -33,6 +33,15 @@ git_dir="$(git -C "$top" rev-parse --absolute-git-dir)"
 failed="$git_dir/pre-push-failed.log"
 checked=""
 
+# One at a time: a second one would change the code under the gates of the first.
+lock="$git_dir/bark-gates.lock"
+if ! mkdir "$lock" 2>/dev/null; then
+    echo "pre-push: another push from here is being checked. If none runs, one was cut off: rmdir $lock" >&2
+    exit 1
+fi
+trap 'rmdir "$lock"' EXIT
+trap 'exit 1' HUP INT TERM
+
 # What a failed run said stays in $failed, because a rare failure may not come again.
 kept() {
     rm -f "$failed.ok"
@@ -49,16 +58,23 @@ kept() {
 common() { git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || :; }
 
 # The working copy for the gates: $tree. This checkout remembers where it is. A clone that was moved or copied has
-# one that belongs to another place, and gets a new one.
+# one that belongs to another place, and gets a new one. So does one that is broken: git would take the checkout
+# around it, if there is one, and what is not committed there would be lost.
 find_tree() {
     tree="$(cat "$git_dir/bark-gates" 2>/dev/null || :)"
-    if [ -n "$tree" ] && [ "$(common "$tree")" = "$(common "$top")" ]; then return; fi
+    if [ -n "$tree" ] && [ "$(common "$tree")" = "$(common "$top")" ] \
+        && [ "$(git -C "$tree" rev-parse --show-toplevel)" = "$tree" ]; then return; fi
     case "${XDG_CACHE_HOME:-}" in
         /*) cache="$XDG_CACHE_HOME" ;;
         *) cache="${HOME:?pre-push: needed to check another branch}/.cache" ;;
     esac
     mkdir -p "$cache/bark-gates"
-    tree="$(mktemp -d "$cache/bark-gates/XXXXXX")"
+    cache="$(cd "$cache/bark-gates" && pwd -P)"
+    case "$cache/" in "$top"/*)
+        echo "pre-push: $cache is within this checkout, so its settings would count. Set XDG_CACHE_HOME" >&2
+        exit 1 ;;
+    esac
+    tree="$(mktemp -d "$cache/XXXXXX")"
     git -C "$top" worktree prune
     git -C "$top" worktree add --quiet --detach "$tree" "$1"
     echo "$tree" > "$git_dir/bark-gates"

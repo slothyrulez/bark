@@ -16,6 +16,7 @@ mkdir "$work/bin"
 # Cargo and other tools read settings in each folder above the one where they run, so the stub looks there too.
 cat > "$work/bin/make" <<'STUB'
 #!/bin/sh
+if [ -n "${HOLD:-}" ]; then : > "$HOLD"; while [ -e "$HOLD" ]; do sleep 0.2; done; fi
 echo "the gates run"
 echo "builds in ${CARGO_TARGET_DIR:-target}"
 at=$PWD
@@ -229,6 +230,21 @@ cd "$repo/copy" || exit 1
 pushes "a copy of a clone that is gone checks another branch" third
 cd "$repo/moved" || exit 1; git branch -q fourth
 pushes "...and so does one that was moved" fourth
+
+new; git branch -q other; git branch -q third; add a.txt two
+HOLD="$repo/runs" git push -q origin other >/dev/null 2>&1 & first=$!
+until [ -e "$repo/runs" ] || ! kill -0 "$first" 2>/dev/null; do sleep 0.2; done
+refused "a second push from here, while the first is checked" "another push" third
+mv "$repo/runs" "$repo/ran"; wait "$first"; says "...and the first goes out" test $? = 0
+pushes "...and the second one after it" third
+
+new; git branch -q other; add a.txt two
+XDG_CACHE_HOME="$PWD/near" git push origin other > "$repo/said" 2>&1
+says "a folder within this checkout is not taken" grep -q "within this checkout" "$repo/said"
+
+new; git branch -q other; add a.txt two; mkdir near; echo "$PWD/near" > .git/bark-gates; echo "not committed" > a.txt
+pushes "a folder that is no working copy of its own is not used for the gates" other
+says "...and what was not committed is still there" test "$(cat a.txt)" = "not committed"
 
 new; cp "$root/scripts/package.sh" scripts/; git add .; git commit -q -m package
 out=$(TMPDIR="$repo/nowhere" sh scripts/package.sh x86_64-unknown-linux-musl 2>&1); code=$?
