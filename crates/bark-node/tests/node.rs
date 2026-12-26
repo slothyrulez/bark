@@ -1168,6 +1168,151 @@ async fn d21_a_hook_that_says_what_it_heard_has_not_heard_before_that() {
     assert_eq!(soon(&mut node.client().await).await, None, "again");
 }
 
+/// A hook that says what it heard, and has the answer but has not said so yet.
+async fn holds(node: &Running) -> (Client, Reply) {
+    let mut hook = node.client().await;
+    let request = Request::Wait {
+        session: session(),
+        conversation: None,
+        says_heard: true,
+    };
+    let reply = in_time(hook.ask(&request)).await.unwrap();
+    (hook, reply)
+}
+
+/// It may hold the answer back for long, as while pi makes a conversation shorter. When the node ends in that time,
+/// nobody was told.
+#[tokio::test]
+async fn what_nobody_said_they_heard_is_told_again_after_a_start_of_the_node() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let (mut api, _) = node.session("/src/api").await;
+    let (web, name) = node.session("/src/web").await;
+    send(&mut api, "web", "1", None).await;
+    let (hook, heard) = holds(&node).await;
+    assert_eq!(heard, mail(&[("api", 1)]));
+    drop((api, web));
+    node.stop();
+    drop(hook);
+
+    let node = start(&folders);
+    let (mut api, _) = node.session("/src/api").await;
+    let mut web = node.client().await;
+    assert_eq!(enter(&mut web, "/src/web", Some(&name)).await, name);
+    let (mut hook, heard) = holds(&node).await;
+    assert_eq!(heard, mail(&[("api", 1)]));
+    assert_eq!(hook.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+    drop(hook);
+    // What was heard stays heard, and only the new one counts.
+    send(&mut api, "web", "2", None).await;
+    let (_, heard) = holds(&node).await;
+    assert_eq!(heard, mail(&[("api", 1)]));
+}
+
+/// Without that word nobody can say that they did not hear it, so it counts as told with the answer.
+#[tokio::test]
+async fn what_a_hook_without_that_word_got_is_told_by_no_later_node() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let (mut api, _) = node.session("/src/api").await;
+    let (web, name) = node.session("/src/web").await;
+    send(&mut api, "web", "1", None).await;
+    let mut hook = node.client().await;
+    assert_eq!(told(&mut hook).await, mail(&[("api", 1)]));
+    drop((api, web));
+    node.stop();
+    drop(hook);
+
+    let node = start(&folders);
+    let mut web = node.client().await;
+    assert_eq!(enter(&mut web, "/src/web", Some(&name)).await, name);
+    assert_eq!(soon(&mut node.client().await).await, None);
+}
+
+/// Whoever goes without the word, before the answer or with it, holds up nobody after it.
+#[tokio::test]
+async fn one_that_goes_without_that_word_holds_up_nobody() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut web, _) = node.session("/src/web").await;
+    let early = timeout(Duration::from_millis(200), holds(&node)).await;
+    assert!(early.is_err(), "{early:?}");
+    until(&mut api, "web", Presence::Running).await;
+    send(&mut api, "web", "1", None).await;
+    for name in ["site", "front"] {
+        let (hook, heard) = holds(&node).await;
+        assert_eq!(heard, mail(&[("api", 1)]));
+        // Its mailbox has another name by the time that it goes.
+        let renamed = web.ask(&Request::Rename(name.parse().unwrap())).await;
+        assert_eq!(renamed.unwrap(), Reply::Renamed(Renamed::Done));
+        // And as long as it is there, that holds for the new name.
+        let mut next = std::pin::pin!(holds(&node));
+        let early = timeout(Duration::from_millis(3500), &mut next).await;
+        assert!(early.is_err(), "{early:?}");
+        drop(hook);
+        let (_, heard) = next.await;
+        assert_eq!(heard, mail(&[("api", 1)]));
+    }
+}
+
+/// While one is being told, nobody else is: neither of that mail nor of what comes meanwhile. Then the next one hears
+/// of all that nobody heard, and of nothing else.
+#[tokio::test]
+async fn nobody_else_is_told_while_one_has_not_said_that_it_heard() {
+    for says_it in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let node = start(&folders(&root));
+        let (mut api, _) = node.session("/src/api").await;
+        let _web = node.session("/src/web").await;
+        send(&mut api, "web", "0", None).await;
+        let (mut hook, _) = holds(&node).await;
+        assert_eq!(hook.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+        drop(hook);
+
+        send(&mut api, "web", "1", None).await;
+        let (mut hook, heard) = holds(&node).await;
+        assert_eq!(heard, mail(&[("api", 1)]));
+        send(&mut api, "web", "2", None).await;
+        let mut next = std::pin::pin!(holds(&node));
+        let early = timeout(Duration::from_millis(3500), &mut next).await;
+        assert!(early.is_err(), "{early:?}");
+        if says_it {
+            assert_eq!(hook.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+        } else {
+            drop(hook);
+        }
+        let (_, heard) = next.await;
+        let number = if says_it { 1 } else { 2 };
+        assert_eq!(heard, mail(&[("api", number)]), "{says_it}");
+    }
+}
+
+/// The mailbox that a session takes the name of may have mail of its own, older than what the session is being told.
+/// Nobody was told of that.
+#[tokio::test]
+async fn what_was_heard_is_only_what_was_told_also_after_a_rename() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut web, _) = node.session("/src/web").await;
+    let (other, name) = node.session("/src/web").await;
+    drop(other);
+    until(&mut api, name.as_str(), Presence::Away).await;
+    send(&mut api, name.as_str(), "for the other", None).await;
+    send(&mut api, "web", "1", None).await;
+    let (mut hook, heard) = holds(&node).await;
+    assert_eq!(heard, mail(&[("api", 1)]));
+    let renamed = web.ask(&Request::Rename(name)).await.unwrap();
+    assert_eq!(renamed, Reply::Renamed(Renamed::Done));
+    assert_eq!(hook.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+    drop(hook);
+    let (_, heard) = holds(&node).await;
+    assert_eq!(heard, mail(&[("api", 1)]));
+}
+
 #[tokio::test]
 async fn a_newer_hook_takes_over() {
     let root = tempfile::tempdir().unwrap();

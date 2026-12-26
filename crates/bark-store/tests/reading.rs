@@ -295,6 +295,58 @@ async fn d21_what_nobody_heard_is_announced_again() {
     assert_eq!(mailbox.announce().await, []);
 }
 
+/// As long as nobody has heard it, the store does not say that anybody was told. Then only what was told counts, and
+/// not what came meanwhile.
+#[tokio::test]
+async fn what_somebody_is_being_told_counts_once_they_have_heard() {
+    let api = Sender {
+        machine: key(2),
+        session: name("api"),
+    };
+    let web = name("web");
+    let (mut mailbox, _) = Mailbox::with(&["one", "two"]).await;
+    let two = [api.clone(), api.clone()];
+    assert_eq!(mailbox.store.news(&web).await.unwrap().0, two);
+    mailbox = mailbox.reopen().await;
+    let (from, told) = mailbox.store.news(&web).await.unwrap();
+    assert_eq!(from, two);
+    mailbox.handed("three").await;
+    for _ in 0..2 {
+        mailbox.store.heard(&told).await.unwrap();
+        mailbox = mailbox.reopen().await;
+        let (from, _) = mailbox.store.news(&web).await.unwrap();
+        assert_eq!(from, std::slice::from_ref(&api), "the third");
+    }
+    assert_eq!(mailbox.list().await.len(), 3);
+    assert_eq!(mailbox.announce().await, [], "what was listed");
+}
+
+/// A quiet one is told with one that wakes, and does not wake later either.
+#[tokio::test]
+async fn a_quiet_message_that_was_told_is_not_told_again() {
+    let web = name("web");
+    let (mut mailbox, _) = Mailbox::with(&[]).await;
+    let quiet = SigningKey::from_bytes(&[2; 32]).sign(Draft {
+        to: name("web"),
+        to_machine: key(1),
+        no_hurry: true,
+        ..reply("api", MessageId::random(), "quiet")
+    });
+    let received = mailbox.store.handed(&quiet, EXPIRY_MAX, &LIMITS);
+    assert_eq!(received.await.unwrap(), Received::Accepted);
+    assert_eq!(mailbox.store.news(&web).await.unwrap().0, []);
+    mailbox.handed("wakes").await;
+    let (from, told) = mailbox.store.news(&web).await.unwrap();
+    assert_eq!(from.len(), 2);
+    mailbox.store.heard(&told).await.unwrap();
+    assert_eq!(mailbox.announce().await, []);
+    mailbox.handed("wakes again").await;
+    assert_eq!(mailbox.announce().await.len(), 1);
+    // And it is a quiet one still, when nobody heard of all that.
+    mailbox.store.unheard(&web).await.unwrap();
+    assert_eq!(mailbox.announce().await.len(), 3);
+}
+
 /// The wake-up may have been lost, so it does not count as seen.
 #[tokio::test]
 async fn d08_an_announced_message_is_still_unseen() {
