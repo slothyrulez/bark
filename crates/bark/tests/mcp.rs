@@ -1690,6 +1690,27 @@ fn a_window_of_pi_that_goes_on_with_an_older_session_lets_go_of_its_mailbox() {
     assert_eq!(window.name(), "here");
 }
 
+/// A window with two servers of bark, as when bark is in two of its settings. One of them is started again: that
+/// the other one runs does not mean that nobody comes back for its mailbox.
+#[test]
+fn a_mailbox_is_not_left_because_another_server_of_its_window_runs() {
+    let place = Place::new();
+    let claude = |is_this_window: bool, conversation: &str| {
+        let start = match is_this_window {
+            true => Server::of_this_window,
+            false => Server::of_another_window,
+        };
+        start(&place, "/src/web", "sdk-ts", conversation)
+    };
+    let (mut one, mut two) = (claude(true, "one"), claude(true, "one"));
+    assert_eq!((one.name(), two.name()), ("web".into(), "web-2".into()));
+    one.end();
+    let mut new = claude(false, "one");
+    assert_eq!(new.name(), "web-3");
+    let mut one = claude(true, "one");
+    assert_eq!((one.name(), two.name()), ("web".into(), "web-2".into()));
+}
+
 fn signed(by: u8, text: &str) -> Message {
     signed_as(by, text, None)
 }

@@ -852,6 +852,56 @@ async fn a_session_that_lost_its_mailbox_gets_the_only_one_of_its_window() {
     }
 }
 
+/// Nobody of the window comes back for what it left, so another window may have it. But one that its window did not
+/// leave waits: a server of that window may only start again.
+#[tokio::test]
+async fn a_window_lets_go_of_its_mailboxes_only_when_it_goes_on_in_another_one() {
+    let folder = Path::new("/src/web");
+    for (conversation, is_lost, before, leaves) in [
+        ("older", false, None, true),
+        ("first", false, None, false),
+        ("new", false, None, false),
+        ("older", true, None, false),
+        ("older", false, Some("web-3"), false),
+    ] {
+        let mut node = Node::new().await;
+        assert_eq!(node.resume("/src/web", "older").await, "web");
+        for (own, expected) in [("first", "web-2"), ("second", "web-3")] {
+            let held = [name("web-2")];
+            let comer = Comer {
+                conversation: Some(own),
+                held: &held,
+                process: Some("window"),
+                ..Comer::default()
+            };
+            let entered = node.store.enter_as(folder, &comer).await;
+            assert_eq!(entered.unwrap(), name(expected));
+        }
+        node = node.reopen().await;
+        let (own, before) = ([name("web-2"), name("web-3")], before.map(name));
+        let comer = Comer {
+            conversation: Some(conversation),
+            own: &own,
+            is_lost,
+            before: before.as_ref(),
+            process: Some("server 2"),
+            ended: Some("ended"),
+            ..Comer::default()
+        };
+        let entered = node.store.enter_as(folder, &comer).await.unwrap();
+        let has = node.store.processes().await.unwrap();
+        let left = own.iter().filter(|own| **own != entered);
+        let left: Vec<_> = left
+            .map(|own| has.iter().find(|(name, _)| name == own).unwrap())
+            .map(|(_, process)| process.as_str())
+            .collect();
+        let expected = if leaves { "ended" } else { "window" };
+        let case = (conversation, is_lost, before);
+        assert!(left.iter().all(|its| *its == expected), "{case:?}: {has:?}");
+        assert_eq!(entered == name("web"), leaves || is_lost, "{case:?}");
+    }
+}
+
 /// Otherwise nobody could tell which one it leads to.
 #[tokio::test]
 async fn a_conversation_has_one_mailbox_in_each_folder() {
