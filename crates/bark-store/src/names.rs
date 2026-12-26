@@ -642,7 +642,7 @@ async fn mailbox_as(
     name: &SessionName,
 ) -> Result<Option<i64>, StoreError> {
     match resolve(connection, now, name).await? {
-        None => closed_as(connection, name).await,
+        None => closed_as(connection, now, name, i64::MIN).await,
         open => Ok(open),
     }
 }
@@ -757,7 +757,8 @@ async fn resolve(
     name: &SessionName,
 ) -> Result<Option<i64>, StoreError> {
     let sql = "SELECT position FROM mailboxes WHERE name = ?1
-        UNION ALL SELECT mailbox FROM forwards WHERE name = ?1 AND until > ?2";
+        UNION ALL SELECT position FROM forwards JOIN mailboxes ON position = mailbox
+            WHERE forwards.name = ?1 AND until > ?2";
     first(connection.query(sql, (name.to_string(), now)).await?).await
 }
 
@@ -786,7 +787,11 @@ pub async fn recipient(
             }
         }
     }
-    resolve(connection, now, name).await
+    if let Some(open) = resolve(connection, now, name).await? {
+        return Ok(Some(open));
+    }
+    // As long as an old name leads on: whoever wrote to a session yesterday finds it, also if somebody stopped it.
+    closed_as(connection, now, name, now - milliseconds(FORWARDED)).await
 }
 
 /// Whether a message that can still be read bears this name, and is from another mailbox than `own`. If

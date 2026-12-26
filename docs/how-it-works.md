@@ -46,10 +46,11 @@ conversation, with `claude --resume` for example. A new session in the same fold
 that mail. If the old session does not come back, a new one gets its mailbox by taking its name with `rename`.
 
 **An empty mailbox closes** a minute after its session has ended. It is empty when no message waits in it, all that the
-session sent is acknowledged or over, and the session has heard what ended without an acknowledgement. `who` does not show it any
-more, and its name is free. If you go on with the conversation in the next 30 days, the session gets the mailbox back, and so
-does a late answer to it. If somebody has the name by then, it opens under the next free one, such as `web-2`. A mailbox
-that is not empty stays, and closes when that is over.
+session sent is acknowledged or over, and the session has heard what ended without an acknowledgement. `who` does not show
+it any more, and its name is free. If you go on with the conversation in the next 30 days, the session gets the mailbox
+back, and so does a late answer to it. A message to its name opens it too, for 7 days, unless another session has that name
+by then. So does one to a name that it had before a `rename`, for as long as that still leads there. A mailbox that opens
+when its name is taken gets the next free one, such as `web-2`. One that is not empty stays, and closes when that is over.
 
 - After `/clear`, or a new conversation in the same window, it is still the same session. Whoever goes on with any of its
   conversations gets the mailbox. Only in Codex, a new conversation in the same window is a new session, with a mailbox of its

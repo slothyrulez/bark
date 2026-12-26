@@ -1795,6 +1795,91 @@ async fn an_answer_does_not_change_when_the_session_was_there_last() {
     assert_eq!(since, Duration::ZERO);
 }
 
+/// An idle session that somebody stopped has nothing left, but whoever wrote to it before may do so again. The name
+/// leads there as long as an old name would. A session that has it now comes first.
+#[tokio::test]
+async fn a_message_opens_a_mailbox_that_closed_in_the_last_7_days() {
+    let mut node = Node::new().await;
+    let web = name("web");
+    for (days, gets_it) in [(0, true), (6, true), (8, false)] {
+        assert_eq!(node.resume("/src/web", "one").await, "web");
+        assert!(node.ends("web").await, "after {days} days");
+        node.wait(DAY * days).await;
+        let leads = node.store.goes_to(&web, &other(), None).await.unwrap();
+        assert_eq!(leads.is_some(), gets_it, "after {days} days");
+        assert!(node.names().await.is_empty(), "to look opens nothing");
+        let (received, id) = node.handed("web").await;
+        if gets_it {
+            assert_eq!(node.waiting("web").await, [id]);
+            assert_eq!(node.resume("/src/web", "one").await, "web");
+            let acked = node.store.ack(&web, &other(), id).await.unwrap();
+            assert_eq!(acked, Acked::Now);
+            node.leave("web").await;
+        } else {
+            assert_eq!(received, UNKNOWN);
+            assert!(node.names().await.is_empty());
+        }
+    }
+    // Two closed with this name: the last one gets it.
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    assert!(node.ends("web").await);
+    node.wait(DAY).await;
+    assert_eq!(node.resume("/src/web", "two").await, "web");
+    assert!(node.ends("web").await);
+    let (_, id) = node.handed("web").await;
+    assert_eq!(node.resume("/src/web", "two").await, "web");
+    assert_eq!(node.waiting("web").await, [id]);
+    assert_eq!(node.resume("/src/web", "one").await, "web-2");
+}
+
+/// The new name leads there, so the old one does too, for the 7 days that it had. It keeps nobody from taking it.
+#[tokio::test]
+async fn an_old_name_leads_on_to_a_closed_mailbox_unless_somebody_takes_it() {
+    let (web, front) = (name("web"), name("front"));
+    for (days, taken, gets_it) in [(3, false, true), (5, false, false), (3, true, false)] {
+        let case = (days, taken);
+        let mut node = Node::new().await;
+        node.resume("/src/web", "one").await;
+        assert_eq!(node.rename("web", "front").await, Renamed::Done);
+        let its = node.store.leads_to(&front).await.unwrap();
+        node.wait(DAY * 3).await;
+        assert!(node.ends("front").await);
+        // Nobody has swept yet.
+        *node.time.lock().unwrap() += DAY * days;
+        let leads = node.store.goes_to(&web, &other(), None).await.unwrap();
+        assert_eq!(leads.is_some(), gets_it || taken, "{case:?}");
+        node.store.sweep().await.unwrap();
+        assert_eq!(node.store.leads_to(&web).await.unwrap(), None, "{case:?}");
+        if taken {
+            assert_eq!(node.resume("/src/web", "two").await, "web");
+            assert!(node.ends("web").await);
+            // Theirs is closed too, and still the name is not that of the first one.
+            let leads = node.store.goes_to(&web, &other(), None).await.unwrap();
+            assert!(leads.is_some() && leads != its, "{case:?}");
+        }
+        let (_, id) = node.handed("web").await;
+        let front = node.resume("/src/web", "one").await;
+        assert_eq!(front, "front", "{case:?}");
+        let expected = if gets_it { vec![id] } else { vec![] };
+        assert_eq!(node.waiting("front").await, expected, "{case:?}");
+    }
+}
+
+/// Mail does not make it younger, or a name that somebody writes to each day would never be over.
+#[tokio::test]
+async fn the_7_days_begin_when_the_session_was_there_last() {
+    let mut node = Node::new().await;
+    let web = name("web");
+    node.resume("/src/web", "one").await;
+    assert!(node.ends("web").await);
+    node.wait(DAY * 6).await;
+    let (_, id) = node.handed("web").await;
+    node.store.ack(&web, &other(), id).await.unwrap();
+    assert!(node.closes("web").await);
+    node.wait(DAY * 2).await;
+    assert_eq!(node.handed("web").await.0, UNKNOWN);
+}
+
 /// It knows itself under the old name. The mailbox may close once more before it comes back.
 #[tokio::test]
 async fn a_session_hears_once_that_its_mailbox_opened_under_another_name() {

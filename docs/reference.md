@@ -603,7 +603,8 @@ Not connected now, messages wait for them: tests@laptop.
 
 Sends a message, and says what became of each copy. `delivered` means that it is in the other mailbox, not that anybody saw it.
 It does not wait for an answer. If the other session on this machine is closed, the answer says so. If its mailbox is closed too,
-nothing is sent, and the answer says when that session ended.
+the message opens it again and waits there, up to 7 days after the session has ended. After that nothing is sent, and the
+answer says when that was.
 
 | Field | |
 |---|---|

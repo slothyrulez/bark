@@ -97,7 +97,6 @@ async fn close(step: &Connection, position: i64) -> Result<(), StoreError> {
             FROM mailboxes WHERE position = ?1"
         ),
         "DELETE FROM mailboxes WHERE position = ?1",
-        "DELETE FROM forwards WHERE mailbox = ?1",
     ] {
         step.execute(sql, (position,)).await?;
     }
@@ -142,12 +141,21 @@ pub async fn opened(step: &Connection, now: i64, position: i64) -> Result<Sessio
     name_of(step, position).await?.ok_or_else(unreadable)
 }
 
-/// The one that closed last with this name.
+/// The one that closed last with this name, if its session was there after `since`. Or else the one that had it
+/// before, for as long as an old name leads on.
 pub async fn closed_as(
     connection: &Connection,
+    now: i64,
     name: &SessionName,
+    since: i64,
 ) -> Result<Option<i64>, StoreError> {
-    let sql = "SELECT position FROM closed WHERE name = ?1
+    let sql = "SELECT position FROM closed WHERE name = ?1 AND used_at > ?2
         ORDER BY used_at DESC, position DESC LIMIT 1";
-    first(connection.query(sql, (name.to_string(),)).await?).await
+    let its = first(connection.query(sql, (name.to_string(), since)).await?).await?;
+    if its.is_some() {
+        return Ok(its);
+    }
+    let sql = "SELECT position FROM forwards JOIN closed ON position = mailbox
+        WHERE forwards.name = ?1 AND until > ?2";
+    first(connection.query(sql, (name.to_string(), now)).await?).await
 }

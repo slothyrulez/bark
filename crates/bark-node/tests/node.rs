@@ -3334,18 +3334,33 @@ async fn a_new_name_is_still_told_after_a_start_of_the_node() {
     assert_eq!(went_to(&node).await, None, "once");
 }
 
+/// A message opens it for 7 days. After that nothing is sent.
 #[tokio::test]
-async fn a_message_to_a_session_whose_mailbox_is_closed_says_when_that_ended() {
+async fn a_message_to_a_session_whose_mailbox_closed_long_ago_says_when_that_ended() {
+    let (ahead, clock) = movable();
     let root = tempfile::tempdir().unwrap();
-    let has_ended = Arc::new(AtomicBool::new(true));
-    let node = start_closing(&folders(&root), &has_ended, NEVER);
+    let node = start_with(&folders(&root), |node| {
+        node.settled_after(Duration::ZERO, Duration::ZERO)
+            .closes(SOON, NEVER, |_| true)
+            .clock(clock)
+    });
     let (mut api, _) = node.session("/src/api").await;
     let mut web = node.client().await;
     resume(&mut web, "/src/web", "1").await;
     drop(web);
     until_others_are(&mut api, &[]).await;
+    let sent = send(&mut api, "web", "are you there?", None).await;
+    assert_eq!(sent.state, Sent::Delivered);
+    assert_eq!(others(&mut api).await, ["web"]);
+    let mut web = node.client().await;
+    assert_eq!(resume(&mut web, "/src/web", "1").await.as_str(), "web");
+    assert_eq!(texts(&inbox(&mut web).await), ["are you there?"]);
+    assert_eq!(end(&mut web, sent.id).await, Acked::Now);
+    drop(web);
+    until_others_are(&mut api, &[]).await;
+    ahead.store(8 * 24 * 60 * 60, Ordering::Relaxed);
     for (to, why) in [
-        ("web", "the session web ended just now"),
+        ("web", "the session web ended 8 days ago"),
         ("db", "no session has the name db"),
     ] {
         assert_eq!(rejected(&mut api, &to_several(&[to], None)).await, why);
