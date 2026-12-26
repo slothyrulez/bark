@@ -206,9 +206,9 @@ ends well and did nothing does.
 ### `bark-codex setup`
 
 The part for Codex is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup codex` starts
-it alone, with `--write` or `--remove`. It shows what bark needs in Codex: one server, and a file of bark's own that says whether
-bark wakes the sessions. It changes nothing without an option, and each change of the server is made by `codex mcp` itself, so
-the rest of Codex's settings stays as it is.
+it alone, with `--write` or `--remove`; `--wake` and `--no-wake` are only for `bark-codex` itself. It shows what bark needs in
+Codex: one server, and a file of bark's own that says whether bark wakes the sessions. It changes nothing without an option, and
+each change of the server is made by `codex mcp` itself, so the rest of Codex's settings stays as it is.
 
 - `bark-codex setup --write` adds it. From then on bark also wakes an idle session when mail comes for it: each time is a turn on
   your Codex account, and the plan says so before you say yes. If you have turned that off, it stays off
@@ -230,10 +230,11 @@ the rest of Codex's settings stays as it is.
   says so, but not which file that is: Codex does not tell. If that one is bark's, bark is still in Codex: nothing changes, and
   it ends with 1
 - Without a `codex`, `--remove` cannot take the server out. It reads Codex's `config.toml`: if the server is still there it says
-  so, and ends with 1, also when it cannot read the file. If nothing has the name, it ends with 4, which is no fault
-- Without an option it ends with 0 after a plan, with 3 when there is nothing to do, and with 4 when it does not find
-  Codex. A Codex that has bark's server, but where nobody has said yet whether bark wakes, gets a plan for that alone. Neither 3 nor 4 is a fault: by them bark tells the three apart, and `bark setup codex` ends with 0 for each. A fault
-  ends with 1, as everywhere
+  so, and ends with 1, also when it cannot read the file. If nothing has the name, and there was no `bark.toml` either, it ends
+  with 4, which is no fault
+- Without an option it ends with 0 after a plan, with 3 when there is nothing to do, and with 4 when it does not find Codex. A
+  Codex that has bark's server, but where nobody has said yet whether bark wakes, gets a plan for that alone. Neither 3 nor 4 is
+  a fault: by them bark tells the three apart, and `bark setup codex` ends with 0 for each. A fault ends with 1, as everywhere
 
 ```
 $ bark-codex setup
@@ -263,14 +264,15 @@ as `/etc/codex/config.toml`. Setup does not change them: an entry of another bar
 Codex still answers otherwise after a change, setup says so. If you keep Codex somewhere else, with `CODEX_HOME`, the entry
 names that place. `bark-codex --version` says which one this is.
 
-Whether bark wakes a session is in `bark.toml` next to Codex's `config.toml`. Codex does not read that file. Without it bark wakes
-nobody, and `--write` makes one that says `wake = true`. Whatever is there already, `--write` without a word about waking leaves
-as it is. It makes none either while bark's server is turned off in Codex: turn that on, and the next setup shows waking as
-something to do. bark wakes only with a file that it can turn off itself: a plain file, not a link, in
-which `wake` is the only key and is `true`. It wakes nobody with anything else under that name. A plain file without another
-key, such as an empty one or one with `wake = "yes"`, it replaces when you turn waking on or off, and `--remove` deletes it.
-Whatever else is there it neither replaces nor deletes, and says why. A comment in the file is lost when bark writes it again.
-On a full disk `--no-wake` can only empty the file. That is off as well, and stays so.
+Whether bark wakes a session is in `bark.toml` next to Codex's `config.toml`. Codex does not read that file. Without it bark
+wakes nobody, and `--write` makes one that says `wake = true`. Whatever is there already, `--write` without a word about waking
+leaves as it is. It makes none either while bark's server is turned off in Codex: turn that on, and the next setup shows waking
+as something to do. bark wakes only with a file that it can turn off itself: a plain file, not a link, in which `wake` is the
+only key and is `true`. It wakes nobody with anything else under that name. A plain file without another key, such as an empty
+one or one with `wake = "yes"`, it replaces when you turn waking on or off, and `--remove` deletes it. Whatever else is there it
+neither replaces nor deletes, and says why. If it cannot read the file, `--no-wake` and `--remove` end with 1: it may say yes,
+and nobody knows. A comment in the file is lost when bark writes it again. On a full disk `--no-wake` can only empty the file.
+That is off as well, and stays so.
 
 The server and this file are two changes. When one of them fails, setup says what it has done and what not, and ends with 1.
 
@@ -293,7 +295,8 @@ Nothing that Codex prints is in it but the number of its version. Every part of 
 
 Tells a session of Codex that it has mail. bark starts it when mail comes; you do not need it. It ends with 3 when waking is
 turned off, and then does nothing. With 5 Codex did not take the line, as for a subagent: `who` then says no longer that a
-message wakes that session, and bark asks again after a later tool call of it.
+message wakes that session. bark asks again a minute later, if the session has called a tool since then, or else after its next
+tool call.
 
 - `--thread UUID` names the conversation, as Codex does in each call of a tool
 - `--ask` only says whether it would, and starts nothing

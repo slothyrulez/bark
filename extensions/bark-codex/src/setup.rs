@@ -160,7 +160,7 @@ pub fn remove(program: Option<&Path>, place: Option<&str>) -> Result<Said> {
         }
         let still = format!(
             "bark is still in Codex: its server is from another file than {file}, which setup does not change, \
-            so nothing changed"
+            {UNCHANGED}"
         );
         return Err(match held {
             Holds::Other => format!("{still}\n{}", other.trim_end()),
@@ -385,24 +385,46 @@ fn serves(
 /// What the user's file has for the server `bark`, if anything, or why that cannot be said. No file has
 /// nothing.
 fn entry(settings: &Path) -> std::result::Result<Option<toml::Value>, String> {
-    let file = table(settings, LONGEST)?.unwrap_or_default();
+    let file = table(settings, LONGEST).map_err(|no| no.why)?;
+    let file = file.unwrap_or_default();
     let entry = file
         .get("mcp_servers")
         .and_then(|servers| servers.get("bark"));
     Ok(entry.cloned())
 }
 
+/// Why it cannot be said what a file holds, for after its path.
+pub struct NoTable {
+    pub why: String,
+    /// The system does not let bark read it, so it may hold anything.
+    pub is_unread: bool,
+}
+
+impl From<&str> for NoTable {
+    fn from(why: &str) -> Self {
+        Self {
+            why: why.into(),
+            is_unread: false,
+        }
+    }
+}
+
 /// What a file in the folder of Codex holds, if it is there.
 ///
 /// Only a file is read, and only as far as such a file is ever long: a pipe under that name would never end,
 /// and a start of a file is not what it holds.
-pub fn table(file: &Path, longest: u64) -> std::result::Result<Option<toml::Table>, String> {
+pub fn table(file: &Path, longest: u64) -> std::result::Result<Option<toml::Table>, NoTable> {
     let text = match read_file(file, longest) {
         Ok(Some(text)) => text,
         Ok(None) => return Ok(None),
         Err(NotRead::NotAFile) => return Err("is not a file".into()),
         Err(NotRead::TooLong) => return Err("is too long for a file of Codex".into()),
-        Err(NotRead::Failed(error)) => return Err(format!("cannot be read ({error})")),
+        Err(NotRead::Failed(error)) => {
+            return Err(NoTable {
+                why: format!("cannot be read ({error})"),
+                is_unread: true,
+            });
+        }
     };
     let text = String::from_utf8(text).map_err(|_| "is not TOML")?;
     Ok(Some(text.parse().map_err(|_| "is not TOML")?))

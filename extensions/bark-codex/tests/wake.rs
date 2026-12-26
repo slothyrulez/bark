@@ -225,6 +225,17 @@ fn it_says_that_nothing_wakes_the_session_without_a_codex() {
     }
 }
 
+/// It may be run, but the system does not start it. That is no refusal by Codex: asking again would not help.
+#[test]
+fn a_codex_that_does_not_start_is_a_fault_and_not_a_not_yet() {
+    let user = User::new("exit 0");
+    write_program(&user.path("bin/codex"), "#!/no/such/shell\n");
+    let ran = user.wakes(&["--thread", THREAD]);
+    assert_eq!(code(&ran), 1, "{ran:?}");
+    let why = String::from_utf8(ran.stderr).unwrap();
+    assert_eq!(why, "bark: `codex` does not start\n");
+}
+
 /// A Codex that hangs is ended before bark's patience is over: bark may be gone by then.
 #[test]
 fn it_ends_a_codex_that_hangs_in_time() {

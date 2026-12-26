@@ -976,7 +976,7 @@ fn it_never_has_codex_take_out_what_is_not_barks() {
             let before = home.settings();
             let still = format!(
                 "bark: bark is still in Codex: its server is from another file than {}, which setup does not change, \
-                so nothing changed\n",
+                so nothing changed in Codex's servers\n",
                 config.display()
             );
             let stays = match settings {
@@ -1790,7 +1790,7 @@ fn a_switch_that_is_not_a_plain_file_of_bark_stays_and_wakes_nobody() {
     type Make = fn(&Path);
     let on = "wake = true\n";
     let more = "holds more than bark writes";
-    let cases: [(&str, Make); 8] = [
+    let cases: [(&str, Make); 7] = [
         (more, |at| {
             fs::write(at, "wake = true\nzebra = 1\n").unwrap()
         }),
@@ -1800,10 +1800,6 @@ fn a_switch_that_is_not_a_plain_file_of_bark_stays_and_wakes_nobody() {
         ("is not a file", |at| fs::create_dir(at).unwrap()),
         ("is too long", |at| {
             fs::write(at, format!("wake = true\n{}", "#\n".repeat(4096))).unwrap()
-        }),
-        ("cannot be read", |at| {
-            fs::write(at, "wake = true\n").unwrap();
-            fs::set_permissions(at, Permissions::from_mode(0o000)).unwrap();
         }),
         ("is a link", |at| {
             symlink(at.with_file_name("real.toml"), at).unwrap()
@@ -1859,6 +1855,41 @@ fn a_switch_that_is_not_a_plain_file_of_bark_stays_and_wakes_nobody() {
             on
         );
     }
+}
+
+/// It may say yes: then bark wakes again as soon as somebody can read it. So nobody hears that waking is off for
+/// good, and the rest goes on.
+#[test]
+fn a_switch_that_cannot_be_read_is_a_fault_for_whoever_wants_waking_off() {
+    let home = Home::new();
+    home.works(&["--write"]);
+    let mode = |mode| fs::set_permissions(home.switch(), Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    let unread = format!("{} cannot be read (", home.switch().display());
+    for args in [&[][..], &["--write"]] {
+        let said = home.works(args);
+        assert!(said.contains(&unread), "{args:?}: {said}");
+    }
+    let refused = home.fails(&["--write", "--wake"]);
+    assert!(refused.contains(&unread), "{refused}");
+    let fault = "), so it stays, and bark cannot tell whether it turns waking on\n";
+    let is_said = |why: &str| {
+        assert!(why.starts_with(&format!("bark: {unread}")), "{why}");
+        assert!(why.ends_with(fault), "{why}");
+    };
+    is_said(&home.fails(&["--write", "--no-wake"]));
+    // The server goes all the same. And it is no less a fault when there is no server.
+    for is in ["bark is no longer in Codex", "bark is not in Codex"] {
+        let ran = run(&mut home.command(&["--remove"]));
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        let said = String::from_utf8(ran.stdout).unwrap();
+        assert!(said.starts_with(is), "{said}");
+        is_said(&String::from_utf8(ran.stderr).unwrap());
+    }
+    mode(0o600);
+    assert_eq!(home.turned().unwrap(), "wake = true");
+    let gone = home.works(&["--remove"]);
+    assert!(gone.starts_with("Waking is off: "), "{gone}");
 }
 
 /// Whoever wants bark to stop shall not have to mend something else first. Only the switch changes then.

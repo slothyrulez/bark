@@ -11,7 +11,7 @@ use bark_client::{ASK_SLACK, Unanswered, WAKE_PATIENCE, is_uuid, shown, tell};
 use rustix::fs::OFlags;
 
 use crate::Result;
-use crate::setup;
+use crate::setup::{self, NoTable};
 
 /// The one thing in the file.
 const KEY: &str = "wake";
@@ -57,7 +57,7 @@ impl Switch {
 
     /// What the file holds, if it is there. Only one that bark may replace: it must not wake with a file that it
     /// cannot turn off. `Err` with the reason for any other, which is somebody's.
-    fn holds(&self) -> std::result::Result<Option<toml::Table>, String> {
+    fn holds(&self) -> std::result::Result<Option<toml::Table>, NoTable> {
         if self.0.is_symlink() {
             return Err("is a link".into());
         }
@@ -77,7 +77,7 @@ impl Switch {
         let says = match self.holds() {
             Ok(None) => Some(false),
             Ok(Some(all)) => all.get(KEY).and_then(toml::Value::as_bool),
-            Err(why) => return Waking::Odd(why),
+            Err(no) => return Waking::Odd(no.why),
         };
         match says {
             Some(true) => Waking::On,
@@ -88,13 +88,28 @@ impl Switch {
 
     /// Why the file is left alone, if it must be, for after its path.
     pub fn stays(&self) -> Option<String> {
-        self.holds().err()
+        self.holds().err().map(|no| no.why)
+    }
+
+    /// Why the file is left alone by somebody who wants waking off, if it must be. `Err` when bark cannot read it:
+    /// it may say yes, and then bark wakes as soon as somebody can.
+    fn stays_for_good(&self) -> Result<Option<String>> {
+        match self.holds() {
+            Ok(_) => Ok(None),
+            Err(no) if no.is_unread => Err(format!(
+                "{} {}, so it stays, and bark cannot tell whether it turns waking on",
+                self.shown(),
+                no.why
+            )
+            .into()),
+            Err(no) => Ok(Some(no.why)),
+        }
     }
 
     /// Turns it off, whatever else is wrong with Codex or with bark, and so that it stays off. `false` when the
     /// file is somebody's: it stays, and wakes nobody either.
     pub fn turn_off(&self) -> Result<bool> {
-        if self.stays().is_some() {
+        if self.stays_for_good()?.is_some() {
             return Ok(false);
         }
         let Err(error) = self.turn(false) else {
@@ -197,7 +212,7 @@ impl Switch {
     /// if there was none.
     pub fn remove(&self) -> Result<Option<String>> {
         let file = self.shown();
-        if let Some(why) = self.stays() {
+        if let Some(why) = self.stays_for_good()? {
             return Ok(Some(format!(
                 "{file} {why}, so it stays. bark wakes nobody with it.\n"
             )));

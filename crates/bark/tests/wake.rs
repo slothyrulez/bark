@@ -257,8 +257,12 @@ fn a_session_that_codex_refuses_to_wake_is_not_said_to_wake() {
     // For a moment that is so after any wake.
     std::thread::sleep(NEVER_YET);
     only_runs(&mut api, "here");
-    // It still has the message.
-    assert_eq!(here.inbox()["messages"][0]["text"], "1");
+    // It still has the message. And a session that was woken would wait for mail again once it has listed, so
+    // that a message is said to wake it.
+    let listed = calls(&mut here, "inbox", &json!({}), Some(THREAD));
+    assert!(listed.contains("\"text\":\"1\""), "{listed}");
+    std::thread::sleep(NEVER);
+    only_runs(&mut api, "here");
 }
 
 /// One that says that it wakes, and each time that it cannot yet, is not started in a loop: the pause is between
