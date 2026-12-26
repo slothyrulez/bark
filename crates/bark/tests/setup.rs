@@ -337,8 +337,15 @@ fn a_server_of_somebody_else_with_its_name_is_left_alone() {
         let home = Home::with(SETTINGS);
         let server = json!({"mcpServers": {"bark": theirs}});
         fs::write(home.path("claude/.claude.json"), server.to_string()).unwrap();
-        let why = home.fails(&["--write"]);
-        assert!(why.contains("another server"), "{why}");
+        // By name too: then nobody looks before the part writes.
+        for args in [&["--write"][..], &["claude", "--write"]] {
+            let why = home.fails(args);
+            assert!(why.contains("another server"), "{why}");
+            assert_eq!(
+                (home.read(), home.calls()),
+                (SETTINGS.into(), String::new())
+            );
+        }
         // `--remove` takes out what is bark's, and names what stays.
         let stays = format!(
             "The server `bark` in {} is not bark's and stays: take it out by hand if it shall go.\n",
