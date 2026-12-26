@@ -1066,6 +1066,7 @@ fn without_codex_it_says_what_is_left_of_bark() {
     for other in [
         "model = \"o\"\n",
         "[mcp_servers.bark]\ncommand = \"dog\"\nargs = [\"mcp\"]\n",
+        "[mcp_servers.bark]\ncommand = \"/bin/bark\"\nargs = [\"at\", \"cats\"]\n",
     ] {
         fs::write(&config, other).unwrap();
         no_fault();

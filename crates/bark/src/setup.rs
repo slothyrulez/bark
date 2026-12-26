@@ -307,11 +307,11 @@ fn write(
             tell(&format!("== {}\n\n", agent.name));
         }
         // The yes was for what was shown, and that may be a while ago.
-        match if asks {
-            again(agent, plan)
-        } else {
-            Again::Same
-        } {
+        let now = match asks {
+            true => again(agent, plan),
+            false => Again::Same,
+        };
+        match now {
             Again::Same => match extension::waits(agent.word, &["setup", "--write"]) {
                 Ok(0) => {
                     set(agent.word, Stands::In);

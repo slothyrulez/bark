@@ -1028,6 +1028,16 @@ fn a_plan_that_changed_after_the_yes_is_not_carried_out() {
     );
     assert_eq!(seen.status.code(), Some(1));
     assert_eq!(parts.calls("claude"), ["plan", "plan"]);
+
+    // Or its agent program is gone.
+    let parts = only_claude();
+    let once = "[ ! -e \"$dir/asked\" ] || exit 4\n: > \"$dir/asked\"\n";
+    parts.does("claude", "plan", once);
+    let seen = parts.at_terminal(&["--write"], Some("y\n"));
+    let gone = "y\n\nbark leaves Claude Code out: `claude` is not on the PATH any more, so nothing changed there\n";
+    assert!(seen.terminal.ends_with(gone), "{seen:?}");
+    assert_eq!(seen.status.code(), Some(1));
+    assert_eq!(parts.calls("claude"), ["plan", "plan"]);
 }
 
 /// Whoever reads along may go away, as `head` does. What was begun is done to its end all the same: also what goes

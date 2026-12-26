@@ -589,6 +589,24 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
     }
     assert!(user.works(BARK, &["--remove"]).contains("no longer"));
 
+    // Without a Claude Code, and with nothing of bark's to take out, `--remove` has a number of its own. Not where
+    // it has something else to say: bark, which asks every part, keeps quiet about that number.
+    let bin = user.root.path().join("bin");
+    let claude = fs::read_to_string(bin.join("claude")).unwrap();
+    fs::remove_file(bin.join("claude")).unwrap();
+    let removes = || {
+        let ran = user.setup(BARK, &["--remove"]);
+        (ran.status.code(), String::from_utf8(ran.stdout).unwrap())
+    };
+    let none = "bark is not in Claude Code, and `claude` is not on the PATH.\n";
+    assert_eq!(removes(), (Some(4), none.to_owned()));
+    let similar = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "nice bark hook wait"}]}]}});
+    fs::write(user.settings(), similar.to_string()).unwrap();
+    let (code, said) = removes();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("also runs bark"), "{said}");
+    user.claude(claude.trim_start_matches("#!/bin/sh\n"));
+
     // There is no Claude Code, and nothing is to do: nobody misses it.
     fs::write(user.servers(), server.to_string()).unwrap();
     fs::write(user.settings(), settings.to_string()).unwrap();
