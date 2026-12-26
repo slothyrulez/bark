@@ -189,11 +189,13 @@ impl Store {
             }
             drop(rows);
             let last = messages.last().map_or(part.after, |last| last.position);
-            let sql = "UPDATE inbox SET seen = 1, announced = 1, listed_at = ?4
-                WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
-                AND ended_at IS NULL AND seen = 0 AND position > ?2 AND position <= ?3";
-            let row = (of.as_str(), part.after, last, now);
-            change(step, now, Step::Listed, Way::Received, sql, row).await?;
+            if messages.iter().any(|it| !it.seen) {
+                let sql = "UPDATE inbox SET seen = 1, announced = 1, listed_at = ?4
+                    WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
+                    AND ended_at IS NULL AND seen = 0 AND position > ?2 AND position <= ?3";
+                let row = (of.as_str(), part.after, last, now);
+                change(step, now, Step::Listed, Way::Received, sql, row).await?;
+            }
             let sql = "SELECT count(*) FROM inbox
                 WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
                 AND ended_at IS NULL AND position > ?2";
@@ -390,6 +392,10 @@ impl Store {
 /// Ends what waited too long. Everything that looks at a mailbox starts with this. Whether it ended
 /// any.
 pub async fn expire_received(connection: &Connection, now: i64) -> Result<bool, StoreError> {
+    let sql = "SELECT count(*) FROM inbox WHERE ended_at IS NULL AND expires_at <= ?1";
+    if count(connection, sql, (now,)).await? == 0 {
+        return Ok(false);
+    }
     let sql = "UPDATE inbox SET state = ?2, ended_at = ?1, message = NULL
         WHERE ended_at IS NULL AND expires_at <= ?1";
     let row = (now, word(State::Expired));

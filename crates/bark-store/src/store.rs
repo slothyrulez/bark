@@ -406,11 +406,16 @@ async fn version(connection: &Connection) -> Result<i64, StoreError> {
 }
 
 /// Saves everything `work` writes, or nothing.
+///
+/// Deferred: with a statement that could write, it becomes a transaction that writes, and Turso may sync the log at
+/// the end of each of those, also when nothing was written. On a slow disk that takes long, so `work` looks first.
+/// No other writer can come between the two: only the node opens the database, once, while it holds the lock of the
+/// folder.
 pub(crate) async fn whole<T>(
     connection: &mut Connection,
     work: impl AsyncFnOnce(&Connection) -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
-    let mut step = Transaction::new(connection, TransactionBehavior::Immediate).await?;
+    let mut step = Transaction::new(connection, TransactionBehavior::Deferred).await?;
     let mut result = work(&step).await;
     if result.is_ok()
         && let Err(error) = step.execute("COMMIT", ()).await

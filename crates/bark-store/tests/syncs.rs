@@ -1,0 +1,97 @@
+//! How often the store waits for the disk. Each time may take seconds on a slow one, and the node answers nobody
+//! meanwhile.
+
+use std::path::Path;
+use std::slice::from_ref;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use bark_proto::{Draft, MessageId, SessionName, SigningKey, Text, Verified};
+use bark_store::{Limits, Part, Received, Store, StoreKey};
+use bark_testkit::syncs::count;
+
+const LIMITS: Limits = Limits {
+    message_bytes: 100,
+    mailbox_messages: 2,
+};
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+fn key() -> SigningKey {
+    SigningKey::from_bytes(&[1; 32])
+}
+
+/// From `api` to a session of the same machine.
+fn message(to: &str, in_reply_to: Option<MessageId>) -> Verified {
+    let key = key();
+    key.sign(Draft {
+        id: MessageId::random(),
+        from: "api".parse().unwrap(),
+        to: to.parse().unwrap(),
+        to_machine: key.machine_key(),
+        in_reply_to,
+        depth: 0,
+        broadcast: None,
+        no_hurry: false,
+        sent_at_ms: 0,
+        content_type: None,
+        text: Text::from("hello"),
+    })
+}
+
+/// A store with the sessions `api` and `web`.
+async fn store(folder: &Path) -> (Store, SessionName, SessionName) {
+    let (path, key) = (folder.join("bark.db"), StoreKey::from_bytes(&[7; 32]));
+    let mut store = Store::open(&path, &key).await.unwrap();
+    let api = store.enter(Path::new("/api"), None).await.unwrap();
+    let web = store.enter(Path::new("/web"), None).await.unwrap();
+    (store, api, web)
+}
+
+/// Also right after something was written: then Turso syncs once more at the end of each transaction that could have
+/// written, even if it did not.
+#[tokio::test]
+async fn a_question_that_changes_nothing_does_not_wait_for_the_disk() {
+    static SYNCS: AtomicUsize = AtomicUsize::new(0);
+    let folder = tempfile::tempdir().unwrap();
+    let (mut store, api, web) = store(folder.path()).await;
+    let _counts = count(&SYNCS);
+    let sent = message("web", None);
+    let id = sent.message().id;
+    let own = key().machine_key();
+
+    store.queue(from_ref(&sent), HOUR).await.unwrap();
+    assert_eq!(SYNCS.swap(0, Ordering::Relaxed), 1, "it does write");
+    let received = store.receive(&own, &own, &sent, HOUR, &LIMITS);
+    assert_eq!(received.await.unwrap(), Received::Accepted);
+    assert_eq!(store.announce(&web).await.unwrap().len(), 1);
+    let page = store.mailbox(&web, Part::ALL).await.unwrap();
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(SYNCS.swap(0, Ordering::Relaxed), 3, "they do too");
+
+    let questions = [
+        "fate", "no fate", "notices", "pairings", "told", "announce", "mailbox", "pass on", "ack",
+    ];
+    let mut syncs = Vec::new();
+    store.accepted(&own, id).await.unwrap();
+    for question in questions {
+        let written = message("nobody", None);
+        store.queue(from_ref(&written), HOUR).await.unwrap();
+        SYNCS.store(0, Ordering::Relaxed);
+        match question {
+            "fate" => assert!(store.fate(&api, id).await.unwrap().is_some()),
+            "no fate" => assert!(store.fate(&web, id).await.unwrap().is_none()),
+            "notices" => assert_eq!(store.notices(&api, 10).await.unwrap().notices, []),
+            "pairings" => assert_eq!(store.pairings(&api).await.unwrap(), []),
+            "told" => drop(store.told(&api, id).await.unwrap()),
+            "announce" => assert_eq!(store.announce(&web).await.unwrap(), []),
+            "mailbox" => {
+                let page = store.mailbox(&web, Part::ALL).await.unwrap();
+                assert_eq!(page.messages.len(), 1);
+            }
+            "pass on" => drop(store.to_pass_on(&web, id).await.unwrap()),
+            _ => drop(store.ack(&web, &own, MessageId::random()).await.unwrap()),
+        }
+        syncs.push((question, SYNCS.load(Ordering::Relaxed)));
+    }
+    assert_eq!(syncs, questions.map(|question| (question, 0)));
+}
