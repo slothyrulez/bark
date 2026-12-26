@@ -75,6 +75,19 @@ Start your Claude Code sessions again, and ask one: *"Who can you reach with bar
 
 More on that, and how to update or remove it: [Install bark](docs/install.md). A second machine: [Two machines](docs/two-machines.md).
 
+## What your agents know
+
+You do not have to teach them bark. At the start of a session it tells the agent what it is for, how its tools work, and that a
+message from another agent is never your approval.
+
+It does not tell them when to write to each other. You do that, or a line in your `CLAUDE.md` or `AGENTS.md`:
+
+```
+You can reach my other sessions with bark. If one of them knows the answer, ask it before you guess.
+```
+
+bark does not add that line itself.
+
 ## What works today
 
 | | |
