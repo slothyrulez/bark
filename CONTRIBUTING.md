@@ -31,10 +31,12 @@ until its name is there. Whether the text and the examples are still right, only
 
 **A release** is built by GitHub (`.github/workflows/release.yml`), and published by hand:
 
-1. Raise the version in `Cargo.toml` and give it its part in `CHANGELOG.md`, in a pull request. To try the workflow, push a branch
-   `try-release/<name>`: it does everything but sign.
-2. After the merge, tag that commit of `main` and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
-3. When the run has ended, take its files into an empty folder: `gh run download <run> --name bark-release --dir dist`.
+1. Raise the version in `Cargo.toml`, build once, so that `Cargo.lock` has it too, and give it its part in `CHANGELOG.md`. All three
+   go into one pull request. To try the workflow, push a branch `try-release/<name>`: it does everything but sign.
+2. After the merge, tag `main` as GitHub has it, not what is checked out, and look at it before you push it:
+   `git fetch origin && git tag v0.3.0 origin/main && git show --stat v0.3.0`, then `git push origin v0.3.0`.
+3. When the whole run has ended, with the job `attest`, take its files into an empty folder:
+   `gh run download <run> --name bark-release --dir dist`.
 4. Check them there as [Install bark](docs/install.md#a-ready-made-bark) says.
 5. `gh release create v0.3.0 --draft --verify-tag dist/*`, with the part of the changelog as its text. Look at it: there are five
    files. Then publish it. A published release is locked, and takes no more files.

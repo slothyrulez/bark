@@ -8,7 +8,7 @@ You need the archive for your computer, `SHA256SUMS` and `install.sh` from one
 | Your computer | Archive |
 |---|---|
 | Linux, Intel or AMD | `bark-x86_64-unknown-linux-musl.tar.gz` |
-| Linux, ARM | `bark-aarch64-unknown-linux-musl.tar.gz` (built, but nobody has run it yet) |
+| Linux, ARM | `bark-aarch64-unknown-linux-musl.tar.gz` (from 0.3.0 on, GitHub tries it before each release. We do not use it ourselves yet) |
 | Mac with an Apple chip | `bark-aarch64-apple-darwin.tar.gz` |
 
 ```
@@ -28,13 +28,13 @@ of GitHub, you can check that before you run the script, here for 0.3.0:
 ```
 gh attestation verify SHA256SUMS --repo slothyrulez/bark \
   --signer-workflow slothyrulez/bark/.github/workflows/release.yml --source-ref refs/tags/v0.3.0
-sha256sum -c --ignore-missing SHA256SUMS    # on a Mac: shasum -a 256 -c --ignore-missing SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-The second line must say `OK` for the archive and for `install.sh`. Together they say that both files come from the release
-workflow of this repository, at the commit of that tag. They do not say that the code is good, nor that you would get the same
-file if you built it yourself. Without `gh` you can still compare the checksums, which is worth less: they come from the same place
-as the files.
+On a Mac, the second line is `shasum -a 256 -c --ignore-missing SHA256SUMS`. It must say `OK` for the archive and for
+`install.sh`. Together they say that both files come from the release workflow of this repository, at the commit of that tag.
+They do not say that the code is good, nor that you would get the same file if you built it yourself. Without `gh` you can still
+compare the checksums, which is worth less: they come from the same place as the files.
 
 **The program carries the list of its libraries.** With [cargo-audit](https://crates.io/crates/cargo-audit) you can look for known
 security holes in it at any time: `cargo audit bin ~/.local/bin/bark`.
