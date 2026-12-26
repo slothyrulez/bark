@@ -227,6 +227,44 @@ fn an_extension_that_can_wake_no_more_for_now_is_asked_again_too() {
     assert_eq!(asked(&extension, 4)[2..], [ask, wake]);
 }
 
+/// After it said that it wakes, an update may take its file away for a moment, or leave one that cannot be started.
+/// What did not start has told nobody: others see that a message does not wake the session, and the mail that came
+/// wakes it once bark has asked again. For that the session need not call anything after the mail: it did after
+/// bark had asked the last time.
+#[test]
+fn a_wake_that_did_not_start_has_told_nobody_and_is_made_up_for() {
+    let sessions = ["gone", "not to be run"].map(|case| {
+        let place = Place::new();
+        let extension = StandIn::new("codex");
+        let mut here = woken_by(&place, &extension);
+        let mut api = other(&place);
+        waits(&mut here, &mut api, Some(THREAD));
+        calls(&mut here, "who", &json!({}), Some(THREAD));
+        let lies = extension.bark().with_file_name("bark-codex");
+        let away = lies.with_file_name("away");
+        std::fs::rename(&lies, &away).unwrap();
+        if case == "not to be run" {
+            std::fs::write(&lies, "").unwrap();
+        }
+        let sent = Instant::now();
+        sends(&mut api, "here", "1");
+        only_runs(&mut api, "here");
+        std::thread::sleep(NEVER_YET);
+        only_runs(&mut api, "here");
+        std::fs::rename(&away, &lies).unwrap();
+        (case, place, extension, here, sent)
+    });
+    for (case, _place, extension, _here, sent) in sessions {
+        poll_until_for("the session to be woken", ASKED_AGAIN, || {
+            extension.asked().len() > 2
+        });
+        assert!(sent.elapsed() >= NOT_YET, "{case}: {:?}", sent.elapsed());
+        let ask = extension.got("wake --ask", Some(THREAD));
+        let wake = extension.got("wake", Some(THREAD));
+        assert_eq!(extension.asked(), [ask.clone(), ask, wake], "{case}");
+    }
+}
+
 /// One that says that it wakes, and each time that it cannot yet, is not started in a loop: the pause is between
 /// two times that bark asks, whatever came in between.
 #[test]

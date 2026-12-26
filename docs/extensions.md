@@ -196,6 +196,8 @@ a session that runs. No extension that comes with bark does that yet.
   longer that a message wakes the session, bark asks `--ask` again in the same way, not sooner, and when that ends with 0, the
   mail that came wakes the session. Do not end so if you never wake: bark would start you again for as long as the session
   works.
+- **A `wake` that does not start counts as 5.** An update may have taken the file away for a moment. Nobody was told, so bark
+  asks again in the same way. If the file still does not start then, bark asks no more in this `bark mcp`.
 - **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds, as for
   `--version` before it. No answer by then counts as 5, because the computer may only have been busy. When a signal ends
   `bark mcp` meanwhile, bark does not end the extension: one that hangs then runs on.
