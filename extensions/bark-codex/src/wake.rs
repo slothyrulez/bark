@@ -7,13 +7,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use bark_client::{ASK_SLACK, NotRead, WAKE_PATIENCE, is_uuid, read_file};
+use bark_client::{ASK_SLACK, WAKE_PATIENCE, is_uuid, read_file, shown};
 
 use crate::Result;
 use crate::setup;
 
 /// Whether bark wakes a session where nobody has said yes or no.
 const BY_ITSELF: bool = false;
+/// The one thing in the file.
+const KEY: &str = "wake";
 
 /// What the session gets, always the same: nothing of a message is in it, and not who wrote one. It comes as the
 /// user's own words, so it says that it is not. And Codex may keep it for days: it is true then too.
@@ -39,7 +41,7 @@ pub struct Switch(PathBuf);
 pub enum Waking {
     On,
     Off,
-    /// The file is there, and says neither.
+    /// The file is there, and says neither. Then bark wakes nobody.
     Odd,
 }
 
@@ -49,25 +51,36 @@ impl Switch {
         Self(folder.join("bark.toml"))
     }
 
-    pub fn file(&self) -> &Path {
-        &self.0
+    /// What the file holds, if it is there. `Err` for one that cannot be read or understood.
+    fn holds(&self) -> std::result::Result<Option<toml::Table>, ()> {
+        /// bark writes a few lines.
+        const LONGEST: u64 = 4096;
+        let Some(text) = read_file(&self.0, LONGEST).map_err(|_| ())? else {
+            return Ok(None);
+        };
+        let text = String::from_utf8(text).map_err(|_| ())?;
+        text.parse().map(Some).map_err(|_| ())
     }
 
     pub fn stands(&self) -> Waking {
-        /// Of this file, bark reads no more: it writes one line.
-        const LONGEST: u64 = 4096;
-        let text = match read_file(&self.0, LONGEST) {
-            Ok(Some(text)) => text,
-            Ok(None) if BY_ITSELF => return Waking::On,
-            Ok(None) => return Waking::Off,
-            Err(NotRead::NotAFile | NotRead::TooLong | NotRead::Failed(_)) => return Waking::Odd,
+        let says = match self.holds() {
+            Ok(None) => Some(BY_ITSELF),
+            Ok(Some(all)) => all.get(KEY).and_then(toml::Value::as_bool),
+            Err(()) => None,
         };
-        let text = String::from_utf8(text).unwrap_or_default();
-        let wake = text.parse::<toml::Table>().ok();
-        match wake.and_then(|all| all.get("wake")?.as_bool()) {
+        match says {
             Some(true) => Waking::On,
             Some(false) => Waking::Off,
             None => Waking::Odd,
+        }
+    }
+
+    /// Why the file is left alone, if it must be: what bark did not write is somebody's.
+    pub fn stays(&self) -> Option<String> {
+        let ours = |all: &toml::Table| all.keys().all(|key| key == KEY);
+        match self.holds() {
+            Ok(all) if all.as_ref().is_none_or(ours) => None,
+            _ => Some(format!("{} holds more than bark writes", self.shown())),
         }
     }
 
@@ -76,19 +89,28 @@ impl Switch {
         let new = self.0.with_extension("toml.new");
         let text = format!(
             "# Whether bark starts a turn in an idle session of Codex when mail comes for it.\n\
-            # `bark-codex setup --write` writes this, with `--wake` or with `--no-wake`.\nwake = {on}\n"
+            # `bark-codex setup --write` writes this, with `--wake` or with `--no-wake`.\n{KEY} = {on}\n"
         );
         let written = fs::write(&new, text).and_then(|()| fs::rename(&new, &self.0));
         Ok(written.map_err(|error| self.failed("write", &error))?)
     }
 
-    pub fn remove(&self) -> Result<()> {
+    /// Deletes it, and says so if it stays.
+    pub fn remove(&self) -> Result<String> {
+        if let Some(why) = self.stays() {
+            return Ok(format!("{why}, so it stays.\n"));
+        }
         match fs::remove_file(&self.0) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 Err(self.failed("delete", &error).into())
             }
-            _ => Ok(()),
+            _ => Ok(String::new()),
         }
+    }
+
+    /// Its path, for a sentence.
+    pub fn shown(&self) -> String {
+        shown::path(&self.0)
     }
 
     fn failed(&self, what: &str, error: &std::io::Error) -> String {

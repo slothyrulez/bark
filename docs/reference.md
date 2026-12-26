@@ -172,7 +172,7 @@ codex mcp add bark -- /home/you/.local/bin/bark mcp
 
 Codex keeps it in /home/you/.codex/config.toml.
 `bark setup codex --write` adds it, and `bark setup codex --remove` takes it out again.
-bark does not wake a Codex session: it sees its mail when it calls `inbox`. `bark-codex setup --write --wake` turns that on.
+bark does not wake a Codex session: it sees its mail when it calls `inbox`. `bark-codex setup --write --wake` turns that on, in /home/you/.codex/bark.toml.
 ```
 
 It leaves a server `bark` alone that is not bark's. An entry that starts another bark is replaced only if Codex's `config.toml`
@@ -189,7 +189,8 @@ Codex still answers otherwise after a change, setup says so. If you keep Codex s
 names that place. `bark-codex --version` says which one this is.
 
 Whether bark wakes a session is in `bark.toml` next to Codex's `config.toml`. Codex does not read that file. `--write` without a
-word about waking leaves it as it is.
+word about waking leaves it as it is. When it cannot be read or does not say `true` or `false`, bark wakes nobody. A file of that
+name with more in it than bark writes is neither replaced nor deleted, and setup says so.
 
 ### `bark-codex state`
 

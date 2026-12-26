@@ -93,8 +93,7 @@ pub fn remove(program: Option<&Path>) -> Result<String> {
     let found = || server(&agent, None, place.as_deref());
     let switch = Switch::of(&folder(place.as_deref())?);
     if found()? == Server::Missing {
-        switch.remove()?;
-        return Ok("bark is not in Codex.\n".into());
+        return Ok(format!("bark is not in Codex.\n{}", switch.remove()?));
     }
     codex(&agent, &REMOVE)?;
     if found()? != Server::Missing {
@@ -111,15 +110,25 @@ pub fn remove(program: Option<&Path>) -> Result<String> {
         )
         .into());
     }
-    switch.remove()?;
-    Ok("bark is no longer in Codex. Sessions that are open now keep it until they end.\n".into())
+    Ok(format!(
+        "bark is no longer in Codex. Sessions that are open now keep it until they end.\n{}",
+        switch.remove()?
+    ))
 }
 
 /// Shows what bark needs in Codex, or adds it, and says what came of it. Then whether bark wakes a session, after
 /// `wake` has turned that on or off: only when the server is there, which does it.
 pub fn setup(write: bool, program: &Path, wake: Option<bool>) -> Result<Said> {
-    let mut said = serves(write, program)?;
+    // Before all else: only Codex keeps its servers, so without it there is nothing to say or to do, whatever
+    // else is wrong. Looked for once, and then started by this path.
+    let agent = self::program()?;
     let switch = Switch::of(&folder(place()?.as_deref())?);
+    if wake.is_some()
+        && let Some(why) = switch.stays()
+    {
+        return Err(format!("{why}, so nothing changed").into());
+    }
+    let mut said = serves(&agent, write, program)?;
     if let Some(on) = wake {
         switch.turn(on)?;
     }
@@ -127,13 +136,14 @@ pub fn setup(write: bool, program: &Path, wake: Option<bool>) -> Result<Said> {
         Waking::On => "bark wakes an idle Codex session when mail comes for it. Each time is a turn on your \
             account. `bark-codex setup --write --no-wake` turns that off.\n"
             .into(),
-        Waking::Off => "bark does not wake a Codex session: it sees its mail when it calls `inbox`. \
-            `bark-codex setup --write --wake` turns that on.\n"
-            .into(),
+        Waking::Off => format!(
+            "bark does not wake a Codex session: it sees its mail when it calls `inbox`. `bark-codex setup \
+            --write --wake` turns that on, in {}.\n",
+            switch.shown()
+        ),
         Waking::Odd => format!(
-            "bark does not wake a Codex session: {} does not say whether it may. `bark-codex setup --write` \
-            writes that file again, with `--wake` or with `--no-wake`.\n",
-            path(switch.file())
+            "bark does not wake a Codex session: {} does not say whether it may.\n",
+            switch.shown()
         ),
     });
     if wake == Some(true) {
@@ -144,14 +154,11 @@ pub fn setup(write: bool, program: &Path, wake: Option<bool>) -> Result<Said> {
 }
 
 /// The part of `setup` about the server.
-fn serves(write: bool, program: &Path) -> Result<Said> {
-    // Before all else: only Codex keeps its servers, so without it there is nothing to say or to do, whatever
-    // else is wrong. Looked for once, and then started by this path.
-    let agent = self::program()?;
+fn serves(agent: &Path, write: bool, program: &Path) -> Result<Said> {
     let program = checked(program)?;
     let place = place()?;
     let place = place.as_deref();
-    let found = || server(&agent, Some(program), place);
+    let found = || server(agent, Some(program), place);
     let settings = settings(place)?;
     let file = path(&settings);
     let replaced = match found()? {
@@ -195,7 +202,7 @@ fn serves(write: bool, program: &Path) -> Result<Said> {
     if !write {
         return Ok(Said::change(plan(&add, replaced.as_deref(), &file)));
     }
-    codex(&agent, &add)?;
+    codex(agent, &add)?;
     let now = found()?;
     if now != (Server::Current { enabled: true }) {
         // Whether `add` wrote it is read from the file, not taken from Codex's word.
