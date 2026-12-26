@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use bark_testkit::process::{copy_program, run, write_program};
+use bark_testkit::process::{copy_program, make_pipe, run, write_program};
 use tempfile::TempDir;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-codex");
@@ -458,6 +458,30 @@ fn a_bark_from_another_place_is_replaced_and_it_says_so() {
     assert!(!home.works(&["--write"]).contains("in place of"));
 }
 
+/// `setup` writes the path of bark that it was given, and compares the entry with that text. A link to this
+/// bark, or a second name of its file, is another entry: it says what it would replace.
+#[test]
+fn another_path_to_the_same_bark_is_another_entry() {
+    for name in ["link", "second"] {
+        let home = Home::new();
+        let other = home.path("other/bark");
+        match name {
+            "link" => std::os::unix::fs::symlink(home.bark(), &other).unwrap(),
+            _ => fs::hard_link(home.bark(), &other).unwrap(),
+        }
+        let other = other.to_str().unwrap();
+        home.keep(&stdio(other, r#"["mcp"]"#, "null"), true);
+        home.write(&entry(other, ""));
+        let shown = home.works(&[]);
+        assert!(shown.contains(other), "{shown}");
+        assert!(shown.contains("replace"), "{shown}");
+        let done = home.works(&["--write"]);
+        let said = format!("in place of the one that started {other}");
+        assert!(done.contains(&said), "{done}");
+        assert!(home.kept().unwrap().contains(&home.bark()));
+    }
+}
+
 /// What an entry says, somebody else wrote: an old installer, or whoever made a file that Codex reads. It must
 /// not read as a line of bark, and no character of it may move the cursor.
 #[test]
@@ -630,6 +654,74 @@ fn an_entry_that_is_not_in_the_file_of_codex_is_left_alone() {
         assert_eq!((home.kept(), home.settings()), before, "{file:?}");
         assert_eq!(home.calls(), GET.repeat(2), "{file:?}");
     }
+}
+
+/// Codex's file is another program's, and a user's. Only a file is read, and never the start of a longer
+/// one: a pipe under that name would never end, and setup must not wait.
+#[test]
+fn a_file_of_codex_that_is_no_file_or_too_long_is_not_read() {
+    /// As long as a file of Codex may be.
+    const LONGEST: u64 = 64 * 1024 * 1024;
+    // This Codex says what it has without a look at its file: the script above would wait at a pipe itself.
+    let codex = "#!/bin/sh\n[ -n \"$CODEX_HOME\" ] || CODEX_HOME=$HOME/.codex\ncat \"$CODEX_HOME/bark.json\"\n";
+    let home = Home::with_codex(codex);
+    home.keep(&stdio(OLD, r#"["mcp"]"#, "null"), true);
+    let file = home.path(".codex/config.toml");
+    let other = |name: &str| home.path("other").join(name);
+    make_pipe(&other("pipe"));
+    fs::create_dir(other("folder")).unwrap();
+    // The entry, and then nothing, which takes no room. One is read, and is no TOML.
+    for (name, length) in [("longest", LONGEST), ("longer", LONGEST + 1)] {
+        fs::write(other(name), entry(OLD, "enabled = false")).unwrap();
+        let file = fs::File::options().append(true).open(other(name)).unwrap();
+        file.set_len(length).unwrap();
+    }
+    for (name, why) in [
+        ("pipe", "which is not a file"),
+        ("folder", "which is not a file"),
+        ("longest", "which is not TOML"),
+        ("longer", "which is too long for a file of Codex"),
+        ("nowhere", "which cannot be read ("),
+    ] {
+        std::os::unix::fs::symlink(other(name), &file).unwrap();
+        // It may well be in there, as it is in the longer ones: that is not known, and is not denied.
+        for args in [&[][..], &["--write"]] {
+            let said = home.fails(args);
+            let expected = format!(
+                "bark cannot tell whether Codex has it from {}, {why}",
+                file.display()
+            );
+            assert!(said.contains(&expected), "{name} {args:?}: {said}");
+            assert!(said.contains("left alone"), "{name} {args:?}: {said}");
+        }
+        // Neither is it known who turned off an entry of this bark.
+        home.keep(&stdio(&home.bark(), r#"["mcp"]"#, "null"), false);
+        let said = home.works(&[]);
+        let expected = format!(
+            "bark is already in Codex, but turned off. bark cannot tell whether {} says so, {why}",
+            file.display()
+        );
+        assert!(said.contains(&expected), "{name}: {said}");
+        home.keep(&stdio(OLD, r#"["mcp"]"#, "null"), true);
+        fs::remove_file(&file).unwrap();
+    }
+    // The pipe itself, by its own name, and no file at all.
+    fs::rename(other("pipe"), &file).unwrap();
+    let said = home.fails(&["--write"]);
+    assert!(said.contains("which is not a file"), "{said}");
+    fs::remove_file(&file).unwrap();
+    let said = home.fails(&["--write"]);
+    let expected = format!(
+        "Codex does not have it from {}, which is not there",
+        file.display()
+    );
+    assert!(said.contains(&expected), "{said}");
+    home.keep(&stdio(&home.bark(), r#"["mcp"]"#, "null"), false);
+    let said = home.works(&[]);
+    let expected = format!("turned off, and not by {}:", file.display());
+    assert!(said.contains(&expected), "{said}");
+    home.keep(&stdio(OLD, r#"["mcp"]"#, "null"), true);
+    assert!(home.kept().unwrap().contains(OLD));
 }
 
 /// Only an entry of another bark is looked up in the file. A Codex that was never started has none.
