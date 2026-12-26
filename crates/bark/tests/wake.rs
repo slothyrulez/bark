@@ -320,18 +320,20 @@ fn an_extension_that_did_not_answer_in_time_is_asked_again_after_a_later_call() 
     }
 }
 
-/// No file next to bark at all: nothing is started, and the session works.
+/// No file next to bark at all: nothing is started, also not one of that name on the `PATH`, and the session works.
 #[test]
 fn a_session_without_an_extension_is_not_woken_and_works() {
     let place = Place::new();
     let extension = StandIn::new("codex");
     std::fs::remove_file(extension.bark().with_file_name("bark-codex")).unwrap();
-    let mut here = woken_by(&place, &extension);
+    let elsewhere = StandIn::new("codex");
+    let mut here = extension.session_with(&place, CODEX, &elsewhere);
+    calls(&mut here, "who", &json!({}), Some(THREAD));
     let mut api = other(&place);
     sends(&mut api, "here", "1");
     std::thread::sleep(NEVER_YET);
     only_runs(&mut api, "here");
-    assert_eq!(extension.versions(), 0);
+    assert_eq!(elsewhere.versions(), 0);
     assert_eq!(here.inbox()["messages"][0]["text"], "1");
 }
 
@@ -644,7 +646,7 @@ fn the_extensions_of_this_bark_say_at_once_that_they_do_not_wake() {
         let took = started.elapsed();
         assert!(took < Duration::from_secs(5), "{agent}: {took:?}");
         let code = said.status.code();
-        assert!(!matches!(code, Some(0 | 3) | None), "{agent}: {code:?}");
+        assert!(!matches!(code, Some(0 | 3 | 5) | None), "{agent}: {code:?}");
         let left = std::fs::read_dir(&home).unwrap().count();
         assert_eq!(left, 0, "{agent}");
     }

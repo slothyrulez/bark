@@ -445,7 +445,7 @@ Not running, messages wait for them: tests@laptop.
 
 | | |
 |---|---|
-| A message wakes | it is idle, and starts to work when a message comes |
+| A message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: whether it hears of the message then or when it is done is up to its agent program |
 | Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it: at its next prompt |
 | Not running, messages wait for them | when it is open again |
 

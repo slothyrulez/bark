@@ -160,8 +160,6 @@ async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
     let mut minds_signals = false;
     loop {
         let asking = seen.asking.lock().await;
-        // A call from while it is asked is a later one.
-        called.borrow_and_update();
         let would = seen.asks(&agent, extension::would_wake).await;
         drop(asking);
         let after = match would {
@@ -178,7 +176,8 @@ async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
         if after != Woke::NotYet {
             return;
         }
-        // What the extension needs comes from the session, and one that calls nothing does nothing.
+        // What the extension needs comes from the session, and one that calls nothing does nothing. Any call since
+        // it was asked counts, so after a `wake` there mostly was one.
         sleep(NOT_YET).await;
         // The sender is in `seen`, so this does not fail.
         let _ = called.changed().await;
