@@ -670,9 +670,10 @@ fn a_file_of_codex_that_is_no_file_or_too_long_is_not_read() {
     let other = |name: &str| home.path("other").join(name);
     make_pipe(&other("pipe"));
     fs::create_dir(other("folder")).unwrap();
-    // Files of nothing, which take no room. One is read, and is no TOML.
+    // The entry, and then nothing, which takes no room. One is read, and is no TOML.
     for (name, length) in [("longest", LONGEST), ("longer", LONGEST + 1)] {
-        let file = fs::File::create(other(name)).unwrap();
+        fs::write(other(name), entry(OLD, "enabled = false")).unwrap();
+        let file = fs::File::options().append(true).open(other(name)).unwrap();
         file.set_len(length).unwrap();
     }
     for (name, why) in [
@@ -683,12 +684,25 @@ fn a_file_of_codex_that_is_no_file_or_too_long_is_not_read() {
         ("nowhere", "which cannot be read ("),
     ] {
         std::os::unix::fs::symlink(other(name), &file).unwrap();
+        // It may well be in there, as it is in the longer ones: that is not known, and is not denied.
         for args in [&[][..], &["--write"]] {
             let said = home.fails(args);
-            let expected = format!("{}, {why}", file.display());
+            let expected = format!(
+                "bark cannot tell whether Codex has it from {}, {why}",
+                file.display()
+            );
             assert!(said.contains(&expected), "{name} {args:?}: {said}");
             assert!(said.contains("left alone"), "{name} {args:?}: {said}");
         }
+        // Neither is it known who turned off an entry of this bark.
+        home.keep(&stdio(&home.bark(), r#"["mcp"]"#, "null"), false);
+        let said = home.works(&[]);
+        let expected = format!(
+            "bark is already in Codex, but turned off. bark cannot tell whether {} says so, {why}",
+            file.display()
+        );
+        assert!(said.contains(&expected), "{name}: {said}");
+        home.keep(&stdio(OLD, r#"["mcp"]"#, "null"), true);
         fs::remove_file(&file).unwrap();
     }
     // The pipe itself, by its own name, and no file at all.
@@ -697,7 +711,16 @@ fn a_file_of_codex_that_is_no_file_or_too_long_is_not_read() {
     assert!(said.contains("which is not a file"), "{said}");
     fs::remove_file(&file).unwrap();
     let said = home.fails(&["--write"]);
-    assert!(said.contains("which is not there"), "{said}");
+    let expected = format!(
+        "Codex does not have it from {}, which is not there",
+        file.display()
+    );
+    assert!(said.contains(&expected), "{said}");
+    home.keep(&stdio(&home.bark(), r#"["mcp"]"#, "null"), false);
+    let said = home.works(&[]);
+    let expected = format!("turned off, and not by {}:", file.display());
+    assert!(said.contains(&expected), "{said}");
+    home.keep(&stdio(OLD, r#"["mcp"]"#, "null"), true);
     assert!(home.kept().unwrap().contains(OLD));
 }
 

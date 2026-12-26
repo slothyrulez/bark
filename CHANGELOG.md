@@ -30,9 +30,9 @@ that, so there is no way back to 0.2.0.
   each of bark's own prints a second line, `bark extension 1`, by which bark knows them
 - **`bark report` takes a link to this bark for this bark**: of a server or hooks that name it through a link, it says that they
   are this bark's, `by another path`. `bark setup` still compares the path as it is written, and would replace it
-- **`bark-codex setup` says why it cannot use `config.toml`** when it looks there before it replaces the entry of another bark: the
-  file `is not there`, `is not a file`, `is too long for a file of Codex`, or `is not TOML`, also when it is not UTF-8. It waited
-  for ever for a pipe under that name
+- **`bark-codex setup` says why it cannot use `config.toml`** when it looks there, before it replaces the entry of another bark or
+  to say who turned bark off: the file `is not a file`, `is too long for a file of Codex`, or `is not TOML`, also when it is not
+  UTF-8. It does not claim any more that the entry is not in such a file, and it does not wait for ever for a pipe under that name
 - **`bark report` reads at most 4 MiB of a file of Claude Code or Antigravity**, and says `not looked at, the file is too long`
   for a longer one: such a file could take longer than a report waits. `bark setup` reads up to 64 MiB, and leaves a longer
   file alone
