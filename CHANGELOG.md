@@ -28,7 +28,8 @@ that, so there is no way back to 0.2.0.
   name that is no part of bark gets only `--version`, and a file that everybody can write is not started. For `--version`,
   `bark-claude` and `bark-codex` print a second line, `bark extension 1`, by which bark knows them
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
-  prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for
+  prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for. The inbox marks it
+- **`send` says that a delivered message is maybe not seen yet.** It is in the other mailbox. Agents took it for "the other one knows"
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
   that something may have been done, and to try again
 - **`bark restart` stops the node and starts the installed one**, after an update or a change of the configuration. It says which
