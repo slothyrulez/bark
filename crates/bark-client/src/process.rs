@@ -46,6 +46,10 @@ impl Process {
 
     /// What it was started with, the name of the program first. Nothing when that cannot be read, as in the first
     /// moment of a program.
+    ///
+    /// On a Mac an empty argument is missing, and for each of those a variable of its environment may stand at the
+    /// end, with its value: sysinfo counts the empty one and does not give it. Such a value may be a secret, so
+    /// nobody may show or log what this returns.
     pub fn arguments(self) -> Option<Vec<OsString>> {
         let arguments = arguments(self.pid)?;
         // Read first: by now the pid may be somebody else's.

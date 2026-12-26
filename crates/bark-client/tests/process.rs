@@ -33,7 +33,17 @@ fn it_says_what_a_process_was_started_with() {
         .unwrap();
     let all = it.arguments().unwrap();
     assert_eq!(all[0], "sh");
-    assert_eq!(all[1..], given);
+    if cfg!(target_os = "macos") {
+        // Without the empty one, and perhaps with a variable of its environment instead. What that says stays
+        // out of the output of a test too.
+        let (its, more) = all[1..].split_at(given.len() - 1);
+        let expected: Vec<_> = given.into_iter().filter(|it| !it.is_empty()).collect();
+        assert_eq!(its, expected);
+        let is_variable = |it: &OsString| it.to_string_lossy().contains('=');
+        assert!(more.len() <= 1 && more.iter().all(is_variable));
+    } else {
+        assert_eq!(all[1..], given);
+    }
 
     drop(other.stdin.take());
     other.wait().unwrap();

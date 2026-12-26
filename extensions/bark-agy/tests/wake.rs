@@ -310,7 +310,7 @@ fn the_hook_asks_only_at_the_start_of_a_turn_of_the_user_and_only_when_waking_is
 fn a_run_without_a_window_is_not_asked() {
     let it = Woken::new();
     let terminal = Terminal::new();
-    let runs: [&[&str]; 11] = [
+    let runs: [&[&str]; 12] = [
         &["-p", "What is 9 plus 5?"],
         &["--print", "What is 9 plus 5?"],
         &["--prompt", "What is 9 plus 5?"],
@@ -320,6 +320,7 @@ fn a_run_without_a_window_is_not_asked() {
         &["--print=What is 9 plus 5?"],
         &["--prompt=a=b"],
         &["--model", "some", "--continue", "-p", "hello"],
+        &["--model", "", "-p", ""],
         &["--input-format", "stream-json"],
         &["--input-format=stream-json"],
     ];
@@ -334,13 +335,16 @@ fn a_run_without_a_window_is_not_asked() {
 fn a_window_is_asked_whatever_else_it_is_started_with() {
     let it = Woken::new();
     let terminal = Terminal::new();
-    let windows: [&[&str]; 9] = [
+    let windows: [&[&str]; 11] = [
         &[],
         &["-i", "What is 9 plus 5?"],
         &["--prompt-interactive", "print it"],
         &["--prompt-interactive=-p"],
         &["--print-timeout", "5m"],
         &["--output-format", "json"],
+        &["--output-format", ""],
+        // As sysinfo may show a variable of the environment on a Mac.
+        &["--output-format", "PROMPT=-p"],
         &["--project", "print"],
         &["p", "prompt"],
         &["-c", "--sandbox"],
