@@ -460,13 +460,13 @@ plan names it. `--write` writes the file first and then has `pi mcp remove bark`
 bark. pi keeps the rest of `mcp.json`, but writes some numbers and short lists in another way. Afterwards setup looks into the file
 and goes by that, not by what pi says about its work. If the entry is still there, it says so and ends with 1.
 
-It does so only with an entry of this bark: with this path, letter for letter, `mcp` as its only argument, and nothing that the
-file does not have too. In these cases it changes nothing, says why and ends with 1:
+It does so with an entry of any bark: its program has the name `bark`, whichever path it has, and `mcp` is its only argument. If that
+is another bark than the one for the file, the plan says so. In these cases it changes nothing, says why and ends with 1:
 
 - The server `bark` in `mcp.json` is not bark's: its program has another name, or gets something else than `mcp`. Give it another
   name there. `--remove` leaves it alone, names it and ends with 0
-- It starts another bark, or has something that would be lost, such as `env` or another `exposure`. `bark setup pi --remove`
-  takes such an entry out
+- It is a bark's, but has something that would be lost, such as `env` or another `exposure`. `bark setup pi --remove` takes such
+  an entry out
 - `mcp.json` is not what pi keeps there: not JSON, no file but a folder or a pipe, or longer than 64 MiB. pi does not take
   comments in it either
 - There is a `bark.js` that bark did not write. bark knows its own by the whole text, so one that you have changed is yours, and

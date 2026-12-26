@@ -365,6 +365,37 @@ fn an_entry_of_this_bark_goes_when_the_file_is_there() {
     }
 }
 
+/// From an install in another place, or written by hand. It is a bark's all the same, and goes as this one's does.
+#[test]
+fn an_entry_of_another_bark_goes_too_and_is_named() {
+    for (command, now, was) in [
+        (OLD, "starts another bark", "started another bark"),
+        (
+            "bark",
+            "starts a bark without a full path",
+            "started a bark without a full path",
+        ),
+    ] {
+        let home = Home::new();
+        home.serves(&servers(&[entry("bark", command, ""), zeta()]));
+        let named = home.servers().display().to_string();
+        let goes = format!(
+            "\nThe server `bark` in {named} {now}, and would go: with it, bark does not hear which session it is for. \
+            pi takes it out:\n\npi mcp remove bark\n"
+        );
+        let shown = home.shows();
+        assert!(shown.ends_with(&goes), "{shown}");
+        let gone = format!(
+            "The server `bark`, which {was}, is gone from {named}: the file does its work.\n"
+        );
+        assert_eq!(home.works(&["--write"]), format!("{NOW}{gone}"));
+        assert_eq!(home.written(), Some(home.own()));
+        assert_eq!(home.served(), Some(servers(&[zeta()])));
+        assert_eq!(home.calls(), CALL);
+        home.ends(&[], 3, ALREADY);
+    }
+}
+
 /// It goes by the file and not by what pi says about its work. A session has bark in each of these cases, and what
 /// is still to do is said.
 #[test]
@@ -376,8 +407,8 @@ fn when_pi_does_not_take_the_entry_out_it_says_what_is_there() {
     };
     let still = |home: &Home, lead: &str| {
         format!(
-            "bark: {lead}The file is in, and the server `bark` is still in {}. bark works, but does not hear which \
-            session it is for: take the server out by hand, or run `bark setup pi --write` again\n",
+            "bark: {lead}The file is in, and the server `bark` is still in {}. It comes before the file, so bark does \
+            not hear which session it is for: take the server out by hand, or run `bark setup pi --write` again\n",
             home.servers().display()
         )
     };
@@ -416,7 +447,7 @@ fn when_pi_does_not_take_the_entry_out_it_says_what_is_there() {
     assert!(why.ends_with(&cannot) && !why.contains("zebra"), "{why}");
 }
 
-/// Somebody set more in it, or it starts another bark: only `--remove` takes that out.
+/// Somebody set more in it: only `--remove` takes that out.
 #[test]
 fn an_entry_that_the_file_does_not_stand_for_stops_it() {
     let env = ",\n      \"env\": {\n        \"TOKEN\": \"zebra\"\n      }";
@@ -433,9 +464,11 @@ fn an_entry_that_the_file_does_not_stand_for_stops_it() {
             ",\n      \"\\u001b[31m\": 1",
             "has a key that is no plain word, which bark's file would not keep",
         ),
-        (Some(OLD), "", "starts another bark"),
-        (Some("bark"), "", "starts a bark without a full path"),
-        (Some(OLD), env, "starts another bark"),
+        (
+            Some(OLD),
+            env,
+            "has `env`, which bark's file would not keep",
+        ),
     ] {
         let home = Home::new();
         let command = command.map_or_else(|| home.bark(), str::to_owned);
@@ -450,8 +483,7 @@ fn an_entry_that_the_file_does_not_stand_for_stops_it() {
             None if what.contains("plain") => {
                 "The server had a key that is no plain word, which bark does not write.\n".into()
             }
-            None if more == env => "The server had `env`, which bark does not write.\n".into(),
-            None => String::new(),
+            None => unreachable!("{what}"),
         };
         assert_eq!(home.works(&["--remove"]), format!("{GONE}{had}"));
         assert_eq!(home.served(), Some(servers(&[zeta()])));
@@ -476,6 +508,15 @@ fn an_entry_that_somebody_turned_off_stays_off() {
         home.ends(&["--write"], 0, &says);
         home.works(&["--remove"]);
         assert_eq!((home.served(), home.written()), (Some(servers(&[])), None));
+    }
+    // Whichever bark it is, and whatever else it has.
+    for (command, more) in [(OLD, ""), ("bark", ""), (OLD, ",\n      \"cwd\": \"/x\"")] {
+        let home = Home::new();
+        home.serves(&servers(&[entry("bark", command, &format!("{off}{more}"))]));
+        let ran = run(&mut home.command(&[]));
+        assert_eq!(ran.status.code(), Some(3), "{command}{more}: {ran:?}");
+        home.works(&["--write"]);
+        assert_eq!((home.written(), home.calls()), (None, String::new()));
     }
     // One that says that it is on is as one that does not say it.
     let home = Home::new();

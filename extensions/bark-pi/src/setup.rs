@@ -369,9 +369,10 @@ enum ScriptStep {
 
 enum ServerStep {
     None,
-    /// It is this bark's, and the file stands for all of it.
-    Goes,
-    /// Somebody turned this bark off there. That also holds for the file, which comes after it.
+    /// It is a bark's, and the file stands for all of it. With what is to say of one that is not this bark's: what
+    /// it does now, and what it did.
+    Goes(Option<(&'static str, &'static str)>),
+    /// Somebody turned bark off there. That also holds for the file, which comes after it.
     Off,
     Blocked(Blocker),
 }
@@ -382,25 +383,25 @@ impl Plan {
         let server = match Server::read(&files.servers, LONGEST)? {
             Server::Missing => ServerStep::None,
             Server::Foreign(why) => ServerStep::Blocked(not_barks(&files.servers, why)),
-            Server::Bark(entry) => {
-                let odd = match entry.more() {
-                    _ if !Path::new(&entry.command).is_absolute() => {
-                        Some("starts a bark without a full path".into())
-                    }
-                    _ if entry.command != bark => Some("starts another bark".into()),
-                    _ if entry.off => None,
-                    Some(more) => Some(format!("has {more}, which bark's file would not keep")),
-                    None => None,
-                };
-                match odd {
-                    None if entry.off => ServerStep::Off,
-                    None => ServerStep::Goes,
-                    Some(odd) => ServerStep::Blocked(Blocker {
-                        what: format!("the server `bark` in {} {odd}", shown::path(&files.servers)),
-                        then: format!("`bark setup pi --remove` takes it out{AGAIN}"),
-                    }),
+            // Whichever bark it starts: the file comes after it all the same.
+            Server::Bark(entry) if entry.off => ServerStep::Off,
+            Server::Bark(entry) => match entry.more() {
+                Some(more) => ServerStep::Blocked(Blocker {
+                    what: format!(
+                        "the server `bark` in {} has {more}, which bark's file would not keep",
+                        shown::path(&files.servers)
+                    ),
+                    then: format!("`bark setup pi --remove` takes it out{AGAIN}"),
+                }),
+                None if entry.command == bark => ServerStep::Goes(None),
+                None if Path::new(&entry.command).is_absolute() => {
+                    ServerStep::Goes(Some(("starts another bark", "started another bark")))
                 }
-            }
+                None => ServerStep::Goes(Some((
+                    "starts a bark without a full path",
+                    "started a bark without a full path",
+                ))),
+            },
         };
         let script = match Lies::at(&files.script)? {
             Lies::Nothing => ScriptStep::Add,
@@ -453,7 +454,7 @@ impl Plan {
             can_write_beside(&self.files.script).map_err(|blocker| blocker.refusal())?;
         }
         // pi writes that one in its place.
-        if matches!(self.server, ServerStep::Goes)
+        if matches!(self.server, ServerStep::Goes(_))
             && access(&self.files.servers, Access::WRITE_OK).is_err()
         {
             let blocker = Blocker {
@@ -500,11 +501,13 @@ impl Plan {
                 "It would take the place of the file of bark that is there now, which {now}.\n"
             );
         }
-        if let ServerStep::Goes = self.server {
+        if let ServerStep::Goes(other) = self.server {
+            let starts = other.map(|(now, _)| format!(" {now}, and"));
             plan += &format!(
-                "\nThe server `bark` in {} would go: with it, bark does not hear which session it is for. pi takes it \
+                "\nThe server `bark` in {}{} would go: with it, bark does not hear which session it is for. pi takes it \
                 out:\n\npi {}\n",
                 shown::path(&self.files.servers),
+                starts.unwrap_or_default(),
                 shown::command(&REMOVE)
             );
         }
@@ -534,21 +537,23 @@ impl Plan {
         if let ScriptStep::Replace(_, was) = self.script {
             said += &format!("It took the place of a file of bark that {was}.\n");
         }
-        if let ServerStep::Goes = self.server {
+        if let ServerStep::Goes(other) = self.server {
             let servers = shown::path(&self.files.servers);
             let (lead, server) =
                 through_pi(&self.files.servers).map_err(|why| format!("The file is in. {why}"))?;
             match server {
                 Ok(Server::Missing) => {
+                    let started = other.map(|(_, was)| format!(", which {was},"));
                     said += &format!(
-                        "The server `bark` is gone from {servers}: the file does its work.\n"
+                        "The server `bark`{} is gone from {servers}: the file does its work.\n",
+                        started.unwrap_or_default()
                     );
                 }
                 Ok(_) => {
                     return Err(format!(
-                        "{lead}The file is in, and the server `bark` is still in {servers}. bark works, but does not \
-                        hear which session it is for: take the server out by hand, or run `bark setup pi --write` \
-                        again"
+                        "{lead}The file is in, and the server `bark` is still in {servers}. It comes before the \
+                        file, so bark does not hear which session it is for: take the server out by hand, or run \
+                        `bark setup pi --write` again"
                     ));
                 }
                 Err(why) => {
