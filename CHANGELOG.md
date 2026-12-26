@@ -29,6 +29,10 @@ that, so there is no way back to 0.2.0.
   conversation in the same window gets a mailbox of its own. For programs that do not name it, the next session of the same
   program gets the mailbox, as before
 - **A window keeps its mailbox when its agent program starts bark's server again**, also one with a chosen name
+- **An empty mailbox closes a minute after its session has ended**, and its name is free again. `who` shows only sessions that run,
+  and closed ones for which something still waits. Whoever goes on with the conversation gets the mailbox back. A message to a
+  closed session says that it is closed, and one to a session without a mailbox says when that ended. `who` and `bark status`
+  say "closed" only of a session that has ended, and "not connected" of others that they called "not running"
 - **An answer goes to the session that asked**, also if its mailbox was renamed long ago and another session has the old name.
   Before, the name decided alone. The machine that asked needs this version for it
 - **A mailbox no longer counts as in use after a restart of the computer** because another process has the number of the old one.

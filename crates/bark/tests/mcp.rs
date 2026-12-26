@@ -323,8 +323,14 @@ fn who_tells_the_sessions_that_run_from_those_that_do_not() {
         "You are api.\nRunning, sees a message later: web."
     );
     drop(web);
-    let away = "You are api.\nNot running, messages wait for them: web.";
+    // Its server is gone. The process that lasts as long as its session is this one, and runs.
+    let away = "You are api.\nNot connected now, messages wait for them: web.";
     poll_until("web is gone", || api.works("who", json!({})) == away);
+    let said = api.works("send", json!({"to": "web", "text": "hello"}));
+    assert!(
+        said.starts_with("web: delivered, maybe not seen yet, id "),
+        "{said}"
+    );
 }
 
 #[test]
@@ -1251,12 +1257,12 @@ fn who_shows_what_each_paired_machine_says() {
         "The machine laptop says that it has these:",
         "A message wakes: api@laptop, web@laptop.",
         "Running, sees a message later: docs@laptop.",
-        "Not running, messages wait for them: db@laptop.",
+        "Not connected now, messages wait for them: db@laptop.",
         "And 2 more.",
         "The machine nas says that it has no sessions.",
         "The machine nook did not say in time which sessions it has.",
         "The machine work says that it has these:",
-        "Not running, messages wait for them: api@work.",
+        "Not connected now, messages wait for them: api@work.",
     ];
     assert_eq!(answer(&mut web), expected.join("\n"));
 }
@@ -1688,6 +1694,33 @@ fn a_window_of_pi_that_goes_on_with_an_older_session_lets_go_of_its_mailbox() {
     let mut elsewhere = of_pi(&place, "second", false);
     assert_eq!(elsewhere.name(), "here-2");
     assert_eq!(window.name(), "here");
+}
+
+/// The next mail can only wait for somebody who is still expected, and the sender hears it, also under an old name
+/// of that mailbox. Nobody waits a minute here: there is something in it.
+#[test]
+fn a_sender_hears_that_the_session_is_closed() {
+    let place = Place::new();
+    let mut api = Server::ready(&place, "/src/api");
+    api.name();
+    let mut web = Server::of_another_window(&place, "/src/web", "sdk-ts", "one");
+    assert_eq!(web.name(), "web");
+    let send = || json!({"to": "web", "text": "hello"});
+    let said = api.works("send", send());
+    assert!(
+        said.starts_with("web: delivered, maybe not seen yet, id "),
+        "{said}"
+    );
+    web.works("rename", json!({"name": "front"}));
+    web.end();
+    poll_until("web is closed", || {
+        let who = api.works("who", json!({}));
+        who.contains("Closed, messages wait for them: front.")
+    });
+    let said = api.works("send", send());
+    let expected = "web: its session is closed. The message waits until somebody goes on with that, or its \
+        time runs out, id ";
+    assert!(said.starts_with(expected), "{said}");
 }
 
 /// A window with two servers of bark, as when bark is in two of its settings. One of them is started again: that

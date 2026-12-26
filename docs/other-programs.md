@@ -48,6 +48,7 @@ bark, and never show what a message says.
   `delivered`, and how it ended. `listed` is in the log of that machine.
 - **How long:** a message waits for its session for 30 days, or as long as `message_ttl` says, and one to everybody for 24
   hours at most. Then it is `expired`. The mailbox of a session that is `away` stays for 30 days after its last session; what
-  still waits in it expires then. A message stays in the log for at least 30 days after it ended.
+  still waits in it expires then. One in which nothing is left is gone from `mailboxes` a minute after the session has ended. It
+  has the same `id` when it is there again. A message stays in the log for at least 30 days after it ended.
 - What bark does not know is left out. New fields and words may be added: ignore those that you do not know. `version` goes up
   only if one goes away or means something else.

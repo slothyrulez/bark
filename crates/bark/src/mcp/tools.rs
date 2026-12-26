@@ -8,7 +8,7 @@ use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
     MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page, PairingNews,
     Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent, SessionAddress,
-    SessionName, Text, WENT_ON, Waiting,
+    SessionName, Text, WENT_ON, Waiting, ago,
 };
 use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
@@ -22,12 +22,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 
-use super::arrival::settle;
+use super::arrival::{Absent, ended, settle};
 use super::shown::{clean, without_tags};
 use super::wake::Seen;
 use super::{Failure, News, RECONNECT, Said, Session, Unheard, failed, only_reads};
 use crate::agents;
-use crate::words::{self, ago};
+use crate::words;
 
 /// Claude Code cuts this at 4096 characters.
 const INSTRUCTIONS: &str = "\
@@ -275,7 +275,14 @@ impl Server {
             Ok(Reply::Who { name, others }) => (name, others),
             other => return Err(unexpected(other)),
         };
-        let mut said = sessions(&name, &others);
+        let mut closed = Vec::new();
+        if others.iter().any(|(_, is)| *is == Presence::Away) {
+            let folders = self.session.lock().await.folders.clone();
+            if let Ok(Reply::Ended { sessions, .. }) = ended(&folders, Vec::new()).await {
+                closed = sessions;
+            }
+        }
+        let mut said = sessions(&name, &others, &closed);
         said.extend(match self.ask(&Request::Elsewhere, context).await {
             Ok(Reply::Elsewhere(machines)) => elsewhere(&machines),
             other => {
@@ -332,7 +339,7 @@ impl Server {
                             ((SessionAddress { session, machine }, copy.id), copy)
                         })
                         .unzip();
-                    let said = sent_to_all(&to, &outcomes, &HashSet::new(), &[]);
+                    let said = sent_to_all(&to, &outcomes, &Absent::default(), &[]);
                     let only = "Only sessions on this machine got it: the node is older than this session.";
                     said.map(|said| format!("{said}\n{only}"))
                 }
@@ -397,18 +404,18 @@ impl Server {
         }
     }
 
-    /// Waits a moment for the other machines. Returns those that are not connected.
+    /// Waits a moment for the other machines. Returns who is not there.
     async fn settled(
         &self,
         to: &[(SessionAddress, MessageId)],
         outcomes: &mut [Outcome],
         context: &RequestContext<RoleServer>,
-    ) -> HashSet<MachineName> {
+    ) -> Absent {
         let folders = self.session.lock().await.folders.clone();
         // Nobody hears the answer to a cancelled call.
         tokio::select! {
             away = settle(&folders, to, outcomes) => away,
-            () = context.ct.cancelled() => HashSet::new(),
+            () = context.ct.cancelled() => Absent::default(),
         }
     }
 
@@ -516,7 +523,7 @@ fn json_type() -> ContentType {
 fn sent(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    away: &HashSet<MachineName>,
+    away: &Absent,
     no_names: Vec<String>,
     answered: Option<Acked>,
     too_deep: bool,
@@ -560,24 +567,17 @@ fn sent(
 fn each_became(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    away: &HashSet<MachineName>,
+    away: &Absent,
 ) -> Vec<String> {
     let each = to.iter().zip(outcomes);
-    each.map(|((name, _), copy)| {
-        let machine = name.machine.as_ref();
-        became(
-            name,
-            machine.filter(|machine| away.contains(*machine)),
-            copy,
-        )
-    })
-    .collect()
+    each.map(|((name, _), copy)| became(name, away, copy))
+        .collect()
 }
 
 fn sent_to_all(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    away: &HashSet<MachineName>,
+    away: &Absent,
     missed: &[(MachineName, Missed)],
 ) -> Answer {
     let mut lines = each_became(to, outcomes, away);
@@ -616,17 +616,18 @@ fn sent_to_all(
     Ok(lines.join("\n"))
 }
 
-/// What became of one copy. `away` is its machine, if that is not connected.
-fn became(
-    name: &SessionAddress,
-    away: Option<&MachineName>,
-    Outcome { id, state, reason }: &Outcome,
-) -> String {
+fn became(name: &SessionAddress, away: &Absent, Outcome { id, state, reason }: &Outcome) -> String {
+    let machine = name.machine.as_ref();
+    let away_machine = machine.filter(|machine| away.machines.contains(*machine));
     match state {
+        Sent::Delivered if away.closed.contains(id) => format!(
+            "{name}: its session is closed. The message waits until somebody goes on with that, or its \
+             time runs out, id {id}"
+        ),
         Sent::Delivered => format!("{name}: delivered, maybe not seen yet, id {id}"),
         Sent::Acked => format!("{name}: delivered, id {id}"),
         Sent::Queued => {
-            let how = match (away, reason) {
+            let how = match (away_machine, reason) {
                 (Some(machine), _) => {
                     format!(
                         "waits, because {machine} is not connected now. bark sends it when {machine} is back"
@@ -655,9 +656,13 @@ fn refused(reason: Option<Reason>) -> &'static str {
     }
 }
 
-fn sessions(name: &SessionName, others: &[(SessionName, Presence)]) -> Vec<String> {
+fn sessions(
+    name: &SessionName,
+    others: &[(SessionName, Presence)],
+    ended: &[SessionName],
+) -> Vec<String> {
     let mut lines = vec![format!("You are {name}.")];
-    lines.extend(by_presence(others, |name| name.to_string()));
+    lines.extend(by_presence(others, ended, |name| name.to_string()));
     if others.is_empty() {
         lines.push("There is no other session on this machine.".into());
     }
@@ -673,7 +678,7 @@ fn elsewhere(machines: &[(MachineName, Elsewhere)]) -> Vec<String> {
             }
             Elsewhere::Sessions { sessions, more } => {
                 lines.push(format!("The machine {label} says that it has these:"));
-                lines.extend(by_presence(sessions, |name| format!("{name}@{label}")));
+                lines.extend(by_presence(sessions, &[], |name| format!("{name}@{label}")));
                 if *more > 0 {
                     lines.push(format!("And {more} more."));
                 }
@@ -689,17 +694,27 @@ fn elsewhere(machines: &[(MachineName, Elsewhere)]) -> Vec<String> {
     lines
 }
 
+/// `ended` are those of them whose session has ended, where that is known.
 fn by_presence(
     sessions: &[(SessionName, Presence)],
+    ended: &[SessionName],
     address: impl Fn(&SessionName) -> String,
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    for (presence, what) in [
-        (Presence::Listening, "A message wakes"),
-        (Presence::Running, "Running, sees a message later"),
-        (Presence::Away, "Not running, messages wait for them"),
+    for (presence, has_ended, what) in [
+        (Presence::Listening, false, "A message wakes"),
+        (Presence::Running, false, "Running, sees a message later"),
+        (
+            Presence::Away,
+            false,
+            "Not connected now, messages wait for them",
+        ),
+        (Presence::Away, true, "Closed, messages wait for them"),
     ] {
-        let its = sessions.iter().filter(|(_, is)| *is == presence);
+        let is_so = |name, is| {
+            is == presence && (is == Presence::Away && ended.contains(name)) == has_ended
+        };
+        let its = sessions.iter().filter(|(name, is)| is_so(name, *is));
         let names: Vec<_> = its.map(|(name, _)| address(name)).collect();
         if !names.is_empty() {
             lines.push(format!("{what}: {}.", names.join(", ")));

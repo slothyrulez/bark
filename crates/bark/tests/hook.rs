@@ -378,7 +378,7 @@ fn before_a_prompt_it_says_how_much_is_unread() {
     // The next session of this folder gets the same mailbox, and knows nothing of all this.
     drop(web);
     poll_until("web is gone", || {
-        api.0.works("who", json!({})).contains("Not running")
+        api.0.works("who", json!({})).contains("Not connected now")
     });
     let mut web = Server::ready(&place, "/src/web");
     assert_eq!(web.name(), "web");

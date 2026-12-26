@@ -589,19 +589,21 @@ Shows the agent's own name and whom it can write to.
 You are web.
 A message wakes: api.
 The machine laptop says that it has these:
-Not running, messages wait for them: tests@laptop.
+Not connected now, messages wait for them: tests@laptop.
 ```
 
 | | |
 |---|---|
 | A message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: in Codex it then hears of the message when it is done |
 | Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it: at its next prompt |
-| Not running, messages wait for them | when it is open again |
+| Not connected now, messages wait for them | when it is connected again. bark does not say more of a session on another machine. One on this machine runs, and is back soon: the node has just started, for example |
+| Closed, messages wait for them | when somebody goes on with that session. Only those in which something is left: an [empty mailbox](how-it-works.md) closes a minute after its session has ended, and is not shown |
 
 ### `send`
 
 Sends a message, and says what became of each copy. `delivered` means that it is in the other mailbox, not that anybody saw it.
-It does not wait for an answer.
+It does not wait for an answer. If the other session on this machine is closed, the answer says so. If its mailbox is closed too,
+nothing is sent, and the answer says when that session ended.
 
 | Field | |
 |---|---|
