@@ -492,5 +492,9 @@ async fn the_window_waits_no_more_for_the_mail_that_went_along() {
     let said = window.fails("who", json!({}));
     assert!(said.contains("You are web-2"), "{said}");
     assert_eq!(window.name(), "web-2");
+    // At once, and not at its next turn: that comes after half a minute.
+    let used = std::time::Instant::now();
     listens(&mut api, "web, web-2");
+    let took = used.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
 }

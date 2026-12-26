@@ -86,7 +86,7 @@ async fn stay(session: Arc<Mutex<Session>>) {
     }
 }
 
-/// Before a session without a mailbox tries again by itself.
+/// Before a session without a mailbox tries again by itself. When a call of it got one meanwhile, that is sooner.
 const PAUSE: Duration = Duration::from_secs(30);
 /// After the connection was lost.
 const AGAIN: Duration = Duration::from_secs(1);
@@ -94,11 +94,16 @@ const AGAIN: Duration = Duration::from_secs(1);
 /// Waits until the session is in its mailbox, and gives a connection to the node that is not the one of the
 /// session: that one is in use during calls.
 async fn watch(session: &Mutex<Session>) -> Client {
+    // From before it tries, so that no mailbox is missed.
+    let mut entered = session.lock().await.wake.enters();
     loop {
         if let Some(node) = enters(session).await {
             return node;
         }
-        sleep(PAUSE).await;
+        tokio::select! {
+            _ = entered.changed() => {}
+            () = sleep(PAUSE) => {}
+        }
     }
 }
 

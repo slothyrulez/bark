@@ -10,7 +10,7 @@ use std::time::Duration;
 use bark_node::{AgentName, NOT_KNOWN, Reply, Request};
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
-use tokio::sync::watch::Sender;
+use tokio::sync::watch::{Receiver, Sender};
 use tokio::time::{sleep, timeout};
 
 use super::{AGAIN, PAUSE, Said, Session, watch};
@@ -74,6 +74,11 @@ impl Seen {
         self.entered.send_replace(());
     }
 
+    /// Tells each time from now on that the session has got a mailbox.
+    pub fn enters(&self) -> Receiver<()> {
+        self.entered.subscribe()
+    }
+
     /// The server ends. Ready when nothing that the extension was started for runs any more. It is killed, so
     /// that is a matter of milliseconds, and what does not end by that is not waited for.
     pub async fn end(&self) {
@@ -131,7 +136,7 @@ async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
     if seen.asks(&agent, extension::would_wake).await != Woke::Yes {
         return;
     }
-    let (mut listed, mut entered) = (seen.listed.subscribe(), seen.entered.subscribe());
+    let (mut listed, mut entered) = (seen.listed.subscribe(), seen.enters());
     loop {
         // Nothing but this keeps such a session in its mailbox after the node was started again.
         let mut node = watch(&session).await;
