@@ -81,7 +81,7 @@ const NOT_ITS_SESSION: &str = "the session that it names did not start it";
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
-    #[error("another node runs already: it holds {}", .0.display())]
+    #[error("another node runs already: it holds {}", bark_client::shown::path(.0))]
     Running(PathBuf),
     #[error(transparent)]
     Folder(#[from] FolderError),
@@ -89,9 +89,9 @@ pub enum NodeError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     Key(#[from] KeyError),
-    #[error("the database {}: {source}", path.display())]
+    #[error("the database {}: {source}", bark_client::shown::path(path))]
     Store { path: PathBuf, source: StoreError },
-    #[error("cannot use {}: {source}", path.display())]
+    #[error("cannot use {}: {source}", bark_client::shown::path(path))]
     Io { path: PathBuf, source: io::Error },
 }
 
@@ -1561,7 +1561,7 @@ impl Node {
         Reply::Rejected(format!(
             "this machine does not listen to others yet. Name the address that they reach it at in {}, \
              such as `listen = \"192.168.1.5\"`, and run `bark restart`",
-            self.config_file.display()
+            bark_client::shown::path(&self.config_file)
         ))
     }
 

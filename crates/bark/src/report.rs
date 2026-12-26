@@ -2,12 +2,13 @@
 //! and never start the node.
 
 use std::io::{self, Write as _};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use bark_node::{
     Client, ClientError, Folders, History, LinkState, Load, Machine, MachineKey, MessageId,
-    NOT_KNOWN, Presence, Queue, Reply, Request, SessionName, Status, Step, Track, VERSION,
+    NOT_KNOWN, Presence, Queue, Reply, Request, SessionName, Status, Step, Track, VERSION, shown,
     unexpected,
 };
 use jiff::Timestamp;
@@ -144,7 +145,7 @@ pub fn ask(request: &Request) -> Result<Reply, Box<dyn std::error::Error>> {
     }
     let folders = Folders::locate(|name| std::env::var_os(name))?;
     let log = Some(folders.log()).filter(|log| log.exists());
-    let log = log.map(|log| format!(" The log of the last one: {}", log.display()));
+    let log = log.map(|log| format!(" The log of the last one: {}", shown::path(&log)));
     Err(format!(
         "the node is not running. A session starts it when it needs it, and so does \
         `bark node`.{}",
@@ -195,8 +196,12 @@ fn now(status: &Status) -> String {
     lines.extend(link(status));
     lines.extend(machines(status));
     match &status.log {
-        Some(Ok(path)) => lines.push(format!("Log of the node: {path}")),
-        Some(Err(why)) => lines.push(format!("The node has no log: {why}")),
+        Some(Ok(path)) => lines.push(format!("Log of the node: {}", shown::path(Path::new(path)))),
+        // It names the file, and may be from an older node, which does not write anything out.
+        Some(Err(why)) => lines.push(format!(
+            "The node has no log: {}",
+            shown::visible(why, true)
+        )),
         None => {}
     }
     lines.extend(status.history.as_ref().map(history));

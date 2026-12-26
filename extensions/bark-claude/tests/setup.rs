@@ -4,7 +4,7 @@
 //! does is tested where bark is.
 
 use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -62,6 +62,10 @@ impl User {
     }
 
     fn setup(&self, bark: &str, args: &[&str]) -> Output {
+        run(&mut self.command(bark, args))
+    }
+
+    fn command(&self, bark: &str, args: &[&str]) -> Command {
         let path = format!("{}:/usr/bin:/bin", self.root.path().join("bin").display());
         let mut command = Command::new(PROGRAM);
         command.args(["--bark", bark, "setup"]).args(args);
@@ -78,7 +82,7 @@ impl User {
         ] {
             command.env(name, self.root.path().join("bark").join(folder));
         }
-        run(&mut command)
+        command
     }
 
     fn works(&self, bark: &str, args: &[&str]) -> String {
@@ -828,4 +832,109 @@ fn showing_says_when_all_hooks_are_turned_off() {
         "bark is already in Claude Code, but no session can be woken: {file} has `disableAllHooks`.\n"
     );
     assert_eq!(String::from_utf8(ran.stdout).unwrap(), same);
+}
+
+/// Claude Code 2.1.358 was seen to keep its servers in `.config.json` of its folder, an older name, whenever that
+/// is a file: also behind a link, and whatever it holds. Then it does not look at `.claude.json`. A folder of that
+/// name, or a link to nothing, is as none.
+#[test]
+fn an_older_file_for_the_servers_is_the_one_that_counts() {
+    let entry = |command: &str| {
+        let server = json!({"type": "stdio", "command": command, "args": ["mcp"], "env": {}});
+        json!({"mcpServers": {"bark": server}}).to_string()
+    };
+    let other = "/other/bark";
+    let old = |user: &User| user.home.join(".claude/.config.json");
+
+    // In the older one the server is there, and in the other one it is not. Only the hooks are missing.
+    let user = User::new();
+    fs::write(old(&user), entry(BARK)).unwrap();
+    fs::write(user.servers(), entry(other)).unwrap();
+    let plan = user.works(BARK, &[]);
+    assert!(plan.contains("bark needs hooks in Claude Code"), "{plan}");
+
+    // The other way round, also behind a link.
+    fs::remove_file(old(&user)).unwrap();
+    let file = user.root.path().join("elsewhere.json");
+    fs::write(&file, entry(other)).unwrap();
+    symlink(&file, old(&user)).unwrap();
+    fs::write(user.servers(), entry(BARK)).unwrap();
+    let plan = user.works(BARK, &[]);
+    let replaces = format!(
+        "It would replace the server `bark` in {}, which starts {other}.",
+        old(&user).display()
+    );
+    assert!(plan.contains(&replaces), "{plan}");
+
+    // Not a file: the usual one counts.
+    fs::remove_file(old(&user)).unwrap();
+    symlink("nowhere", old(&user)).unwrap();
+    let plan = user.works(BARK, &[]);
+    assert!(plan.contains("bark needs hooks in Claude Code"), "{plan}");
+    fs::remove_file(old(&user)).unwrap();
+    fs::create_dir(old(&user)).unwrap();
+    let plan = user.works(BARK, &[]);
+    assert!(plan.contains("bark needs hooks in Claude Code"), "{plan}");
+
+    // It is looked for in the folder that somebody gave Claude Code, too.
+    let own = user.root.path().join("own");
+    fs::create_dir(&own).unwrap();
+    fs::write(own.join(".config.json"), entry(BARK)).unwrap();
+    let ran = run(user.command(BARK, &[]).env("CLAUDE_CONFIG_DIR", &own));
+    let plan = String::from_utf8(ran.stdout).unwrap();
+    assert!(plan.contains("bark needs hooks in Claude Code"), "{plan}");
+}
+
+/// A `claude` may be a script that starts another program by its name, such as `node`. Where the `PATH` has a part
+/// that is no full path, that would be taken from the folder where somebody stands, which may be the repository of
+/// somebody else.
+#[test]
+fn claude_does_not_start_what_lies_in_the_folder_where_somebody_stands() {
+    let user = User::new();
+    let bin = user.root.path().join("bin");
+    write_program(
+        &bin.join("claude"),
+        &format!("#!/usr/bin/env zebra-node\n{CLAUDE}\n"),
+    );
+    write_program(&bin.join("zebra-node"), "#!/bin/sh\nexec /bin/sh \"$@\"\n");
+    let here = user.root.path().join("project");
+    fs::create_dir_all(here.join("sub")).unwrap();
+    let started = user.root.path().join("started");
+    let planted = format!("#!/bin/sh\necho > '{}'\n", started.display());
+    write_program(&here.join("zebra-node"), &planted);
+    write_program(&here.join("sub/zebra-node"), &planted);
+    let entry = json!({"mcpServers": {"bark": {"command": BARK, "args": ["mcp"]}}});
+    for part in ["", ".", "sub"] {
+        fs::write(user.servers(), entry.to_string()).unwrap();
+        let mut command = user.command(BARK, &["--remove"]);
+        command
+            .current_dir(&here)
+            .env("PATH", format!("{part}:{}:/usr/bin:/bin", bin.display()));
+        let ran = run(&mut command);
+        assert!(ran.status.success(), "{part:?}: {ran:?}");
+        assert!(!started.exists(), "{part:?}");
+        let kept = fs::read_to_string(user.servers()).unwrap();
+        assert_eq!(kept, "{\"mcpServers\":{}}\n", "{part:?}");
+    }
+}
+
+/// Such a folder is meant from where somebody stands, and `claude` is started elsewhere.
+#[test]
+fn a_folder_of_claude_code_that_is_no_full_path_stays_the_same_one() {
+    let user = User::new();
+    user.claude("echo '{\"mcpServers\":{}}' > \"${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json\"");
+    let entry = json!({"mcpServers": {"bark": {"command": BARK, "args": ["mcp"]}}});
+    for (name, file) in [
+        ("CLAUDE_CONFIG_DIR", "own/.claude.json"),
+        ("HOME", "own/.claude.json"),
+    ] {
+        let here = user.root.path().join(name);
+        fs::create_dir_all(here.join("own/.claude")).unwrap();
+        fs::write(here.join(file), entry.to_string()).unwrap();
+        let mut command = user.command(BARK, &["--remove"]);
+        let ran = run(command.current_dir(&here).env(name, "own"));
+        assert!(ran.status.success(), "{name}: {ran:?}");
+        let kept = fs::read_to_string(here.join(file)).unwrap();
+        assert_eq!(kept, "{\"mcpServers\":{}}\n", "{name}");
+    }
 }

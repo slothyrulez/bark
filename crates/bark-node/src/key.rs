@@ -11,18 +11,21 @@ use crate::{Folders, open_private};
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
-    #[error("there is a database but not its key: {} is missing", key.display())]
+    #[error(
+        "there is a database but not its key: {} is missing",
+        bark_client::shown::path(key)
+    )]
     Lost { key: PathBuf },
     #[error(
         "other machines are paired with this one, but its key for them is missing: {}. Put it back. If \
          it is lost, take `listen` out of config.toml, end each pairing with `bark unpair`, and pair \
          again",
-        key.display()
+        bark_client::shown::path(key)
     )]
     LostLink { key: PathBuf },
-    #[error("{} is not a key: it must have 32 bytes", .0.display())]
+    #[error("{} is not a key: it must have 32 bytes", bark_client::shown::path(.0))]
     Damaged(PathBuf),
-    #[error("cannot use {}: {source}", path.display())]
+    #[error("cannot use {}: {source}", bark_client::shown::path(path))]
     Io { path: PathBuf, source: io::Error },
 }
 

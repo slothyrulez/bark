@@ -24,11 +24,11 @@ pub enum FolderError {
     NotAbsolute(&'static str),
     #[error("{0} is not set, and neither is the variable it normally comes from ({1})")]
     Unknown(&'static str, &'static str),
-    #[error("{} belongs to another user", .0.display())]
+    #[error("{} belongs to another user", crate::shown::path(.0))]
     NotOurs(PathBuf),
-    #[error("other users can write to {}", .0.display())]
+    #[error("other users can write to {}", crate::shown::path(.0))]
     Writable(PathBuf),
-    #[error("cannot use {}: {source}", path.display())]
+    #[error("cannot use {}: {source}", crate::shown::path(path))]
     Io { path: PathBuf, source: io::Error },
 }
 
