@@ -501,7 +501,7 @@ Not running, messages wait for them: tests@laptop.
 
 | | |
 |---|---|
-| A message wakes | it is idle, and starts to work when a message comes |
+| A message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: in Codex it then hears of the message when it is done |
 | Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it: at its next prompt |
 | Not running, messages wait for them | when it is open again |
 
@@ -583,7 +583,7 @@ You are shop.
 
 ## Kinds of message
 
-**To one session.** It wakes the session if that is idle.
+**To one session.** It wakes the session if that is idle, and if [bark can](#who). One that works hears of it when it is done.
 
 ```
 send {"to": "api", "text": "Which fields does /login return now?"}
@@ -657,6 +657,10 @@ send {"to": "tests@laptop", "forward": "e7211d4f-ce3f-498c-8eba-f7e6812e96fd", "
   }
 ]
 ```
+
+A message that was passed on more than once has an entry for each time, the last one first. If the machine of an author is not
+paired with yours, `verified` says that it is not verified who wrote the message, and gives the key of that machine. `from` is
+missing then.
 
 **JSON.** For programs and agents that agree on the fields. bark checks only that it is JSON, and the other side sees
 `"content_type": "application/json"`.

@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use bark_testkit::process::write_program;
 use rustix::process::{Pid, test_kill_process};
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::place::{Place, beside};
-use crate::server::Server;
+use crate::server::{Server, as_another};
 
 /// The conversation that the calls of a session name, as Codex names its own.
 pub const THREAD: &str = "01a2a98a-1401-72b2-8781-e1867bc7a7ec";
@@ -152,6 +153,19 @@ impl StandIn {
     /// in which the agent program says that it is `client`.
     pub fn session(&self, place: &Place, client: &str) -> Server {
         let mut server = Server::another_of(&self.bark(), place);
+        server.initialize_as(json!({"name": client, "version": "0.180.0"}), "2025-11-25");
+        server
+    }
+
+    /// The same with the folder of another stand-in as its `PATH`.
+    pub fn session_with(&self, place: &Place, client: &str, on_path: &Self) -> Server {
+        let folder = place.folders.data.with_file_name("here");
+        fs::create_dir_all(&folder).unwrap();
+        let mut command = Command::new(self.bark());
+        command.arg("mcp").envs(place.environment());
+        command.env("PATH", on_path.folder.path());
+        as_another(&mut command, &folder);
+        let mut server = Server::run(command);
         server.initialize_as(json!({"name": client, "version": "0.180.0"}), "2025-11-25");
         server
     }
