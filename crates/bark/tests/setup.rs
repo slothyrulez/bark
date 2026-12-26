@@ -991,7 +991,10 @@ fn what_is_done_is_said_when_it_stops_half_way() {
     assert!(why.starts_with("bark: bark's server is in "), "{why}");
     assert!(why.contains(" now, but its hooks are not in "), "{why}");
     assert!(why.contains("settings.json.before-bark"), "{why}");
-    assert!(why.ends_with("`bark setup --write` finishes it\n"), "{why}");
+    assert!(
+        why.ends_with("`bark setup claude --write` finishes it\n"),
+        "{why}"
+    );
     assert_eq!(why.lines().count(), 1, "{why}");
     assert_eq!(home.read(), SETTINGS);
     // And so it does.
@@ -1166,7 +1169,7 @@ fn an_old_server_with_variables_is_not_replaced() {
             let why = home.fails(args);
             let left = format!(
                 "{lead}: the server `bark` in {} starts /old/bark, and it is left alone{changed}: somebody set \
-                {named} for it, which `claude mcp add` would drop. `bark setup --remove` takes it out\n",
+                {named} for it, which `claude mcp add` would drop. `bark setup claude --remove` takes it out\n",
                 home.servers().display()
             );
             assert_eq!(why, left);

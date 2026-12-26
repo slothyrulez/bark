@@ -134,7 +134,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
         };
         return Err(format!(
             "the server `bark` in {} starts {}, and it is left alone{changed}: somebody set {names} for it, \
-            which `claude mcp add` would drop. `bark setup --remove` takes it out",
+            which `claude mcp add` would drop. `bark setup claude --remove` takes it out",
             path(&servers),
             said(command, true),
         )
@@ -235,7 +235,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
                 write(&settings, &hooks).map_err(|error| {
                     format!(
                         "bark's server is in {} now, but its hooks are not in {}: {error}. When that is \
-                        mended, `bark setup --write` finishes it",
+                        mended, `bark setup claude --write` finishes it",
                         path(&servers),
                         path(&settings)
                     )

@@ -173,23 +173,22 @@ bark cannot wake a Codex session yet: it sees its mail when it calls `inbox`.
 Claude Code keeps the server, so setup needs `claude` on the `PATH` where the server has to change, and only there. If you
 reach Claude Code in a way that setup does not see, and the server is there, `bark setup --write` still renews the hooks. It
 takes the first `claude` in a part of the `PATH` that is a full path, never one that lies in the folder where you stand.
-`bark setup --remove` takes the hooks out first, also without a `claude`, and says so if the server is then still there.
+`bark setup claude --remove` takes the hooks out first, also without a `claude`, and says so if the server is then still there.
 
 A server `bark` that starts another bark, from an earlier install somewhere else, is replaced, and the plan says so. Not if its
 entry has more than Claude Code writes by itself, such as a `timeout` or variables in `env`: `claude mcp add` would drop
-them, so setup names them and leaves the entry alone, and `bark setup --remove` takes it out. Before `--write` has `claude`
-change the server, it tries whether it can write the settings, so a folder that it may not write to ends it while nothing has
-changed. A full disk shows only when it writes. If it stops half way after that, it says what is done: whether the old server
-is out, whether bark's is in, and that `bark setup --write` again finishes it. It reads that from Claude Code's file after
+them, so setup names them and leaves the entry alone, and `bark setup claude --remove` takes it out. Before `--write` has
+`claude` change the server, it tries whether it can write the settings, so a folder that it may not write to ends it while nothing
+has changed. A full disk shows only when it writes. If it stops half way after that, it says what is done: whether the old server
+is out, whether bark's is in, and that `bark setup claude --write` finishes it. It reads that from Claude Code's file after
 each run of `claude`, and goes by the file: a `claude` that added the server and then failed does not stop it, and one that
 ends well and did nothing does.
 
 ### `bark-codex setup`
 
 The part for Codex is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup codex` starts
-it alone, with the same options. It shows what
-bark needs in Codex: one server. It changes nothing without an option, and each change is made by `codex mcp` itself, so the rest
-of Codex's settings stays as it is.
+it alone, with the same options. It shows what bark needs in Codex: one server. It changes nothing without an option, and each
+change is made by `codex mcp` itself, so the rest of Codex's settings stays as it is.
 
 - `bark-codex setup --write` adds it
 - `bark-codex setup --remove` takes it out again
