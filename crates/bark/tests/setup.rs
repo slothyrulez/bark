@@ -708,6 +708,89 @@ while [ ! -e "$HOME/go" ]; do sleep 0.05; done
     }
 }
 
+/// What it writes is always a file that was not there before. So nothing is written through a link that somebody
+/// put at that very name, and a file that an ended run left there holds up nobody: the next name is taken. The
+/// stand-in knows the name, because it is started by the program that writes.
+#[test]
+fn what_lies_at_the_name_of_its_new_file_is_left_alone() {
+    for name in ["settings.json.bark-new", "settings.json.before-bark"] {
+        for (puts, held) in [
+            ("ln -s \"$CLAUDE_CONFIG_DIR/elsewhere\"", None),
+            ("echo left >", Some("left\n")),
+        ] {
+            let home = Home::with(SETTINGS);
+            let plants = format!(
+                "if [ \"$2\" = add ]; then\n    {puts} \"$CLAUDE_CONFIG_DIR/{name}.$PPID\"\nfi\n"
+            );
+            write_program(&home.path("bin/claude"), &claude_that("", &plants));
+            home.works(&["--write"]);
+            assert!(!home.path("claude/elsewhere").exists(), "{name}");
+            assert!(!home.settings().is_symlink(), "{name}");
+            assert_eq!(written(&home), with_hooks(SETTINGS), "{name}");
+            assert!(fs::symlink_metadata(home.copy()).unwrap().is_file());
+            assert_eq!(fs::read_to_string(home.copy()).unwrap(), SETTINGS);
+            // What was put there is still there as it was, and nothing else is left.
+            let mut others = names(&home.path("claude"));
+            others.retain(|other| !IN_IT.contains(&other.as_str()));
+            let [other] = &others[..] else {
+                panic!("{name}: {others:?}");
+            };
+            let number = other.strip_prefix(&format!("{name}.")).expect(other);
+            assert!(number.bytes().all(|sign| sign.is_ascii_digit()), "{other}");
+            let other = home.path("claude").join(other);
+            assert_eq!(fs::read_to_string(&other).ok().as_deref(), held, "{name}");
+        }
+    }
+}
+
+/// A new file is this user's alone until all of it is there, and is taken away when it cannot get whole.
+#[test]
+fn a_new_file_that_does_not_get_whole_is_closed_to_others_or_gone() {
+    let big = SETTINGS.replace("\"opus\"", &format!("\"{}\"", "opus ".repeat(2000)));
+    // With no file allowed to grow past a few hundred bytes. The server is there, so `claude` is not needed.
+    let limited = |home: &Home, first: &str| {
+        let script = format!("{first}ulimit -c 0; ulimit -f 1; exec \"$0\" setup --write");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &script, BARK]);
+        home.at_home(&mut command);
+        run(&mut command)
+    };
+    let home = || {
+        let home = Home::with(&big);
+        fs::set_permissions(home.settings(), Permissions::from_mode(0o644)).unwrap();
+        fs::write(home.servers(), server_of(BARK)).unwrap();
+        home
+    };
+
+    // The system ends the run that writes too much, here while it keeps the copy from before.
+    let one = home();
+    let ran = limited(&one, "");
+    assert!(!ran.status.success(), "{ran:?}");
+    let mut left = names(&one.path("claude"));
+    left.retain(|name| name.starts_with("settings.json.before-bark"));
+    let [part] = &left[..] else {
+        panic!("{left:?}");
+    };
+    assert_ne!(part, "settings.json.before-bark");
+    let part = fs::metadata(one.path("claude").join(part)).unwrap();
+    assert!(part.len() < big.len() as u64);
+    assert_eq!(part.mode() & 0o777, 0o600);
+    assert_eq!(one.read(), big);
+
+    // Where the system only refuses, the new settings are taken away again.
+    let two = home();
+    fs::write(two.copy(), "before").unwrap();
+    let ran = limited(&two, "trap '' XFSZ; ");
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let why = String::from_utf8(ran.stderr).unwrap();
+    assert!(why.contains("settings.json.bark-new."), "{why}");
+    assert_eq!(
+        names(&two.path("claude")),
+        [".claude.json", "settings.json", "settings.json.before-bark"]
+    );
+    assert_eq!(two.read(), big);
+}
+
 /// After the first change, whatever fails then: how the server stands is read from the file, and said with what
 /// failed. Not taken from the word of `claude`.
 #[test]
@@ -781,6 +864,101 @@ fn what_is_done_is_said_when_it_stops_half_way() {
     write_program(&home.path("bin/claude"), &claude_that("", "exit 1\n"));
     let done = home.works(&["--remove"]);
     assert!(done.contains("no longer in Claude Code"), "{done}");
+    assert_eq!(home.read(), SETTINGS);
+
+    // `claude` says that it went well and did nothing: the file counts then too.
+    let nothing = "#!/bin/sh\nexit 0\n";
+    let home = Home::with(SETTINGS);
+    write_program(&home.path("bin/claude"), nothing);
+    let why = home.fails(&["--write"]);
+    assert!(why.starts_with("bark: bark's server is not in "), "{why}");
+    assert!(
+        why.contains(", so nothing changed. `claude mcp add "),
+        "{why}"
+    );
+    assert!(
+        why.ends_with(" mcp` ended as if it had gone well\n"),
+        "{why}"
+    );
+    assert_eq!(home.read(), SETTINGS);
+    let home = stands(nothing);
+    let well = "`claude mcp remove --scope user bark` ended as if it had gone well\n";
+    let why = home.fails(&["--write"]);
+    assert!(
+        why.starts_with("bark: the server that started /old/bark is still in "),
+        "{why}"
+    );
+    assert!(
+        why.ends_with(&format!(", so nothing changed. {well}")),
+        "{why}"
+    );
+    let why = home.fails(&["--remove"]);
+    assert!(why.starts_with("bark: bark has no hooks in "), "{why}");
+    assert!(why.contains(", but its server is still in "), "{why}");
+    assert!(why.ends_with(&format!(". {well}")), "{why}");
+    assert_eq!(fs::read_to_string(home.servers()).unwrap(), old);
+
+    // It says that it could not take the old one out, and the old one is out: bark's is added.
+    let home = stands(&claude_that(
+        "",
+        "if [ \"$2\" = remove ]; then exit 1; fi\n",
+    ));
+    home.works(&["--write"]);
+    assert_eq!(home.calls(), format!("{remove}{add}"));
+    assert_eq!(written(&home), with_hooks(SETTINGS));
+
+    // It took the old one out and left what bark cannot read, or what is not bark's. Then something did change.
+    for leaves in [
+        "{",
+        r#"{"mcpServers":[]}"#,
+        r#"{"mcpServers":{"bark":{"command":"x"}}}"#,
+    ] {
+        let breaks = format!(
+            "if [ \"$2\" = add ]; then echo '{leaves}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"; exit 1; fi\n"
+        );
+        let home = stands(&claude_that(&breaks, ""));
+        let why = home.fails(&["--write"]);
+        assert!(
+            why.starts_with("bark: the server that started /old/bark is out of "),
+            "{why}"
+        );
+        let cannot = " now, and bark cannot tell how its server stands: ";
+        assert!(why.contains(cannot), "{why}");
+        assert!(why.contains(". `claude mcp add "), "{why}");
+        assert!(!why.contains("nothing changed"), "{why}");
+        assert_eq!(home.read(), SETTINGS);
+    }
+
+    // Or what starts another bark: that one is not the one from before, which is out.
+    let other = server_of("/other/bark").replace('"', "\\\"");
+    let puts = format!(
+        "if [ \"$2\" = add ]; then echo \"{other}\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"; exit 1; fi\n"
+    );
+    let home = stands(&claude_that(&puts, ""));
+    let why = home.fails(&["--write"]);
+    assert!(
+        why.starts_with("bark: the server that started /old/bark is out of "),
+        "{why}"
+    );
+    let there = " now, and one that starts /other/bark is there, not bark's. `claude mcp add ";
+    assert!(why.contains(there), "{why}");
+    assert!(!why.contains("nothing changed"), "{why}");
+
+    // And when it takes bark out: not "is still in", which nobody can tell.
+    let home = Home::with(SETTINGS);
+    home.works(&["--write"]);
+    let breaks = "echo '{' > \"$CLAUDE_CONFIG_DIR/.claude.json\"\nexit 1\n";
+    write_program(&home.path("bin/claude"), &claude_that(breaks, ""));
+    let why = home.fails(&["--remove"]);
+    assert!(why.starts_with("bark: bark has no hooks in "), "{why}");
+    let cannot = " now, and bark cannot tell whether its server is still there: ";
+    assert!(why.contains(cannot), "{why}");
+    assert!(!why.contains("is still in"), "{why}");
+    assert!(!why.contains("nothing changed"), "{why}");
+    assert!(
+        why.contains(". `claude mcp remove --scope user bark` failed"),
+        "{why}"
+    );
     assert_eq!(home.read(), SETTINGS);
 
     // The server is in, and then the hooks cannot be written. Whoever may do all can write them.

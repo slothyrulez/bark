@@ -171,21 +171,26 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
             write(&settings, &hooks)?;
             if server != Server::Missing {
                 // Half of it is done by now, and whoever reads why the rest failed must know that.
-                let half = format!(
-                    "bark has no hooks in {} now, but its server is still in {}",
-                    path(&settings),
-                    path(&servers)
-                );
+                let half = format!("bark has no hooks in {} now", path(&settings));
+                let file = path(&servers);
                 let claude = claude.ok_or_else(|| {
                     format!(
-                        "{half}: bark finds no Claude Code to take it out, `claude` is not on the PATH"
+                        "{half}, but its server is still in {file}: bark finds no Claude Code to take it \
+                        out, `claude` is not on the PATH"
                     )
                 })?;
-                // Whether the server is out is read from the file, not taken from the word of `claude`.
-                if let Err(error) = run(&claude, &REMOVE)
-                    && !matches!(self::server(&servers, program), Ok(Server::Missing))
-                {
-                    return Err(format!("{half}. {error}").into());
+                let ran = run(&claude, &REMOVE);
+                // Whether the server is out is read from the file, whatever `claude` said.
+                let still = match self::server(&servers, program) {
+                    Ok(Server::Missing) => None,
+                    Ok(_) => Some(format!("{half}, but its server is still in {file}")),
+                    Err(why) => Some(format!(
+                        "{half}, and bark cannot tell whether its server is still there: {}",
+                        bare(why.as_ref())
+                    )),
+                };
+                if let Some(still) = still {
+                    return Err(format!("{still}. {}", word(ran, &REMOVE)).into());
                 }
             }
             say(
@@ -207,18 +212,25 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
                 // Only tried before the server changes: what cannot be written is found while nothing has
                 // changed yet. They are written after it, from what they hold then.
                 tried(&settings, &hooks)?;
-                let ran = match replaced {
-                    Some(_) => run(&claude, &REMOVE),
-                    None => Ok(()),
-                };
-                // Not added over a server that could not be taken out.
-                if let Err(error) = ran.and_then(|()| run(&claude, &add(program))) {
-                    // Whether the server is in is read from the file, not taken from the word of `claude`.
-                    let now = self::server(&servers, program);
-                    if !matches!(now, Ok(Server::Current)) {
-                        let left = left(now, &servers, replaced.as_deref());
-                        return Err(format!("{left}. {error}").into());
-                    }
+                // After each run of `claude` the server is read from the file. What is there counts, and not
+                // whether `claude` said that it went well.
+                let mut now = Ok(server);
+                let mut ran = Ok(());
+                let mut asked = REMOVE.to_vec();
+                if replaced.is_some() {
+                    ran = run(&claude, &asked);
+                    now = self::server(&servers, program);
+                }
+                // Not added over a server that is still there.
+                let out = replaced.is_some() && matches!(now, Ok(Server::Missing));
+                if matches!(now, Ok(Server::Missing)) {
+                    asked = add(program);
+                    ran = run(&claude, &asked);
+                    now = self::server(&servers, program);
+                }
+                if !matches!(now, Ok(Server::Current)) {
+                    let left = left(now, &servers, replaced.as_deref(), out);
+                    return Err(format!("{left}. {}", word(ran, &asked)).into());
                 }
                 write(&settings, &hooks).map_err(|error| {
                     format!(
@@ -606,13 +618,31 @@ impl Place {
 /// A new file beside this one, under a name that only this run has: the name, a dot and the number of this
 /// process. Never a file that is there already. So nothing is written through a link that somebody put there, and
 /// two that run at once do not write each other's files.
+///
+/// A run that was ended while it wrote leaves its file, and a later one may have the same number: in a container
+/// it is always the same small one. So where the name is taken, the next one is tried, with a number after it.
 fn fresh(file: &Path) -> Result<(PathBuf, File)> {
-    let mut name = file.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".{}", std::process::id()));
-    let new = file.with_file_name(name);
-    let made = made(&new).map_err(cannot("write", &new))?;
-    Ok((new, made))
+    let name = file.file_name().unwrap_or_default();
+    let mut again = 0;
+    loop {
+        let mut own = name.to_owned();
+        own.push(format!(".{}", std::process::id()));
+        if again > 0 {
+            own.push(format!(".{again}"));
+        }
+        let new = file.with_file_name(own);
+        match made(&new) {
+            Ok(made) => return Ok((new, made)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && again + 1 < NAMES => {
+                again += 1;
+            }
+            Err(error) => return Err(cannot("write", &new)(error)),
+        }
+    }
 }
+
+/// How many names `fresh` tries for one file.
+const NAMES: usize = 8;
 
 /// A file that was not there, for this user alone until it is filled.
 fn made(new: &Path) -> io::Result<File> {
@@ -620,10 +650,11 @@ fn made(new: &Path) -> io::Result<File> {
     made.write(true).create_new(true).mode(0o600).open(new)
 }
 
-/// Writes all of it into a new file, which gets this mode.
+/// Writes all of it into a new file, which gets this mode only when all of it is there: a file that is left in
+/// part stays this user's alone.
 fn filled(mut new: File, mut all: impl Read, mode: &Permissions) -> io::Result<()> {
-    new.set_permissions(mode.clone())?;
     io::copy(&mut all, &mut new)?;
+    new.set_permissions(mode.clone())?;
     new.sync_all()
 }
 
@@ -698,22 +729,55 @@ fn write(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
     placed
 }
 
-/// How the server stands after `claude` failed: read from the file, so that what is done by then is said with
-/// what failed.
-fn left(now: Result<Server>, servers: &Path, replaced: Option<&str>) -> String {
+/// How the server stands after `claude` ran and bark's is not in: read from the file, so that what is done by
+/// then is said with what failed. `replaced` is the command of a server that was there before, and `out` says
+/// that it was taken out.
+fn left(now: Result<Server>, servers: &Path, replaced: Option<&str>, out: bool) -> String {
     let file = path(servers);
-    match (now, replaced) {
-        (Ok(Server::Old { command, .. }), _) => {
+    let stands = match now {
+        Ok(Server::Missing) if out => "bark's is not in it".to_owned(),
+        Ok(Server::Missing) => {
+            return format!("bark's server is not in {file}, so nothing changed");
+        }
+        Ok(Server::Old { command, .. }) => {
             let command = said(&command, true);
-            format!("the server that started {command} is still in {file}, so nothing changed")
+            if !out && replaced == Some(&command) {
+                return format!(
+                    "the server that started {command} is still in {file}, so nothing changed"
+                );
+            }
+            format!("one that starts {command} is there, not bark's")
         }
-        (Ok(Server::Missing), Some(command)) => {
-            format!(
-                "the server that started {command} is out of {file} now, and bark's is not in it"
-            )
+        Ok(Server::Current) => "bark's is in it".to_owned(),
+        Err(why) => format!(
+            "bark cannot tell how its server stands: {}",
+            bare(why.as_ref())
+        ),
+    };
+    match replaced {
+        Some(command) if out => {
+            format!("the server that started {command} is out of {file} now, and {stands}")
         }
-        (Ok(_), _) => format!("bark's server is not in {file}, so nothing changed"),
-        (Err(why), _) => format!("bark cannot read how its server stands now: {why}"),
+        _ => format!("in {file}, {stands}"),
+    }
+}
+
+/// Why the server could not be read, without the claim that nothing changed: `server` adds it, and it is true
+/// where the file is read before anything was done, not after `claude` ran.
+fn bare(why: &dyn Error) -> String {
+    let why = why.to_string();
+    let bare = why.strip_suffix(", so nothing changed");
+    bare.map(str::to_owned).unwrap_or(why)
+}
+
+/// What `claude` said of what it was asked for, to go with how its file stands after it.
+fn word(ran: Result<()>, asked: &[&str]) -> String {
+    match ran {
+        Err(error) => error.to_string(),
+        Ok(()) => format!(
+            "`claude {}` ended as if it had gone well",
+            shown::command(asked)
+        ),
     }
 }
 
