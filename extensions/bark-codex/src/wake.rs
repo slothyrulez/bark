@@ -4,7 +4,6 @@
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use bark_client::{ASK_SLACK, Unanswered, WAKE_PATIENCE, is_uuid, shown, tell};
@@ -198,11 +197,11 @@ pub fn wake(thread: Option<&str>, ask: bool) -> Result<bool> {
 /// Codex 0.180.0 ends with 0 when it keeps the line. That is all it says: a session that no window has open gets
 /// the line when somebody opens it again.
 fn queue(codex: &Path, thread: &str) -> Result<()> {
-    let mut codex = Command::new(codex);
+    let mut codex = setup::started(codex);
     codex.args(["queue", "--thread", thread, "--message", LINE]);
-    // From the root no project is in the way, as for `setup`. And with `tell` it ends when bark ends this
-    // program: it must not put a line into a session that has ended meanwhile.
-    match tell(codex.current_dir("/"), PATIENCE) {
+    // With `tell` it ends when bark ends this program: it must not put a line into a session that has ended
+    // meanwhile.
+    match tell(&mut codex, PATIENCE) {
         Ok(ended) if ended.success() => Ok(()),
         // What Codex wrote about it may have anything in it.
         Ok(_) => Err("Codex did not take the line for the session".into()),

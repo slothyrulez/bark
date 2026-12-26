@@ -461,3 +461,27 @@ fn it_says_whether_bark_wakes_a_session() {
         assert_eq!(user.state(), expected, "{text}");
     }
 }
+
+/// `codex` is started from the root, and the folders that it gets are the ones that somebody meant.
+#[test]
+fn folders_that_are_no_full_path_stay_the_same_ones() {
+    let user = User::new();
+    user.codex(
+        "echo 'codex-cli 0.180.0'",
+        "echo \"$HOME $CODEX_HOME\" > \"$HOME/got\"",
+    );
+    let name = user.root.path().file_name().unwrap();
+    let mut command = user.command();
+    command
+        .current_dir(user.root.path().parent().unwrap())
+        .env("HOME", name)
+        .env("CODEX_HOME", PathBuf::from(name).join("own"));
+    said(&mut command);
+    let got = fs::read_to_string(user.path("got")).unwrap();
+    let expected = format!(
+        "{} {}\n",
+        user.root.path().display(),
+        user.path("own").display()
+    );
+    assert_eq!(got, expected);
+}

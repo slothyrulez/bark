@@ -32,6 +32,9 @@ const TOO_LONG: &str = "not looked at, the file is too long";
 const ADD: [&str; 6] = ["mcp", "add", "--scope", "user", "bark", "--"];
 const REMOVE: [&str; 5] = ["mcp", "remove", "--scope", "user", "bark"];
 
+/// With it, somebody gives Claude Code another folder than `~/.claude`.
+const OWN_FOLDER: &str = "CLAUDE_CONFIG_DIR";
+
 const EVENTS: [&str; 3] = ["SessionStart", "Stop", "UserPromptSubmit"];
 
 type Object = Map<String, Value>;
@@ -264,20 +267,52 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
 
 /// Where Claude Code keeps its servers, and its settings.
 fn files() -> Result<(PathBuf, PathBuf)> {
-    let home = std::env::home_dir().ok_or("HOME is not set")?;
-    let servers = own_folder().unwrap_or(home).join(".claude.json");
-    let settings = claude_folder().ok_or("HOME is not set")?;
-    Ok((servers, settings.join("settings.json")))
+    let home = home().ok_or("HOME is not set")?;
+    let folder = claude_folder().ok_or("HOME is not set")?;
+    // An older name of the same file. Claude Code 2.1.358 was seen to use it whenever it is a file, also behind a
+    // link and whatever it holds, and then it does not look at the other one.
+    let older = folder.join(".config.json");
+    let servers = if older.is_file() {
+        older
+    } else {
+        own_folder().unwrap_or(home).join(".claude.json")
+    };
+    Ok((servers, folder.join("settings.json")))
 }
 
 /// Where Claude Code keeps the rest.
 fn claude_folder() -> Option<PathBuf> {
-    own_folder().or_else(|| Some(std::env::home_dir()?.join(".claude")))
+    own_folder().or_else(|| Some(home()?.join(".claude")))
 }
 
 fn own_folder() -> Option<PathBuf> {
-    let own = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|folder| !folder.is_empty());
-    own.map(PathBuf::from)
+    let own = std::env::var_os(OWN_FOLDER).filter(|folder| !folder.is_empty());
+    own.map(|own| whole(own.into()))
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::home_dir().map(whole)
+}
+
+/// A folder that is no full path is meant from where somebody stands. In full, it is the same one for a `claude`
+/// that is started elsewhere.
+fn whole(folder: PathBuf) -> PathBuf {
+    std::path::absolute(&folder).unwrap_or(folder)
+}
+
+/// Starts the `claude` that was found, from the root. It may be a script that finds another program on the PATH,
+/// such as `node`, and a part of the PATH that is no full path leads to the folder where somebody stands: that may
+/// be the repository of somebody else.
+fn started(claude: &Path) -> Command {
+    let mut command = Command::new(claude);
+    command.current_dir("/");
+    let folders = [(OWN_FOLDER, own_folder()), ("HOME", home())];
+    for (name, folder) in folders {
+        if let Some(folder) = folder {
+            command.env(name, folder);
+        }
+    }
+    command
 }
 
 /// For a bug report: first the version of Claude Code, then how bark is set up in it. Only sentences from here:
@@ -336,8 +371,7 @@ fn agent() -> String {
     let Some(claude) = on_path("claude", std::env::var_os("PATH").as_deref()) else {
         return "not found".into();
     };
-    let mut claude = Command::new(claude);
-    let said = match ask(claude.arg("--version"), AGENT, 1000) {
+    let said = match ask(started(&claude).arg("--version"), AGENT, 1000) {
         Ok(answer) => answer,
         // It was found, so what is missing is the program that it is written for.
         Err(Unanswered::Missing | Unanswered::Unstarted) => return "does not start".into(),
@@ -864,10 +898,7 @@ fn word(ran: Result<()>, asked: &[&str]) -> String {
 
 /// Has Claude Code do it: the file that was found for it, not whatever has its name where this runs.
 fn run(claude: &Path, args: &[&str]) -> Result<()> {
-    let ran = Command::new(claude)
-        .args(args)
-        .stdin(Stdio::null())
-        .output();
+    let ran = started(claude).args(args).stdin(Stdio::null()).output();
     let ran = ran.map_err(|error| format!("`claude` does not start: {error}"))?;
     if ran.status.success() {
         return Ok(());

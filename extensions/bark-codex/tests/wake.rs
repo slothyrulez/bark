@@ -122,6 +122,18 @@ fn it_reaches_the_codex_that_is_kept_somewhere_else() {
     assert_eq!(user.calls(), Some(queued(place.to_str().unwrap())));
 }
 
+/// `codex` is started from the root, where a home that is no full path would be another folder.
+#[test]
+fn codex_gets_the_home_that_somebody_meant() {
+    let user = User::new("exit 0");
+    let root = user.root.path();
+    let mut wakes = user.command(&["--thread", THREAD]);
+    wakes.env("HOME", root.file_name().unwrap());
+    let ran = run(wakes.current_dir(root.parent().unwrap()));
+    assert_eq!(code(&ran), 0, "{ran:?}");
+    assert_eq!(user.calls(), Some(queued("no place")));
+}
+
 /// Every session of Codex asks this once: nothing is started for it, and nothing is written.
 #[test]
 fn whether_it_would_wake_is_said_without_codex() {
