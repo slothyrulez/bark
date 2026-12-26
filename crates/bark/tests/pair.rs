@@ -301,6 +301,43 @@ fn no_error_of_join_says_the_code() {
     assert!(help.contains("Usage: bark join [CODE] <LABEL>"), "{help}");
 }
 
+/// Such as the marks around a pasted text. `bark setup` shows them escaped, so what it says does not hold the
+/// word as it was typed.
+#[test]
+fn no_error_says_a_code_that_has_invisible_characters() {
+    let code = format!("bark1_{}", "Zebra9_-".repeat(11));
+    let (start, end) = code.split_at(50);
+    let place = Place::new();
+    for typed in [
+        format!("\u{1b}[200~{code}\u{1b}[201~"),
+        format!("{code}\u{7}"),
+        format!("\u{200c}{code}"),
+        format!("{start}\u{200b}{end}"),
+    ] {
+        for args in [
+            ["setup", &typed].as_slice(),
+            &["test", &typed],
+            &["join", &typed],
+        ] {
+            let said = fails(&place, args);
+            assert!(!said.contains("ebra"), "{args:?}: {said}");
+            assert!(said.contains("does not take a code"), "{args:?}: {said}");
+        }
+    }
+}
+
+/// Its letters are in every error.
+#[test]
+fn a_short_name_after_a_code_that_is_cut_off_hides_no_error() {
+    let cut = format!("bark1_{}", "Zebra9_-".repeat(9));
+    let other = machine();
+    for name in ["a", "m", "in", "code", "whole"] {
+        let said = fails(&other, &["join", &cut, name]);
+        assert!(said.contains("not a whole code"), "{name}: {said}");
+        assert!(!said.contains("ebra"), "{name}: {said}");
+    }
+}
+
 /// It has to be there, unlike the code.
 #[test]
 fn the_help_of_join_says_everywhere_that_the_name_is_needed() {

@@ -35,6 +35,9 @@ pub const MISPLACED: &str = "this command does not take a code there. `bark join
 /// How long every code is, in characters.
 const CODE: usize = 94;
 
+/// A shorter part of a broken code gives nothing away, and may be a name, whose letters any error can have.
+const PIECE: usize = 8;
+
 /// The code in the command line, wherever that is. Whoever has it can pair, so nothing says it again.
 /// Several words if it was broken when it was copied, and none if there is no code.
 pub fn given() -> Vec<String> {
@@ -45,6 +48,15 @@ pub fn given() -> Vec<String> {
         .collect();
     let words = arguments.iter().flat_map(|it| it.split_whitespace());
     code_in(&words.collect::<Vec<_>>())
+}
+
+/// Whether an error has a piece of the code that is in the command line. It may show the code in another
+/// way than it was typed, such as with an invisible character escaped, but not how every code starts.
+pub fn repeats_code(said: &str) -> bool {
+    let parts = given();
+    let long = |part: &&String| part.len() >= PIECE;
+    !parts.is_empty()
+        && (said.contains(START) || parts.iter().filter(long).any(|part| said.contains(part)))
 }
 
 /// A name may hold what a code starts with, but it is never as long.

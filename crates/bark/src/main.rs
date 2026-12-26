@@ -216,7 +216,7 @@ fn main() -> ExitCode {
         Err(error) => {
             let said = error.to_string();
             // Such as one that repeats the name that it does not find.
-            let said = match pair::given().iter().any(|part| said.contains(part)) {
+            let said = match pair::repeats_code(&said) {
                 true => pair::MISPLACED,
                 false => &said,
             };
