@@ -82,7 +82,7 @@ pub fn ended_within(child: &mut Child, limit: Duration) -> ExitStatus {
 }
 
 /// All that comes from there, read on a thread of its own, because a full pipe holds a process up.
-fn read(from: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+pub(crate) fn read(from: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
     let (sender, all) = channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
