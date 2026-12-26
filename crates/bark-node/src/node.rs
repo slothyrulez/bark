@@ -944,12 +944,8 @@ impl Node {
                 let ended = self
                     .sessions
                     .extract_if(|_, session| session.mailbox == *left);
-                let ended: Vec<_> = ended.map(|(number, _)| number).collect();
-                // Its server waits for nothing any more: the mail there is the new owner's.
-                for waiting in ended.iter().filter_map(|it| self.listening.remove(it)) {
-                    let _ = waiting.reply.send(Reply::Replaced);
-                }
-                self.ended.extend(ended);
+                // If its server waits for mail, it hears of none any more: the mail there is the new owner's.
+                self.ended.extend(ended.map(|(number, _)| number));
                 held.retain(|name| name != left);
             }
             let known: Vec<_> = had.iter().chain(&its).chain(left).collect();

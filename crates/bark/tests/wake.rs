@@ -353,12 +353,14 @@ fn a_session_that_got_another_name_is_woken_under_that() {
 #[test]
 fn a_session_whose_calls_do_not_name_one_conversation_is_not_woken() {
     const OTHER: &str = "01a2a98a-1401-72b2-8781-e1867bc7a7ed";
-    let unsure: [(&str, [Option<&str>; 2]); 4] = [
+    const LETTERS: &str = "01a2a98a-1401-72b2-8781-e1867bc7a7$z";
+    let unsure: [(&str, [Option<&str>; 2]); 5] = [
         ("none", [None, None]),
         (
             "no UUID",
             [Some("../../etc/passwd"), Some("../../etc/passwd")],
         ),
+        ("no digits of one", [Some(LETTERS), Some(LETTERS)]),
         ("two", [Some(THREAD), Some(OTHER)]),
         ("one and then none", [Some(THREAD), None]),
     ];

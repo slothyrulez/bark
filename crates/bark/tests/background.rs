@@ -504,4 +504,8 @@ async fn the_window_waits_no_more_for_the_mail_that_went_along() {
     api.works("send", json!({"to": "web", "text": "2"}));
     bark_testkit::wait::poll_until("it to be woken again", || extension.asked().len() == 4);
     assert_eq!(moved.inbox()["messages"][1]["text"], "2");
+
+    // Somebody uses the window again: it gets a mailbox of its own, and waits for the mail there.
+    assert_eq!(window.name(), "web-2");
+    sees(&mut api, "A message wakes: web, web-2.").await;
 }

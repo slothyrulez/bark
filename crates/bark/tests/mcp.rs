@@ -2451,6 +2451,39 @@ fn a_node_that_refuses_to_tell_of_mail_is_not_asked_at_once_again() {
     assert!(is_quiet(&mut second));
 }
 
+/// Until the session has a mailbox again: then the same connection asks at once, and does not wait for its
+/// next turn, which comes after half a minute.
+#[test]
+fn a_session_that_has_a_mailbox_again_asks_for_its_mail_at_once() {
+    const TURN: Duration = Duration::from_secs(15);
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let stub = Stub::new(&place);
+    let (mut here, line, mut second) = waits_for_mail(&stub, &extension, &place);
+    let refused = || Reply::Failed("no session of this process has a mailbox".into());
+    second.say(&refused());
+    // Only the connection of the session was lost, and its next call enters again.
+    drop(line);
+    let call = standin::call("rename", &json!({"name": "here"}), Some(THREAD));
+    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": call});
+    here.write(&call.to_string());
+    let (mut line, _) = stub.enter("here");
+    assert_eq!(line.hear(), Request::Rename("here".parse().unwrap()));
+    line.say(&Reply::Renamed(Renamed::Done));
+    answer(&mut here);
+    let entered = Instant::now();
+    assert_eq!(second.hear(), Request::WaitForMail);
+    assert!(entered.elapsed() < TURN, "{:?}", entered.elapsed());
+
+    // The node is gone meanwhile: the session comes back by itself, as soon as from any other wait.
+    second.say(&refused());
+    let gone = Instant::now();
+    drop((line, second));
+    let (mut line, _) = stub.enter("here");
+    asks_for_mail(&stub, &mut line);
+    assert!(gone.elapsed() < TURN, "{:?}", gone.elapsed());
+}
+
 /// The session that was woken asks again when it has listed, and not before the list is there: what it lists
 /// must not wake it. What the node tells it then, of mail that came right after the list, wakes it again.
 #[test]
