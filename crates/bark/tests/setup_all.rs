@@ -5,11 +5,12 @@
 mod place;
 
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-use bark_testkit::process::{run, write_program};
+use bark_testkit::process::{output, run, write_program};
 use bark_testkit::terminal::{Seen, Terminal};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -355,6 +356,41 @@ fn claude_code_alone_reads_as_before_but_for_the_question() {
     assert_eq!((faults.as_str(), code), ("", Some(0)));
     // The others were asked whether they are there, and no more.
     assert_eq!(parts.calls("codex"), ["plan"; 5]);
+}
+
+/// What somebody types is for bark's question. A part is asked and answers, or does what it was told, and hears
+/// nothing of it.
+#[test]
+fn no_part_gets_anything_to_read() {
+    let parts = only_claude();
+    let reads = |what: &str| format!("cat > \"$dir/{what}.read\"\n");
+    for what in ["plan", "write", "remove"] {
+        parts.does("claude", what, &reads(what));
+    }
+    let all: [&[&str]; 6] = [
+        &[],
+        &["--write"],
+        &["--remove"],
+        &["claude"],
+        &["claude", "--write"],
+        &["claude", "--remove"],
+    ];
+    for args in all {
+        let mut command = parts.command(args);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        // bark may have ended before it is written.
+        let _ = child.stdin.as_mut().unwrap().write_all(b"y\nsecret\n");
+        let ran = output(child);
+        assert_eq!(ran.status.code(), Some(0), "{args:?}: {ran:?}");
+        for what in ["plan", "write", "remove"] {
+            let read = fs::read_to_string(parts.path(&format!("claude/{what}.read")));
+            assert_eq!(read.unwrap_or_default(), "", "{args:?}, {what}");
+        }
+    }
 }
 
 /// Only a yes is a yes. After anything else nothing was started that changes something, and it ends as a fault,
@@ -775,6 +811,10 @@ fn what_it_learned_is_kept_for_the_status() {
     assert_eq!(parts.kept(), out);
     parts.run(&["claude"]);
     assert_eq!(parts.kept(), out);
+    // Or if somebody put it back by hand, and setup finds it there.
+    parts.is_in("claude");
+    parts.run(&[]);
+    assert_eq!(parts.kept()["agents"]["claude"], "in");
     parts.run(&["--write"]);
     let all_in = record(&[("claude", "in"), ("codex", "in"), ("agy", "not_found")]);
     assert_eq!(parts.kept(), all_in);

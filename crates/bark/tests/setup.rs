@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use bark_testkit::process::{copy_program, run, write_program};
+use bark_testkit::terminal::Terminal;
 use place::Place;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1383,6 +1384,78 @@ echo "$*" >> "$HOME/codex-calls"
 echo "Error: No MCP server named 'bark' found." >&2
 exit 1
 "#;
+
+/// A `codex` that keeps the one server that it is given, as Codex 0.180.0 does. The tests of `bark-codex` have one
+/// that does more.
+const CODEX_KEEPS: &str = r#"#!/bin/sh
+kept=$HOME/.codex/bark.json
+case "$2" in
+get) [ -f "$kept" ] || { echo "Error: No MCP server named 'bark' found." >&2; exit 1; }; cat "$kept" ;;
+add)
+    echo "{\"name\":\"bark\",\"enabled\":true,\"disabled_reason\":null,\"transport\":{\"type\":\"stdio\",
+        \"command\":\"$5\",\"args\":[\"$6\"],\"env\":null,\"env_vars\":[],\"cwd\":null},
+        \"enabled_tools\":null,\"disabled_tools\":null,\"startup_timeout_sec\":null,
+        \"tool_timeout_sec\":null}" > "$kept"
+    printf '[mcp_servers.bark]\ncommand = "%s"\nargs = ["%s"]\n' "$5" "$6" > "$HOME/.codex/config.toml"
+    ;;
+remove) rm "$kept" "$HOME/.codex/config.toml" ;;
+esac
+"#;
+
+/// The real parts together. The reference shows how that looks for Claude Code with bark and Codex without, so its
+/// example is what comes here.
+#[test]
+fn the_real_parts_of_two_agent_programs_go_together() {
+    let both = place::only("claude-and-codex", &["claude", "codex"]).join("bark");
+    let home = Home::with(SETTINGS);
+    write_program(&home.path("bin/codex"), CODEX_KEEPS);
+    fs::create_dir(home.path(".codex")).unwrap();
+    let setup = |args: &[&str]| {
+        let mut command = home.command(&both, args);
+        command.env_remove("CODEX_HOME");
+        command
+    };
+    let works = |args: &[&str]| said(run(&mut setup(args)));
+
+    // Both plans are what the part says alone, without its last line, which stands once for both.
+    let alone = |word: &str| {
+        let shown = works(&[word]);
+        let (plan, _) = shown.rsplit_once("\n\n").unwrap();
+        plan.to_owned()
+    };
+    let shown = works(&[]);
+    let plans = format!(
+        "== Claude Code\n\n{}\n\n== Codex\n\n{}\n\n`bark setup --write` adds all of it",
+        alone("claude"),
+        alone("codex")
+    );
+    assert!(shown.starts_with(&plans), "{shown}");
+    assert_eq!(shown.lines().last().unwrap().matches("--write").count(), 2);
+
+    works(&["claude", "--write"]);
+    let page = bark_testkit::reference::page();
+    let part = bark_testkit::reference::part(&page, "### `bark setup`");
+    let example = part.split("```\n").nth(1).unwrap();
+    let example = example.strip_prefix("$ bark setup --write\n").unwrap();
+    let example = example
+        .replace("/home/you/.local/bin/bark", both.to_str().unwrap())
+        .replace("/home/you", home.root.path().to_str().unwrap());
+    let terminal = Terminal::new();
+    let mut command = setup(&["--write"]);
+    command
+        .stdin(terminal.end())
+        .stdout(terminal.end())
+        .stderr(terminal.end());
+    let seen = terminal.run(&mut command, &[("[y/N] ", "y\n")]);
+    assert_eq!(seen.terminal, example);
+    assert_eq!(seen.status.code(), Some(0));
+
+    let all_in = "bark is already in Claude Code.\nbark is already in Codex.\n";
+    assert_eq!(works(&["--write"]), all_in);
+    works(&["--remove"]);
+    assert_eq!(home.read(), SETTINGS);
+    assert!(!home.path(".codex/bark.json").exists());
+}
 
 /// Each agent program has its part of bark, and its name on the command line is that part's without `bark-`.
 #[test]

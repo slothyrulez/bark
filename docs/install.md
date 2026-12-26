@@ -81,8 +81,7 @@ Update all paired machines together if the release says that the link has change
 With the place of your bark, if it is another one:
 
 ```
-bark setup --remove          # out of Claude Code and Codex
-bark-agy setup --remove      # out of Antigravity, if you put it there
+bark setup --remove          # out of Claude Code, Codex and Antigravity
 bark service --remove        # if it runs as a service
 pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
 rm ~/.local/bin/bark ~/.local/bin/bark-claude ~/.local/bin/bark-codex ~/.local/bin/bark-agy

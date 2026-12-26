@@ -42,10 +42,10 @@ fn one(part: &str, does: Does, kept: &mut Record) -> Done {
             return Ok(match code {
                 0 => {
                     kept.looked(part, Stands::NotIn);
-                    println!(
+                    print(&format!(
                         "\n`bark setup {part} --write` adds what is missing, and `bark setup {part} --remove` \
-                        takes it out again."
-                    );
+                        takes it out again.\n"
+                    ))?;
                     ExitCode::SUCCESS
                 }
                 // Two that are no fault. Which one it is, the part has said.

@@ -122,7 +122,7 @@ laptop is not paired any more. Run `bark unpair` there too.
 ### `bark setup`
 
 Shows what bark needs in the agent programs on this computer: in Claude Code one server and some hooks, in Codex one
-server. It changes nothing without an option.
+server, in Antigravity one server and one hook. It changes nothing without an option.
 
 - `bark setup --write` adds it
 - `bark setup --remove` takes it out again

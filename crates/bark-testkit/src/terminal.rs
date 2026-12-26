@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -66,10 +67,17 @@ impl Terminal {
     #[track_caller]
     pub fn run(self, command: &mut Command, typed: &[(&str, &str)]) -> Seen {
         let mut child = command.spawn().unwrap();
+        // The command holds the ends that it was given, and would keep the program's side open.
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
         let shown = Arc::new(Mutex::new(Vec::new()));
         let (mut reads, keeps) = (self.ours.try_clone().unwrap(), Arc::clone(&shown));
+        let (sender, all_read) = channel::<()>();
         std::thread::spawn(move || {
+            let _ends_with_this = sender;
             let mut part = [0; 4096];
             // Where the other side is closed, a read fails or gives nothing, by the system.
             while let Ok(length @ 1..) = reads.read(&mut part) {
@@ -117,8 +125,14 @@ impl Terminal {
         // What it wrote last is read before its side is closed: some systems drop what nobody has read then.
         settle();
         drop(self.theirs);
-        settle();
-        let all = |from: std::sync::mpsc::Receiver<Vec<u8>>| {
+        // Then the reader comes to the end, and has all of it.
+        let ended = all_read.recv_timeout(LIMIT);
+        assert_eq!(
+            ended,
+            Err(RecvTimeoutError::Disconnected),
+            "the program ended, but something else holds the terminal open"
+        );
+        let all = |from: Receiver<Vec<u8>>| {
             let read = from
                 .recv_timeout(LIMIT)
                 .expect("something holds its output open");
