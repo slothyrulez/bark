@@ -1,4 +1,5 @@
-//! The MCP server of one session. It keeps nothing but a connection to the node.
+//! The MCP server of one session. It keeps nothing but a connection to the node, and how the last messages
+//! of the session began.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +16,7 @@ use tokio::time::sleep;
 use crate::starter;
 
 mod arrival;
+mod own;
 mod shown;
 mod tools;
 mod wake;

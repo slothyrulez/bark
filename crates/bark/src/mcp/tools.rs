@@ -24,6 +24,7 @@ use serde_json::json;
 use tokio::sync::Mutex;
 
 use super::arrival::settle;
+use super::own::{Own, start};
 use super::shown::{clean, without_tags};
 use super::wake::Seen;
 use super::{Failure, RECONNECT, Said, Session, failed, only_reads};
@@ -68,6 +69,7 @@ pub async fn serve(
         went_on,
         agent,
         wake,
+        own: Own::default(),
     };
     let server = server.serve(rmcp::transport::stdio()).await?;
     server.waiting().await?;
@@ -81,6 +83,7 @@ struct Server {
     agent: Said,
     /// Hears of each call, for the one that wakes the session when mail comes.
     wake: Arc<Seen>,
+    own: Own,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -174,7 +177,9 @@ impl Server {
                     own: machine,
                     labels,
                 };
-                Ok(list(after, &machines, page, newer, &notices, &pairings))
+                Ok(list(
+                    after, &machines, &self.own, page, newer, &notices, &pairings,
+                ))
             }
             other => Err(unexpected(other)),
         })
@@ -289,6 +294,7 @@ impl Server {
         {
             return Err(format!("Nothing was done: the text is not JSON: {error}."));
         }
+        let start = start(&send.text);
         let text = Text::from(send.text);
         let content_type = send.json.then(json_type);
         if names.iter().any(|name| name == EVERYBODY) {
@@ -310,6 +316,7 @@ impl Server {
                 Ok(Reply::ToAll { copies, missed }) => {
                     let ids = copies.iter().map(|(to, copy)| (to.clone(), copy.id));
                     let to: Vec<_> = ids.collect();
+                    self.own.note(to.iter().map(|(_, id)| *id).collect(), start);
                     let mut outcomes: Vec<_> = copies.into_iter().map(|(_, copy)| copy).collect();
                     let away = self.settled(&to, &mut outcomes, context).await;
                     sent_to_all(&to, &outcomes, &away, &missed)
@@ -323,6 +330,7 @@ impl Server {
                             ((SessionAddress { session, machine }, copy.id), copy)
                         })
                         .unzip();
+                    self.own.note(to.iter().map(|(_, id)| *id).collect(), start);
                     let said = sent_to_all(&to, &outcomes, &HashSet::new(), &[]);
                     let only = "Only sessions on this machine got it: the node is older than this session.";
                     said.map(|said| format!("{said}\n{only}"))
@@ -364,6 +372,8 @@ impl Server {
             forward: send.forward.as_deref().map(id).transpose()?,
             no_hurry: send.no_hurry,
         };
+        // Before it is known whether it was sent: that may stay uncertain, and then an answer still comes.
+        self.own.note(to.iter().map(|(_, id)| *id).collect(), start);
         match self.ask(&request, context).await {
             Ok(Reply::Sent {
                 mut outcomes,
@@ -758,6 +768,9 @@ struct OneMessage {
     listed_before: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     in_reply_to: Option<String>,
+    /// How that one began, if these tools sent it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    your_message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content_type: Option<String>,
     #[serde(skip_serializing_if = "is_zero")]
@@ -860,7 +873,7 @@ fn exact(sent_at_ms: u64) -> Option<String> {
     Some(at.to_string())
 }
 
-fn one_message(machines: &Machines, waiting: Waiting) -> OneMessage {
+fn one_message(machines: &Machines, own: &Own, waiting: Waiting) -> OneMessage {
     let id = waiting.message.id.to_string();
     // The node did this too, before it kept the message.
     let Ok(verified) = waiting.message.verify() else {
@@ -897,6 +910,7 @@ fn one_message(machines: &Machines, waiting: Waiting) -> OneMessage {
         sent_at: exact(message.sent_at_ms),
         listed_before: waiting.seen,
         in_reply_to: message.in_reply_to.map(|id| id.to_string()),
+        your_message: message.in_reply_to.and_then(|id| own.start_of(id)),
         content_type: message.content_type.as_ref().map(ContentType::to_string),
         invisible_characters_removed,
         text: Some(text),
@@ -907,6 +921,7 @@ fn one_message(machines: &Machines, waiting: Waiting) -> OneMessage {
 fn list(
     after: i64,
     machines: &Machines,
+    own: &Own,
     page: Page,
     newer: Vec<i64>,
     notices: &Notices,
@@ -940,7 +955,7 @@ fn list(
         )
     });
     let messages = page.messages.into_iter();
-    let messages = messages.map(|waiting| one_message(machines, waiting));
+    let messages = messages.map(|waiting| one_message(machines, own, waiting));
     let told = notices.notices.iter().map(|notice| OneNotice {
         id: notice.id.to_string(),
         to: machines

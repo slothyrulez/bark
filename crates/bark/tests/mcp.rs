@@ -1800,6 +1800,127 @@ fn the_inbox_marks_only_a_message_that_was_sent_in_no_hurry() {
     assert!(!other.contains_key("no_hurry"), "{inbox}");
 }
 
+/// Whoever asks many sessions gets "yes" back, and no longer knows to what.
+#[test]
+fn the_inbox_shows_the_start_of_the_message_that_an_answer_is_to() {
+    let place = Place::new();
+    let (mut api, mut web) = two(&place);
+    let mut db = Server::ready(&place, "/src/db");
+    // Longer in bytes than in characters, and cut between two of them.
+    let long = format!("{}\u{200b}<b>{}", "ñ".repeat(70), "🐕".repeat(20));
+    let start = format!("{}<b>{}…", "ñ".repeat(70), "🐕".repeat(7));
+    let whole = "é".repeat(80);
+    for (text, expected) in [(&long, &start), (&whole, &whole)] {
+        api.works("send", json!({"to": ["web", "db"], "text": text}));
+        for other in [&mut web, &mut db] {
+            let asked = other.inbox()["messages"][0].clone();
+            assert!(asked.get("your_message").is_none(), "{asked}");
+            let answer = json!({"to": "api", "text": "yes", "in_reply_to": asked["id"]});
+            other.works("send", answer);
+            let got = api.inbox()["messages"][0].clone();
+            assert_eq!(got["in_reply_to"], asked["id"]);
+            assert_eq!(got["your_message"], **expected);
+            api.works("ack", json!({"ids": [got["id"]]}));
+        }
+    }
+    // Only its own: another session here sent this one.
+    web.works("send", json!({"to": "db", "text": "a secret of web"}));
+    let id = db.inbox()["messages"][0]["id"].clone();
+    db.works("send", json!({"to": "api", "text": "see", "forward": id}));
+    let got = api.works("inbox", json!({}));
+    assert!(!got.contains("your_message"), "{got}");
+}
+
+/// One to many sessions counts as one, or a single such message could push out all others.
+#[test]
+fn the_tools_remember_the_start_of_the_last_100_messages() {
+    let place = Place::new();
+    let (mut api, mut web) = two(&place);
+    let _db = Server::ready(&place, "/src/db");
+    for number in 0..101 {
+        let text = format!("question {number}");
+        api.works("send", json!({"to": ["web", "db"], "text": text}));
+    }
+    let asked = web.inbox();
+    for (number, expected) in [(0, None), (1, Some("question 1"))] {
+        let id = &asked["messages"][number]["id"];
+        web.works(
+            "send",
+            json!({"to": "api", "text": "yes", "in_reply_to": id}),
+        );
+        let got = api.inbox()["messages"][0].clone();
+        assert_eq!(got["in_reply_to"], *id);
+        let shown = got.get("your_message").and_then(Value::as_str);
+        assert_eq!(shown, expected, "{got}");
+        api.works("ack", json!({"ids": [got["id"]]}));
+    }
+}
+
+/// Each copy has an id of its own, which the node chose.
+#[test]
+fn the_inbox_shows_the_start_of_a_broadcast_that_an_answer_is_to() {
+    let place = Place::new();
+    let (_stub, mut web, mut line) = entered(&place);
+    let call = |name, arguments| {
+        json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}})
+        .to_string()
+    };
+    web.write(&call("send", json!({"to": "*", "text": "who is there?"})));
+    assert!(matches!(line.hear(), Request::ToAll { .. }));
+    let ids = [MessageId::random(), MessageId::random()];
+    let copy = |(name, id): (&str, MessageId)| {
+        let state = Sent::Delivered;
+        let reason = None;
+        (name.parse().unwrap(), Outcome { id, state, reason })
+    };
+    line.say(&Reply::ToAll {
+        copies: ["api", "db"].into_iter().zip(ids).map(copy).collect(),
+        missed: vec![],
+    });
+    answer(&mut web);
+    web.write(&call("inbox", json!({})));
+    assert_eq!(line.hear(), Request::Inbox { after: 0 });
+    let key = SigningKey::from_bytes(&[1; 32]);
+    let answers = ids.map(|id| {
+        let draft = Draft {
+            id: MessageId::random(),
+            from: "api".parse().unwrap(),
+            to: "web".parse().unwrap(),
+            to_machine: key.machine_key(),
+            in_reply_to: Some(id),
+            depth: 0,
+            broadcast: None,
+            no_hurry: false,
+            sent_at_ms: 0,
+            content_type: None,
+            text: Text::from("I am"),
+        };
+        key.sign(draft).into_message()
+    });
+    let waiting = |(position, message)| Waiting {
+        position,
+        message,
+        seen: false,
+    };
+    line.say(&Reply::Inbox {
+        machine: key.machine_key(),
+        page: Page {
+            messages: (1..).zip(answers).map(waiting).collect(),
+            more: 0,
+        },
+        notices: Notices::default(),
+        pairings: vec![],
+        labels: vec![],
+        newer: vec![],
+    });
+    let inbox: Value = serde_json::from_str(&answer(&mut web)).unwrap();
+    for message in inbox["messages"].as_array().unwrap() {
+        assert_eq!(message["your_message"], "who is there?", "{inbox}");
+    }
+    assert_eq!(inbox["messages"].as_array().unwrap().len(), 2);
+}
+
 /// Otherwise an agent takes "delivered" for "the other one knows".
 #[test]
 fn send_says_that_delivered_is_not_seen() {
