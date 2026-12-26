@@ -42,10 +42,14 @@ fi
 trap 'rmdir "$lock"' EXIT
 trap 'exit 1' HUP INT TERM
 
-# What a failed run said stays in $failed, because a rare failure may not come again.
+# What a failed run said stays in $failed, because a rare failure may not come again. The one before is moved away first:
+# whatever ends this run, its log is not taken for that of this one.
+# Only $failed.ok says how it went, not tee: that fails where nobody reads as fast as it writes, if the output is a pipe
+# that does not wait. It is one at times when git talks to ssh. The file has everything all the same.
 kept() {
-    rm -f "$failed.ok"
-    { "$@" </dev/null 2>&1 && : > "$failed.ok"; } | tee "$failed.new"
+    if [ -e "$failed" ]; then mv -f "$failed" "$failed.before"; fi
+    rm -f "$failed.ok" "$failed.new"
+    { "$@" </dev/null 2>&1 && : > "$failed.ok"; } | tee "$failed.new" || :
     if [ -e "$failed.ok" ]; then
         rm -f "$failed.ok" "$failed.new"
     else
@@ -87,7 +91,7 @@ gate_at() {
         return
     fi
     find_tree "$sha"
-    echo "pre-push: checking ${sha} in ${tree} (uncommitted changes or another branch)"
+    echo "pre-push: checking ${sha} in ${tree} (uncommitted changes or another branch)" || :
     # Only files that differ get new mtimes: the build stays incremental.
     git -C "$tree" checkout --quiet --force --detach "$sha"
     git -C "$tree" clean --quiet -fdx
