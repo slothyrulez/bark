@@ -34,9 +34,14 @@ pub struct Config {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("cannot read {}: {source}", path.display())]
+    #[error("cannot read {}: {source}", bark_client::shown::path(path))]
     Read { path: PathBuf, source: io::Error },
-    #[error("{}: {message}", path.display())]
+    // What is wrong comes with the line of the file.
+    #[error(
+        "{}:{}",
+        bark_client::shown::path(path),
+        bark_client::shown::moved_in(message)
+    )]
     Wrong { path: PathBuf, message: String },
 }
 

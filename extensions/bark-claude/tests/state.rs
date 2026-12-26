@@ -460,3 +460,37 @@ fn it_leaves_no_process_behind() {
         });
     }
 }
+
+/// As for setup: a `claude` that is a script finds its interpreter on the PATH, and never in the folder where
+/// somebody stands.
+#[test]
+fn claude_is_not_asked_from_the_folder_where_somebody_stands() {
+    let user = User::new();
+    let claude = "#!/usr/bin/env zebra-node\necho '2.1.7 (Claude Code)'\n";
+    write_program(&user.path("bin/claude"), claude);
+    write_program(
+        &user.path("bin/zebra-node"),
+        "#!/bin/sh\nexec /bin/sh \"$@\"\n",
+    );
+    fs::create_dir(user.path("project")).unwrap();
+    let planted = "#!/bin/sh\necho '6.6.6 (Claude Code)'\n";
+    write_program(&user.path("project/zebra-node"), planted);
+    let mut command = user.asked_by(Path::new("/somewhere/bark"));
+    command.current_dir(user.path("project")).env(
+        "PATH",
+        format!(":{}:/usr/bin:/bin", user.path("bin").display()),
+    );
+    assert_eq!(lines(&mut command)[0], "agent: 2.1.7");
+}
+
+/// The older file of Claude Code for its servers counts where it is there, as in setup.
+#[test]
+fn it_looks_for_the_server_where_claude_code_keeps_it() {
+    let user = User::new();
+    fs::create_dir(user.path(".claude")).unwrap();
+    let server = r#"{"mcpServers":{"bark":{"command":"/somewhere/bark","args":["mcp"]}}}"#;
+    fs::write(user.path(".claude.json"), server).unwrap();
+    assert_eq!(user.state()[1], "Server: starts this bark");
+    fs::write(user.path(".claude/.config.json"), r#"{"numStartups":3}"#).unwrap();
+    assert_eq!(user.state()[1], "Server: missing");
+}
