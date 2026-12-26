@@ -408,16 +408,14 @@ impl Line {
     }
 
     /// The next request as it was written. Not the one by which a session says which agent program it is:
-    /// that comes at some moment after the handshake, and is answered here. Nor the question which sessions
-    /// nothing wakes, which comes before the answers of `who` and `send`.
+    /// that comes at some moment after the handshake, and is answered here.
     fn line(&mut self) -> String {
         loop {
             let line = self.raw();
-            match serde_json::from_str(&line) {
-                Ok(Request::Agent(_)) => self.say(&Reply::Noted),
-                Ok(Request::Unwoken) => self.say(&Reply::Unwoken(vec![])),
-                _ => return line,
+            if !matches!(serde_json::from_str(&line), Ok(Request::Agent(_))) {
+                return line;
             }
+            self.say(&Reply::Noted);
         }
     }
 
@@ -472,6 +470,14 @@ impl Stub {
         stream.set_nonblocking(false).unwrap();
         stream.set_read_timeout(Some(LIMIT)).unwrap();
         stream
+    }
+
+    /// Before the answers of `who` and `send` it asks which sessions nothing wakes, over a connection for that
+    /// alone.
+    fn says_unwoken(&self, reply: &Reply) {
+        let mut aside = Line(BufReader::new(self.accept()));
+        assert_eq!(aside.hear(), Request::Unwoken);
+        aside.say(reply);
     }
 
     /// Lets a session in under this name, and returns the one it asked for.
@@ -1201,7 +1207,7 @@ fn the_inbox_says_that_a_message_is_a_broadcast() {
 #[test]
 fn who_shows_what_each_paired_machine_says() {
     let place = Place::new();
-    let (_stub, mut web, mut line) = entered(&place);
+    let (stub, mut web, mut line) = entered(&place);
     web.write(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"who"}}"#);
     assert_eq!(line.hear(), Request::Who);
     let sessions = [
@@ -1240,6 +1246,7 @@ fn who_shows_what_each_paired_machine_says() {
         name: "web".parse().unwrap(),
         others: vec![("api".parse().unwrap(), Presence::Listening)],
     });
+    stub.says_unwoken(&Reply::Unwoken(vec![]));
     assert_eq!(line.hear(), Request::Elsewhere);
     let machines = machines.map(|(label, said)| (label.parse().unwrap(), said));
     line.say(&Reply::Elsewhere(machines.into()));
@@ -1263,13 +1270,14 @@ fn who_shows_what_each_paired_machine_says() {
 #[test]
 fn who_shows_the_sessions_here_when_the_node_knows_no_other_machines() {
     let place = Place::new();
-    let (_stub, mut web, mut line) = entered(&place);
+    let (stub, mut web, mut line) = entered(&place);
     web.write(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"who"}}"#);
     assert_eq!(line.hear(), Request::Who);
     line.say(&Reply::Who {
         name: "web".parse().unwrap(),
         others: vec![("api".parse().unwrap(), Presence::Listening)],
     });
+    stub.says_unwoken(&Reply::Unwoken(vec![]));
     assert_eq!(line.hear(), Request::Elsewhere);
     // An older node.
     line.say(&Reply::Rejected("unknown variant".into()));
@@ -2284,7 +2292,7 @@ fn what_a_client_says_about_itself_goes_nowhere() {
 }
 
 /// The tool `who` over a stand-in node, which sees that nothing else is asked before it.
-fn who_over(session: &mut Server, line: &mut Line) -> String {
+fn who_over(session: &mut Server, stub: &Stub, line: &mut Line) -> String {
     let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
         "params": {"name": "who", "arguments": {}}});
     session.write(&call.to_string());
@@ -2293,8 +2301,7 @@ fn who_over(session: &mut Server, line: &mut Line) -> String {
         name: "web".parse().unwrap(),
         others: vec![],
     });
-    assert_eq!(line.any(), Request::Unwoken);
-    line.say(&Reply::Unwoken(vec![]));
+    stub.says_unwoken(&Reply::Unwoken(vec![]));
     assert_eq!(line.any(), Request::Elsewhere);
     line.say(&Reply::Elsewhere(vec![]));
     session.line()
@@ -2336,13 +2343,13 @@ fn a_session_says_which_agent_program_it_is_when_the_handshake_has_come() {
     session.initialize("2025-11-25");
     assert_eq!(line.any(), Request::Agent("claude".parse().unwrap()));
     line.say(&Reply::Noted);
-    assert!(who_over(&mut session, &mut line).contains("You are web."));
+    assert!(who_over(&mut session, &stub, &mut line).contains("You are web."));
 
     // A second handshake, as another program: nothing is said for it.
     let codex = json!({"name": "codex-mcp-client", "version": "0.180.0"});
     session.initialize_as(codex, "2025-11-25");
-    assert!(who_over(&mut session, &mut line).contains("You are web."));
-    assert!(who_over(&mut session, &mut line).contains("You are web."));
+    assert!(who_over(&mut session, &stub, &mut line).contains("You are web."));
+    assert!(who_over(&mut session, &stub, &mut line).contains("You are web."));
 
     // The node is gone and comes back.
     let gone = Instant::now();
@@ -2368,9 +2375,9 @@ fn a_session_whose_first_handshake_named_no_known_program_says_nothing_later() {
     let (mut stub, mut session, mut line) = before_the_handshake(&place);
     let zebra = json!({"name": "zebra-client", "version": "1"});
     session.initialize_as(zebra, "2025-11-25");
-    assert!(who_over(&mut session, &mut line).contains("You are web."));
+    assert!(who_over(&mut session, &stub, &mut line).contains("You are web."));
     session.initialize("2025-11-25");
-    assert!(who_over(&mut session, &mut line).contains("You are web."));
+    assert!(who_over(&mut session, &stub, &mut line).contains("You are web."));
     drop((line, stub.watch.take()));
     let mut line = Line(BufReader::new(stub.accept()));
     let written = line.raw();
@@ -2383,13 +2390,13 @@ fn a_session_whose_first_handshake_named_no_known_program_says_nothing_later() {
 #[test]
 fn a_node_that_does_not_know_the_word_of_a_session_keeps_the_session() {
     let place = Place::new();
-    let (_stub, mut session, mut line) = before_the_handshake(&place);
+    let (stub, mut session, mut line) = before_the_handshake(&place);
     session.initialize("2025-11-25");
     assert_eq!(line.raw(), "{\"agent\":\"claude\"}\n");
     line.say_json(&json!({"failed": "not a request that this version of bark knows (column 9)"}));
     // On the same connection, and nothing between.
-    assert!(who_over(&mut session, &mut line).contains("You are web."));
-    assert!(who_over(&mut session, &mut line).contains("You are web."));
+    assert!(who_over(&mut session, &stub, &mut line).contains("You are web."));
+    assert!(who_over(&mut session, &stub, &mut line).contains("You are web."));
 }
 
 /// Which agent program the mailbox `name` has, as `bark status` hears it. `None` if there is no such mailbox.
@@ -2639,8 +2646,7 @@ fn an_older_node_does_not_hear_again_that_nothing_wakes_a_session() {
         answered: None,
         too_deep: false,
     });
-    assert_eq!(line.any(), Request::Unwoken);
-    line.say(&unknown);
+    stub.says_unwoken(&unknown);
     let said = format!("api: delivered, maybe not seen yet, id {id}");
     assert_eq!(answer(&mut web), said);
     assert!(is_quiet(&mut second));
@@ -2663,4 +2669,88 @@ fn an_older_node_does_not_hear_again_that_nothing_wakes_a_session() {
     drop((line, second));
     let (_line, mut second) = comes_back(&stub);
     assert!(is_quiet(&mut second), "it knows that hooks run");
+}
+
+/// Asks the session for a message to these, and answers for the node that it was delivered to all of them.
+fn delivers(web: &mut Server, line: &mut Line, to: &Value) {
+    let send = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
+        "params": {"name": "send", "arguments": {"to": to, "text": "hello"}}});
+    web.write(&send.to_string());
+    let Request::Send { to, .. } = line.hear() else {
+        panic!("no send");
+    };
+    let outcomes = to.iter().map(|(_, id)| Outcome {
+        id: *id,
+        state: Sent::Delivered,
+        reason: None,
+    });
+    line.say(&Reply::Sent {
+        outcomes: outcomes.collect(),
+        answered: None,
+        too_deep: false,
+    });
+}
+
+/// The node wrote the message, and then waits for the disk. The sender hears that it was delivered all the same, and
+/// the session keeps its connection: with another one, others would see it leave and come back.
+#[test]
+fn a_node_that_is_slow_to_say_whom_nothing_wakes_holds_up_no_answer() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    for _ in 0..2 {
+        let asked = Instant::now();
+        delivers(&mut web, &mut line, &json!("api"));
+        let mut aside = Line(BufReader::new(stub.accept()));
+        assert_eq!(aside.hear(), Request::Unwoken);
+        let said = answer(&mut web);
+        assert!(
+            said.starts_with("api: delivered, maybe not seen yet, id "),
+            "{said}"
+        );
+        let took = asked.elapsed();
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+}
+
+/// Another machine may have a session with the same name.
+#[test]
+fn only_the_session_here_is_called_one_that_nothing_wakes() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    delivers(&mut web, &mut line, &json!(["api", "api@desk"]));
+    let unwoken = vec![("api".parse().unwrap(), bark_node::Unwoken::NoHook)];
+    stub.says_unwoken(&Reply::Unwoken(unwoken));
+    let said = answer(&mut web);
+    let lines: Vec<_> = said.lines().collect();
+    assert!(
+        lines[0].starts_with("api: delivered, but nothing wakes that session."),
+        "{said}"
+    );
+    assert!(
+        lines[1].starts_with("api@desk: delivered, maybe not seen yet, id "),
+        "{said}"
+    );
+}
+
+/// Where the extension does not wake, its user may have chosen that.
+#[test]
+fn a_session_hears_that_nothing_wakes_it_only_where_a_hook_should() {
+    use bark_node::Unwoken::{Extension, NoHook};
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    for (why, hears) in [(Extension, false), (NoHook, true)] {
+        let who = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
+            "params": {"name": "who", "arguments": {}}});
+        web.write(&who.to_string());
+        assert_eq!(line.hear(), Request::Who);
+        line.say(&Reply::Who {
+            name: "web".parse().unwrap(),
+            others: vec![],
+        });
+        stub.says_unwoken(&Reply::Unwoken(vec![("web".parse().unwrap(), why)]));
+        assert_eq!(line.hear(), Request::Elsewhere);
+        line.say(&Reply::Elsewhere(vec![]));
+        let said = answer(&mut web);
+        assert_eq!(said.contains("Nothing wakes you"), hears, "{said}");
+    }
 }

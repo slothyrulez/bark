@@ -26,7 +26,7 @@ use tokio::sync::Mutex;
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
 use super::wake::Seen;
-use super::{Failure, RECONNECT, Said, Session, failed, only_reads};
+use super::{Failure, RECONNECT, Said, Session, failed, only_reads, unwoken};
 use crate::agents;
 use crate::words::{self, ago};
 
@@ -68,6 +68,7 @@ pub async fn serve(
         went_on,
         agent,
         wake,
+        has_said_unwoken: AtomicBool::new(false),
     };
     let server = server.serve(rmcp::transport::stdio()).await?;
     server.waiting().await?;
@@ -81,6 +82,8 @@ struct Server {
     agent: Said,
     /// Hears of each call, for the one that wakes the session when mail comes.
     wake: Arc<Seen>,
+    /// The agent was asked to tell its user that nothing wakes the session: once is enough.
+    has_said_unwoken: AtomicBool,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -266,8 +269,8 @@ impl Server {
             Ok(Reply::Who { name, others }) => (name, others),
             other => return Err(unexpected(other)),
         };
-        let unwoken = self.session.lock().await.unwoken().await;
-        let mut said = sessions(&name, &others, &unwoken);
+        let unwoken = unwoken(&self.session).await;
+        let mut said = sessions(&name, &others, &unwoken, &self.has_said_unwoken);
         said.extend(match self.ask(&Request::Elsewhere, context).await {
             Ok(Reply::Elsewhere(machines)) => elsewhere(&machines),
             other => {
@@ -378,7 +381,7 @@ impl Server {
                     name.machine.is_none() && copy.state == Sent::Delivered
                 };
                 let unwoken = match wakes && to.iter().zip(&outcomes).any(arrived_here) {
-                    true => self.session.lock().await.unwoken().await,
+                    true => unwoken(&self.session).await,
                     false => HashMap::new(),
                 };
                 sent(
@@ -680,15 +683,16 @@ fn sessions(
     name: &SessionName,
     others: &[(SessionName, Presence)],
     unwoken: &HashMap<SessionName, Unwoken>,
+    has_said_it: &AtomicBool,
 ) -> Vec<String> {
     let mut lines = vec![format!("You are {name}.")];
     // Where the extension does not wake, the user may have chosen that.
     if unwoken.get(name) == Some(&Unwoken::NoHook) {
-        lines.push(
-            "Nothing wakes you, because no hook of bark has reported: tell your user. \
-             docs/troubleshooting.md says what to do."
-                .into(),
-        );
+        let state = "Nothing wakes you: no hook of bark has reported in this session.";
+        lines.push(match has_said_it.swap(true, Ordering::Relaxed) {
+            true => state.into(),
+            false => format!("{state} Tell your user: `bark test {name}` says what to do."),
+        });
     }
     let (never, others): (Vec<_>, Vec<_>) = others
         .iter()

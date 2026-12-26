@@ -27,7 +27,12 @@ struct Timed {
 }
 
 impl Timed {
+    /// It started before every session.
     fn start(place: &Place) -> Self {
+        Self::start_as(place, |node| node.since(0))
+    }
+
+    fn start_as(place: &Place, change: fn(Node) -> Node) -> Self {
         let later = Arc::new(AtomicU64::new(0));
         let (stop, stopped) = oneshot::channel::<()>();
         let (ready, is_ready) = std::sync::mpsc::channel();
@@ -39,7 +44,7 @@ impl Timed {
                 .unwrap();
             runtime.block_on(async {
                 let node = Node::start(&folders, None).await.unwrap();
-                let node = node.settled_after(Duration::ZERO, Duration::ZERO);
+                let node = change(node.settled_after(Duration::ZERO, Duration::ZERO));
                 let node = node.time(move || {
                     Instant::now() + Duration::from_secs(its.load(Ordering::Relaxed))
                 });
@@ -152,11 +157,15 @@ fn everybody_hears_that_nothing_wakes_a_session_without_hooks() {
     }
     assert!(!web.works("who", json!({})).contains("Nothing wakes you"));
 
-    // Its user hears it from the session, and from bark.
+    // Its user hears it from the session, but only once, and from bark.
+    let state = "You are api.\nNothing wakes you: no hook of bark has reported in this session.";
     let who = api.works("who", json!({}));
-    let expected = "You are api.\nNothing wakes you, because no hook of bark has reported: tell your user. \
-         docs/troubleshooting.md says what to do.\n";
-    assert!(who.starts_with(expected), "{who}");
+    let ask = " Tell your user: `bark test api` says what to do.";
+    assert!(who.starts_with(&format!("{state}{ask}\n")), "{who}");
+    for _ in 0..2 {
+        let who = api.works("who", json!({}));
+        assert!(who.starts_with(&format!("{state}\n")), "{who}");
+    }
     let status = bark(&place, &["status"]);
     assert!(
         status.contains("  api (Claude Code): running, nothing wakes it, 4 unread"),
@@ -176,7 +185,9 @@ fn everybody_hears_that_nothing_wakes_a_session_without_hooks() {
     assert_eq!(of("web"), (json!("running"), Value::Null));
     let said = bark(&place, &["test", "api"]);
     assert!(
-        said.contains("nothing wakes api: no hook of bark has reported"),
+        said.contains(
+            "nothing wakes api: no hook of bark has reported in that session. What to do: https://"
+        ),
         "{said}"
     );
 }
@@ -201,6 +212,24 @@ fn a_node_that_starts_during_a_long_turn_does_not_take_a_session_for_one_without
     std::thread::sleep(Duration::from_secs(3));
     a_minute_is_over(&node, &mut web, "api");
     assert!(sees(&mut api, RUNS));
+}
+
+/// The node was started again, and then the server: neither of them knows of the hooks from before.
+#[test]
+fn of_a_session_from_before_the_node_it_does_not_say_that_nothing_wakes_it() {
+    let place = Place::new();
+    // This node says itself when it started, and `web` is of the process that it runs in.
+    let node = Timed::start_as(&place, |node| node);
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    // On a Mac the start of a process is known to the second.
+    std::thread::sleep(Duration::from_millis(1100));
+    let mut api = without_hooks(&place, "/src/api");
+    assert_eq!(api.name(), "api");
+    a_minute_is_over(&node, &mut web, "api");
+    assert!(sees(&mut api, RUNS));
+    let who = web.works("who", json!({}));
+    assert!(!who.contains("Nothing wakes you"), "{who}");
 }
 
 /// As after `/mcp reconnect`: the same Claude Code, whose hooks have reported.

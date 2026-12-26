@@ -11,7 +11,7 @@ use bark_node::{
     Unwoken, unexpected,
 };
 use tokio::sync::Mutex;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use crate::background::{self, window};
 use crate::claude::{conversation, is_interactive};
@@ -264,19 +264,6 @@ impl Session {
         Ok(reply)
     }
 
-    /// The sessions that nothing wakes. None from a node that is too old to say it, or that does not answer.
-    async fn unwoken(&mut self) -> HashMap<SessionName, Unwoken> {
-        match self.ask(&Request::Unwoken, || false).await {
-            Ok(Reply::Unwoken(all)) => all.into_iter().collect(),
-            Err(Failure::Moved { to, .. }) => {
-                // The next call tells the agent.
-                self.moved = Some(to);
-                HashMap::new()
-            }
-            _ => HashMap::new(),
-        }
-    }
-
     /// The first handshake has come. A session that entered before it has a mailbox that does not say
     /// yet which agent program it is: the node hears it now, over the connection that has the mailbox.
     /// Whatever the node answers: an older one says that it does not know the request, and reads on.
@@ -317,6 +304,25 @@ impl Session {
     }
 }
 
+/// How long an answer waits for what only makes it better.
+const ASIDE: Duration = Duration::from_secs(1);
+
+/// The sessions that nothing wakes. None from a node that is too old to say it, or that does not say it soon: it may
+/// be writing, and what the agent asked for is done. Over a connection of its own, because one that is cut short is
+/// of no use any more, and the session has its mailbox over the other.
+async fn unwoken(session: &Mutex<Session>) -> HashMap<SessionName, Unwoken> {
+    let asked = async {
+        // Another call may hold it for as long as the node is silent.
+        let folders = session.lock().await.folders.clone();
+        let mut node = Client::connect(&folders).await?;
+        node.ask(&Request::Unwoken).await
+    };
+    match timeout(ASIDE, asked).await {
+        Ok(Ok(Reply::Unwoken(all))) => all.into_iter().collect(),
+        _ => HashMap::new(),
+    }
+}
+
 /// Whether it may have been done, if it was `asked`.
 fn failed(error: ClientError, asked: bool) -> Failure {
     match asked {
@@ -334,10 +340,7 @@ fn known(reply: Reply, asked: bool) -> Result<Reply, Failure> {
 
 /// Not `Inbox`: it notes what it has listed.
 fn only_reads(request: &Request) -> bool {
-    matches!(
-        request,
-        Request::Who | Request::Elsewhere | Request::Unwoken
-    )
+    matches!(request, Request::Who | Request::Elsewhere)
 }
 
 async fn moved_to() -> Option<String> {

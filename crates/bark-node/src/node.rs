@@ -54,6 +54,9 @@ const LISTED: usize = 20;
 /// one that waits asks a new node again within 30 seconds.
 const NO_HOOK: Duration = Duration::from_secs(60);
 
+/// What the user can do then.
+const NOTHING_WAKES: &str = "https://github.com/slothyrulez/bark/blob/main/docs/troubleshooting.md#nothing-wakes-my-session";
+
 /// How long a machine's further faults leave no line in the log.
 const QUIET: Duration = Duration::from_secs(60);
 const LISTED_BYTES: usize = 30_000;
@@ -155,6 +158,8 @@ pub struct Node {
     clocks: Box<dyn FnMut() -> Option<Duration> + Send + Sync>,
     has_address: Box<dyn Fn(IpAddr) -> bool + Send + Sync>,
     time: Box<dyn Fn() -> Instant + Send + Sync>,
+    /// When its process started, as [`Process::started`] counts.
+    started: Option<u64>,
     /// `None` until the clocks were read once.
     sleep: Option<Sleep>,
     /// Last, so that nobody else starts before the rest is closed.
@@ -296,6 +301,7 @@ impl Node {
             sleep: None,
             has_address: Box::new(has_address),
             time: Box::new(Instant::now),
+            started: Process::with(std::process::id().cast_signed()).map(|own| own.started),
             _locks: locks,
         })
     }
@@ -322,6 +328,13 @@ impl Node {
     #[doc(hidden)]
     pub fn time(mut self, now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
         self.time = Box::new(now);
+        self
+    }
+
+    /// As if its process had started then. For tests.
+    #[doc(hidden)]
+    pub fn since(mut self, started: u64) -> Self {
+        self.started = Some(started);
         self
     }
 
@@ -623,13 +636,27 @@ impl Node {
         }
     }
 
+    /// Whether every hook of this session has reported to this node, if any did. The hooks of one that is older
+    /// may have reported to the node before, and in a long turn none runs.
+    fn would_know_its_hooks(&self, session: &u64) -> bool {
+        let process = self.sessions.get(session).and_then(|its| its.process);
+        process
+            .zip(self.started)
+            .is_some_and(|(its, own)| its.started > own)
+    }
+
     /// The sessions that nothing wakes, where that is certain.
     fn unwoken(&self) -> Vec<(SessionName, Unwoken)> {
         let now = (self.time)();
-        let claims = self.claims.iter().filter(|(_, claim)| match claim.why {
-            Unwoken::NoHook => now.duration_since(claim.since) >= NO_HOOK,
-            Unwoken::Extension => true,
-        });
+        let claims = self
+            .claims
+            .iter()
+            .filter(|(session, claim)| match claim.why {
+                Unwoken::NoHook => {
+                    self.would_know_its_hooks(session) && now.duration_since(claim.since) >= NO_HOOK
+                }
+                Unwoken::Extension => true,
+            });
         let named = claims.filter_map(|(session, claim)| {
             let mailbox = &self.sessions.get(session)?.mailbox;
             // Something waits to wake it after all.
@@ -680,8 +707,7 @@ impl Node {
             ),
             Presence::Running if let Some(why) = self.why_unwoken(&name) => match why {
                 Unwoken::NoHook => format!(
-                    "nothing wakes {name}: no hook of bark has reported there since it was started. \
-                    docs/troubleshooting.md says what to do"
+                    "nothing wakes {name}: no hook of bark has reported in that session. What to do: {NOTHING_WAKES}"
                 ),
                 Unwoken::Extension => format!(
                     "nothing wakes {name}: the extension for its agent program does not, or its user \

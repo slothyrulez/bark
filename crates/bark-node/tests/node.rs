@@ -2628,13 +2628,20 @@ async fn a_test_of_a_session_that_its_server_waits_for_says_how_to_try_it() {
     assert!(is_quiet(&mut asked).await);
 }
 
-/// A node whose time stands still, until a test sets it to this many seconds after the start.
+/// A node whose time stands still, until a test sets it to this many seconds after the start. It started before
+/// every session.
 fn start_later(folders: &Folders) -> (Running, Arc<AtomicU64>) {
+    start_later_since(folders, 0)
+}
+
+/// The same, as if the node had started then, in what `Process::started` counts.
+fn start_later_since(folders: &Folders, started: u64) -> (Running, Arc<AtomicU64>) {
     let later = Arc::new(AtomicU64::new(0));
     let its = Arc::clone(&later);
     let start = tokio::time::Instant::now();
     let node = start_with(folders, move |node| {
         node.settled_after(Duration::ZERO, Duration::ZERO)
+            .since(started)
             .time(move || start + Duration::from_secs(its.load(Ordering::Relaxed)))
     });
     (node, later)
@@ -2751,6 +2758,46 @@ async fn a_hook_that_reports_within_the_minute_speaks_for_its_session_for_good()
     }
 }
 
+/// Its hooks may have reported to the node before this one, and in a long turn none does. So bark says nothing,
+/// also of one that started in the same moment.
+#[tokio::test]
+async fn a_node_does_not_judge_the_hooks_of_a_session_that_is_older_than_itself() {
+    let session = Process::with(session()).unwrap().started;
+    for (node_started, expected) in [
+        (session - 1, no_hook("web")),
+        (session, vec![]),
+        (session + 1, vec![]),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (node, later) = start_later_since(&folders(&root), node_started);
+        let _web = node.session("/src/web").await;
+        let claim = claims(&node, Unwoken::NoHook).await;
+        later.store(1000, Ordering::Relaxed);
+        assert_eq!(unwoken(&node).await, expected);
+        // What an extension says needs no hook.
+        drop(claim);
+        let _claim = claims(&node, Unwoken::Extension).await;
+        let expected = [("web".to_owned(), Unwoken::Extension)];
+        assert_eq!(unwoken(&node).await, expected);
+    }
+}
+
+/// The node reads by itself when it started.
+#[tokio::test]
+async fn a_node_knows_that_it_is_younger_than_what_started_it() {
+    let root = tempfile::tempdir().unwrap();
+    let later = Arc::new(AtomicU64::new(0));
+    let its = Arc::clone(&later);
+    let start = tokio::time::Instant::now();
+    let node = start_with(&folders(&root), move |node| {
+        node.time(move || start + Duration::from_secs(its.load(Ordering::Relaxed)))
+    });
+    let _web = node.session("/src/web").await;
+    let _claim = claims(&node, Unwoken::NoHook).await;
+    later.store(1000, Ordering::Relaxed);
+    assert_eq!(unwoken(&node).await, []);
+}
+
 /// Usually the first hook is there before the server.
 #[tokio::test]
 async fn a_hook_that_came_before_the_session_counts() {
@@ -2839,7 +2886,11 @@ async fn a_session_that_waits_for_mail_is_none_that_nothing_wakes() {
 #[tokio::test]
 async fn a_test_of_waking_says_why_nothing_wakes_the_session() {
     for (why, says) in [
-        (Unwoken::NoHook, "no hook of bark has reported"),
+        (
+            Unwoken::NoHook,
+            "nothing wakes web: no hook of bark has reported in that session. What to do: \
+            https://github.com/slothyrulez/bark/blob/main/docs/troubleshooting.md#nothing-wakes-my-session",
+        ),
         (Unwoken::Extension, "the extension for its agent program"),
     ] {
         let root = tempfile::tempdir().unwrap();

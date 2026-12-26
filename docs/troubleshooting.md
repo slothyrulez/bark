@@ -8,8 +8,8 @@
 
 ## Nothing wakes my session
 
-`bark status` says `running, nothing wakes it`, `who` says it to other sessions and to the session itself, and `send` to whoever
-writes to it. No message is lost: the session sees them when it calls `inbox`, so tell it to look there.
+`bark status` says `running, nothing wakes it`, `who` says it to other sessions, and `send` to whoever writes to it. A session of
+Claude Code hears it from `who` too. No message is lost: the session sees them when it calls `inbox`, so tell it to look there.
 
 **In Claude Code**, hooks wake a session. bark says this when its server has run there for a minute and no hook of bark has
 reported. Likely causes, and what to do:
@@ -27,9 +27,13 @@ The mark goes away by itself as soon as a hook reports.
 **In another agent program**, the extension for it wakes a session. bark says this at once when there is no extension, when it does
 not wake sessions, or when you turned that off.
 
-Where bark is not certain, it says only `running`: in the first minute, for a session of an older bark or of a program that it
-does not know, and for `claude -p`. For a session on another machine `who` and `send` do not say it either: look at `bark status`
-there.
+Where bark is not certain, it says only `running`:
+
+- in the first minute, for a session of an older bark or of a program that it does not know, and for `claude -p`
+- for a session of Claude Code that is older than bark's node, which is what keeps the messages: its hooks may have reported to
+  the node before. That is so for each session that was open when the node started again, as after an update, and for one that
+  started the node itself. A session that you start afterwards is marked if nothing wakes it
+- for a session on another machine, in `who` and `send`: look at `bark status` there
 
 ## Report a bug
 

@@ -43,10 +43,11 @@ that, so there is no way back to 0.2.0.
 - **`bark report` reads at most 4 MiB of a file of Claude Code or Antigravity**, and says `not looked at, the file is too long`
   for a longer one: such a file could take longer than a report waits. `bark setup` reads up to 64 MiB, and leaves a longer
   file alone
-- **bark says when nothing can wake a session.** `send` tells the sender at once, `who` tells the others and the session itself, and
-  `bark status`, `bark report` and `bark test` tell you: a session of Claude Code in which no hook of bark has reported for a
-  minute, or one whose agent program bark does not wake. [Nothing wakes my session](docs/troubleshooting.md#nothing-wakes-my-session)
-  says why that can be and what to do. A session that was open before the update says it after `/mcp reconnect bark`
+- **bark says when nothing can wake a session.** `send` tells the sender at once, `who` tells the others, and in Claude Code the
+  session itself, and `bark status`, `bark report` and `bark test` tell you: a session of Claude Code in which no hook of bark has
+  reported for a minute, or one whose agent program bark does not wake.
+  [Nothing wakes my session](docs/troubleshooting.md#nothing-wakes-my-session) says why that can be and what to do. Of a session of
+  Claude Code that was open before the update it says nothing: start that one again
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for. The inbox marks it
 - **A message that was passed on names the machine of its author.** If that was another one than the one that passed it on, the

@@ -216,7 +216,8 @@ impl Request {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Unwoken {
-    /// Its agent program would run the hooks of bark, and none has reported.
+    /// Its agent program would run the hooks of bark, and none has reported. A node that started after the session
+    /// cannot know that, and does not count it.
     NoHook,
     /// The extension for its agent program does not wake it, or its user turned that off.
     Extension,
