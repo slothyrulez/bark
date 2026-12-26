@@ -2642,7 +2642,7 @@ fn start_later_since(folders: &Folders, started: u64) -> (Running, Arc<AtomicU64
     let node = start_with(folders, move |node| {
         node.settled_after(Duration::ZERO, Duration::ZERO)
             .since(started)
-            .time(move || start + Duration::from_secs(its.load(Ordering::Relaxed)))
+            .hook_clock(move || start + Duration::from_secs(its.load(Ordering::Relaxed)))
     });
     (node, later)
 }
@@ -2790,7 +2790,7 @@ async fn a_node_knows_that_it_is_younger_than_what_started_it() {
     let its = Arc::clone(&later);
     let start = tokio::time::Instant::now();
     let node = start_with(&folders(&root), move |node| {
-        node.time(move || start + Duration::from_secs(its.load(Ordering::Relaxed)))
+        node.hook_clock(move || start + Duration::from_secs(its.load(Ordering::Relaxed)))
     });
     let _web = node.session("/src/web").await;
     let _claim = claims(&node, Unwoken::NoHook).await;

@@ -157,7 +157,7 @@ pub struct Node {
     exposed: Vec<Exposed>,
     clocks: Box<dyn FnMut() -> Option<Duration> + Send + Sync>,
     has_address: Box<dyn Fn(IpAddr) -> bool + Send + Sync>,
-    time: Box<dyn Fn() -> Instant + Send + Sync>,
+    hook_clock: Box<dyn Fn() -> Instant + Send + Sync>,
     /// When its process started, as [`Process::started`] counts.
     started: Option<u64>,
     /// `None` until the clocks were read once.
@@ -300,7 +300,7 @@ impl Node {
             clocks: Box::new(|| Clocks::read().map(Clocks::apart)),
             sleep: None,
             has_address: Box::new(has_address),
-            time: Box::new(Instant::now),
+            hook_clock: Box::new(Instant::now),
             started: Process::with(std::process::id().cast_signed()).map(|own| own.started),
             _locks: locks,
         })
@@ -326,8 +326,8 @@ impl Node {
 
     /// Reads this for how long no hook has reported, instead of the clock. For tests.
     #[doc(hidden)]
-    pub fn time(mut self, now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
-        self.time = Box::new(now);
+    pub fn hook_clock(mut self, now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        self.hook_clock = Box::new(now);
         self
     }
 
@@ -566,13 +566,10 @@ impl Node {
     /// on the other side of the socket. So no process waits for a mailbox of another one.
     async fn wait_for_mail(&mut self, peer: Peer, reply: oneshot::Sender<Reply>) {
         let number = peer.number;
-        let session = match self.session_of(peer) {
-            Ok(session) => Woken::Server(session),
-            Err(why) => {
-                let _ = reply.send(Reply::Failed(why.into()));
-                return;
-            }
+        let Some((session, reply)) = self.session_of(peer, reply) else {
+            return;
         };
+        let session = Woken::Server(session);
         // Who asks again has heard the last answer.
         self.told.remove(&number);
         if let Some(old) = self.waiting.insert(session, Waiting { number, reply }) {
@@ -582,28 +579,31 @@ impl Node {
         self.wake_one(session).await;
     }
 
-    /// The connection that has the mailbox of the one session of the server that asks.
-    fn session_of(&self, server: Peer) -> Result<u64, &'static str> {
+    /// The connection that has the mailbox of the one session of the server that asks, and what to answer over. If
+    /// there is not exactly one, the server hears that at once.
+    fn session_of(
+        &self,
+        server: Peer,
+        reply: oneshot::Sender<Reply>,
+    ) -> Option<(u64, oneshot::Sender<Reply>)> {
         let server = server.pid.and_then(Process::with);
         let its = self.sessions.iter();
         let mut its = its.filter(|(_, session)| server.is_some() && session.server == server);
         // Of one mailbox, the node lets in one connection of a process. With two, which one it means would
         // be a guess.
-        match (its.next(), its.next()) {
-            (Some((session, _)), None) => Ok(*session),
-            (None, _) => Err(NO_SESSION_OF_ITS_OWN),
-            (Some(_), Some(_)) => Err(SEVERAL_MAILBOXES),
-        }
+        let why = match (its.next(), its.next()) {
+            (Some((session, _)), None) => return Some((*session, reply)),
+            (None, _) => NO_SESSION_OF_ITS_OWN,
+            (Some(_), Some(_)) => SEVERAL_MAILBOXES,
+        };
+        let _ = reply.send(Reply::Failed(why.into()));
+        None
     }
 
     /// The server of a session says so. It waits, and what it says holds that long.
     fn nothing_wakes(&mut self, peer: Peer, why: Unwoken, reply: oneshot::Sender<Reply>) {
-        let session = match self.session_of(peer) {
-            Ok(session) => session,
-            Err(why) => {
-                let _ = reply.send(Reply::Failed(why.into()));
-                return;
-            }
+        let Some((session, reply)) = self.session_of(peer, reply) else {
+            return;
         };
         let process = self.sessions.get(&session).and_then(|its| its.process);
         if why == Unwoken::NoHook && process.is_some_and(|it| self.hooked.contains(&it)) {
@@ -612,7 +612,7 @@ impl Node {
         }
         let claim = Claim {
             why,
-            since: (self.time)(),
+            since: (self.hook_clock)(),
             waiting: Waiting {
                 number: peer.number,
                 reply,
@@ -647,7 +647,7 @@ impl Node {
 
     /// The sessions that nothing wakes, where that is certain.
     fn unwoken(&self) -> Vec<(SessionName, Unwoken)> {
-        let now = (self.time)();
+        let now = (self.hook_clock)();
         let claims = self
             .claims
             .iter()
@@ -665,12 +665,6 @@ impl Node {
         let mut named: Vec<_> = named.collect();
         named.sort_by(|(one, _), (other, _)| one.cmp(other));
         named
-    }
-
-    fn why_unwoken(&self, name: &SessionName) -> Option<Unwoken> {
-        let all = self.unwoken();
-        let its = all.into_iter().find(|(its, _)| its == name);
-        its.map(|(_, why)| why)
     }
 
     /// Through the same hook as a message, but nothing is stored.
@@ -705,15 +699,20 @@ impl Node {
                 "a message wakes {name}, through the extension for its agent program. `bark test` cannot try \
                 that: have another session send it a message"
             ),
-            Presence::Running if let Some(why) = self.why_unwoken(&name) => match why {
-                Unwoken::NoHook => format!(
-                    "nothing wakes {name}: no hook of bark has reported in that session. What to do: {NOTHING_WAKES}"
-                ),
-                Unwoken::Extension => format!(
-                    "nothing wakes {name}: the extension for its agent program does not, or its user \
+            Presence::Running
+                if let Some((_, why)) =
+                    self.unwoken().into_iter().find(|(its, _)| *its == name) =>
+            {
+                match why {
+                    Unwoken::NoHook => format!(
+                        "nothing wakes {name}: no hook of bark has reported in that session. What to do: {NOTHING_WAKES}"
+                    ),
+                    Unwoken::Extension => format!(
+                        "nothing wakes {name}: the extension for its agent program does not, or its user \
                     turned that off"
-                ),
-            },
+                    ),
+                }
+            }
             Presence::Running => format!(
                 "{name} runs, but nothing waits to wake it. Either it is in the middle of a turn: then try \
                 again when it is done. Or it was started before `bark setup --write`, or not in a \

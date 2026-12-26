@@ -299,13 +299,18 @@ async fn nothing_wakes(node: &mut Client, why: Unwoken, entered: &mut Receiver<(
             // An older node. The one that comes after it hears it too.
             Ok(Reply::Failed(said)) if said.starts_with(NOT_KNOWN) => return false,
             // For the node the session has no mailbox now, or a newer connection has said it.
-            Ok(Reply::Replaced | Reply::Failed(_)) => tokio::select! {
-                _ = entered.changed() => {}
-                () = sleep(PAUSE) => {}
-                () = node.closed() => return false,
-            },
+            Ok(Reply::Replaced | Reply::Failed(_)) if may_ask_again(node, entered).await => {}
             Ok(_) | Err(_) => return false,
         }
+    }
+}
+
+/// Waits until the session has got a mailbox again, or for a while. `false` when this node is gone.
+async fn may_ask_again(node: &mut Client, entered: &mut Receiver<()>) -> bool {
+    tokio::select! {
+        _ = entered.changed() => true,
+        () = sleep(PAUSE) => true,
+        () = node.closed() => false,
     }
 }
 
@@ -357,11 +362,8 @@ impl Waiter {
                     return false;
                 }
                 // Another session has the mailbox, or this one has none for the node: until it has one again.
-                Ok(Reply::Replaced | Reply::Failed(_)) => tokio::select! {
-                    _ = self.entered.changed() => {}
-                    () = sleep(PAUSE) => {}
-                    () = node.closed() => return false,
-                },
+                Ok(Reply::Replaced | Reply::Failed(_))
+                    if may_ask_again(node, &mut self.entered).await => {}
                 Ok(_) | Err(_) => return false,
             }
         }

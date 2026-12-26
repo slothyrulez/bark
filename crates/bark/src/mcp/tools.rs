@@ -694,20 +694,8 @@ fn sessions(
             false => format!("{state} Tell your user: `bark test {name}` says what to do."),
         });
     }
-    let (never, others): (Vec<_>, Vec<_>) = others
-        .iter()
-        .cloned()
-        .partition(|(name, is)| *is == Presence::Running && unwoken.contains_key(name));
-    if !never.is_empty() {
-        let names: Vec<_> = never.iter().map(|(name, _)| name.to_string()).collect();
-        lines.push(format!(
-            "Nothing wakes these, they see a message when they call `inbox`: {}.",
-            names.join(", ")
-        ));
-    }
-    lines.extend(by_presence(&others, |name| name.to_string()));
-    let others = others.len() + never.len();
-    if others == 0 {
+    lines.extend(by_presence(others, unwoken, |name| name.to_string()));
+    if others.is_empty() {
         lines.push("There is no other session on this machine.".into());
     }
     lines
@@ -722,7 +710,8 @@ fn elsewhere(machines: &[(MachineName, Elsewhere)]) -> Vec<String> {
             }
             Elsewhere::Sessions { sessions, more } => {
                 lines.push(format!("The machine {label} says that it has these:"));
-                lines.extend(by_presence(sessions, |name| format!("{name}@{label}")));
+                let address = |name: &SessionName| format!("{name}@{label}");
+                lines.extend(by_presence(sessions, &HashMap::new(), address));
                 if *more > 0 {
                     lines.push(format!("And {more} more."));
                 }
@@ -738,17 +727,27 @@ fn elsewhere(machines: &[(MachineName, Elsewhere)]) -> Vec<String> {
     lines
 }
 
+/// With those first that nothing wakes. Of another machine nobody knows that.
 fn by_presence(
     sessions: &[(SessionName, Presence)],
+    unwoken: &HashMap<SessionName, Unwoken>,
     address: impl Fn(&SessionName) -> String,
 ) -> Vec<String> {
+    let is_unwoken = |name, presence| presence == Presence::Running && unwoken.contains_key(name);
     let mut lines = Vec::new();
-    for (presence, what) in [
-        (Presence::Listening, "A message wakes"),
-        (Presence::Running, "Running, sees a message later"),
-        (Presence::Away, "Not running, messages wait for them"),
+    for (presence, never, what) in [
+        (
+            Presence::Running,
+            true,
+            "Nothing wakes these, they see a message when they call `inbox`",
+        ),
+        (Presence::Listening, false, "A message wakes"),
+        (Presence::Running, false, "Running, sees a message later"),
+        (Presence::Away, false, "Not running, messages wait for them"),
     ] {
-        let its = sessions.iter().filter(|(_, is)| *is == presence);
+        let its = sessions
+            .iter()
+            .filter(|(name, is)| *is == presence && is_unwoken(name, *is) == never);
         let names: Vec<_> = its.map(|(name, _)| address(name)).collect();
         if !names.is_empty() {
             lines.push(format!("{what}: {}.", names.join(", ")));

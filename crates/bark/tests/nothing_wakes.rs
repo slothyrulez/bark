@@ -45,7 +45,7 @@ impl Timed {
             runtime.block_on(async {
                 let node = Node::start(&folders, None).await.unwrap();
                 let node = change(node.settled_after(Duration::ZERO, Duration::ZERO));
-                let node = node.time(move || {
+                let node = node.hook_clock(move || {
                     Instant::now() + Duration::from_secs(its.load(Ordering::Relaxed))
                 });
                 ready.send(()).unwrap();
