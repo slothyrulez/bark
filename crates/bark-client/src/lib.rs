@@ -11,7 +11,9 @@ mod local;
 mod process;
 mod program;
 pub mod shown;
+pub mod switch;
 mod version;
+mod wait;
 mod words;
 
 pub use ask::{
@@ -31,6 +33,7 @@ pub use version::{
     CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, WAKE_NOT_YET, WAKE_OFF, is_uuid,
     is_version,
 };
+pub use wait::{News, Told, Waited, wait_for_news};
 pub use words::{WENT_ON, unexpected};
 
 // Parts of requests and replies.
