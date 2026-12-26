@@ -22,7 +22,7 @@ pub enum ClientError {
     Broken(String),
     #[error("the node did not start in time")]
     Silent,
-    #[error("refused to use {}: {reason}", path.display())]
+    #[error("refused to use {}: {reason}", crate::shown::path(path))]
     Stranger { path: PathBuf, reason: String },
     /// It may or may not have done what it was asked.
     #[error("lost the connection to the node: {0}")]
@@ -230,5 +230,5 @@ fn start(folders: &Folders, program: &Path) -> Result<Child, ClientError> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn();
-    node.map_err(|error| ClientError::Broken(format!("{}: {error}", program.display())))
+    node.map_err(|error| ClientError::Broken(format!("{}: {error}", crate::shown::path(program))))
 }

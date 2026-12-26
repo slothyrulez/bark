@@ -178,7 +178,11 @@ bark cannot wake a Codex session yet: it sees its mail when it calls `inbox`.
 Claude Code keeps the server, so setup needs `claude` on the `PATH` where the server has to change, and only there. If you
 reach Claude Code in a way that setup does not see, and the server is there, `bark setup --write` still renews the hooks. It
 takes the first `claude` in a part of the `PATH` that is a full path, never one that lies in the folder where you stand.
+It starts that one from `/`: a `claude` or `codex` whose version depends on the folder where you stand, as with asdf or mise,
+needs a default version.
 `bark setup claude --remove` takes the hooks out first, also without a `claude`, and says so if the server is then still there.
+The server is in `.claude.json`, or in `.config.json` in Claude Code's folder if that older file is there: Claude Code uses it
+then, and so does setup.
 
 A server `bark` that starts another bark, from an earlier install somewhere else, is replaced, and the plan says so. Not if its
 entry has more than Claude Code writes by itself, such as a `timeout` or variables in `env`: `claude mcp add` would drop
@@ -222,7 +226,8 @@ How to have it done is for bark to say, after the plan: `bark setup codex --writ
 It leaves a server `bark` alone that is not bark's. An entry that starts another bark is replaced only if Codex's `config.toml`
 has nothing for it but `command`, `args` and a `CODEX_HOME` in its `env`. Comments in that entry go with it, and `--write` says
 what it replaced. Whatever else somebody set there, such as `env_vars`, `codex mcp add` would drop: `bark-codex setup` names it
-and leaves the entry alone, and `--remove` takes the entry out. It takes the first `codex` in a part of the `PATH` that is a
+and leaves the entry alone, and `--remove` takes the entry out. It also leaves it alone, and says why, when that file is not
+there, is no file but a folder or a pipe, holds more than 64 MiB, or is not TOML in UTF-8. It takes the first `codex` in a part of the `PATH` that is a
 full path, never one that lies in the folder where you stand.
 
 All of this is about your own settings of Codex. A server `bark` in the `.codex/config.toml` of a project is not seen and not
@@ -284,8 +289,8 @@ bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
 
 ### `bark-agy setup`
 
-The part for Antigravity is a program of its own, next to `bark`. It shows what bark needs in Antigravity: one server and one
-hook. It changes nothing without an option.
+The part for Antigravity is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup agy`
+starts it alone, with the same options. It shows what bark needs in Antigravity: one server and one hook. It changes nothing without an option.
 
 - `bark-agy setup --write` adds them
 - `bark-agy setup --remove` takes them out again
@@ -314,27 +319,49 @@ The hook, in /home/you/.gemini/config/hooks.json:
     ]
   }
 }
-
-`setup --write` adds what is missing, and `setup --remove` takes it out again.
 ```
+
+How to have it done is for bark to say, after the plan: `bark setup agy --write`.
 
 `agy mcp` itself adds and removes the server, so the rest of that file stays as Antigravity keeps it. The hook goes into
 `hooks.json` under the name `bark`, and the file from before bark is kept once beside it, as `hooks.json.before-bark`.
 
-Without an option it shows only what is still to do. When something stops it, it says what, and what you can do about it. That
-is no failure without an option: there it fails only when it could not read the files, or could not make its plan, as without a
-bark to name. `--write` fails over what stops it, and changes nothing then. What stops it:
+Without an option it shows only what is still to do, and how it ends says which case it is. `bark setup agy` ends with 0 for the
+first three:
+
+| It ends with | When |
+|---|---|
+| 0 | `--write` would change something. It prints the plan |
+| 3 | All is there already, also when you turned the server or the hook off. It prints one sentence, and what is turned off |
+| 4 | `agy` is not on the PATH, and the server is still to add, also where another server has its name, or it cannot tell what is to do. One sentence. That is no fault |
+| 1 | It cannot say, or `--write` would not do it. The reason is on stderr |
+
+When something stops it, it says what, and what you can do about it where the reason alone does not say that. That stops it
+without an option too, so that the plan it shows is one that `--write` carries out, as far as that can be seen without writing.
+`--write` and `--remove` end with 0, or with 1, and `--remove` also with 4, as below. What stops them here stops them before
+anything changes:
 
 - a server `bark` that starts no bark
 - anything under the name `bark` among the hooks that bark did not write
 - a server that starts another bark and has more than `agy mcp add` writes, such as an `env`, or that is turned off. `--remove`
   takes it out and says what it had
+- an `mcp_config.json` or a `hooks.json` that is no file, such as a pipe, or that is longer than 64 MiB. That stops `--remove`
+  too, but for an `mcp_config.json` that is too long: then it takes the hook out, says that a server of bark may still be
+  there and how you look and take it out, and ends with 1
+- one of the two files that is a link to nothing. That stops `--remove` too
+- a `hooks.json` that would be longer than that when it is written. It writes the file with a line for each part, which
+  makes it longer than the same on one line. That stops `--remove` too
+- a folder that you cannot write into, or that is a link to nothing, where one of the two files is to change. Both are
+  written anew beside the old file, the hooks where the file really is if it is a link. That stops `--remove` too
 - an `mcp_config.json` that is a link: `agy mcp` would put a file of its own in its place. That stops `--remove` too, when a
   server of bark is behind the link
 
 `--remove` takes out only what is bark's. A server `bark` that starts no bark stays, and so does anything else under that name
 among the hooks: it says so, and you take them out by hand if they shall go.
 A window that is open keeps bark's tools until it ends, and is no longer told of mail.
+
+Without an `agy`, `--remove` takes the hook out, names the file that the server is still in, or may still be in when it is too
+long, and ends with 1. When nothing of bark is in the two files it says so and ends with 4, which is no fault.
 
 A server starts a bark when its command has the name `bark` and `mcp` is its only argument, with its keys spelled as Antigravity
 writes them. Antigravity reads `Command` as `command`, and goes to a `url` or a `serverUrl` in place of the command, so an entry
@@ -344,11 +371,18 @@ that is no text: Antigravity leaves such an entry out. An entry of this bark wit
 
 `--write` replaces a server that starts another bark and has nothing more. It also replaces a hook of bark that is not as bark
 writes it now, such as one with another `timeout`. It says what it replaced. A server or a hook of bark that you turned off
-stays off. If the hook cannot be written after the server went in, it says so, and `setup --write` again finishes it.
+stays off.
+
+The server goes first, and Antigravity does that. Something may still fail after it, such as a `hooks.json` that is a mount
+point. Then `--write` and `--remove` end with 1 and say that the server is in or out and the hook is not, how to go on, and what
+the server was or had that is gone now. What Antigravity says about its own work is not enough: they look at both files again,
+and say what is in them, also when it failed or did not start. After Antigravity ran, `--write` puts in a hook that went
+meanwhile, and one that is now turned off stays off, and it says so.
 
 It writes `hooks.json` whole. Of a key that is there twice it keeps the last, and a number that is too long for a program comes
-back rounded. The bark that it names must be a file that you can run. It takes `agy` from the PATH, and not from the folder that
-it is started in. `bark-agy --version` says which one this is.
+back rounded. The bark that it names must be a file that you can run. It takes `agy` from the folders that the PATH names with
+their full paths, and so never from the folder that it is started in. Antigravity itself adds the server, so only that needs
+an `agy`: the hook is written without one. `bark-agy --version` says which one this is.
 
 ### `bark-agy hook`
 
@@ -364,6 +398,23 @@ for the window right above it: its command starts with `exec`, so that no shell 
 starts no node. Antigravity takes one JSON object from a hook and nothing else, so it always answers with one and never
 fails: with the empty one when there is nothing to say, and whatever goes wrong. It finds the node as `bark mcp` does, from the
 same variables: one that only the server's entry in `mcp_config.json` names does not reach the hook.
+
+### `bark-agy state`
+
+Says which Antigravity is installed and how bark's server and its hook stand in it. `bark report` asks for it, with
+`--bark PATH` naming itself; you do not need it. Without Antigravity it says `agent: not found` and nothing more.
+
+```
+$ bark-agy state
+agent: 1.6.4
+Server: starts this bark
+Hook: as `bark setup agy` makes it
+```
+
+It asks `agy` for its version and nothing else, and reads the two files that `setup` writes to. Nothing that they hold is
+in it, and nothing that `agy` prints but the number of its version. It never fails and waits for no file. One that is longer
+than 4 MiB it does not look at, and says so. Where a server or a hook leads to this bark through a link it says so, `by another
+path`: `setup` compares the paths as they are written, and would replace it.
 
 ## Tools
 
@@ -388,7 +439,8 @@ Not running, messages wait for them: tests@laptop.
 
 ### `send`
 
-Sends a message, and says what became of each copy. It does not wait for an answer.
+Sends a message, and says what became of each copy. `delivered` means that it is in the other mailbox, not that anybody saw it.
+It does not wait for an answer.
 
 | Field | |
 |---|---|
@@ -430,6 +482,7 @@ A message may also have:
 
 - **`in_reply_to`**: the id of the message that it answers
 - **`broadcast`**: it went to everybody
+- **`no_hurry`**: its sender said that nobody waits for it
 - **`listed_before`**: an earlier call has shown it
 - **`content_type`**, **`forwarded`**: see [Kinds of message](#kinds-of-message)
 - **`invisible_characters_removed`**: how many characters bark took out, because nobody would see them
@@ -466,7 +519,7 @@ You are shop.
 
 ```
 send {"to": "api", "text": "Which fields does /login return now?"}
-api: delivered, id 085a86cb-2e58-460b-a66a-dd28d5169d6e
+api: delivered, maybe not seen yet, id 085a86cb-2e58-460b-a66a-dd28d5169d6e
 ```
 
 **To another machine.** If that is off, the message waits, for up to 30 days.
@@ -481,7 +534,7 @@ nobody, so that two agents do not go on for ever.
 
 ```
 send {"to": "web", "text": "id, name and role.", "in_reply_to": "085a86cb-2e58-460b-a66a-dd28d5169d6e"}
-web: delivered, id b0d298c6-ccfa-4c03-86a5-b22514ea2296
+web: delivered, maybe not seen yet, id b0d298c6-ccfa-4c03-86a5-b22514ea2296
 The message you answer is done with.
 ```
 
@@ -490,8 +543,8 @@ nobody if this machine knows that a name is wrong.
 
 ```
 send {"to": ["api", "tests@laptop", "apj"], "text": "The branch new-form is merged."}
-api: delivered, id e7211d4f-ce3f-498c-8eba-f7e6812e96fd
-tests@laptop: delivered, id 71d50c79-fd01-4475-b815-8198c970e57d
+api: delivered, maybe not seen yet, id e7211d4f-ce3f-498c-8eba-f7e6812e96fd
+tests@laptop: delivered, maybe not seen yet, id 71d50c79-fd01-4475-b815-8198c970e57d
 apj: refused, no session has this name (`who` lists them)
 Do not send it to the others again.
 ```
@@ -502,7 +555,7 @@ Just after bark has started it is refused for some seconds, because the sessions
 
 ```
 send {"to": "*", "text": "The main branch is broken."}
-api: delivered, id 015ef0a1-a288-4ff4-9594-1b2b79f07e7b
+api: delivered, maybe not seen yet, id 015ef0a1-a288-4ff4-9594-1b2b79f07e7b
 Nobody on the machine laptop gets it: it is not connected now, and a broadcast does not wait for it.
 A broadcast wakes nobody. …
 ```
@@ -512,7 +565,7 @@ wakes it.
 
 ```
 send {"to": "web", "text": "Thanks, that helped.", "no_hurry": true}
-web: delivered, id 165252e8-21aa-49d7-9197-f691f0260c43
+web: delivered, maybe not seen yet, id 165252e8-21aa-49d7-9197-f691f0260c43
 It wakes nobody. The other side hears of it at its user's next prompt, or when it calls `inbox`.
 ```
 
@@ -542,7 +595,7 @@ send {"to": "tests@laptop", "forward": "e7211d4f-ce3f-498c-8eba-f7e6812e96fd", "
 
 ```
 send {"to": "api", "json": true, "text": "{\"build\": 412, \"passed\": true}"}
-api: delivered, id 4daebb7b-ac31-43b4-9b5d-0efcc9a08efa
+api: delivered, maybe not seen yet, id 4daebb7b-ac31-43b4-9b5d-0efcc9a08efa
 ```
 
 ## What became of it

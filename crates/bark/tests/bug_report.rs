@@ -119,7 +119,12 @@ impl User {
 
     /// What is in the file, which must be the only one.
     fn report(&self) -> String {
-        let ran = self.run();
+        self.report_of(self.command(&self.bark()).arg("report"))
+    }
+
+    /// The same of a bark that is started so.
+    fn report_of(&self, bark: &mut Command) -> String {
+        let ran = process::run(bark);
         assert!(ran.status.success(), "{ran:?}");
         let mut files = fs::read_dir(self.path("here")).unwrap();
         let file = files.next().unwrap().unwrap().path();
@@ -384,6 +389,20 @@ fn it_says_what_is_wrong_in_claude_code() {
     let report = user.report();
     has(&report, "Server: starts another bark than this one");
     has(&report, "All hooks are turned off (`disableAllHooks`).");
+    // Files of nothing. 4 MiB are read, and are no settings. One byte more is too long for a report, and
+    // that is said in words that are shown.
+    for (length, stands) in [
+        (4 * 1024 * 1024, "not understood"),
+        (4 * 1024 * 1024 + 1, "not looked at, the file is too long"),
+    ] {
+        for file in [".claude/settings.json", ".claude.json"] {
+            let file = fs::File::create(home.join(file)).unwrap();
+            file.set_len(length).unwrap();
+        }
+        let report = user.report();
+        has(&report, &format!("Server: {stands}"));
+        has(&report, &format!("Hooks: {stands}"));
+    }
 }
 
 /// After `bark setup --write`, with a `claude` that keeps the server as the real one does.
@@ -401,6 +420,25 @@ fn it_says_that_claude_code_is_set_up() {
     holds(
         &report,
         "== bark-claude\n\nServer: starts this bark\nHooks: as `bark setup` makes them\n\n== ",
+    );
+    // Set up by a link to this bark: every word of what is said then is shown too.
+    let link = user.path("link/bark");
+    fs::create_dir(user.path("link")).unwrap();
+    std::os::unix::fs::symlink(user.bark(), &link).unwrap();
+    for file in [".claude.json", ".claude/settings.json"] {
+        let file = user.path("zebra-home").join(file);
+        let text = fs::read_to_string(&file).unwrap();
+        let (bark, link) = (
+            user.bark().display().to_string(),
+            link.display().to_string(),
+        );
+        assert!(text.contains(&bark), "{text}");
+        fs::write(&file, text.replace(&bark, &link)).unwrap();
+    }
+    holds(
+        &user.report(),
+        "== bark-claude\n\nServer: starts this bark, by another path\n\
+        Hooks: as `bark setup` makes them, by another path\n\n== ",
     );
 }
 
@@ -770,13 +808,45 @@ fn only_so_much_of_what_an_extension_says_is_kept() {
     let report = user.report();
     // 13 bytes for the first line, then 8 for each. The start of one more is not a line.
     let lines = (16 * 1024 - 13) / 8;
-    holds(&report, &format!("\n… ({} more lines)\n", lines - 20));
+    // There were more than these, and the report says that it does not know how many.
+    holds(
+        &report,
+        &format!("\n… ({} more lines, cut after 16 KiB)\n", lines - 20),
+    );
     // The line that was cut is not shown as if the extension had said it so.
     let filled = "x".repeat(16 * 1024 - 13 - 1 - "Server: starts".len());
     let state = format!("echo 'agent: 4.5.6'; echo {filled}; echo 'Server: starts another bark'");
     user.extension("bark-long", &state);
     let report = user.report();
+    holds(
+        &report,
+        "== bark-long\n\n***\n… (cut after 16 KiB)\n\n== Settings",
+    );
+    // An answer that ends where bark stops reading is whole.
+    let filled = "x".repeat(16 * 1024 - 13 - 1);
+    let state = format!("echo 'agent: 4.5.6'; echo {filled}");
+    user.extension("bark-long", &state);
+    let report = user.report();
     holds(&report, "== bark-long\n\n***\n\n== Settings");
+    // And more lines than are shown, all of them read, are counted to the last.
+    user.extension("bark-long", "echo 'agent: 4.5.6'; yes missing | head -25");
+    let report = user.report();
+    holds(&report, "\n… (5 more lines)\n");
+}
+
+/// bark waits 10 seconds for `state`, and the page for extensions says so. An extension whose agent program
+/// is slow may need most of them.
+#[test]
+fn an_extension_that_answers_late_but_in_time_is_heard() {
+    let user = User::with(&[]);
+    let state = "sleep 7; echo 'agent: 4.5.6'; echo 'Server: starts this bark'";
+    user.extension("bark-slow", state);
+    let started = std::time::Instant::now();
+    let report = user.report();
+    let took = started.elapsed();
+    has(&report, "bark-slow, agent program: 4.5.6");
+    holds(&report, "== bark-slow\n\nServer: starts this bark\n");
+    assert!(took >= std::time::Duration::from_secs(7), "{took:?}");
 }
 
 #[test]
@@ -823,6 +893,9 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
     assert!(!report.contains("== bark-codex"), "{report}");
 
     let bark = user.bark();
+    let link = user.path("link/bark");
+    fs::create_dir(user.path("link")).unwrap();
+    std::os::unix::fs::symlink(&bark, &link).unwrap();
     let server = |command: &str, enabled: bool| {
         format!(
             "cat <<'END'\n{{\"enabled\":{enabled},\"transport\":{{\"type\":\"stdio\",\"command\":\"{command}\",\
@@ -835,6 +908,15 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
             "missing",
         ),
         (server(bark.to_str().unwrap(), true), "starts this bark"),
+        // By a link to it too.
+        (
+            server(link.to_str().unwrap(), true),
+            "starts this bark, by another path",
+        ),
+        (
+            server(link.to_str().unwrap(), false),
+            "starts this bark, by another path, turned off",
+        ),
         (
             server(bark.to_str().unwrap(), false),
             "starts this bark, turned off",
@@ -861,6 +943,105 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
             &format!("== bark-codex\n\nServer: {stands}\n\n== "),
         );
     }
+}
+
+/// The extension for Antigravity as Cargo built it, with an `agy` and the files of the test: bark knows its name
+/// and every word of its sentences, so nothing of them is hidden.
+#[test]
+fn what_the_extension_for_antigravity_says_is_shown_in_full() {
+    let user = User::with(&["agy"]);
+    let report = user.report();
+    has(&report, "bark-agy, agent program: not found");
+    assert!(!report.contains("== bark-agy"), "{report}");
+
+    process::write_program(&user.path("bin/agy"), "#!/bin/sh\necho 1.6.4\n");
+    let folder = user.path("zebra-home/.gemini/config");
+    fs::create_dir_all(&folder).unwrap();
+    let bark = user.bark();
+    let own = bark.with_file_name("bark-agy");
+    let server = |command: &str, off: bool| {
+        json!({"mcpServers": {"bark": {
+            "command": command, "args": ["mcp"], "disabled": off, "env": {"TOKEN": "zebra"},
+        }}})
+        .to_string()
+    };
+    let hook = |program: &str, on: bool| {
+        let command = format!("exec {program} hook");
+        let hook = json!({"type": "command", "command": command, "timeout": 5});
+        json!({"bark": {"enabled": on, "PreInvocation": [hook]}}).to_string()
+    };
+    let link = |program: &str| {
+        let link = user.path("zebra-home").join(program);
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(bark.with_file_name(program), &link).unwrap();
+        link.to_str().unwrap().to_owned()
+    };
+    let (this, own) = (bark.to_str().unwrap(), own.to_str().unwrap());
+    for (servers, server_stands, hooks, hook_stands) in [
+        ("{}".to_owned(), "missing", "{}".to_owned(), "missing"),
+        (
+            server(this, false),
+            "starts this bark",
+            hook(own, true),
+            "as `bark setup agy` makes it",
+        ),
+        (
+            server(this, true),
+            "starts this bark, turned off",
+            hook(own, false),
+            "as `bark setup agy` makes it, turned off",
+        ),
+        (
+            server(&link("bark"), false),
+            "starts this bark, by another path",
+            hook(&link("bark-agy"), false),
+            "as `bark setup agy` makes it, by another path, turned off",
+        ),
+        (
+            server("/home/zebra/bark", false),
+            "starts another bark than this one",
+            hook("/home/zebra/bark-agy", true),
+            "not as `bark setup agy` makes it",
+        ),
+        (
+            server(this, false),
+            "starts this bark",
+            hook("/home/zebra/bark-agy", false),
+            "not as `bark setup agy` makes it, turned off",
+        ),
+        (
+            server("/home/zebra/other", false),
+            "another server has the name",
+            hook("/home/zebra/other", true),
+            "another hook has the name",
+        ),
+        (
+            "zebra".to_owned(),
+            "not understood",
+            "zebra".to_owned(),
+            "not understood",
+        ),
+        (
+            " ".repeat(4 * 1024 * 1024 + 1),
+            "not looked at, the file is too long",
+            " ".repeat(4 * 1024 * 1024 + 1),
+            "not looked at, the file is too long",
+        ),
+    ] {
+        fs::write(folder.join("mcp_config.json"), servers).unwrap();
+        fs::write(folder.join("hooks.json"), hooks).unwrap();
+        let report = user.report();
+        has(&report, "bark-agy, agent program: 1.6.4");
+        holds(
+            &report,
+            &format!("== bark-agy\n\nServer: {server_stands}\nHook: {hook_stands}\n\n== "),
+        );
+    }
+
+    // Without a home there are no settings to look for, and it has a sentence for that.
+    let report = user.report_of(user.command(&user.bark()).env_remove("HOME").arg("report"));
+    has(&report, "bark-agy, agent program: 1.6.4");
+    holds(&report, "== bark-agy\n\nSettings: not found\n\n== ");
 }
 
 /// On a Mac, bark is started through a link, and its extensions lie next to the real file. bark is named by the
@@ -964,6 +1145,15 @@ fn it_says_where_it_cannot_write() {
     let real = here.canonicalize().unwrap();
     let expected = format!("cannot write the report in {}: ", real.display());
     assert!(said.contains(&expected), "{said}");
+
+    // The folder has the name that somebody gave it.
+    let odd = user.path("odd\u{1b}[2J");
+    fs::create_dir(&odd).unwrap();
+    fs::set_permissions(&odd, fs::Permissions::from_mode(0o500)).unwrap();
+    let mut command = user.command(&user.bark());
+    let ran = process::run(command.arg("report").current_dir(&odd));
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(said.contains(r"/odd\u{1b}[2J': "), "{said:?}");
 }
 
 /// Only the user may read it, and an older one stays.

@@ -136,8 +136,8 @@ type Asked = Result<Reply, String>;
 
 #[tool_router]
 impl Server {
-    /// Sends a message to other agent sessions of your user, and says what became of each copy. It
-    /// does not wait for an answer.
+    /// Sends a message to other agent sessions of your user, and says what became of each copy:
+    /// `delivered` means in the mailbox, not that anybody saw it. It does not wait for an answer.
     #[tool(meta = upfront(), annotations(destructive_hint = false, open_world_hint = false))]
     async fn send(
         &self,
@@ -601,7 +601,8 @@ fn became(
     Outcome { id, state, reason }: &Outcome,
 ) -> String {
     match state {
-        Sent::Delivered | Sent::Acked => format!("{name}: delivered, id {id}"),
+        Sent::Delivered => format!("{name}: delivered, maybe not seen yet, id {id}"),
+        Sent::Acked => format!("{name}: delivered, id {id}"),
         Sent::Queued => {
             let how = match (away, reason) {
                 (Some(machine), _) => {
@@ -733,6 +734,8 @@ struct OneMessage {
     verified: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     broadcast: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    no_hurry: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     sent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -877,6 +880,7 @@ fn one_message(machines: &Machines, waiting: Waiting) -> OneMessage {
         from,
         verified,
         broadcast: message.broadcast.map(|Broadcast::Quiet| TO_ALL),
+        no_hurry: message.no_hurry,
         sent: Some(ago(message.sent_at_ms)),
         sent_at: exact(message.sent_at_ms),
         listed_before: waiting.seen,
