@@ -146,16 +146,10 @@ impl Store {
         limits: &Limits,
     ) -> Result<Received, StoreError> {
         let now = self.now();
-        let expires_at = now + milliseconds(expires_in.min(EXPIRY_MAX));
-        let message = message.message();
-        // Otherwise a machine that received a message could hand it on as if from its author.
-        if message.from_machine != *by || message.to_machine != *own {
-            return Ok(Received::Refused(Refusal::BadSignature));
-        }
         let ended = &mut self.ended;
         whole(&mut self.connection, async |step| {
             *ended |= expire_received(step, now).await?;
-            take(step, now, message, expires_at, limits).await
+            take(step, now, [own, by], message, expires_in, limits).await
         })
         .await
     }
@@ -246,19 +240,7 @@ impl Store {
         of: &SessionName,
         id: MessageId,
     ) -> Result<Vec<MachineKey>, StoreError> {
-        let sql = "SELECT from_machine FROM inbox
-            WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
-            AND id = ?2 AND seen = 1 ORDER BY position";
-        let mut rows = self
-            .connection
-            .query(sql, (of.to_string(), id.to_string()))
-            .await?;
-        let mut authors = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let machine: String = row.get(0)?;
-            authors.push(machine.parse().map_err(|_| unreadable())?);
-        }
-        Ok(authors)
+        authors(&self.connection, of, id).await
     }
 
     /// A message with this id that a mailbox has listed, as its author wrote it. One that was never
@@ -363,30 +345,66 @@ impl Store {
         to: &MachineKey,
         at_most: u32,
     ) -> Result<Vec<Receipt>, StoreError> {
-        let sql = "SELECT id, state FROM inbox
-            WHERE from_machine = ?1 AND ended_at IS NOT NULL AND confirmed = 0
-            ORDER BY position LIMIT ?2";
-        let values = (to.to_string(), i64::from(at_most));
-        let mut rows = self.connection.query(sql, values).await?;
-        let mut receipts = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let id: String = row.get(0)?;
-            receipts.push(Receipt {
-                id: id.parse().map_err(|_| unreadable())?,
-                end: from_word(row.get(1)?)?,
-            });
-        }
-        Ok(receipts)
+        receipts(&self.connection, to, at_most).await
     }
 
     /// Machine `by` has the receipt on disk.
     pub async fn confirmed(&mut self, by: &MachineKey, id: MessageId) -> Result<(), StoreError> {
-        let sql = "UPDATE inbox SET confirmed = 1
-            WHERE from_machine = ?1 AND id = ?2 AND ended_at IS NOT NULL";
-        let row = (by.to_string(), id.to_string());
-        self.connection.execute(sql, row).await?;
-        Ok(())
+        confirmed(&self.connection, by, id).await
     }
+}
+
+/// The question of [`Store::authors`].
+pub async fn authors(
+    connection: &Connection,
+    of: &SessionName,
+    id: MessageId,
+) -> Result<Vec<MachineKey>, StoreError> {
+    let sql = "SELECT from_machine FROM inbox
+        WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
+        AND id = ?2 AND seen = 1 ORDER BY position";
+    let mut rows = connection
+        .query(sql, (of.to_string(), id.to_string()))
+        .await?;
+    let mut authors = Vec::new();
+    while let Some(row) = rows.next().await? {
+        authors.push(parsed(row.get(0)?)?);
+    }
+    Ok(authors)
+}
+
+/// The question of [`Store::receipts`].
+pub async fn receipts(
+    connection: &Connection,
+    to: &MachineKey,
+    at_most: u32,
+) -> Result<Vec<Receipt>, StoreError> {
+    let sql = "SELECT id, state FROM inbox
+        WHERE from_machine = ?1 AND ended_at IS NOT NULL AND confirmed = 0
+        ORDER BY position LIMIT ?2";
+    let values = (to.to_string(), i64::from(at_most));
+    let mut rows = connection.query(sql, values).await?;
+    let mut receipts = Vec::new();
+    while let Some(row) = rows.next().await? {
+        receipts.push(Receipt {
+            id: parsed(row.get(0)?)?,
+            end: from_word(row.get(1)?)?,
+        });
+    }
+    Ok(receipts)
+}
+
+/// The step of [`Store::confirmed`].
+pub async fn confirmed(
+    connection: &Connection,
+    by: &MachineKey,
+    id: MessageId,
+) -> Result<(), StoreError> {
+    let sql = "UPDATE inbox SET confirmed = 1
+        WHERE from_machine = ?1 AND id = ?2 AND ended_at IS NOT NULL";
+    let row = (by.to_string(), id.to_string());
+    connection.execute(sql, row).await?;
+    Ok(())
 }
 
 /// Ends what waited too long. Everything that looks at a mailbox starts with this. Whether it ended
@@ -461,13 +479,18 @@ pub async fn answer(
 ) -> Result<Acked, StoreError> {
     let mut answered = Acked::Unknown;
     for from in answers(connection, by, to, id).await? {
-        answered = match (answered, acknowledge(connection, now, by, &from, id).await?) {
-            (Acked::Now, _) | (_, Acked::Now) => Acked::Now,
-            (Acked::Before, _) | (_, Acked::Before) => Acked::Before,
-            _ => Acked::Unknown,
-        };
+        answered = most(answered, acknowledge(connection, now, by, &from, id).await?);
     }
     Ok(answered)
+}
+
+/// What both did together.
+pub fn most(one: Acked, other: Acked) -> Acked {
+    match (one, other) {
+        (Acked::Now, _) | (_, Acked::Now) => Acked::Now,
+        (Acked::Before, _) | (_, Acked::Before) => Acked::Before,
+        _ => Acked::Unknown,
+    }
 }
 
 /// Who wrote the messages that such a reply ends.
@@ -477,16 +500,7 @@ async fn answers(
     to: &MachineKey,
     id: MessageId,
 ) -> Result<Vec<MachineKey>, StoreError> {
-    let sql = "SELECT from_machine FROM inbox
-        WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1) AND id = ?2
-        AND seen = 1";
-    let mut rows = connection
-        .query(sql, (by.to_string(), id.to_string()))
-        .await?;
-    let mut authors = Vec::new();
-    while let Some(row) = rows.next().await? {
-        authors.push(parsed::<MachineKey>(row.get(0)?)?);
-    }
+    let mut authors = authors(connection, by, id).await?;
     if authors.len() > 1 {
         authors.retain(|author| author == to);
     }
@@ -508,13 +522,21 @@ async fn remark(
     Ok(())
 }
 
-async fn take(
+/// The step of [`Store::receive`], after [`expire_received`].
+pub async fn take(
     connection: &Connection,
     now: i64,
-    message: &Message,
-    expires_at: i64,
+    [own, by]: [&MachineKey; 2],
+    message: &Verified,
+    expires_in: Duration,
     limits: &Limits,
 ) -> Result<Received, StoreError> {
+    let expires_at = now + milliseconds(expires_in.min(EXPIRY_MAX));
+    let message = message.message();
+    // Otherwise a machine that received a message could hand it on as if from its author.
+    if message.from_machine != *by || message.to_machine != *own {
+        return Ok(Received::Refused(Refusal::BadSignature));
+    }
     let from = message.from_machine.to_string();
     let id = message.id.to_string();
 

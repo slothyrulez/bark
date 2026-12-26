@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bark_proto::{Draft, MessageId, SessionName, SigningKey, Text, Verified};
-use bark_store::{Limits, Part, Received, Store, StoreKey};
+use bark_store::{Acked, Here, Limits, Part, Received, Sent, Store, StoreKey};
 use bark_testkit::syncs::count;
 
 const LIMITS: Limits = Limits {
@@ -18,6 +18,14 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 
 fn key() -> SigningKey {
     SigningKey::from_bytes(&[1; 32])
+}
+
+fn here() -> Here {
+    Here {
+        machine: key().machine_key(),
+        limits: LIMITS,
+        hops_max: 1,
+    }
 }
 
 /// From `api` to a session of the same machine.
@@ -94,4 +102,44 @@ async fn a_question_that_changes_nothing_does_not_wait_for_the_disk() {
         syncs.push((question, SYNCS.load(Ordering::Relaxed)));
     }
     assert_eq!(syncs, questions.map(|question| (question, 0)));
+}
+
+/// A message between two sessions of one machine takes all its steps, from the outbox to the mailbox and back, and each
+/// request saves them together.
+#[tokio::test]
+async fn what_a_session_asks_for_waits_for_the_disk_once() {
+    static SYNCS: AtomicUsize = AtomicUsize::new(0);
+    let folder = tempfile::tempdir().unwrap();
+    let (mut store, api, web) = store(folder.path()).await;
+    let _counts = count(&SYNCS);
+    let syncs = || SYNCS.swap(0, Ordering::Relaxed);
+    let own = key().machine_key();
+
+    let messages = [message("web", None), message("web", None)];
+    let ids = [0, 1].map(|at| messages[at].message().id);
+    let sent = store.send(&here(), None, &messages, HOUR).await.unwrap();
+    assert!(sent.done.is_none() && sent.delivered.is_ok(), "{sent:?}");
+    assert_eq!(syncs(), 1, "send");
+    for id in ids {
+        assert_eq!(
+            store.fate(&api, id).await.unwrap(),
+            Some((Sent::Delivered, None))
+        );
+    }
+    let page = store.mailbox(&web, Part::ALL).await.unwrap();
+    assert_eq!(page.messages.len(), 2);
+    assert_eq!(syncs(), 1, "inbox");
+
+    let ended = store.done_with(&here(), &web, &ids).await.unwrap();
+    assert_eq!(ended.done, [Acked::Now, Acked::Now]);
+    ended.delivered.unwrap();
+    assert_eq!(syncs(), 1, "ack");
+    for id in ids {
+        assert_eq!(store.sent(id).await.unwrap(), Some(Sent::Acked));
+    }
+    assert_eq!(store.receipts(&own, 10).await.unwrap(), []);
+
+    store.deliver(&here()).await.unwrap();
+    assert_eq!(syncs(), 0, "nothing waits");
+    assert_eq!(store.check().await.unwrap().broken, None);
 }

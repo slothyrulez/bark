@@ -6,6 +6,7 @@ use std::io;
 use std::net::Shutdown;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -17,6 +18,7 @@ use bark_node::{
 use bark_proto::{MessageId, Refusal, SessionName, Text};
 use bark_store::Store;
 use bark_testkit::process::LIMIT;
+use bark_testkit::syncs::count;
 use bark_testkit::wait::{DEADLINE, poll_until};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2624,4 +2626,53 @@ async fn a_test_of_a_session_that_its_server_waits_for_says_how_to_try_it() {
         "{why}"
     );
     assert!(is_quiet(&mut asked).await);
+}
+
+/// The disk may be slow, and until it has the data the node answers nobody.
+#[tokio::test]
+async fn it_waits_for_the_disk_once_for_each_request() {
+    static SYNCS: AtomicUsize = AtomicUsize::new(0);
+    let root = tempfile::tempdir().unwrap();
+    let node = start_with(&folders(&root), |node| {
+        // For the thread of the node, which ends with the test.
+        std::mem::forget(count(&SYNCS));
+        node.settled_after(Duration::ZERO, Duration::ZERO)
+    });
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut web, _) = node.session("/src/web").await;
+    let (_ops, _) = node.session("/src/ops").await;
+    let syncs = || SYNCS.swap(0, Ordering::Relaxed);
+    syncs();
+
+    let ids = [MessageId::random(), MessageId::random()];
+    let names = ["web", "ops"].map(|name| name.parse().unwrap());
+    let request = Request::Send {
+        to: names.into_iter().zip(ids).collect(),
+        text: Text::from("hello"),
+        content_type: None,
+        in_reply_to: None,
+        forward: None,
+        no_hurry: false,
+    };
+    for (what, times) in [("send", 1), ("the same again", 0)] {
+        let Reply::Sent { outcomes, .. } = api.ask(&request).await.unwrap() else {
+            panic!("not sent");
+        };
+        let all_there = outcomes.iter().all(|it| it.state == Sent::Delivered);
+        assert!(all_there, "{what}: {outcomes:?}");
+        assert_eq!(syncs(), times, "{what}");
+    }
+    for (what, times) in [("inbox", 1), ("the same again", 0)] {
+        web.ask(&Request::Inbox { after: 0 }).await.unwrap();
+        assert_eq!(syncs(), times, "{what}");
+    }
+    let answer = send(&mut web, "api", "yes", Some(ids[0])).await;
+    assert_eq!(answer.answered, Some(Acked::Now));
+    assert_eq!(syncs(), 1, "reply");
+    api.ask(&Request::Inbox { after: 0 }).await.unwrap();
+    syncs();
+    let ended = api.ask(&Request::Ack(vec![answer.id])).await.unwrap();
+    assert!(matches!(ended, Reply::Acked(all) if all == [Acked::Now]));
+    assert_eq!(syncs(), 1, "ack");
+    node.stop();
 }

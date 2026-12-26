@@ -12,10 +12,10 @@ use bark_link::{Code, JoinError, Joined, LinkError};
 use bark_proto::{
     Broadcast, ContentType, DEPTH_MAX, Draft, FRAME_MAX, Frame, MachineKey, MachineName, Message,
     MessageId, Presence, Refusal, SESSIONS_MAX, SessionAddress, SessionName, SigningKey, Text,
-    Unverified, Verified,
+    Verified,
 };
 use bark_store::{
-    Acked, Break, Checked, Held, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
+    Break, Checked, Held, Here, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
     Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Unended,
 };
 use jiff::Timestamp;
@@ -200,15 +200,6 @@ enum Event {
     Asked(Peer, Box<Request>, oneshot::Sender<Reply>),
     /// The connection has ended, and whether its hook could not be told what it waited for.
     Gone(u64, bool),
-}
-
-/// What to answer for a message that did not pass `verify`.
-fn refusal(why: Unverified) -> Refusal {
-    match why {
-        Unverified::BadSignature => Refusal::BadSignature,
-        Unverified::TooDeep => Refusal::TooDeep,
-        Unverified::NotTheirs => Refusal::NotTheirs,
-    }
 }
 
 /// What a session sends, besides to whom.
@@ -1047,13 +1038,11 @@ impl Node {
                 })
             }
             Request::Ack(ids) => {
-                let mut all = Vec::new();
-                for id in ids {
-                    all.push(self.ack(&name, id).await?);
-                }
+                let here = self.here();
+                let ended = self.store.done_with(&here, &name, &ids).await?;
                 // The messages have ended, whether or not their senders can be told now.
-                self.deliver_or_log().await;
-                Ok(Reply::Acked(all))
+                self.delivered(ended.delivered).await;
+                Ok(Reply::Acked(ended.done))
             }
             Request::Agent(agent) => {
                 self.store.says(&name, &agent).await?;
@@ -1182,13 +1171,15 @@ impl Node {
                 }
             }
         }
-        let answered = if known {
+        let here = self.here();
+        let (answered, delivered) = if known {
             // It says what the first time did, and ends nothing more.
             let to = copies.first().map_or(own, |(_, machine, ..)| *machine);
-            match in_reply_to {
+            let answered = match in_reply_to {
                 Some(id) => Some(self.store.answered(name, id, &to).await?),
                 None => None,
-            }
+            };
+            (answered, self.store.deliver(&here).await)
         } else {
             let sent_at_ms = now();
             let sign = |(_, machine, to, id): (_, MachineKey, SessionName, MessageId)| {
@@ -1212,19 +1203,19 @@ impl Node {
             };
             let messages: Vec<_> = copies.into_iter().map(sign).collect();
             let expires_in = self.config.message_ttl;
-            let answered = match self.store.queue(&messages, expires_in).await {
+            let sent = match self.store.send(&here, None, &messages, expires_in).await {
                 Err(used @ StoreError::IdUsed) => return Ok(Reply::Rejected(used.to_string())),
-                queued => queued?,
+                sent => sent?,
             };
             if let Some(machines) = &self.machines {
                 for message in &messages {
                     machines.nudge(&message.message().to_machine);
                 }
             }
-            answered
+            (sent.done, sent.delivered)
         };
         // From here on they are kept, so a failure must not say that nothing was done.
-        self.deliver_or_log().await;
+        self.delivered(delivered).await;
         let mut outcomes = Vec::new();
         for ids in ids {
             outcomes.push(self.outcome(name, ids).await);
@@ -1367,8 +1358,9 @@ impl Node {
         content_type: Option<ContentType>,
         there: Vec<(usize, MachineKey, BTreeSet<SessionName>)>,
     ) -> Result<Result<Vec<(MachineKey, SessionName, Outcome)>, String>, StoreError> {
+        let here = self.here();
         let mut copies = self.store.copies(name, id).await?;
-        if copies.is_empty() {
+        let delivered = if copies.is_empty() {
             let (own, sent_at_ms) = (self.key.machine_key(), now());
             let live = self.store.mailboxes().await?.into_iter();
             let others = live.filter(|(other, is_live)| *is_live && other != name);
@@ -1401,15 +1393,19 @@ impl Node {
             };
             let messages: Vec<_> = all.into_iter().map(sign).collect();
             let expires_in = self.config.message_ttl.min(BROADCAST_TTL);
-            self.store.queue_copies(id, &messages, expires_in).await?;
+            let sent = self.store.send(&here, Some(id), &messages, expires_in);
+            let delivered = sent.await?.delivered;
             let copy = |message: &Verified| {
                 let message = message.message();
                 (message.to_machine, message.to.clone(), message.id)
             };
             copies = messages.iter().map(copy).collect();
-        }
+            delivered
+        } else {
+            self.store.deliver(&here).await
+        };
         // From here on they are kept, so a failure must not say that nothing was done.
-        self.deliver_or_log().await;
+        self.delivered(delivered).await;
         let mut outcomes = Vec::new();
         for (machine, to, id) in copies {
             outcomes.push((machine, to, self.outcome(name, [id, id]).await));
@@ -1568,15 +1564,6 @@ impl Node {
             return Ok(Some(why));
         }
         Ok(None)
-    }
-
-    /// Two machines may have used the same id. The session has seen all that this ends.
-    async fn ack(&mut self, name: &SessionName, id: MessageId) -> Result<Acked, StoreError> {
-        let mut all = vec![self.store.told(name, id).await?];
-        for from in self.store.authors(name, id).await? {
-            all.push(self.store.ack(name, &from, id).await?);
-        }
-        Ok(most(all))
     }
 
     /// Whether anybody changed the history of steps. It goes on in any case.
@@ -1840,9 +1827,25 @@ impl Node {
         }
     }
 
-    /// What fails here is still in the database, and is tried again later.
+    /// This machine, as the store delivers to it.
+    fn here(&self) -> Here {
+        Here {
+            machine: self.key.machine_key(),
+            limits: self.config.limits(),
+            hops_max: self.config.forward_hops_max,
+        }
+    }
+
     async fn deliver_or_log(&mut self) {
-        if let Err(error) = self.deliver().await {
+        let here = self.here();
+        let delivered = self.store.deliver(&here).await;
+        self.delivered(delivered).await;
+    }
+
+    /// The store has handed over what is for this machine, or could not. Then it is still in the database, and is
+    /// tried again later. Now the other machines get what is for them, and the sessions hear that there is mail.
+    async fn delivered(&mut self, delivered: Result<(), StoreError>) {
+        if let Err(error) = delivered {
             log(&error.to_string());
         }
         let connected = self.machines.as_ref().map(Machines::connected);
@@ -1984,7 +1987,7 @@ impl Node {
                             .receive(&own, &machine, &message, expires_in, &limits);
                         received.await?
                     }
-                    Err(why) => Received::Refused(refusal(why)),
+                    Err(why) => Received::Refused(why.into()),
                 };
                 let answer = match received {
                     Received::Accepted => Frame::Accepted { id },
@@ -2069,54 +2072,6 @@ impl Node {
             done(line);
         }
     }
-
-    /// Hands over what is for this machine. It takes the same steps as between two machines, so the
-    /// node may stop after each of them.
-    async fn deliver(&mut self) -> Result<(), StoreError> {
-        let (own, limits) = (self.key.machine_key(), self.config.limits());
-        loop {
-            let mut moved = false;
-            for offer in self.store.offered(&own, u32::MAX).await? {
-                let id = offer.id;
-                let received = match offer.message.verify() {
-                    Ok(message) if message.message().hops() > self.config.forward_hops_max => {
-                        Received::Refused(Refusal::TooDeep)
-                    }
-                    Ok(message) if message.message().id == id => {
-                        let received =
-                            self.store
-                                .receive(&own, &own, &message, offer.expires_in, &limits);
-                        received.await?
-                    }
-                    Ok(_) => Received::Refused(Refusal::BadSignature),
-                    Err(why) => Received::Refused(refusal(why)),
-                };
-                match received {
-                    Received::Accepted => {
-                        self.store.accepted(&own, id).await?;
-                        moved = true;
-                    }
-                    Received::Refused(reason) => {
-                        self.store.refused(&own, id, reason).await?;
-                        moved |= !reason.is_retryable();
-                    }
-                }
-            }
-            if !moved {
-                break;
-            }
-        }
-        loop {
-            let receipts = self.store.receipts(&own, 64).await?;
-            if receipts.is_empty() {
-                return Ok(());
-            }
-            for receipt in receipts {
-                self.store.ended(&own, receipt).await?;
-                self.store.confirmed(&own, receipt.id).await?;
-            }
-        }
-    }
 }
 
 /// Why a broadcast does not reach a machine, or maybe not all of it. `other` is what it said, unless
@@ -2152,15 +2107,6 @@ fn too_many(count: usize) -> Option<String> {
 enum Target {
     Here(i64),
     There(Box<(MachineKey, SessionName)>),
-}
-
-/// The best of what acknowledging did.
-fn most(all: impl IntoIterator<Item = Acked>) -> Acked {
-    let all: Vec<_> = all.into_iter().collect();
-    let any = |acked| all.contains(&acked).then_some(acked);
-    any(Acked::Now)
-        .or(any(Acked::Before))
-        .unwrap_or(Acked::Unknown)
 }
 
 fn at_most(number: usize) -> u32 {
