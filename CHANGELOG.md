@@ -112,6 +112,11 @@ that, so there is no way back to 0.2.0.
   that it would replace the server of another bark, and that all hooks are turned off, which only `--write` said. And it
   refuses at once what `--write` refused only after you had read the plan: a server `bark` of another bark with variables in
   its `env`
+- **`bark join` asks for the code**, or reads it from its input: `bark join NAME`. In the command line it stayed in the history of
+  the shell. `bark join CODE NAME` works as before. No error of the command line repeats a code any more
+- **A file of another user in bark's folders gets a warning in the log**, also when its mode lets nobody else open it: its owner
+  can
+- **`ack` takes at most 1000 ids at once**, and says so. Tens of thousands in one call held up all sessions for seconds
 - **`bark setup --write` leaves alone a server of another bark that has more than Claude Code writes by itself**, such as a
   `timeout`, and names it. It replaced the entry, and that was gone. It tries whether it can write the settings before it changes the
   server: where they could not be written, the server was added and the hooks were not. When it stops half way, it says what

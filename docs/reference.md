@@ -91,18 +91,25 @@ Link: open at 192.168.1.5:7710
 $ bark invite laptop
 Run this on laptop within 10 minutes, with the name that this machine gets there:
 
-  bark join CODE NAME
+  bark join NAME
 
+It asks for the code:
+
+  CODE
+
+`bark join CODE NAME` works too, but then the code stays in the history of the shell.
 Whoever has the code can pair, once. Ctrl-C takes it back. Waiting...
 Paired with laptop. Its key is 7a2d11ee…6f2e985d, as `bark status` says there.
 ```
 
 ### `bark join`
 
-`bark join CODE LABEL` is the other half, on the other machine. That one needs `listen` too.
+`bark join LABEL` is the other half, on the other machine. That one needs `listen` too. It asks for the code, or reads it from
+its input. `bark join CODE LABEL` works too, but then the code stays in the history of the shell.
 
 ```
-$ bark join CODE desk
+$ bark join desk
+The code: CODE
 Paired with desk. Its key is 62988d5c…3e92095c, as `bark status` says there.
 ```
 
@@ -508,7 +515,7 @@ And beside the messages:
 
 ### `ack`
 
-Ends messages and notices, by their `ids`. What nobody ends is listed again.
+Ends messages and notices, by their `ids`, at most 1000 at once. What nobody ends is listed again.
 
 ```
 ack {"ids": ["d217763f-1a9a-4c1a-b817-9eed49ccdb00"]}
