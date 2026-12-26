@@ -706,6 +706,7 @@ fn mail(place: &Place) -> Receiver<Vec<String>> {
         listed: 0,
         pairings: Vec::new(),
         went_on: false,
+        went_to: None,
     });
     stand_in(place, vec![line(&reply)])
 }
@@ -719,6 +720,7 @@ fn it_asks_for_the_mailbox_of_the_window_and_for_no_other() {
         listed: 0,
         pairings: Vec::new(),
         went_on: false,
+        went_to: None,
     });
     let asked = stand_in(&place, vec![line(&reply)]);
     assert_eq!(place.says(&turn()), unread(3));
@@ -736,6 +738,7 @@ fn it_says_each_kind_from_the_first_one_on() {
         listed: 1,
         pairings: Vec::new(),
         went_on: false,
+        went_to: None,
     });
     let _node = stand_in(&place, vec![line(&reply)]);
     let expected = "bark: 1 of yours ended without an acknowledgement, 1 listed before, not acknowledged. The \
@@ -753,6 +756,7 @@ fn a_node_whose_numbers_break_it_gets_the_answer_that_changes_nothing() {
         listed: 0,
         pairings: Vec::new(),
         went_on: false,
+        went_to: None,
     });
     let _node = stand_in(&place, vec![line(&reply)]);
     assert_eq!(place.says(&turn()), NOTHING);

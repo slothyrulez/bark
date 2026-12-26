@@ -1,6 +1,8 @@
 //! Which Claude Code session a client belongs to. The kernel says which process is on the other side
 //! of the socket, and its parents lead to the session.
 
+use std::sync::OnceLock;
+
 use serde::{Deserialize, Serialize};
 
 /// One run of a program. The system uses a pid again, but not with the same start time.
@@ -41,6 +43,55 @@ impl Process {
     pub fn runs(self) -> bool {
         look(self.pid).is_some_and(|(now, _)| now == self)
     }
+
+    /// For one that has ended, whichever it was. No process has this pid.
+    pub const ENDED: Self = Self {
+        pid: -1,
+        started: 0,
+    };
+
+    /// To keep it for longer than the system may run: with the start of the system.
+    pub fn stored(self) -> String {
+        let system = this_start().map(str::to_owned);
+        let stored = Stored {
+            process: self,
+            system,
+        };
+        serde_json::to_string(&stored).expect("numbers and a text")
+    }
+
+    /// `None` for what is no process. One from before the system started again has ended, although another
+    /// may have its pid and its start time by now. An older bark did not say which start it was: then it
+    /// counts as this one.
+    pub fn restored(text: &str) -> Option<Self> {
+        let Stored { process, system } = serde_json::from_str(text).ok()?;
+        let is_earlier = match (system.as_deref(), this_start()) {
+            (Some(its), Some(this)) => its != this,
+            _ => false,
+        };
+        Some(match is_earlier {
+            true => Self::ENDED,
+            false => process,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    #[serde(flatten)]
+    process: Process,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
+}
+
+/// Which start of the system this is, if start times count from there. On a Mac they are times of day.
+fn this_start() -> Option<&'static str> {
+    static THIS: OnceLock<Option<String>> = OnceLock::new();
+    let read = || {
+        let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        Some(id.trim().to_owned())
+    };
+    THIS.get_or_init(read).as_deref()
 }
 
 /// Whether that process started this one, also through others, and still runs.

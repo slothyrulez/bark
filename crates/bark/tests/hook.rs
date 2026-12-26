@@ -470,17 +470,24 @@ fn whatever_is_wrong_it_never_rejects_a_prompt() {
 /// As if the user, or an agent through its shell, had paired this machine while the node was off.
 #[tokio::test]
 async fn before_a_prompt_it_says_that_a_machine_was_paired() {
+    use bark_node::Process;
     use bark_proto::SigningKey;
-    use bark_store::{Partner, Store};
+    use bark_store::{Comer, Partner, Store};
     let place = Place::new();
     place.folders.prepare().unwrap();
     let key = bark_node::store_key(&place.folders, None).unwrap();
     let own = bark_node::signing_key(&place.folders, None).unwrap();
     let mut store = Store::open(&place.folders.database(), &key).await.unwrap();
-    store
-        .enter(std::path::Path::new("/src/web"), None)
-        .await
-        .unwrap();
+    // This test starts the session, as the one before.
+    let session = Process::with(std::process::id().cast_signed())
+        .unwrap()
+        .stored();
+    let comer = Comer {
+        process: Some(&session),
+        ..Comer::default()
+    };
+    let folder = std::path::Path::new("/src/web");
+    store.enter_as(folder, &comer).await.unwrap();
     let partner = |machine: u8| Partner {
         machine: SigningKey::from_bytes(&[machine; 32]).machine_key(),
         link: [machine; 32],

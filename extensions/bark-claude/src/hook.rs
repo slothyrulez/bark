@@ -103,6 +103,11 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
             if unread.went_on {
                 println!("{WENT_ON}");
             }
+            if let Some(name) = &unread.went_to {
+                println!(
+                    "bark: you are {name} now. The conversation that you go on with had this mailbox before."
+                );
+            }
             let mut parts = Vec::new();
             if !unread.from.is_empty() {
                 parts.push(format!("{} unread from {}", total(&unread), names(&unread)));

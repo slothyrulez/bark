@@ -409,6 +409,10 @@ pub struct Unread {
     /// The session moved to the background with its mailbox, and has not heard it yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub went_on: bool,
+    /// The session goes on with a conversation that had a mailbox before, so that is its mailbox now. This is
+    /// its name, if it has not heard it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub went_to: Option<SessionName>,
 }
 
 fn is_zero(number: &usize) -> bool {

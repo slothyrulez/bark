@@ -15,84 +15,130 @@ use crate::{Store, StoreError};
 /// How long an old name leads to the new one.
 pub const FORWARDED: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// Who has which mailbox. A mailbox outlives its session, and belongs to the folder where that
-/// session started. After a start of the node no session is live until it comes back.
+/// A session that comes for its mailbox.
+#[derive(Default)]
+pub struct Comer<'a> {
+    /// The mailbox it had, by any name that leads there.
+    pub before: Option<&'a SessionName>,
+    /// What it goes on with, if its program tells.
+    pub conversation: Option<&'a str>,
+    /// Mailboxes that are not free: their sessions run, and are only not back yet.
+    pub held: &'a [SessionName],
+    /// Its own. It holds the mailbox for it from the same step on: the node may die right after it.
+    pub process: Option<&'a str>,
+    /// The agent program that it says it is. The mailbox has that from the same step on too, also when it says
+    /// none.
+    pub agent: Option<&'a AgentName>,
+}
+
+/// A mailbox that nobody uses now.
+struct Free {
+    position: i64,
+    name: SessionName,
+    conversation: Option<String>,
+    process: Option<String>,
+    agent: Option<String>,
+    /// Whether it is that of some conversation.
+    is_owned: bool,
+}
+
+impl Comer<'_> {
+    /// Whether it was in this mailbox before, although that of its conversation is another one: two sessions may
+    /// go on with the same.
+    fn was_in(&self, last: &Free) -> bool {
+        self.conversation.is_some()
+            && last.conversation.as_deref() == self.conversation
+            && self.is_process_of(last)
+    }
+
+    /// Whether it gets the mailbox of a session that ended, because nothing tells the two apart. Only for
+    /// programs that never name a conversation: the next session of the same one, in the same folder. A
+    /// chosen name says whose mail it gets.
+    fn follows(&self, folder: &Path, last: &Free) -> bool {
+        self.conversation.is_none()
+            && last.conversation.is_none()
+            && !last.is_owned
+            && (self.is_process_of(last)
+                || last.agent.as_deref() == self.agent.map(AgentName::as_str))
+            && is_default(folder, &last.name)
+    }
+
+    fn is_process_of(&self, last: &Free) -> bool {
+        self.process.is_some() && last.process.as_deref() == self.process
+    }
+}
+
+/// Who has which mailbox. A mailbox outlives its session, and belongs to that session and to the folder
+/// where it started. After a start of the node no session is live until it comes back.
 impl Store {
-    /// Gives a session a mailbox of its folder: the one it had `before`, if that is free, otherwise the
-    /// oldest free one with a default name, or else a new one. A chosen name says whose mail it gets.
+    /// Gives a session a mailbox of its folder that says nothing about itself but the one it had `before`.
     pub async fn enter(
         &mut self,
         folder: &Path,
         before: Option<&SessionName>,
     ) -> Result<SessionName, StoreError> {
-        self.enter_one_of(folder, before.as_slice(), &[], None, None)
-            .await
+        let comer = Comer {
+            before,
+            ..Comer::default()
+        };
+        self.enter_as(folder, &comer).await
     }
 
-    /// [`enter`](Self::enter) for a session that may have had one of several. The first free one counts.
-    /// The `held` ones are not free: their sessions run, and are only not back yet. `process` is its own, and
-    /// holds the mailbox for it from the same step on: the node may die right after it. `agent` is the agent
-    /// program that it says it is. The mailbox has that from the same step on too, also when it says none.
-    pub async fn enter_one_of(
+    /// Gives a session its mailbox: the one it had before, or that of its conversation. If that is not free,
+    /// or if it had none, it gets a new one. It never gets that of another session, but for those that
+    /// nobody can tell apart.
+    pub async fn enter_as(
         &mut self,
         folder: &Path,
-        before: &[&SessionName],
-        held: &[SessionName],
-        process: Option<&str>,
-        agent: Option<&AgentName>,
+        comer: &Comer<'_>,
     ) -> Result<SessionName, StoreError> {
         let (now, live) = (self.now(), &self.live);
-        let agent = agent.map(AgentName::as_str);
+        let agent = comer.agent.map(AgentName::as_str);
         let key = folder.as_os_str().as_bytes().to_vec();
         let name = whole(&mut self.connection, async |step| {
             // It may have been renamed just before the node stopped, so by its old name too.
-            let mut had = Vec::new();
-            for name in before {
-                had.extend(resolve(step, now, name).await?);
-            }
-            let sql = "SELECT position, name FROM mailboxes WHERE folder = ?1 ORDER BY position";
-            let mut rows = step.query(sql, (key.clone(),)).await?;
-            let mut free = Vec::new();
-            while let Some(row) = rows.next().await? {
-                let (position, name): (i64, String) = (row.get(0)?, row.get(1)?);
-                let name: SessionName = name.parse().map_err(|_| unreadable())?;
-                if !live.contains(&name) && !held.contains(&name) {
-                    free.push((position, name));
-                }
-            }
-            let own = had
-                .iter()
-                .find_map(|had| free.iter().find(|(position, _)| position == had));
-            let unnamed = || free.iter().find(|(_, name)| is_default(folder, name));
-            if own.is_none()
-                && let Some((position, _)) = unnamed()
-            {
-                // It is no longer that of whoever had it.
-                let sql =
-                    "UPDATE mailboxes SET conversation = NULL, titled = NULL WHERE position = ?1";
-                step.execute(sql, (*position,)).await?;
-            }
-            if let Some((position, name)) = own.or_else(unnamed) {
-                let sql = "UPDATE mailboxes SET process = ?2, agent = ?3 WHERE position = ?1";
-                step.execute(sql, (*position, process, agent)).await?;
-                touch(step, name, now).await?;
-                return Ok(name.clone());
-            }
-            let mut number = 1;
-            let name = loop {
-                let name = default_name(folder, number);
-                if resolve(step, now, &name).await?.is_none()
-                    && !signs(step, now, &name, None).await?
-                {
-                    break name;
-                }
-                number += 1;
+            let had = match comer.before {
+                Some(name) => resolve(step, now, name).await?,
+                None => None,
             };
-            // It hears only of pairings that come after it.
-            let sql = "INSERT INTO mailboxes (name, folder, used_at, process, agent, pairings_seen)
-                VALUES (?1, ?2, ?3, ?4, ?5, (SELECT last FROM history_ends))";
-            let values = (name.to_string(), key.clone(), now, process, agent);
-            step.execute(sql, values).await?;
+            let its = match comer.conversation {
+                Some(conversation) => owned(step, &key, conversation).await?,
+                None => None,
+            };
+            let is_free = |name: &SessionName| !live.contains(name) && !comer.held.contains(name);
+            let free = all_in(step, &key).await?;
+            let free: Vec<_> = free.into_iter().filter(|it| is_free(&it.name)).collect();
+            let at = |position: Option<i64>| free.iter().find(|it| Some(it.position) == position);
+            let is_back = at(had);
+            let own = is_back
+                .or_else(|| at(its))
+                .or_else(|| free.iter().find(|it| comer.was_in(it)));
+            // Its program may start another MCP server at any time, so its own process comes first.
+            let follows = || free.iter().filter(|it| comer.follows(folder, it));
+            let next = || follows().min_by_key(|it| (!comer.is_process_of(it), it.position));
+            let mailbox = own.or_else(next);
+            let (position, name) = match mailbox {
+                Some(Free { position, name, .. }) => {
+                    let sql = "UPDATE mailboxes SET process = ?2, agent = ?3 WHERE position = ?1";
+                    step.execute(sql, (*position, comer.process, agent)).await?;
+                    if own.is_none() {
+                        let sql = "UPDATE mailboxes SET titled = NULL WHERE position = ?1";
+                        step.execute(sql, (*position,)).await?;
+                    }
+                    touch(step, name, now).await?;
+                    (*position, name.clone())
+                }
+                None => new_in(step, now, folder, comer).await?,
+            };
+            if let Some(conversation) = comer.conversation {
+                // It says what it was started with. Its hooks may have told a newer one since.
+                if is_back.is_none() {
+                    says_now(step, position, conversation).await?;
+                }
+                if its.is_none() {
+                    own_it(step, position, conversation, false).await?;
+                }
+            }
             Ok(name)
         })
         .await?;
@@ -100,17 +146,15 @@ impl Store {
         Ok(name)
     }
 
-    /// The mailbox of this folder whose last session had this conversation.
+    /// The mailbox of this folder whose session had this conversation.
     pub async fn mailbox_of(
         &self,
         folder: &Path,
         conversation: &str,
     ) -> Result<Option<SessionName>, StoreError> {
         let folder = folder.as_os_str().as_bytes().to_vec();
-        let sql = "SELECT name FROM mailboxes WHERE conversation = ?1 AND folder = ?2";
-        let mut rows = self.connection.query(sql, (conversation, folder)).await?;
-        match rows.next().await? {
-            Some(row) => Ok(Some(parsed(row.get(0)?)?)),
+        match owned(&self.connection, &folder, conversation).await? {
+            Some(mailbox) => name_of(&self.connection, mailbox).await,
             None => Ok(None),
         }
     }
@@ -147,6 +191,11 @@ impl Store {
                     WHERE name = ?1";
                 step.execute(sql, (left.to_string(), process, conversation, now))
                     .await?;
+                if let Some(mailbox) = named(step, left).await? {
+                    // What stays in the other process is another session from now on.
+                    disown(step, mailbox).await?;
+                    own_it(step, mailbox, conversation, false).await?;
+                }
             }
             Ok(())
         })
@@ -167,36 +216,82 @@ impl Store {
         Ok(rows.next().await?.is_some())
     }
 
-    /// The session in this mailbox has this conversation now. Only what sessions say, so it never
-    /// takes one from a mailbox in use, nor from one with a chosen name: nobody would get that back.
-    /// Nor from another folder: whatever a session starts there says the same.
-    pub async fn remember(
+    /// A hook of the session in this mailbox has named the conversation that it entered with. So somebody may
+    /// come back with that.
+    pub async fn confirms(
         &mut self,
         name: &SessionName,
         conversation: &str,
     ) -> Result<(), StoreError> {
-        let (live, name) = (&self.live, name.to_string());
-        whole(&mut self.connection, async |step| {
-            let sql = "SELECT name, folder FROM mailboxes WHERE conversation = ?1
-                AND folder = (SELECT folder FROM mailboxes WHERE name = ?2)";
-            let mut rows = step.query(sql, (conversation, name.clone())).await?;
-            if let Some(row) = rows.next().await? {
-                let before: SessionName = parsed(row.get(0)?)?;
-                let folder: Vec<u8> = row.get(1)?;
-                let is_chosen = !is_default(Path::new(OsStr::from_bytes(&folder)), &before);
-                if before.as_str() == name || live.contains(&before) || is_chosen {
-                    return Ok(());
-                }
-            }
+        let sql = "UPDATE owners SET confirmed = 1 WHERE conversation = ?2
+            AND mailbox = (SELECT position FROM mailboxes WHERE name = ?1)";
+        let row = (name.to_string(), conversation);
+        self.connection.execute(sql, row).await?;
+        Ok(())
+    }
+
+    /// The session in this mailbox goes on with another conversation. If that has a mailbox in this folder
+    /// that is free, the session goes there, and the answer is its name. Otherwise it stays.
+    ///
+    /// What it leaves waits for the conversation from before. If no hook has ever named that one, nobody comes
+    /// back with it, and everything goes along. `ended` stands for a process that does not run.
+    pub async fn goes_on(
+        &mut self,
+        own: &SessionName,
+        conversation: &str,
+        held: &[SessionName],
+        ended: &str,
+    ) -> Result<Option<SessionName>, StoreError> {
+        let (now, live) = (self.now(), &self.live);
+        let went = whole(&mut self.connection, async |step| {
+            let sql = "SELECT position, folder FROM mailboxes WHERE name = ?1";
+            let mut rows = step.query(sql, (own.to_string(),)).await?;
+            let Some(row) = rows.next().await? else {
+                return Ok(None);
+            };
+            let (mailbox, folder): (i64, Vec<u8>) = (row.get(0)?, row.get(1)?);
             drop(rows);
-            let sql = "UPDATE mailboxes SET conversation = NULL WHERE conversation = ?1
-                AND folder = (SELECT folder FROM mailboxes WHERE name = ?2)";
-            step.execute(sql, (conversation, name.clone())).await?;
-            let sql = "UPDATE mailboxes SET conversation = ?2 WHERE name = ?1";
-            step.execute(sql, (name.clone(), conversation)).await?;
-            Ok(())
+            let its = owned(step, &folder, conversation).await?;
+            let Some(other) = its.filter(|its| *its != mailbox) else {
+                says_now(step, mailbox, conversation).await?;
+                own_it(step, mailbox, conversation, true).await?;
+                return Ok(None);
+            };
+            let name = name_of(step, other).await?.ok_or_else(unreadable)?;
+            if live.contains(&name) || held.contains(&name) {
+                says_now(step, mailbox, conversation).await?;
+                return Ok(None);
+            }
+            let sql = "UPDATE mailboxes SET (used_at, process, agent) =
+                (SELECT used_at, process, agent FROM mailboxes WHERE position = ?1)
+                WHERE position = ?2";
+            step.execute(sql, (mailbox, other)).await?;
+            says_now(step, other, conversation).await?;
+            own_it(step, other, conversation, true).await?;
+            let sql = "SELECT 1 FROM owners WHERE mailbox = ?1 AND confirmed = 1";
+            if first(step.query(sql, (mailbox,)).await?).await?.is_some() {
+                let sql = "UPDATE mailboxes SET process = ?2, used_at = ?3 WHERE position = ?1";
+                step.execute(sql, (mailbox, ended, now)).await?;
+                return Ok(Some(name));
+            }
+            let sql = "SELECT 1 FROM inbox WHERE mailbox = ?1
+                UNION ALL SELECT 1 FROM outbox WHERE from_mailbox = ?1
+                UNION ALL SELECT 1 FROM forwards WHERE mailbox = ?1 LIMIT 1";
+            let is_used = first(step.query(sql, (mailbox,)).await?).await?.is_some();
+            pour(step, mailbox, other).await?;
+            // Otherwise nobody needs its name any more, and the next session can have it.
+            if is_used {
+                forward(step, now, own, other).await?;
+                renaming(step, now, own, &name).await?;
+            }
+            Ok(Some(name))
         })
-        .await
+        .await?;
+        if let Some(name) = &went {
+            self.live.remove(own);
+            self.live.insert(name.clone());
+        }
+        Ok(went)
     }
 
     /// The session is gone. Its mailbox keeps its messages, and waits for the next one.
@@ -266,18 +361,13 @@ impl Store {
             };
             let (own, other): (i64, i64) = (row.get(0)?, row.get(1)?);
             drop(rows);
-            for sql in [
-                "UPDATE mailboxes SET titled = '', (used_at, conversation, process, agent) =
-                    (SELECT used_at, conversation, process, agent FROM mailboxes WHERE position = ?1)
-                    WHERE position = ?2",
-                "UPDATE inbox SET mailbox = ?2 WHERE mailbox = ?1",
-                "UPDATE outbox SET from_mailbox = ?2 WHERE from_mailbox = ?1",
-                "UPDATE forwards SET mailbox = ?2 WHERE mailbox = ?1",
-            ] {
-                step.execute(sql, (own, other)).await?;
-            }
-            let sql = "DELETE FROM mailboxes WHERE position = ?1";
-            step.execute(sql, (own,)).await?;
+            let sql = "UPDATE mailboxes SET titled = '', (used_at, conversation, process, agent) =
+                (SELECT used_at, conversation, process, agent FROM mailboxes WHERE position = ?1)
+                WHERE position = ?2";
+            step.execute(sql, (own, other)).await?;
+            // It is no longer that of whoever had it.
+            disown(step, other).await?;
+            pour(step, own, other).await?;
             forward(step, now, from, other).await?;
             renaming(step, now, from, to).await?;
             Ok(Renamed::Done)
@@ -375,6 +465,104 @@ pub fn title_name(title: &str, number: u32) -> Option<SessionName> {
     let plain = plain.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
     let name = numbered(plain, number)?;
     (!name.passes_for_another()).then_some(name)
+}
+
+/// The mailbox of a folder that is that of this conversation.
+async fn owned(
+    connection: &Connection,
+    folder: &[u8],
+    conversation: &str,
+) -> Result<Option<i64>, StoreError> {
+    let sql = "SELECT m.position FROM owners o JOIN mailboxes m ON m.position = o.mailbox
+        WHERE o.conversation = ?1 AND m.folder = ?2";
+    first(connection.query(sql, (conversation, folder)).await?).await
+}
+
+/// From now on the mailbox is that of this conversation too. `confirmed` if a hook has named it.
+async fn own_it(
+    step: &Connection,
+    mailbox: i64,
+    conversation: &str,
+    confirmed: bool,
+) -> Result<(), StoreError> {
+    let sql = "INSERT INTO owners (conversation, mailbox, confirmed) VALUES (?1, ?2, ?3)
+        ON CONFLICT (conversation, mailbox) DO UPDATE SET confirmed = max(confirmed, ?3)";
+    step.execute(sql, (conversation, mailbox, i64::from(confirmed)))
+        .await?;
+    Ok(())
+}
+
+async fn disown(step: &Connection, mailbox: i64) -> Result<(), StoreError> {
+    let sql = "DELETE FROM owners WHERE mailbox = ?1";
+    step.execute(sql, (mailbox,)).await?;
+    Ok(())
+}
+
+async fn says_now(step: &Connection, mailbox: i64, conversation: &str) -> Result<(), StoreError> {
+    let sql = "UPDATE mailboxes SET conversation = ?2 WHERE position = ?1";
+    step.execute(sql, (mailbox, conversation)).await?;
+    Ok(())
+}
+
+/// All that is in one mailbox goes to the other, and the empty one goes away.
+async fn pour(step: &Connection, from: i64, to: i64) -> Result<(), StoreError> {
+    for sql in [
+        "UPDATE inbox SET mailbox = ?2 WHERE mailbox = ?1",
+        "UPDATE outbox SET from_mailbox = ?2 WHERE from_mailbox = ?1",
+        "UPDATE forwards SET mailbox = ?2 WHERE mailbox = ?1",
+        "UPDATE owners SET mailbox = ?2 WHERE mailbox = ?1",
+    ] {
+        step.execute(sql, (from, to)).await?;
+    }
+    let sql = "DELETE FROM mailboxes WHERE position = ?1";
+    step.execute(sql, (from,)).await?;
+    Ok(())
+}
+
+/// The mailboxes of a folder, the oldest first.
+async fn all_in(step: &Connection, folder: &[u8]) -> Result<Vec<Free>, StoreError> {
+    let sql = "SELECT position, name, conversation, process, agent,
+            EXISTS (SELECT 1 FROM owners WHERE mailbox = position)
+        FROM mailboxes WHERE folder = ?1 ORDER BY position";
+    let mut rows = step.query(sql, (folder,)).await?;
+    let mut all = Vec::new();
+    while let Some(row) = rows.next().await? {
+        all.push(Free {
+            position: row.get(0)?,
+            name: parsed(row.get(1)?)?,
+            conversation: row.get(2)?,
+            process: row.get(3)?,
+            agent: row.get(4)?,
+            is_owned: row.get::<i64>(5)? != 0,
+        });
+    }
+    Ok(all)
+}
+
+/// A new mailbox under the first default name that is free.
+async fn new_in(
+    step: &Connection,
+    now: i64,
+    folder: &Path,
+    comer: &Comer<'_>,
+) -> Result<(i64, SessionName), StoreError> {
+    let mut number = 1;
+    let name = loop {
+        let name = default_name(folder, number);
+        if resolve(step, now, &name).await?.is_none() && !signs(step, now, &name, None).await? {
+            break name;
+        }
+        number += 1;
+    };
+    // It hears only of pairings that come after it.
+    let sql = "INSERT INTO mailboxes (name, folder, used_at, process, agent, pairings_seen)
+        VALUES (?1, ?2, ?3, ?4, ?5, (SELECT last FROM history_ends))";
+    let folder = folder.as_os_str().as_bytes().to_vec();
+    let agent = comer.agent.map(AgentName::as_str);
+    let values = (name.to_string(), folder, now, comer.process, agent);
+    step.execute(sql, values).await?;
+    let mailbox = named(step, &name).await?.ok_or_else(unreadable)?;
+    Ok((mailbox, name))
 }
 
 /// In `titled`.
@@ -486,11 +674,15 @@ impl Store {
         let Some(mailbox) = resolve(&self.connection, now, name).await? else {
             return Ok(None);
         };
-        let sql = "SELECT name FROM mailboxes WHERE position = ?1";
-        let mut rows = self.connection.query(sql, (mailbox,)).await?;
-        let row = rows.next().await?;
-        row.map(|row| parsed(row.get(0)?)).transpose()
+        name_of(&self.connection, mailbox).await
     }
+}
+
+async fn name_of(connection: &Connection, mailbox: i64) -> Result<Option<SessionName>, StoreError> {
+    let sql = "SELECT name FROM mailboxes WHERE position = ?1";
+    let mut rows = connection.query(sql, (mailbox,)).await?;
+    let row = rows.next().await?;
+    row.map(|row| parsed(row.get(0)?)).transpose()
 }
 
 /// Notes that a mailbox has, or just had, a session.

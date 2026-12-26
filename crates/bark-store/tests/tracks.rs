@@ -519,7 +519,8 @@ async fn a_message_on_its_way_names_the_mailbox_that_it_would_get_to() {
 async fn a_mailbox_says_which_conversation_it_had_after_its_session_left() {
     let mut here = Here::new().await;
     let (web, api) = (name("web"), name("api"));
-    here.at(100).remember(&web, "one").await.unwrap();
+    let went = here.at(100).goes_on(&web, "one", &[], "ended").await;
+    assert_eq!(went.unwrap(), None);
     here.at(100).leave(&web).await.unwrap();
     let mailboxes = here.store.unended(&key(1)).await.unwrap().mailboxes;
     let had = mailboxes.into_iter().map(|it| (it.name, it.conversation));

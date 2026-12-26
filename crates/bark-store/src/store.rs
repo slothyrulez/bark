@@ -150,7 +150,7 @@ CREATE INDEX outbox_notices ON outbox (from_mailbox)
     // The last step about a pairing that a mailbox was shown. One from before hears of them all once.
     "ALTER TABLE mailboxes ADD COLUMN pairings_seen INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX history_pairings ON history (position) WHERE kind IN ('paired', 'unpaired')",
-    // The conversation that its last session had. At most one mailbox of a folder has the same.
+    // The conversation that its last session had.
     "ALTER TABLE mailboxes ADD COLUMN conversation TEXT",
     // Of the message, whose text is deleted long before the row is. Only this id stays.
     "ALTER TABLE outbox ADD COLUMN in_reply_to TEXT;
@@ -172,6 +172,17 @@ INSERT INTO conversations SELECT DISTINCT conversation FROM mailboxes WHERE conv
     // Which agent program its last session was, in bark's own word for it. NULL: it did not say, or an older
     // bark did not ask.
     "ALTER TABLE mailboxes ADD COLUMN agent TEXT",
+    // Whose each mailbox is: that of the session that had these conversations. At most one mailbox of a
+    // folder is that of a conversation. `mailboxes.conversation` is only what its last session said: a second
+    // session may say the same.
+    "CREATE TABLE owners (
+    conversation TEXT NOT NULL,
+    mailbox INTEGER NOT NULL,
+    -- Whether a hook has named it too. An MCP server may be told one that nobody has.
+    confirmed INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (conversation, mailbox)
+);
+INSERT INTO owners SELECT conversation, position, 1 FROM mailboxes WHERE conversation IS NOT NULL",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.

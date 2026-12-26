@@ -406,6 +406,9 @@ pub async fn abandon(connection: &Connection, now: i64, old: i64) -> Result<(), 
     let sql = "DELETE FROM forwards WHERE until <= ?1
         OR mailbox IN (SELECT position FROM mailboxes WHERE used_at <= ?2)";
     connection.execute(sql, (now, old)).await?;
+    let sql = "DELETE FROM owners
+        WHERE mailbox IN (SELECT position FROM mailboxes WHERE used_at <= ?1)";
+    connection.execute(sql, (old,)).await?;
     let sql = "DELETE FROM mailboxes WHERE used_at <= ?1";
     connection.execute(sql, (old,)).await?;
     Ok(())

@@ -416,6 +416,7 @@ fn replies() -> Vec<Reply> {
             listed: 1,
             pairings: vec![(Change::Paired, label())],
             went_on: true,
+            went_to: Some(name("web")),
         }),
         Reply::Replaced,
         Reply::Noted,

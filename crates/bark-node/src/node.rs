@@ -15,7 +15,7 @@ use bark_proto::{
     Unverified, Verified,
 };
 use bark_store::{
-    Acked, Break, Checked, Held, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
+    Acked, Break, Checked, Comer, Held, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
     Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Unended,
 };
 use jiff::Timestamp;
@@ -157,10 +157,14 @@ struct Session {
     is_back: bool,
     /// It has the mailbox of its window, and has not heard so.
     went_on: bool,
+    /// It has the mailbox of the conversation that it goes on with, and has not heard so.
+    went_to: bool,
     /// The news of pairings that its hook has named, of those that it has not listed yet.
     named: Vec<PairingNews>,
     /// The conversation that has heard them.
     conversation: Option<String>,
+    /// Whether a hook has named that too.
+    is_confirmed: bool,
 }
 
 /// Claude Code's are UUIDs. In bytes.
@@ -168,6 +172,14 @@ const CONVERSATION_MAX: usize = 100;
 
 fn is_conversation(text: &str) -> bool {
     (1..=CONVERSATION_MAX).contains(&text.len())
+}
+
+/// The mailboxes of sessions that run, other than the one of this process. After a start of the node they come
+/// back one by one, and until then nobody gets theirs.
+fn held(all: &[(SessionName, Process)], own: Option<Process>) -> Vec<SessionName> {
+    let others = all.iter().filter(|(_, its)| Some(*its) != own);
+    let running = others.filter(|(_, its)| its.runs());
+    running.map(|(name, _)| name.clone()).collect()
 }
 
 struct Waiting {
@@ -487,13 +499,22 @@ impl Node {
         }
         let conversation = conversation.filter(|it| is_conversation(it));
         if let Some(its) = self.newest_session(process) {
-            // After a `/clear` the agent knows nothing of what its hook has named.
-            if conversation.is_some() && its.conversation != conversation {
+            let is_new = conversation.is_some() && its.conversation != conversation;
+            let is_known = its.is_confirmed && !is_new;
+            its.is_confirmed |= conversation.is_some();
+            if is_new {
+                // After a `/clear` the agent knows nothing of what its hook has named.
                 its.named.clear();
                 its.conversation.clone_from(&conversation);
             }
             let mailbox = its.mailbox.clone();
-            self.remember(&mailbox, conversation).await;
+            if let Some(conversation) = &conversation
+                && !is_known
+                && let Err(error) = self.names(process, &mailbox, conversation, is_new).await
+            {
+                // It only gets another mailbox when it comes back, so it goes on.
+                log(&error.to_string());
+            }
         }
         self.wake().await;
     }
@@ -531,13 +552,35 @@ impl Node {
         let _ = reply.send(Reply::Rejected(why));
     }
 
-    /// Without it a session only gets another mailbox when it comes back, so it goes on after an error.
-    async fn remember(&mut self, mailbox: &SessionName, conversation: Option<String>) {
-        if let Some(conversation) = conversation.filter(|it| is_conversation(it))
-            && let Err(error) = self.store.remember(mailbox, &conversation).await
-        {
-            log(&error.to_string());
+    /// A hook of the session in this mailbox has named its conversation, which is another one now if it
+    /// `is_new`. Then the session may have to go to the mailbox of that.
+    async fn names(
+        &mut self,
+        process: Process,
+        mailbox: &SessionName,
+        conversation: &str,
+        is_new: bool,
+    ) -> Result<(), StoreError> {
+        if !is_new {
+            return self.store.confirms(mailbox, conversation).await;
         }
+        let held = held(&self.processes().await?, Some(process));
+        let ended = Process::ENDED.stored();
+        let went = self.store.goes_on(mailbox, conversation, &held, &ended);
+        if let Some(name) = went.await? {
+            self.moved(mailbox, &name).await;
+            if let Some(session) = self.newest_session(process) {
+                session.went_to = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Which process last had each mailbox, where that is known.
+    async fn processes(&self) -> Result<Vec<(SessionName, Process)>, StoreError> {
+        let all = self.store.processes().await?.into_iter();
+        let all = all.filter_map(|(name, its)| Some((name, Process::restored(&its)?)));
+        Ok(all.collect())
     }
 
     /// For the session of this process, which is in the mailbox `from`.
@@ -596,13 +639,19 @@ impl Node {
     /// The process that last had this mailbox. After a start of the node it may run without being back.
     async fn last_in(&self, mailbox: &SessionName) -> Result<Option<Process>, StoreError> {
         let process = self.store.process_of(mailbox).await?;
-        Ok(process.and_then(|process| serde_json::from_str(&process).ok()))
+        Ok(process.and_then(|process| Process::restored(&process)))
     }
 
     /// Whether the session of this process has to hear it. It hears it once.
     fn hears_that_it_went_on(&mut self, process: Process) -> bool {
         let mut sessions = self.sessions.values_mut();
         sessions.any(|its| its.process == Some(process) && std::mem::take(&mut its.went_on))
+    }
+
+    /// The mailbox that the session of this process has now, if it has to hear it. It hears it once.
+    fn hears_where_it_went(&mut self, process: Process) -> Option<SessionName> {
+        let session = self.newest_session(process)?;
+        std::mem::take(&mut session.went_to).then(|| session.mailbox.clone())
     }
 
     /// The hook on this connection names each pairing once, and says `Heard` when it has done so.
@@ -727,6 +776,7 @@ impl Node {
                 listed: unread.listed,
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
                 went_on: self.hears_that_it_went_on(process),
+                went_to: self.hears_where_it_went(process),
             }));
         }
         if let Request::Titled { session, title } = request {
@@ -830,14 +880,11 @@ impl Node {
                 None => (None, false),
             };
             let process = peer.pid.and_then(Process::parent);
-            let written = process.and_then(|process| serde_json::to_string(&process).ok());
-            let all = self.store.processes().await?.into_iter();
-            let all = all.filter_map(|(name, its)| Some((name, serde_json::from_str(&its).ok()?)));
-            let (own, others): (Vec<(_, Process)>, Vec<_>) =
-                all.partition(|(_, its)| Some(*its) == process);
-            // After a start of the node, sessions come back one by one. Until then nobody gets theirs.
-            let held = others.iter().filter(|(_, its)| its.runs());
-            let mut held: Vec<_> = held.map(|(name, _)| name.clone()).collect();
+            let written = process.map(Process::stored);
+            let all = self.processes().await?;
+            let mut held = held(&all, process);
+            let (own, others): (Vec<_>, Vec<_>) =
+                all.into_iter().partition(|(_, its)| Some(*its) == process);
             // Its name from before may be nobody's or another's by now, if a hook renamed the mailbox. Then
             // it is the one of its process, if there is only one: a program may run several agents. An
             // older bark did not say which process it was.
@@ -877,25 +924,26 @@ impl Node {
                 self.ended.extend(ended.map(|(number, _)| number));
                 held.retain(|name| name != left);
             }
-            let known: Vec<_> = had.iter().chain(&its).chain(left).collect();
-            let entered =
-                self.store
-                    .enter_one_of(folder, &known, &held, written.as_deref(), agent.as_ref());
-            let name = entered.await?;
+            let comer = Comer {
+                before: had.as_ref(),
+                conversation: conversation.as_deref(),
+                held: &held,
+                process: written.as_deref(),
+                agent: agent.as_ref(),
+            };
+            let name = self.store.enter_as(folder, &comer).await?;
             let went_on = left == Some(&name);
             let mailbox = self.store.leads_to(&name).await?;
             let is_back = its_own.is_some() && its_own == mailbox;
-            // It says what it was started with. Its hooks may have told a newer one since.
-            if !is_back {
-                self.remember(&name, conversation.clone()).await;
-            }
             let session = Session {
                 mailbox: name.clone(),
                 process,
                 is_back,
                 went_on,
+                went_to: false,
                 named: Vec::new(),
                 conversation,
+                is_confirmed: false,
             };
             self.sessions.insert(number, session);
             self.wake().await;
