@@ -927,7 +927,7 @@ fn a_server_that_is_turned_off_stays_off_and_it_says_so() {
     let off = entry("bark", &home.bark(), true, "");
     home.write("mcp_config.json", &servers(std::slice::from_ref(&off)));
     let plan = home.works(&[]);
-    assert!(plan.ends_with(&format!("again.\n{SERVER_OFF}")), "{plan}");
+    assert!(plan.ends_with(&format!("\n}}\n\n{SERVER_OFF}")), "{plan}");
     assert_eq!(home.works(&["--write"]), format!("{}{SERVER_OFF}", NOW));
     assert_eq!(home.works(&["--write"]), format!("{ALREADY}{SERVER_OFF}"));
     // Also when somebody turned it off: setup would not turn it on.

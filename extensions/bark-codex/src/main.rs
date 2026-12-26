@@ -1,6 +1,8 @@
 //! What bark needs in Codex: its entry among the servers there. Codex keeps that entry itself, so this
 //! asks `codex` for every change.
 
+#![deny(clippy::disallowed_methods)]
+
 mod setup;
 
 use std::io::{self, Write as _};

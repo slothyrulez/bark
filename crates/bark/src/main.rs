@@ -1,3 +1,5 @@
+#![deny(clippy::disallowed_methods)]
+
 mod agents;
 mod background;
 mod bug_report;

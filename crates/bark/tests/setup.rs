@@ -1423,22 +1423,35 @@ remove) rm "$kept" "$HOME/.codex/config.toml" ;;
 esac
 "#;
 
-/// The real parts together. The reference shows how that looks for Claude Code with bark and Codex without, so its
-/// example is what comes here.
+/// An `agy` that keeps no other server than the one that it is given, as Antigravity 1.6.4 does. The tests of
+/// `bark-agy` have one that does more.
+const AGY_KEEPS: &str = r#"#!/bin/sh
+file=$HOME/.gemini/config/mcp_config.json
+case "$2" in
+add)
+    mkdir -p "$HOME/.gemini/config"
+    printf '{\n  "mcpServers": {\n    "bark": {\n      "args": [\n        "%s"\n      ],\n      "command": "%s",\n      "disabled": false\n    }\n  }\n}\n' "$6" "$5" > "$file"
+    ;;
+remove) printf '{\n  "mcpServers": {}\n}\n' > "$file" ;;
+esac
+"#;
+
+/// The real parts together. The reference shows how that looks for Claude Code with bark, Codex without, and no
+/// Antigravity, so its example is what comes here.
 #[test]
-fn the_real_parts_of_two_agent_programs_go_together() {
-    let both = place::only("claude-and-codex", &["claude", "codex"]).join("bark");
+fn the_real_parts_go_together() {
+    let bark = place::only("every-part", &["claude", "codex", "agy"]).join("bark");
     let home = Home::with(SETTINGS);
     write_program(&home.path("bin/codex"), CODEX_KEEPS);
     fs::create_dir(home.path(".codex")).unwrap();
     let setup = |args: &[&str]| {
-        let mut command = home.command(&both, args);
+        let mut command = home.command(&bark, args);
         command.env_remove("CODEX_HOME");
         command
     };
     let works = |args: &[&str]| said(run(&mut setup(args)));
 
-    // Both plans are what the part says alone, without its last line, which stands once for both.
+    // Each plan is what its part says alone, without the last line, which stands once for all.
     let alone = |word: &str| {
         let shown = works(&[word]);
         let (plan, _) = shown.rsplit_once("\n\n").unwrap();
@@ -1459,7 +1472,7 @@ fn the_real_parts_of_two_agent_programs_go_together() {
     let example = part.split("```\n").nth(1).unwrap();
     let example = example.strip_prefix("$ bark setup --write\n").unwrap();
     let example = example
-        .replace("/home/you/.local/bin/bark", both.to_str().unwrap())
+        .replace("/home/you/.local/bin/bark", bark.to_str().unwrap())
         .replace("/home/you", home.root.path().to_str().unwrap());
     let terminal = Terminal::new();
     let mut command = setup(&["--write"]);
@@ -1470,9 +1483,44 @@ fn the_real_parts_of_two_agent_programs_go_together() {
 
     let all_in = "bark is already in Claude Code.\nbark is already in Codex.\n";
     assert_eq!(works(&["--write"]), all_in);
-    works(&["--remove"]);
+
+    // Somebody installs Antigravity later.
+    write_program(&home.path("bin/agy"), AGY_KEEPS);
+    let plan = alone("agy");
+    assert!(plan.starts_with("bark needs a server and a hook in Antigravity."));
+    let last = "`bark setup --write` adds what is missing, and `bark setup --remove` takes it out again.\n";
+    assert_eq!(works(&[]), format!("{all_in}\n{plan}\n\n{last}"));
+    let wrote = works(&["--write"]);
+    assert!(
+        wrote.starts_with(&format!("{all_in}\nbark is in Antigravity now.")),
+        "{wrote}"
+    );
+    let all_in = format!("{all_in}bark is already in Antigravity.\n");
+    assert_eq!(works(&[]), all_in);
+
+    // Without its program, the part takes out its hook and says what stays. The others are out all the same.
+    fs::rename(home.path("bin/agy"), home.path("agy")).unwrap();
+    let ran = run(&mut setup(&["--remove"]));
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let left = why(ran);
+    assert!(left.starts_with("bark: `agy` is not on the PATH"), "{left}");
+    assert!(left.ends_with(". The hook is out"), "{left}");
     assert_eq!(home.read(), SETTINGS);
     assert!(!home.path(".codex/bark.json").exists());
+    fs::rename(home.path("agy"), home.path("bin/agy")).unwrap();
+    let out = works(&["--remove"]);
+    let gone =
+        "bark is not in Claude Code.\nbark is not in Codex.\nbark is no longer in Antigravity.";
+    assert!(out.starts_with(gone), "{out}");
+    // And where there is none of them any more, nobody is told of a fault in one.
+    for program in ["claude", "codex", "agy"] {
+        fs::remove_file(home.path("bin").join(program)).unwrap();
+    }
+    let none = why(run(&mut setup(&["--remove"])));
+    assert_eq!(
+        none,
+        "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity"
+    );
 }
 
 /// Each agent program has its part of bark, and its name on the command line is that part's without `bark-`.

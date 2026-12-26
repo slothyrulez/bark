@@ -1,6 +1,8 @@
 //! What bark needs in Claude Code: its entries there, and the hooks that wake a session. `bark setup` and
 //! `bark hook` start it.
 
+#![deny(clippy::disallowed_methods)]
+
 mod hook;
 mod setup;
 

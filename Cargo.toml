@@ -11,6 +11,10 @@ publish = false
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# Each crate of a program denies it for itself: see `clippy.toml`.
+[workspace.lints.clippy]
+disallowed_methods = "allow"
+
 # Our own crates join this list with their first user: proto <- client, store, link <- node <- bark.
 # Pre-1.0 crates are pinned exactly and upgraded deliberately.
 [workspace.dependencies]

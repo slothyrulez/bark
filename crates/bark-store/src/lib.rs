@@ -1,5 +1,7 @@
 //! The encrypted database and the delivery state machine. The only crate that knows Turso.
 
+#![deny(clippy::disallowed_methods)]
+
 mod history;
 mod key;
 mod machines;
