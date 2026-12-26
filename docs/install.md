@@ -83,7 +83,7 @@ With the place of your bark, if it is another one:
 ```
 bark setup --remove          # out of Claude Code
 bark setup codex --remove    # out of Codex, if you put it there
-bark-agy setup --remove      # out of Antigravity, if you put it there
+bark setup agy --remove      # out of Antigravity, if you put it there
 bark service --remove        # if it runs as a service
 pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
 rm ~/.local/bin/bark ~/.local/bin/bark-claude ~/.local/bin/bark-codex ~/.local/bin/bark-agy

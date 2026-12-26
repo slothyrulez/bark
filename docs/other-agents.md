@@ -1,7 +1,7 @@
 # Other agents
 
 bark's tools work in other agents that speak MCP. `bark setup` puts bark into Claude Code, `bark setup codex` into Codex, and
-`bark-agy setup` into Antigravity. To the others you add it yourself.
+`bark setup agy` into Antigravity. To the others you add it yourself.
 
 These each sent a message to a Claude Code session, and read and acknowledged its answer, on Linux:
 
@@ -50,11 +50,11 @@ env_vars = ["XDG_RUNTIME_DIR"]
 **Antigravity CLI**
 
 ```
-bark-agy setup --write
+bark setup agy --write
 ```
 
 It has Antigravity add the bark that lies next to it, and adds a hook that says at each prompt how much mail is unread.
-[`bark-agy setup`](reference.md#bark-agy-setup) alone shows both and changes nothing.
+[`bark setup agy`](reference.md#bark-agy-setup) alone shows both and changes nothing.
 
 For the others, with the place of your bark, if it is another one than `~/.local/bin/bark`.
 
@@ -91,5 +91,5 @@ It writes that to `~/.config/opencode/opencode.json`.
 
 ## Take it out
 
-`bark setup codex --remove`, `bark-agy setup --remove` or `hermes mcp remove bark`. For pi, delete the entry in its file. For OpenCode,
-delete the entry `bark` under `mcp.servers` in `~/.config/opencode/opencode.json`.
+`bark setup codex --remove`, `bark setup agy --remove` or `hermes mcp remove bark`. For pi, delete the entry in its file. For
+OpenCode, delete the entry `bark` under `mcp.servers` in `~/.config/opencode/opencode.json`.

@@ -16,9 +16,10 @@ that, so there is no way back to 0.2.0.
   bark by hand, copy both. What `bark setup` wrote stays as it is
 - **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
   `--remove` takes it out again. It comes with the installer and `make install`. bark does not wake a Codex session yet
-- **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark-agy setup --write` has Antigravity add bark's server, and
+- **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark setup agy --write` has Antigravity add bark's server, and
   adds a hook that tells a window at each prompt how much mail is unread. `--remove` takes both out again. It comes with the
-  installer and `make install`. bark does not wake an Antigravity window yet
+  installer and `make install`. bark does not wake an Antigravity window yet. `bark report` says which Antigravity is there,
+  and how bark's server and its hook stand in it
 - **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
   `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex or Antigravity gives
   itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of
@@ -26,14 +27,15 @@ that, so there is no way back to 0.2.0.
 - **`bark report` asks every `bark-<agent>` next to bark**, not only the one for Claude Code. Its lines have changed: `Claude Code:
   2.1.7` is now `bark-claude, agent program: 2.1.7`, and the part `Claude Code` is the part `bark-claude`. A program with such a
   name that is no part of bark gets only `--version`, and a file that everybody can write is not started. For `--version`,
-  `bark-claude` and `bark-codex` print a second line, `bark extension 1`, by which bark knows them
+  each of bark's own prints a second line, `bark extension 1`, by which bark knows them
 - **`bark report` takes a link to this bark for this bark**: of a server or hooks that name it through a link, it says that they
   are this bark's, `by another path`. `bark setup` still compares the path as it is written, and would replace it
 - **`bark-codex setup` says why it cannot use `config.toml`** when it looks there, before it replaces the entry of another bark or
   to say who turned bark off: the file `is not a file`, `is too long for a file of Codex`, or `is not TOML`, also when it is not
   UTF-8. It does not claim any more that the entry is not in such a file, and it does not wait for ever for a pipe under that name
-- **`bark report` reads at most 4 MiB of a file of Claude Code**, and says `not looked at, the file is too long` for a longer
-  one: such a file could take longer than a report waits. `bark setup` reads up to 64 MiB, and leaves a longer file alone
+- **`bark report` reads at most 4 MiB of a file of Claude Code or Antigravity**, and says `not looked at, the file is too long`
+  for a longer one: such a file could take longer than a report waits. `bark setup` reads up to 64 MiB, and leaves a longer
+  file alone
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for. The inbox marks it
 - **`send` says that a delivered message is maybe not seen yet.** It is in the other mailbox. Agents took it for "the other one knows"
