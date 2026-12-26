@@ -10,6 +10,8 @@ use std::process::ExitCode;
 use bark_client::{EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, shown};
 use clap::{Parser, Subcommand};
 
+use setup::Removed;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// The part of bark that belongs to Codex.
@@ -68,7 +70,10 @@ fn main() -> ExitCode {
 fn run(bark: Option<PathBuf>, write: bool, remove: bool) -> Result<ExitCode> {
     if remove {
         // Also without a bark: whoever deleted the program first still gets its entry out of Codex.
-        return say(&setup::remove(bark.as_deref())?, ExitCode::SUCCESS);
+        return match setup::remove(bark.as_deref())? {
+            Removed::Said(text) => say(&text, ExitCode::SUCCESS),
+            Removed::NoCodex(text) => say(&text, NOT_INSTALLED.into()),
+        };
     }
     let bark = match bark {
         Some(bark) => bark,

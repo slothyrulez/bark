@@ -165,6 +165,12 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
             let hooks = (!same).then_some((settings.as_path(), &hooks[..]));
             say(&(plan(&servers, &server, hooks, program) + &off.unwrap_or_default()))
         }
+        // Nothing of bark is there, and no Claude Code. bark asks every part, and is told so with a number. Not
+        // where there is something to say: bark keeps quiet about the others.
+        (Change::Remove, true) if claude.is_none() && similar.is_empty() => {
+            say("bark is not in Claude Code, and `claude` is not on the PATH.\n")
+                .map(|_| NOT_INSTALLED.into())
+        }
         (Change::Remove, true) => say("bark is not in Claude Code.\n"),
         (Change::Remove, false) => {
             // First what needs no Claude Code: whoever took that away must still get rid of the hooks.

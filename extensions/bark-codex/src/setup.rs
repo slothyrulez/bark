@@ -32,6 +32,9 @@ const AGENT: Duration = Duration::from_secs(3);
 const _: () = assert!(2 * (AGENT.as_millis() + ASK_SLACK.as_millis()) < STATE_PATIENCE.as_millis());
 const MOST: usize = 16 * 1024;
 
+/// The name of the agent program.
+const CODEX: &str = "codex";
+
 /// The entry named `bark` among the servers of Codex.
 #[derive(PartialEq)]
 enum Server {
@@ -73,9 +76,16 @@ impl std::fmt::Display for NotInstalled {
 
 impl std::error::Error for NotInstalled {}
 
+/// What `remove` came to.
+pub enum Removed {
+    Said(String),
+    /// Nothing of bark is there, and no Codex. The sentence about that.
+    NoCodex(String),
+}
+
 /// Takes bark out of Codex, and says what came of it. With a bark only if somebody named one: the entry goes
 /// whichever bark it starts.
-pub fn remove(program: Option<&Path>) -> Result<String> {
+pub fn remove(program: Option<&Path>) -> Result<Removed> {
     if let Some(program) = program {
         // bark always names itself, so the way without a bark is said as it can be typed.
         let why = |error| {
@@ -84,10 +94,13 @@ pub fn remove(program: Option<&Path>) -> Result<String> {
         checked(program).map_err(why)?;
     }
     let place = place()?;
-    let agent = self::program()?;
+    let agent = match self::program() {
+        Ok(agent) => agent,
+        Err(_) => return without(&settings(place.as_deref())?),
+    };
     let found = || server(&agent, None, place.as_deref());
     if found()? == Server::Missing {
-        return Ok("bark is not in Codex.\n".into());
+        return Ok(Removed::Said("bark is not in Codex.\n".into()));
     }
     codex(&agent, &REMOVE)?;
     if found()? != Server::Missing {
@@ -104,7 +117,41 @@ pub fn remove(program: Option<&Path>) -> Result<String> {
         )
         .into());
     }
-    Ok("bark is no longer in Codex. Sessions that are open now keep it until they end.\n".into())
+    let done = "bark is no longer in Codex. Sessions that are open now keep it until they end.\n";
+    Ok(Removed::Said(done.into()))
+}
+
+/// Only Codex takes its server out. Where it is not on the PATH, whoever wants to be rid of bark must hear what is
+/// left, and where: the user's own file says it.
+fn without(settings: &Path) -> Result<Removed> {
+    let file = path(settings);
+    let absent = format!("`{CODEX}` is not on the PATH");
+    let entry = match entry(settings) {
+        Ok(entry) => entry,
+        Err(_) if matches!(settings.try_exists(), Ok(false)) => None,
+        Err(why) => {
+            return Err(format!(
+                "{file} {why}, so bark cannot tell whether its server is in Codex: {absent}"
+            )
+            .into());
+        }
+    };
+    // The same entry that Codex would have been asked to take out, and no other.
+    let is_own = |entry: toml::Table| {
+        let command = entry.get("command").and_then(toml::Value::as_str);
+        let args = entry.get("args").and_then(toml::Value::as_array);
+        command.is_some_and(is_bark)
+            && args.is_some_and(|args| args[..] == [toml::Value::from("mcp")])
+    };
+    if entry.is_some_and(is_own) {
+        return Err(format!(
+            "bark's server is still in {file}: bark finds no Codex to take it out, {absent}"
+        )
+        .into());
+    }
+    Ok(Removed::NoCodex(format!(
+        "bark is not in Codex: {file} has nothing of bark, and {absent}.\n"
+    )))
 }
 
 /// Shows what bark needs in Codex, or adds it, and says what came of it.
@@ -454,7 +501,7 @@ fn codex(agent: &Path, args: &[impl AsRef<str>]) -> Result<String> {
 /// The `codex` that the PATH names, by its full path: it is started from another folder than this one, and it
 /// shall be the file that was found, not whatever has its name where this runs.
 fn program() -> Result<PathBuf> {
-    let found = on_path("codex", std::env::var_os("PATH").as_deref());
+    let found = on_path(CODEX, std::env::var_os("PATH").as_deref());
     Ok(found.ok_or(NotInstalled)?)
 }
 

@@ -3,11 +3,11 @@
 
 use std::collections::BTreeSet;
 use std::error::Error;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
@@ -79,6 +79,28 @@ pub fn waits(name: &str, args: &[&str]) -> Result<u8, Box<dyn Error>> {
     let mut program = with_bark(name)?;
     let ended = program.args(args).stdin(Stdio::null()).status();
     let ended = ended.map_err(|error| unstarted(name, &program, &error))?;
+    code(name, ended)
+}
+
+/// Has it take bark out of its agent program, for when bark goes through all of them. What it says goes on when it
+/// is done, unless it ended with [`NOT_INSTALLED`]: that nothing of bark is where nothing is is not worth a word.
+/// Its faults go on at once. Without a limit of time: stopped half way, it would leave half of bark there.
+pub fn removes(name: &str) -> Result<u8, Box<dyn Error>> {
+    let mut program = with_bark(name)?;
+    program.args(["setup", "--remove"]).stdin(Stdio::null());
+    let ended = program.stderr(Stdio::inherit()).output();
+    let ended = ended.map_err(|error| unstarted(name, &program, &error))?;
+    if ended.status.code() != Some(NOT_INSTALLED.into()) {
+        // Whoever read it may have gone away. The next one is still to be asked.
+        let mut stdout = std::io::stdout();
+        let _ = stdout
+            .write_all(&ended.stdout)
+            .and_then(|()| stdout.flush());
+    }
+    code(name, ended.status)
+}
+
+fn code(name: &str, ended: ExitStatus) -> Result<u8, Box<dyn Error>> {
     let Some(code) = ended.code() else {
         // Something ended it. What it had shown until then is nothing that anybody could say yes to.
         let signal = ended.signal().map(|signal| format!(", by signal {signal}"));

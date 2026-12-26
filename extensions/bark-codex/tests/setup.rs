@@ -992,10 +992,9 @@ fn a_codex_that_only_the_folder_where_this_runs_has_is_not_taken() {
         };
         let shown = ran(&[]);
         assert_eq!(shown.status.code(), Some(4), "{path}: {shown:?}");
-        for args in [&["--write"][..], &["--remove"]] {
-            let why = why(&ran(args));
-            assert!(why.contains("`codex` is not on the PATH"), "{path}: {why}");
-        }
+        let why = why(&ran(&["--write"]));
+        assert!(why.contains("`codex` is not on the PATH"), "{path}: {why}");
+        assert_eq!(ran(&["--remove"]).status.code(), Some(4), "{path}");
         assert_eq!(home.calls(), "", "{path}");
     }
     // A full path after such a part still counts.
@@ -1020,12 +1019,61 @@ fn a_codex_that_only_the_folder_where_this_runs_has_is_not_taken() {
 fn without_codex_it_says_that_codex_is_missing() {
     let home = Home::new();
     fs::remove_file(home.path("bin/codex")).unwrap();
-    // For whoever wants a change. Asked only what it would do, it says the same and that is no fault.
-    for args in [&["--write"][..], &["--remove"]] {
-        let why = home.fails(args);
-        assert!(why.contains("`codex`"), "{why}");
-        assert!(why.contains("PATH"), "{why}");
+    // For whoever wants to add it. Asked only what it would do, it says the same and that is no fault.
+    let why = home.fails(&["--write"]);
+    assert!(why.contains("`codex`"), "{why}");
+    assert!(why.contains("PATH"), "{why}");
+}
+
+/// Whoever took Codex away, or runs this from a shell that does not find it, must hear what is left of bark. Only
+/// `codex` takes a server out, but the file says whether there is one. With nothing there, nothing is wrong.
+#[test]
+fn without_codex_it_says_what_is_left_of_bark() {
+    let home = Home::new();
+    home.works(&["--write"]);
+    fs::remove_file(home.path("bin/codex")).unwrap();
+    let config = home.path(".codex/config.toml");
+    let kept = fs::read_to_string(&config).unwrap();
+    let file = config.display();
+    let left = format!(
+        "bark: bark's server is still in {file}: bark finds no Codex to take it out, `codex` is not on the PATH\n"
+    );
+    assert_eq!(home.fails(&["--remove"]), left);
+    // Whichever bark it starts.
+    let old = kept.replace(&home.bark(), OLD);
+    assert_ne!(old, kept);
+    fs::write(&config, &old).unwrap();
+    assert_eq!(home.fails(&["--remove"]), left);
+    assert_eq!(fs::read_to_string(&config).unwrap(), old);
+
+    // It cannot say.
+    fs::write(&config, "zebra = [").unwrap();
+    let why = home.fails(&["--remove"]);
+    let unknown =
+        format!("bark: {file} is not TOML, so bark cannot tell whether its server is in Codex: ");
+    assert!(why.starts_with(&unknown), "{why}");
+
+    // Nothing of bark: no such server, one of somebody else, no file, no folder.
+    let nothing = format!(
+        "bark is not in Codex: {file} has nothing of bark, and `codex` is not on the PATH.\n"
+    );
+    let no_fault = || {
+        let ran = run(&mut home.command(&["--remove"]));
+        assert!(ran.stderr.is_empty(), "{ran:?}");
+        let said = String::from_utf8(ran.stdout).unwrap();
+        assert_eq!((ran.status.code(), said), (Some(4), nothing.clone()));
+    };
+    for other in [
+        "model = \"o\"\n",
+        "[mcp_servers.bark]\ncommand = \"dog\"\nargs = [\"mcp\"]\n",
+    ] {
+        fs::write(&config, other).unwrap();
+        no_fault();
     }
+    fs::remove_file(&config).unwrap();
+    no_fault();
+    fs::remove_dir_all(home.path(".codex")).unwrap();
+    no_fault();
 }
 
 /// It would not know its own entry again.
@@ -1211,8 +1259,6 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
     command.args(["--bark", "/somewhere/dog", "setup"]);
     let ran = run(command.env("CODEX_HOME", "not/a/full/path"));
     assert_eq!((ran.status.code(), ran.stdout), (Some(4), absent.into()));
-    for args in [&["--write"][..], &["--remove"]] {
-        let why = home.fails(args);
-        assert!(why.contains("`codex` is not on the PATH"), "{why}");
-    }
+    let why = home.fails(&["--write"]);
+    assert!(why.contains("`codex` is not on the PATH"), "{why}");
 }

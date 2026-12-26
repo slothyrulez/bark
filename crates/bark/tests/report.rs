@@ -236,8 +236,8 @@ fn status_names_an_agent_program_that_bark_is_not_in() {
     };
     let line = |name: &str, word: &str| {
         format!(
-            "bark is not in {name} yet: `bark setup {word}` shows what it would add, `bark setup {word} --remove` \
-            ends this line.\n"
+            "bark has something to add in {name}: `bark setup {word}` shows it, `bark setup {word} --remove` ends \
+            this line.\n"
         )
     };
     let record = |claude: &str, codex: &str, agy: &str| {

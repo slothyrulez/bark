@@ -494,10 +494,7 @@ fn without_claude_its_hooks_are_still_taken_out() {
     home.works(&["--write"]);
     fs::remove_file(home.servers()).unwrap();
     fs::remove_file(home.path("bin/claude")).unwrap();
-    // Without a name, setup goes only to the agent programs that it finds. By its name the part is asked.
-    assert_eq!(home.fails(&["--remove"]), NONE);
-    assert_ne!(home.read(), SETTINGS);
-    let said = home.works(&["claude", "--remove"]);
+    let said = home.works(&["--remove"]);
     assert!(said.contains("no longer in Claude Code"), "{said}");
     assert_eq!(home.read(), SETTINGS);
 

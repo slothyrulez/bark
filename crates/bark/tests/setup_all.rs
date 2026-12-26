@@ -49,6 +49,14 @@ fn gone(word: &str) -> String {
     format!("bark is not in {}.\n", name(word))
 }
 
+/// The same where the agent program is not there either.
+fn nothing(word: &str) -> String {
+    format!(
+        "bark is not in {}, and `{word}` is not on the PATH.\n",
+        name(word)
+    )
+}
+
 fn removed(word: &str) -> String {
     format!("bark is no longer in {}.\n", name(word))
 }
@@ -163,9 +171,8 @@ exit "$(cat "$dir/$what.code" 2>/dev/null || echo 0)"
             name(word)
         );
         self.says(word, "plan", 4, &none, "");
-        for what in ["write", "remove"] {
-            self.says(word, what, 1, "", &format!("bark: {none}"));
-        }
+        self.says(word, "write", 1, "", &format!("bark: {none}"));
+        self.says(word, "remove", 4, &nothing(word), "");
     }
 
     /// What this part was started for, in order.
@@ -293,7 +300,12 @@ fn everything_that_is_new_is_shown_and_asked_for_once() {
     assert_eq!(seen.terminal, expected);
     assert_eq!(seen.status.code(), Some(0));
     for word in ["claude", "codex", "agy"] {
-        assert_eq!(parts.calls(word), ["plan", "plan", "write"], "{word}");
+        // Once more just before it is written: the yes was for the plan that was shown.
+        assert_eq!(
+            parts.calls(word),
+            ["plan", "plan", "plan", "write"],
+            "{word}"
+        );
     }
 }
 
@@ -354,8 +366,12 @@ fn claude_code_alone_reads_as_before_but_for_the_question() {
     let (shown, faults, code) = parts.run(&["--remove"]);
     assert_eq!(shown, removed("claude"));
     assert_eq!((faults.as_str(), code), ("", Some(0)));
-    // The others were asked whether they are there, and no more.
-    assert_eq!(parts.calls("codex"), ["plan"; 5]);
+    // The others were asked whether they are there. And whether they have something of bark to take out: for that
+    // nobody needs the agent program, and what they say when there is nothing is not worth a word.
+    assert_eq!(
+        parts.calls("codex"),
+        ["plan", "plan", "plan", "plan", "remove"]
+    );
 }
 
 /// What somebody types is for bark's question. A part is asked and answers, or does what it was told, and hears
@@ -417,7 +433,11 @@ fn anything_but_a_yes_changes_nothing() {
         let parts = only_claude();
         let seen = parts.at_terminal(&["--write"], Some(typed));
         assert_eq!(seen.status.code(), Some(0), "{typed:?}: {seen:?}");
-        assert_eq!(parts.calls("claude"), ["plan", "write"], "{typed:?}");
+        assert_eq!(
+            parts.calls("claude"),
+            ["plan", "plan", "write"],
+            "{typed:?}"
+        );
     }
 }
 
@@ -523,8 +543,9 @@ fn a_part_that_cannot_say_what_it_would_do_is_left_out() {
 
     let (shown, faults, code) = parts.run(&[]);
     assert_eq!(faults, format!("bark leaves Codex out: {why}\n"));
-    let last = "`bark setup --write` adds all of it, and `bark setup --remove` takes it out again. With a name \
-        it is only that one: `bark setup claude --write`.\n";
+    // Only what was shown is what somebody can say yes to, so the last line names those parts.
+    let last = "`bark setup claude --write` and `bark setup agy --write` add what is shown here, each its own. With \
+        `--remove` they take it out again.\n";
     let plans = format!(
         "== Claude Code\n\n{}\n== Antigravity\n\n{}\n",
         plan("claude"),
@@ -547,6 +568,18 @@ fn a_part_that_cannot_say_what_it_would_do_is_left_out() {
     // What was not learned is not kept: the word from before stays, and there was none.
     assert_eq!(parts.kept(), record(&[("claude", "in"), ("agy", "in")]));
 
+    // One that was shown and one that was left out: as if somebody had named it.
+    let parts = all_new();
+    parts.says("codex", "plan", 1, "", "bark: no\n");
+    parts.says("claude", "plan", 1, "", "bark: no\n");
+    let (shown, _, code) = parts.run(&[]);
+    let last = "`bark setup agy --write` adds what is missing, and `bark setup agy --remove` takes it out again.\n";
+    assert_eq!((shown, code), (format!("{}\n{last}", plan("agy")), Some(1)));
+    let (shown, _, code) = parts.run(&["--write"]);
+    let sum = "Claude Code and Codex were left out: their reasons are above.\n";
+    assert_eq!((shown, code), (format!("{}\n{sum}", added("agy")), Some(1)));
+
+    parts.is_new("claude");
     // A reason of more than one line comes as the part wrote it, under the line that leads it in.
     parts.says(
         "codex",
@@ -633,7 +666,7 @@ fn with_no_agent_program_at_all_it_says_which_ones_it_knows() {
         assert_eq!(seen.terminal, none, "{args:?}");
         assert_eq!(seen.status.code(), Some(1), "{args:?}");
     }
-    assert_eq!(parts.calls("codex"), ["plan"; 3]);
+    assert_eq!(parts.calls("codex"), ["plan", "plan", "remove"]);
     assert_eq!(
         parts.kept(),
         record(&[
@@ -696,7 +729,7 @@ fn it_is_taken_out_of_all_of_them_without_a_question() {
     let expected = format!("{}{}{}", removed("claude"), removed("codex"), gone("agy"));
     assert_eq!(seen.terminal, expected);
     assert_eq!(seen.status.code(), Some(0));
-    assert_eq!(parts.calls("agy"), ["plan", "remove"]);
+    assert_eq!(parts.calls("agy"), ["remove"]);
     let out = record(&[
         ("claude", "not_wanted"),
         ("codex", "not_wanted"),
@@ -716,29 +749,46 @@ fn it_is_taken_out_of_all_of_them_without_a_question() {
         "bark: its server is still there\n",
     );
     parts.does("claude", "remove", "");
+    parts.run(&[]);
     let (shown, faults, code) = parts.run(&["--remove"]);
     assert_eq!(shown, removed("agy"));
     assert_eq!(faults, "bark: its server is still there\n");
     assert_eq!(code, Some(1));
-    // One whose agent program is not there is not asked to take anything out: it would call that a fault.
-    assert_eq!(parts.calls("codex"), ["plan"]);
+    // One whose agent program is not there is asked too, and has nothing: that is no fault, and is not said.
+    assert_eq!(parts.calls("codex"), ["plan", "remove"]);
     let kept = record(&[
         ("claude", "in"),
         ("codex", "not_found"),
         ("agy", "not_wanted"),
     ]);
     assert_eq!(parts.kept(), kept);
+    // Nor is bark in it, whatever was kept. But nobody said that they do not want it there.
+    let was_in = record(&[("codex", "in")]).to_string();
+    fs::write(parts.record(), was_in).unwrap();
+    parts.run(&["--remove"]);
+    assert_eq!(parts.kept()["agents"]["codex"], "not_found");
+    let unwanted = record(&[("codex", "not_wanted")]).to_string();
+    fs::write(parts.record(), unwanted).unwrap();
+    parts.run(&["--remove"]);
+    assert_eq!(parts.kept()["agents"]["codex"], "not_wanted");
 
-    // One that cannot say what it would add is still asked to take out what it can.
+    // One whose agent program is gone, and that still has something of bark which it cannot take out.
     let parts = only_claude();
-    parts.says("claude", "plan", 1, "", "bark: no\n");
+    let still = "bark: bark's server is still in /home/you/.codex/config.toml\n";
+    parts.says("codex", "remove", 1, "", still);
     let (shown, faults, code) = parts.run(&["--remove"]);
     assert_eq!(
         (shown, faults.as_str(), code),
-        (gone("claude"), "", Some(0))
+        (gone("claude"), still, Some(1))
     );
-    assert_eq!(parts.calls("claude"), ["plan", "remove"]);
-    assert_eq!(parts.kept()["agents"]["claude"], "not_wanted");
+
+    // One that something ended is no part that is done.
+    let parts = only_claude();
+    parts.does("claude", "remove", "echo half\nkill -KILL $$\n");
+    let (shown, faults, code) = parts.run(&["--remove"]);
+    assert_eq!(shown, "half\n");
+    let ended = "bark: `bark-claude` was ended before it was done, by signal 9\n";
+    assert_eq!((faults.as_str(), code), (ended, Some(1)));
 }
 
 /// With a name it is that part alone, and nothing is asked: whoever names one has read its plan. The line about
@@ -773,6 +823,17 @@ fn by_name_it_is_one_part_and_no_question() {
     parts.says("codex", "remove", 0, &removed("codex"), "");
     let (shown, _, code) = parts.run(&["codex", "--remove"]);
     assert_eq!((shown, code), (removed("codex"), Some(0)));
+    assert_eq!(parts.kept(), record(&[("codex", "not_wanted")]));
+
+    // Without the agent program and with nothing of bark there, the part says so, and that is no fault. Somebody
+    // said that they do not want it.
+    fs::remove_file(parts.record()).unwrap();
+    parts.is_not_found("codex");
+    let (shown, faults, code) = parts.run(&["codex", "--remove"]);
+    assert_eq!(
+        (shown, faults.as_str(), code),
+        (nothing("codex"), "", Some(0))
+    );
     assert_eq!(parts.kept(), record(&[("codex", "not_wanted")]));
 
     // Nobody else was asked anything.
@@ -819,6 +880,23 @@ fn what_it_learned_is_kept_for_the_status() {
     let all_in = record(&[("claude", "in"), ("codex", "in"), ("agy", "not_found")]);
     assert_eq!(parts.kept(), all_in);
 
+    // A look never takes away that bark is in: it may be from a shell that does not find the agent program, or the
+    // plan may only renew something. A `--write` that failed does.
+    for code in [0, 4] {
+        parts.says("codex", "plan", code, &plan("codex"), "");
+        parts.run(&[]);
+        parts.run(&["codex"]);
+        assert_eq!(parts.kept(), all_in, "{code}");
+    }
+    parts.says("codex", "plan", 0, &plan("codex"), "");
+    parts.says("codex", "write", 1, "", "bark: no\n");
+    parts.does("codex", "write", "");
+    parts.run(&["--write"]);
+    assert_eq!(parts.kept()["agents"]["codex"], "not_in");
+    parts.is_new("codex");
+    parts.run(&["--write"]);
+    assert_eq!(parts.kept(), all_in);
+
     // A file that bark did not write, or a later bark: as none, and written anew.
     for other in [
         "",
@@ -830,16 +908,17 @@ fn what_it_learned_is_kept_for_the_status() {
         parts.run(&[]);
         assert_eq!(parts.kept(), all_in, "{other:?}");
     }
-    // A word or a name that it does not know is dropped, and the rest stays.
+    // A word or a name that it does not know says nothing here, and stays: it may be of a bark that knows more.
     let odd =
         r#"{"version": 1, "agents": {"codex": "not_wanted", "claude": "maybe", "zebra": "in"}}"#;
     fs::write(parts.record(), odd).unwrap();
     parts.says("codex", "plan", 0, &plan("codex"), "");
     parts.run(&["agy"]);
-    assert_eq!(
-        parts.kept(),
-        record(&[("codex", "not_wanted"), ("agy", "not_found")])
-    );
+    let mut kept: Value = serde_json::from_str(odd).unwrap();
+    kept["agents"]["agy"] = "not_found".into();
+    assert_eq!(parts.kept(), kept);
+    parts.run(&["claude"]);
+    assert_eq!(parts.kept()["agents"]["claude"], "in");
 
     // Where it cannot be kept, setup says so and ends as it would have.
     fs::remove_file(parts.record()).unwrap();
@@ -852,6 +931,173 @@ fn what_it_learned_is_kept_for_the_status() {
     );
     assert!(faults.starts_with(&start), "{faults}");
     assert_eq!(faults.lines().count(), 1, "{faults}");
+    // Once, also when there is more than one word to keep.
+    let (_, faults, _) = parts.run(&[]);
+    assert_eq!(faults.lines().count(), 1, "{faults}");
     // And leaves nothing of the try.
     assert_eq!(fs::read_dir(parts.path("data")).unwrap().count(), 1);
+}
+
+/// Another setup may run at the same time, and somebody may stop this one. So each word is kept as soon as it is
+/// known, and nothing else of the file changes with it.
+#[test]
+fn each_word_is_kept_at_once_and_alone() {
+    let parts = all_new();
+    let other = record(&[("codex", "in"), ("agy", "not_wanted")]);
+    let meanwhile = format!("echo '{other}' > '{}'\n", parts.record().display());
+    parts.does("claude", "write", &meanwhile);
+    parts.run(&["claude", "--write"]);
+    let all = record(&[("claude", "in"), ("codex", "in"), ("agy", "not_wanted")]);
+    assert_eq!(parts.kept(), all);
+
+    // Also a word of a bark that knows one more.
+    let more = json!({"version": 1, "agents": {"dog": "in"}}).to_string();
+    fs::write(parts.record(), more).unwrap();
+    parts.run(&["codex"]);
+    let kept = json!({"version": 1, "agents": {"dog": "in", "codex": "not_in"}});
+    assert_eq!(parts.kept(), kept);
+
+    // Stopped while the second part works.
+    let parts = all_new();
+    parts.does("codex", "write", "kill -KILL $PPID\n");
+    let ran = run(&mut parts.command(&["--write"]));
+    assert_eq!(ran.status.code(), None, "{ran:?}");
+    let all = record(&[("claude", "in"), ("codex", "not_in"), ("agy", "not_in")]);
+    assert_eq!(parts.kept(), all);
+}
+
+/// Somebody may press keys while bark still asks the parts. That is no answer to a question that was not there.
+#[test]
+fn what_was_typed_before_the_question_is_no_answer() {
+    let parts = only_claude();
+    parts.does("claude", "plan", "sleep 2\n");
+    let terminal = Terminal::new();
+    let mut command = parts.command(&["--write"]);
+    command
+        .stdin(terminal.end())
+        .stdout(terminal.end())
+        .stderr(terminal.end());
+    let early = ("bark: waiting for bark-claude\n", "y\n");
+    let seen = terminal.run(&mut command, &[early, (ASKS, "n\n")]);
+    assert!(
+        seen.terminal.ends_with("n\n\nNothing changed.\n"),
+        "{seen:?}"
+    );
+    assert_eq!(seen.status.code(), Some(1));
+    assert_eq!(parts.calls("claude"), ["plan"]);
+}
+
+/// The yes was for what was shown. A plan may be another one by the time that its part is started: somebody else
+/// changed something, or the part before it did.
+#[test]
+fn a_plan_that_changed_after_the_yes_is_not_carried_out() {
+    let parts = all_new();
+    parts.does(
+        "claude",
+        "write",
+        "echo 'more' >> \"$dir/../codex/plan.out\"\necho 3 > \"$dir/../agy/plan.code\"\n\
+        echo 'bark is already in Antigravity.' > \"$dir/../agy/plan.out\"\n",
+    );
+    let seen = parts.at_terminal(&["--write"], Some("y\n"));
+    let (_, after) = seen.terminal.split_once("[y/N] y\n\n").unwrap();
+    let expected = format!(
+        "== Claude Code\n\n{}\n== Codex\n\nbark leaves Codex out: its plan has changed since it was shown, so \
+        nothing changed there\n\n== Antigravity\n\n{}\n\
+        bark is in Claude Code and Antigravity now, but not in Codex: its reason is above. When that is mended, \
+        `bark setup codex --write` adds it.\n",
+        added("claude"),
+        is_in("agy")
+    );
+    assert_eq!(after, expected);
+    assert_eq!(seen.status.code(), Some(1));
+    for word in ["codex", "agy"] {
+        assert_eq!(parts.calls(word), ["plan", "plan"], "{word}");
+    }
+    let all = record(&[("claude", "in"), ("codex", "not_in"), ("agy", "in")]);
+    assert_eq!(parts.kept(), all);
+
+    // Or it cannot say any more what it would do.
+    let parts = only_claude();
+    let once = "[ ! -e \"$dir/asked\" ] || { echo 'bark: no' >&2; exit 1; }\n: > \"$dir/asked\"\n";
+    parts.does("claude", "plan", once);
+    let seen = parts.at_terminal(&["--write"], Some("y\n"));
+    assert!(
+        seen.terminal
+            .ends_with("y\n\nbark leaves Claude Code out: no\n"),
+        "{seen:?}"
+    );
+    assert_eq!(seen.status.code(), Some(1));
+    assert_eq!(parts.calls("claude"), ["plan", "plan"]);
+}
+
+/// Whoever reads along may go away, as `head` does. What was begun is done to its end all the same: also what goes
+/// wrong meanwhile, and what bark says of it, stops nothing.
+#[test]
+fn a_reader_that_goes_away_stops_nothing_half_way() {
+    let away = |parts: &Parts, args: &[&str], both: bool| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = parts.command(args);
+        command.stdin(Stdio::null());
+        match both {
+            true => command.stderr(writer.try_clone().unwrap()),
+            false => command.stderr(Stdio::null()),
+        };
+        let mut child = command.stdout(writer).spawn().unwrap();
+        bark_testkit::process::ended(&mut child);
+    };
+    for both in [false, true] {
+        let parts = all_new();
+        // Each word that cannot be kept is one more thing to say.
+        parts.does("claude", "write", "kill -KILL $$\n");
+        away(&parts, &["--write"], both);
+        assert_eq!(parts.calls("claude"), ["plan", "write", "plan"], "{both}");
+        for word in ["codex", "agy"] {
+            assert_eq!(parts.calls(word), ["plan", "write"], "{word}, {both}");
+        }
+        assert_eq!(parts.kept()["agents"]["agy"], "in", "{both}");
+
+        let parts = all_new();
+        parts.does("claude", "remove", "kill -KILL $$\n");
+        away(&parts, &["--remove"], both);
+        for word in ["claude", "codex", "agy"] {
+            assert_eq!(parts.calls(word), ["remove"], "{word}, {both}");
+        }
+
+        // Nor where the words cannot be kept.
+        let parts = all_new();
+        fs::create_dir_all(parts.record()).unwrap();
+        away(&parts, &["--write"], both);
+        for word in ["claude", "codex", "agy"] {
+            assert_eq!(parts.calls(word), ["plan", "write"], "{word}, {both}");
+        }
+    }
+}
+
+/// A part may end with a fault though bark is in, as when its node did not start. Then the last sentence points at
+/// the reason: "bark is in all of them" and an end with 1 would leave somebody to guess.
+#[test]
+fn the_sum_points_at_a_fault_also_where_bark_is_in() {
+    let parts = all_new();
+    let why = "bark: the node did not start\n";
+    parts.says("claude", "write", 1, "", why);
+    let (shown, faults, code) = parts.run(&["--write"]);
+    let sum = "bark is in Claude Code, Codex and Antigravity now. In Claude Code not all went well: its reason is \
+        above.\n";
+    assert!(shown.ends_with(&format!("\n\n{sum}")), "{shown}");
+    assert_eq!((faults.as_str(), code), (why, Some(1)));
+
+    // Two of them, and one where it is not in: it was ended, and cannot say how it stands either.
+    let parts = all_new();
+    parts.says("claude", "write", 1, "", why);
+    parts.says("agy", "write", 1, "", why);
+    let ended = "echo 'bark: no' > \"$dir/plan.err\"\necho 1 > \"$dir/plan.code\"\nkill -KILL $$\n";
+    parts.does("codex", "write", ended);
+    let (shown, faults, code) = parts.run(&["--write"]);
+    let sum = "bark is in Claude Code and Antigravity now, but not in Codex: its reason is above. When that is \
+        mended, `bark setup codex --write` adds it. In Claude Code and Antigravity not all went well: their \
+        reasons are above.\n";
+    assert!(shown.ends_with(&format!("\n\n{sum}")), "{shown}");
+    let by_signal = "bark: `bark-codex` was ended before it was done, by signal 9\n";
+    assert_eq!((faults, code), (format!("{why}{by_signal}{why}"), Some(1)));
 }

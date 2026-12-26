@@ -18,8 +18,9 @@ that, so there is no way back to 0.2.0.
   would add, under the name of its agent program if there is more than one, and says in one line where bark is already.
   **`bark setup --write` now asks at a terminal**, once for all of them: `Add bark to Claude Code and Codex? [y/N]`, also
   when Claude Code is the only one. Without a terminal, as in a script or when an agent runs it, it asks nothing and writes,
-  as before. So does `bark setup claude --write`, with the name. `bark setup --remove` takes bark out of all of them. `bark
-  status` names an agent program that bark is not in yet, such as one that you installed later
+  as before. So does `bark setup claude --write`, with the name. `bark setup --remove` takes bark out of all of them, and
+  ends with 1 if it is still in one, also in one whose program is gone. `bark status` names an agent program that setup has
+  something to add in, such as one that you installed later
 - **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
   `--remove` takes it out again. It comes with the installer and `make install`. bark does not wake a Codex session yet
 - **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark-agy setup --write` has Antigravity add bark's server, and
@@ -94,8 +95,8 @@ that, so there is no way back to 0.2.0.
 - **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on
   and the next one shows the mail
 - **`bark setup` shows only what is missing, and says what `--write` would then say.** Where it needs `claude` and does not
-  find it, it says so in one line and ends well, also when Claude Code's files cannot be read: it showed what it would add, or
-  failed. With the server there it shows only the hooks, and `--write` renews them without a `claude`, as before. It says
+  find it, `bark setup claude` says so in one line and ends well, also when Claude Code's files cannot be read: it showed what
+  it would add, or failed. With the server there it shows only the hooks, and `--write` renews them without a `claude`, as before. It says
   that it would replace the server of another bark, and that all hooks are turned off, which only `--write` said. And it
   refuses at once what `--write` refused only after you had read the plan: a server `bark` of another bark with variables in
   its `env`
@@ -104,7 +105,7 @@ that, so there is no way back to 0.2.0.
   server: where they could not be written, the server was added and the hooks were not. When it stops half way, it says what
   is done by then. And its errors name the file
 - **`bark setup --remove` takes the hooks out also without a `claude`.** With the server still there, it took nothing out
-  then. Now it says that the server is still there, and ends with 1
+  then. Now it says that the server is still there and in which file, and ends with 1. The same for Codex without a `codex`
 - **`bark setup` starts only a `claude` that a full path on the `PATH` names.** With an empty part in the `PATH`, or one that
   is no full path, it started a `claude` that lay in the folder where you stood
 - **`bark setup` no longer repeats text from Claude Code's files as it is.** A file that is not the JSON it expects is named

@@ -639,8 +639,8 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
             };
             let ran = run(&mut command);
             let done = match args {
-                // There is nothing of bark's to take out.
-                ["--remove"] => 0,
+                // There is nothing of bark's to take out, and no Claude Code: no fault, and bark is told so.
+                ["--remove"] => 4,
                 _ => 1,
             };
             assert_eq!(ran.status.code(), Some(done), "{path:?} {args:?}: {ran:?}");
