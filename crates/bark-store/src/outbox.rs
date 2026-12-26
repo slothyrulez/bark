@@ -144,7 +144,7 @@ impl Store {
     }
 
     /// What to send to a machine now: the oldest message of each queue, at most `at_most`. A queue
-    /// is one sender and one mailbox. Its next message waits for the answer to this one, which
+    /// is one sender and one name. Its next message waits for the answer to this one, which
     /// keeps the order. A message whose mailbox was full goes behind all that wait now, so it never
     /// blocks them, and behind none that come later, so it gets its turn. Offering changes nothing.
     pub async fn offered(&self, to: &MachineKey, at_most: u32) -> Result<Vec<Offer>, StoreError> {

@@ -18,6 +18,7 @@ use bark_proto::{
     SESSIONS_MAX, SigningKey,
 };
 use bark_store::Store;
+use bark_testkit::clock::movable;
 use bark_testkit::network::own_address;
 use bark_testkit::wait::{DEADLINE, LONG};
 use tempfile::TempDir;
@@ -704,6 +705,17 @@ fn send_to(to: &str, id: MessageId, text: &str) -> Request {
     }
 }
 
+fn answer_to(to: &str, question: MessageId, text: &str) -> Request {
+    Request::Send {
+        to: vec![(to.parse().unwrap(), MessageId::random())],
+        text: Text::from(text),
+        content_type: None,
+        in_reply_to: Some(question),
+        forward: None,
+        no_hurry: false,
+    }
+}
+
 async fn state(client: &mut Client, request: &Request) -> Sent {
     match ask(client, request.clone()).await {
         Reply::Sent { outcomes, .. } => outcomes[0].state,
@@ -860,17 +872,6 @@ async fn clocks_an_hour_apart_change_nothing_about_when_a_message_expires() {
     }
 }
 
-/// A clock that the test moves, for a node's store.
-fn movable() -> (
-    Arc<AtomicU64>,
-    impl Fn() -> SystemTime + Send + Sync + 'static,
-) {
-    let ahead = Arc::new(AtomicU64::new(0));
-    let its = ahead.clone();
-    let clock = move || SystemTime::now() + Duration::from_secs(its.load(Ordering::Relaxed));
-    (ahead, clock)
-}
-
 const HOUR: u64 = 60 * 60;
 
 /// A message that nobody read in time ends when its mailbox is looked at. Its sender hears so then,
@@ -1021,14 +1022,7 @@ async fn an_answer_goes_back_and_ends_what_it_answers() {
     state(&mut api, &asked).await;
     arrived(&mut web).await;
 
-    let reply = Request::Send {
-        to: vec![("api@desk".parse().unwrap(), MessageId::random())],
-        text: Text::from("the long one"),
-        content_type: None,
-        in_reply_to: Some(question),
-        forward: None,
-        no_hurry: false,
-    };
+    let reply = answer_to("api@desk", question, "the long one");
     // Asked again, it says what the first time did.
     for expected in [Acked::Now, Acked::Before] {
         match ask(&mut web, reply.clone()).await {
@@ -1071,11 +1065,7 @@ async fn an_answer_goes_to_who_asked_and_not_to_who_has_the_name_now() {
     ahead.store(8 * 24 * HOUR, Ordering::Relaxed);
     let mut new = one.session("/other/api").await;
 
-    let mut answer = send_to("api@desk", MessageId::random(), "the long one");
-    let Request::Send { in_reply_to, .. } = &mut answer else {
-        unreachable!()
-    };
-    *in_reply_to = Some(question);
+    let answer = answer_to("api@desk", question, "the long one");
     let plain = send_to("api@desk", MessageId::random(), "are you new?");
     for request in [&answer, &plain] {
         state(&mut web, request).await;
@@ -1734,14 +1724,7 @@ async fn a_reply_to_a_machine_that_is_not_paired_any_more_does_not_go_to_the_nex
     drop(before);
     let _now = Peer::of(&one).await;
 
-    let reply = Request::Send {
-        to: vec![("api@raw".parse().unwrap(), MessageId::random())],
-        text: Text::from("for the one before"),
-        content_type: None,
-        in_reply_to: Some(id),
-        forward: None,
-        no_hurry: false,
-    };
+    let reply = answer_to("api@raw", id, "for the one before");
     let why = why(ask(&mut web, reply).await);
     assert!(why.contains("not paired any more"), "{why}");
 }
@@ -1773,14 +1756,7 @@ async fn a_reply_to_an_id_of_two_machines_that_goes_to_neither_is_refused() {
     };
     assert_eq!(count, 3);
 
-    let reply = |to: &str, id| Request::Send {
-        to: vec![(to.parse().unwrap(), MessageId::random())],
-        text: Text::from("which one?"),
-        content_type: None,
-        in_reply_to: Some(id),
-        forward: None,
-        no_hurry: false,
-    };
+    let reply = |to, id| answer_to(to, id, "which one?");
     for to in ["db", "api@zed"] {
         let why = why(ask(&mut web, reply(to, id)).await);
         assert!(

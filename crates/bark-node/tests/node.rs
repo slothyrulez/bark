@@ -6,7 +6,7 @@ use std::io;
 use std::net::Shutdown;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -17,6 +17,7 @@ use bark_node::{
 };
 use bark_proto::{MessageId, Refusal, SessionName, Text};
 use bark_store::{Comer, Store};
+use bark_testkit::clock::movable;
 use bark_testkit::process::LIMIT;
 use bark_testkit::wait::{DEADLINE, poll_until};
 use tempfile::TempDir;
@@ -48,7 +49,7 @@ fn start(folders: &Folders) -> Running {
     })
 }
 
-fn start_with(folders: &Folders, change: fn(Node) -> Node) -> Running {
+fn start_with(folders: &Folders, change: impl FnOnce(Node) -> Node + Send + 'static) -> Running {
     let (stop, stopped) = oneshot::channel();
     let (ready, is_ready) = std::sync::mpsc::channel();
     let its = folders.clone();
@@ -799,20 +800,12 @@ async fn an_answer_that_cannot_be_sent_ends_nothing() {
 /// Its old name leads nowhere any more, but the answer does.
 #[tokio::test]
 async fn an_answer_finds_who_asked_under_an_old_name() {
-    static IS_LATER: AtomicBool = AtomicBool::new(false);
-    fn clocked(node: Node) -> Node {
-        let node = node.settled_after(Duration::ZERO, Duration::ZERO);
-        node.clock(|| {
-            let days = if IS_LATER.load(Ordering::Relaxed) {
-                8
-            } else {
-                0
-            };
-            SystemTime::now() + Duration::from_secs(24 * 60 * 60) * days
-        })
-    }
+    let (ahead, clock) = movable();
     let root = tempfile::tempdir().unwrap();
-    let node = start_with(&folders(&root), clocked);
+    let node = start_with(&folders(&root), |node| {
+        node.settled_after(Duration::ZERO, Duration::ZERO)
+            .clock(clock)
+    });
     let (mut api, _) = node.session("/src/api").await;
     let (mut web, _) = node.session("/src/web").await;
     let mut questions = Vec::new();
@@ -825,18 +818,10 @@ async fn an_answer_finds_who_asked_under_an_old_name() {
         matches!(renamed, Ok(Reply::Renamed(Renamed::Done))),
         "{renamed:?}"
     );
-    IS_LATER.store(true, Ordering::Relaxed);
+    ahead.store(8 * 24 * 60 * 60, Ordering::Relaxed);
 
-    let lost = Request::Send {
-        to: vec![("api".parse().unwrap(), MessageId::random())],
-        text: Text::from("no answer"),
-        content_type: None,
-        in_reply_to: None,
-        forward: None,
-        no_hurry: false,
-    };
-    let lost = web.ask(&lost).await.unwrap();
-    assert!(matches!(lost, Reply::Rejected(_)), "{lost:?}");
+    let why = rejected(&mut web, &to_several(&["api"], None)).await;
+    assert!(why.contains("no session has the name api"), "{why}");
     let answer = send(&mut web, "api", "this", Some(questions[0])).await;
     assert_eq!(
         (answer.state, answer.answered),
@@ -845,16 +830,7 @@ async fn an_answer_finds_who_asked_under_an_old_name() {
     assert_eq!(inbox(&mut api).await.len(), 1);
 
     // Both names are its own, so it gets one copy.
-    let both = Request::Send {
-        to: ["api", "back"]
-            .map(|to| (to.parse().unwrap(), MessageId::random()))
-            .into(),
-        text: Text::from("now"),
-        content_type: None,
-        in_reply_to: Some(questions[1]),
-        forward: None,
-        no_hurry: false,
-    };
+    let both = to_several(&["api", "back"], Some(questions[1]));
     let sent = web.ask(&both).await.unwrap();
     assert!(matches!(sent, Reply::Sent { .. }), "{sent:?}");
     assert_eq!(inbox(&mut api).await.len(), 2);
@@ -867,19 +843,8 @@ async fn a_wrong_name_in_a_list_does_not_stop_the_others() {
     let node = start(&folders(&root));
     let (mut api, _) = node.session("/src/api").await;
     let (mut web, _) = node.session("/src/web").await;
-    let list = |names: &[&str], answers| Request::Send {
-        to: names
-            .iter()
-            .map(|name| (name.parse().unwrap(), MessageId::random()))
-            .collect(),
-        text: Text::from("hello"),
-        content_type: None,
-        in_reply_to: answers,
-        forward: None,
-        no_hurry: false,
-    };
     let nowhere = (Sent::Refused, Some(Refusal::UnknownRecipient.into()));
-    let request = list(&["webb", "web", "web@nowhere"], None);
+    let request = to_several(&["webb", "web", "web@nowhere"], None);
     for _ in 0..2 {
         match api.ask(&request).await.unwrap() {
             Reply::Sent { outcomes, .. } => {
@@ -896,7 +861,7 @@ async fn a_wrong_name_in_a_list_does_not_stop_the_others() {
     // An answer ends the question, so it still goes to all or to nobody.
     let question = send(&mut web, "api", "which", None).await.id;
     inbox(&mut api).await;
-    let reply = api.ask(&list(&["web", "webb"], Some(question))).await;
+    let reply = api.ask(&to_several(&["web", "webb"], Some(question))).await;
     match reply.unwrap() {
         Reply::Rejected(why) => assert!(why.contains("webb"), "{why}"),
         other => panic!("{other:?}"),
@@ -1353,6 +1318,20 @@ async fn broadcast(client: &mut Client, request: &Request) -> Vec<(String, Messa
             copies.collect()
         }
         other => panic!("{other:?}"),
+    }
+}
+
+fn to_several(names: &[&str], answers: Option<MessageId>) -> Request {
+    Request::Send {
+        to: names
+            .iter()
+            .map(|name| (name.parse().unwrap(), MessageId::random()))
+            .collect(),
+        text: Text::from("hello"),
+        content_type: None,
+        in_reply_to: answers,
+        forward: None,
+        no_hurry: false,
     }
 }
 

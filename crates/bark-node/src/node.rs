@@ -1175,22 +1175,11 @@ impl Node {
             _ => None,
         };
         let bytes = text.as_str().len() + held.as_ref().map_or(0, Message::bytes);
-        if !known && let Some(wrong) = self.wrong(name, &to, bytes, in_reply_to).await? {
-            return Ok(Reply::Rejected(wrong));
-        }
         let own = self.key.machine_key();
-        let mut depth = None;
-        if let Some(id) = in_reply_to {
-            for author in self.store.authors(name, id).await? {
-                depth = depth.max(self.store.depth(name, &author, id).await?);
-            }
-        }
-        let depth = depth.map_or(0, |answered| answered.saturating_add(1));
         let paired = self.store.machines().await?;
-        let mut copies: Vec<(Target, MachineKey, SessionName, MessageId)> = Vec::new();
-        let mut ids = Vec::new();
-        for (to, id) in to {
-            let found = match &to.machine {
+        let mut found = Vec::new();
+        for (to, _) in &to {
+            found.push(match &to.machine {
                 None => {
                     let mailbox = self.store.goes_to(&to.session, &own, in_reply_to).await?;
                     mailbox.map(|it| (Target::Here(it), own))
@@ -1202,7 +1191,24 @@ impl Node {
                         machine,
                     )
                 }),
-            };
+            });
+        }
+        if !known {
+            let wrong = self.wrong(name, &to, &found, &paired, bytes, in_reply_to);
+            if let Some(wrong) = wrong.await? {
+                return Ok(Reply::Rejected(wrong));
+            }
+        }
+        let mut depth = None;
+        if let Some(id) = in_reply_to {
+            for author in self.store.authors(name, id).await? {
+                depth = depth.max(self.store.depth(name, &author, id).await?);
+            }
+        }
+        let depth = depth.map_or(0, |answered| answered.saturating_add(1));
+        let mut copies: Vec<(Target, MachineKey, SessionName, MessageId)> = Vec::new();
+        let mut ids = Vec::new();
+        for ((to, id), found) in to.into_iter().zip(found) {
             let Some((copy, machine)) = found else {
                 ids.push([id, id]);
                 continue;
@@ -1537,11 +1543,14 @@ impl Node {
         Ok(Ok(message))
     }
 
-    /// What will not work, said before a reply ends the message that it answers.
+    /// What will not work, said before a reply ends the message that it answers. `found` is where each of
+    /// `to` leads.
     async fn wrong(
         &self,
         from: &SessionName,
         to: &[(SessionAddress, MessageId)],
+        found: &[Option<(Target, MachineKey)>],
+        paired: &[Paired],
         bytes: usize,
         in_reply_to: Option<MessageId>,
     ) -> Result<Option<String>, StoreError> {
@@ -1551,24 +1560,16 @@ impl Node {
         if let Some(reason) = self.too_long(bytes) {
             return Ok(Some(reason));
         }
-        let paired = self.store.machines().await?;
         // In a list, a name that leads nowhere does not stop the others. But an answer ends the question,
         // so it goes to all or to nobody.
         let must_exist = to.len() == 1 || in_reply_to.is_some();
-        let own = self.key.machine_key();
-        for (to, _) in to.iter().filter(|_| must_exist) {
-            match &to.machine {
-                None => {
-                    let mailbox = self.store.goes_to(&to.session, &own, in_reply_to).await?;
-                    if mailbox.is_none() {
-                        return Ok(Some(format!("no session has the name {to}")));
-                    }
-                }
-                Some(label) if !paired.iter().any(|it| it.label == *label) => {
-                    return Ok(Some(format!("no machine with the name {label} is paired")));
-                }
-                _ => {}
-            }
+        let nowhere = found.iter().position(Option::is_none);
+        if let Some(nowhere) = nowhere.filter(|_| must_exist) {
+            let (to, _) = &to[nowhere];
+            return Ok(Some(match &to.machine {
+                None => format!("no session has the name {to}"),
+                Some(label) => format!("no machine with the name {label} is paired"),
+            }));
         }
         let Some(id) = in_reply_to else {
             return Ok(None);
@@ -1578,6 +1579,7 @@ impl Node {
             return Ok(Some(format!("the inbox has not listed a message {id}")));
         }
         // Its label may name another machine by now.
+        let own = self.key.machine_key();
         let is_gone = |author: &MachineKey| {
             *author != own && !paired.iter().any(|it| it.partner.machine == *author)
         };
@@ -1588,15 +1590,8 @@ impl Node {
             return Ok(Some(why.into()));
         }
         // Two machines used that id, and only where the reply goes tells which message it answers.
-        let machine = |to: &SessionAddress| match &to.machine {
-            None => Some(own),
-            Some(label) => paired
-                .iter()
-                .find(|it| it.label == *label)
-                .map(|it| it.partner.machine),
-        };
-        let mut machines = to.iter().filter_map(|(to, _)| machine(to));
-        if authors.len() > 1 && !machines.any(|machine| authors.contains(&machine)) {
+        let mut machines = found.iter().flatten().map(|(_, machine)| machine);
+        if authors.len() > 1 && !machines.any(|machine| authors.contains(machine)) {
             let why = format!(
                 "{} messages listed to you have that id, from different machines, and this goes to \
                  none of them, so bark cannot tell which one it answers. Send it to the sender of one, \

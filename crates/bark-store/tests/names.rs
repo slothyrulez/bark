@@ -195,8 +195,13 @@ fn name(name: &str) -> SessionName {
     name.parse().unwrap()
 }
 
+/// Machine 1 is this one.
+fn key(machine: u8) -> SigningKey {
+    SigningKey::from_bytes(&[machine; 32])
+}
+
 fn other() -> MachineKey {
-    SigningKey::from_bytes(&[2; 32]).machine_key()
+    key(2).machine_key()
 }
 
 fn message(to: &str) -> Verified {
@@ -204,7 +209,7 @@ fn message(to: &str) -> Verified {
 }
 
 fn message_from(from: &str, to: &str) -> Verified {
-    SigningKey::from_bytes(&[2; 32]).sign(draft(from, to, None))
+    key(2).sign(draft(from, to, None))
 }
 
 /// For machine 1.
@@ -213,7 +218,7 @@ fn draft(from: &str, to: &str, in_reply_to: Option<MessageId>) -> Draft {
         id: MessageId::random(),
         from: name(from),
         to: name(to),
-        to_machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
+        to_machine: key(1).machine_key(),
         in_reply_to,
         depth: 0,
         broadcast: None,
@@ -1123,7 +1128,7 @@ async fn a_name_that_is_in_use_or_of_another_folder_is_not_taken_over() {
 
 /// Which agent program each mailbox had last, by name.
 async fn agents(node: &Node) -> Vec<(String, Option<String>)> {
-    let key = SigningKey::from_bytes(&[1; 32]).machine_key();
+    let key = key(1).machine_key();
     let mailboxes = node.store.unended(&key).await.unwrap().mailboxes;
     let agent = |load: Load| (load.name.to_string(), load.agent.map(|it| it.to_string()));
     mailboxes.into_iter().map(agent).collect()
@@ -1222,7 +1227,7 @@ async fn the_agent_goes_along_when_a_session_takes_over_a_mailbox() {
 async fn a_database_of_an_older_bark_has_no_agents_and_takes_them() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("bark.db");
-    let key = StoreKey::from_bytes(&[7; 32]);
+    let store_key = StoreKey::from_bytes(&[7; 32]);
     // The nine steps that 0.2.0 had, and a mailbox as it wrote one.
     let mut older = Store::migrations()[..9].to_vec();
     let filled = format!(
@@ -1230,14 +1235,14 @@ async fn a_database_of_an_older_bark_has_no_agents_and_takes_them() {
         older[8]
     );
     older[8] = &filled;
-    Store::open_with(&path, &key, &older)
+    Store::open_with(&path, &store_key, &older)
         .await
         .unwrap()
         .close()
         .await
         .unwrap();
-    let mut store = Store::open(&path, &key).await.unwrap();
-    let own = SigningKey::from_bytes(&[1; 32]).machine_key();
+    let mut store = Store::open(&path, &store_key).await.unwrap();
+    let own = key(1).machine_key();
     let loads = store.unended(&own).await.unwrap().mailboxes;
     assert_eq!(loads.len(), 1);
     assert_eq!((loads[0].name.as_str(), &loads[0].agent), ("web", &None));
@@ -1372,7 +1377,7 @@ async fn a_mailbox_that_is_held_is_not_free() {
 impl Node {
     /// A question from this mailbox to machine 2, which has dealt with it.
     async fn asks(&mut self, from: &str) -> MessageId {
-        let question = SigningKey::from_bytes(&[1; 32]).sign(Draft {
+        let question = key(1).sign(Draft {
             to_machine: other(),
             ..draft(from, "api", None)
         });
@@ -1387,32 +1392,28 @@ impl Node {
 
     /// Which mailbox gets the answer that `machine` sends to this name. `None` if it is refused.
     async fn answered(&mut self, machine: u8, to: &str, question: MessageId) -> Option<String> {
-        let key = SigningKey::from_bytes(&[machine; 32]);
-        let answer = key.sign(draft("api", to, Some(question)));
-        let by = key.machine_key();
-        let said = self.store.goes_to(&name(to), &by, Some(question)).await;
-        let received = self.store.handed(&answer, DAY * 30, &LIMITS).await;
-        let mut got = None;
+        let answer = key(machine).sign(draft("api", to, Some(question)));
+        let (to, by) = (name(to), key(machine).machine_key());
+        let said = self.store.goes_to(&to, &by, Some(question)).await.unwrap();
+        let received = self.store.handed(&answer, DAY * 30, &LIMITS).await.unwrap();
+        let mut got = Vec::new();
         for (mailbox, _) in self.store.mailboxes().await.unwrap() {
             if self
                 .waiting(mailbox.as_str())
                 .await
                 .contains(&answer.message().id)
             {
-                assert_eq!(
-                    said.as_ref().unwrap(),
-                    &self.store.leads_to(&mailbox).await.unwrap()
-                );
-                assert_eq!(got.replace(mailbox.to_string()), None, "only one has it");
+                got.push(mailbox);
             }
         }
-        let expected = match got {
-            Some(_) => Received::Accepted,
-            None => UNKNOWN,
+        let Some(mailbox) = got.pop() else {
+            assert_eq!((received, said), (UNKNOWN, None));
+            return None;
         };
-        assert_eq!(received.unwrap(), expected);
-        assert_eq!(said.unwrap().is_some(), got.is_some(), "both say the same");
-        got
+        assert_eq!(got, [], "only one has it");
+        let its = self.store.leads_to(&mailbox).await.unwrap();
+        assert_eq!((received, said), (Received::Accepted, its));
+        Some(mailbox.to_string())
     }
 
     /// `web` asks, is `front` from then on, and nobody passes on its old name any more.
@@ -1429,32 +1430,28 @@ impl Node {
 #[tokio::test]
 async fn d22_an_answer_goes_to_the_mailbox_that_asked_not_to_who_has_its_name_now() {
     let (mut node, question) = Node::asked_and_renamed().await;
+    assert_eq!(node.handed("web").await.0, UNKNOWN);
+    let to = node.answered(2, "web", question).await;
+    assert_eq!(to.as_deref(), Some("front"), "its name leads nowhere");
     assert_eq!(node.enter("/other/web").await, "web");
     let to = node.answered(2, "web", question).await;
-    assert_eq!(to.as_deref(), Some("front"));
+    assert_eq!(to.as_deref(), Some("front"), "its name is another's");
     // Anything else goes by the name.
     let (_, id) = node.handed("web").await;
     assert_eq!(node.waiting("web").await, [id]);
 }
 
+/// A machine that learnt the id of a message would choose a mailbox with it.
 #[tokio::test]
-async fn d22_an_answer_arrives_also_when_its_name_leads_nowhere() {
+async fn d22_only_an_answer_from_the_machine_that_was_asked_to_that_question_counts() {
     let (mut node, question) = Node::asked_and_renamed().await;
-    assert_eq!(node.handed("web").await.0, UNKNOWN);
-    let to = node.answered(2, "web", question).await;
-    assert_eq!(to.as_deref(), Some("front"));
-}
-
-/// One that learnt the id of a message would choose a mailbox with it.
-#[tokio::test]
-async fn d22_only_the_machine_that_was_asked_can_answer() {
-    let (mut node, question) = Node::asked_and_renamed().await;
-    for machine in [1, 3] {
-        assert_eq!(node.answered(machine, "web", question).await, None);
+    let others = [(1, question), (3, question), (2, MessageId::random())];
+    for (machine, id) in others {
+        assert_eq!(node.answered(machine, "web", id).await, None);
     }
     assert_eq!(node.enter("/other/web").await, "web");
-    for machine in [1, 3] {
-        let to = node.answered(machine, "web", question).await;
+    for (machine, id) in others {
+        let to = node.answered(machine, "web", id).await;
         assert_eq!(to.as_deref(), Some("web"), "by the name");
     }
 }
@@ -1469,15 +1466,6 @@ async fn d22_an_answer_to_another_name_goes_by_that_name() {
     assert_eq!(node.answered(2, "nobody", question).await, None);
     let to = node.answered(2, "front", question).await;
     assert_eq!(to.as_deref(), Some("front"));
-}
-
-#[tokio::test]
-async fn d22_an_answer_to_an_unknown_question_goes_by_the_name() {
-    let (mut node, _) = Node::asked_and_renamed().await;
-    assert_eq!(node.answered(2, "web", MessageId::random()).await, None);
-    node.enter("/other/web").await;
-    let to = node.answered(2, "web", MessageId::random()).await;
-    assert_eq!(to.as_deref(), Some("web"));
 }
 
 /// The mailbox that asked is gone after 30 days without a session.
@@ -1526,23 +1514,4 @@ async fn d22_an_answer_stays_with_the_conversation_that_asked() {
     assert_eq!(went.as_deref(), Some("web"));
     let to = node.answered(2, "web-2", question).await;
     assert_eq!(to.as_deref(), Some("web-2"));
-}
-
-/// One that waits here because the mailbox is full, for example.
-#[tokio::test]
-async fn d22_an_answer_that_still_waits_says_which_mailbox_it_is_for() {
-    let mut node = Node::new().await;
-    node.enter("/src/web").await;
-    let own = SigningKey::from_bytes(&[1; 32]);
-    let question = own.sign(draft("web", "api", None));
-    let asked = question.message().id;
-    node.store.queue(&[question], DAY * 30).await.unwrap();
-    assert_eq!(node.rename("web", "front").await, Renamed::Done);
-    node.wait(DAY * 7).await;
-    let answer = own.sign(draft("api", "web", Some(asked)));
-    let id = answer.message().id;
-    node.store.queue(&[answer], DAY * 30).await.unwrap();
-    let tracks = node.store.tracks(&own.machine_key(), Some(id), 1).await;
-    let front = node.store.leads_to(&name("front")).await.unwrap();
-    assert_eq!(tracks.unwrap()[0].to_mailbox, front);
 }

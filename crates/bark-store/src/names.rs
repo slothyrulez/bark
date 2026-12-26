@@ -307,8 +307,8 @@ impl Store {
         touch(&self.connection, name, self.now()).await
     }
 
-    /// The mailbox that gets the mail to a name, also to one that it had before. `None` if there is
-    /// none. Two names may lead to one mailbox.
+    /// The mailbox that a name leads to, also one that it had before. `None` if there is none. Two names
+    /// may lead to one mailbox. Where a message goes, `goes_to` says.
     pub async fn leads_to(&self, name: &SessionName) -> Result<Option<i64>, StoreError> {
         resolve(&self.connection, self.now(), name).await
     }
@@ -662,7 +662,7 @@ pub async fn named(connection: &Connection, name: &SessionName) -> Result<Option
     first(connection.query(sql, (name.to_string(),)).await?).await
 }
 
-/// The mailbox that gets the mail for a name, which may be an old one.
+/// The mailbox that a name leads to, which may be an old one of it. Where a message goes, `recipient` says.
 async fn resolve(
     connection: &Connection,
     now: i64,

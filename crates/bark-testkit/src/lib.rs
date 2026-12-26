@@ -1,5 +1,6 @@
 //! Shared fixtures for the tests of every crate.
 
+pub mod clock;
 pub mod network;
 pub mod nodes;
 pub mod process;
