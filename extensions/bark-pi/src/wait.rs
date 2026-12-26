@@ -53,6 +53,8 @@ pub async fn wait(
     out.flush()?;
     // Without the word nobody was told, and the next one that waits hears of it again.
     let has_taken = tokio::select! {
+        // When both come at once, pi has the line, and nobody should hear of it again.
+        biased;
         has_taken = has_taken(&mut pi) => has_taken,
         // pi holds it while the window is busy, and drops it when this ends.
         () = turned_off(&switch) => return Ok(WAKE_OFF.into()),

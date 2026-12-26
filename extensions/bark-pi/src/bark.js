@@ -19,8 +19,8 @@ const TYPED = 10_000;
 const LOOK = 1_000;
 // Before it waits again when no turn came of the last time, so that nothing that is wrong becomes a loop.
 const PAUSE = 60_000;
-// An Enter, as terminals send it.
-const ENTER = /^(\r|\n|\x1b\[(13|57414)[;:\d]*u)$/;
+// An Enter, as terminals send it, also with Alt or from the number pad.
+const ENTER = /^(\x1b?\r|\n|\x1bOM|\x1b\[(13|57414)[;:\d]*u|\x1b\[27;\d+;13~)$/;
 
 export default function (pi) {
   // The session, and its id if that is a plain one.

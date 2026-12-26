@@ -70,10 +70,11 @@ while read -r word; do echo "word:$word" >> "$LOG"; done
 echo end >> "$LOG"
 "#;
 
-/// The same, but it says its line only when the test puts that there.
+/// The same, but it says its line only when the test puts that there. It ends too when the test is over, as one that
+/// failed does not say so.
 const WAITS_FOR_LINE: &str = r#"#!/bin/sh
 echo "start $*" >> "$LOG"
-until [ -e "$LOG.says" ]; do sleep 0.01; done
+until [ -e "$LOG.says" ]; do [ -e "$0" ] || exit; sleep 0.01; done
 cat "$LOG.says"
 echo said >> "$LOG"
 while read -r word; do echo "word:$word" >> "$LOG"; done
@@ -363,7 +364,7 @@ fn an_enter_holds_the_line_back() {
     if !has_node() {
         return;
     }
-    // As terminals send it: also with the lock of the numbers on, the one next to those, and when it is let go.
+    // As terminals send it: also with the lock of the numbers on, the one next to those, when it is let go, and with Alt.
     let does = r#"
 const ctx = session("an-id", "tui");
 const says = `${process.env.LOG}.says`;
@@ -385,14 +386,14 @@ const next = async () => {
   idle = true;
   await is("agent_settled", ctx);
 };
-for (const enter of ["\r", "\n", "\x1b[13u", "\x1b[13;129u", "\x1b[57414u", "\x1b[13;1:3u"]) {
+for (const enter of ["\r", "\n", "\x1b[13u", "\x1b[13;129u", "\x1b[57414u", "\x1b[13;1:3u", "\x1bOM", "\x1b\r", "\x1b[27;3;13~"]) {
   await mail(() => press(enter));
   await pause(200);
   same([enter, sent.length], [enter, expected]);
   await next();
 }
 // Nothing else does, and an Enter in a turn does not either.
-for (const key of ["", "a", "13u", "\x1b", "\x1b[A", "\x1b[113u", "\x1b[200~a\rb\x1b[201~", undefined]) {
+for (const key of ["", "a", "13u", "\x1b", "\x1b[A", "\x1b[113u", "\x1bOA", "\x1b[27;3;113~", "\x1b[200~a\rb\x1b[201~", undefined]) {
   const begun = Date.now();
   await mail(() => key === undefined || press(key));
   expected += 1;
@@ -433,7 +434,7 @@ fn a_line_that_is_held_goes_with_the_one_that_said_it() {
 echo start >> "$LOG"
 echo 'bark: a line'
 echo said >> "$LOG"
-until [ -e "$LOG.off" ]; do sleep 0.01; done
+until [ -e "$LOG.off" ]; do [ -e "$0" ] || exit; sleep 0.01; done
 echo end >> "$LOG"
 exit {code}
 "#
@@ -468,7 +469,7 @@ fn one_that_does_not_hear_the_word_is_no_fault_in_the_window() {
 echo start >> "$LOG"
 exec 0<&-
 echo 'bark: a line'
-until [ -e "$LOG.off" ]; do sleep 0.01; done
+until [ -e "$LOG.off" ]; do [ -e "$0" ] || exit; sleep 0.01; done
 echo end >> "$LOG"
 "#;
     let does = r#"

@@ -107,7 +107,8 @@ that this window uses.** The window shows bark's line under `[bark]`, and what y
 one line tells of all the mail when the turn has ended. Only windows are woken, not `pi -p` and not an editor that runs pi.
 
 bark waits while you send a prompt. But if another extension holds that prompt back for more than 10 seconds, such as with a
-question that you have not answered yet, a turn of bark's may start first. pi then refuses the prompt, and you have to type it again.
+question that you have not answered yet, a turn of bark's may start first. The same goes for any time that it takes, if you have
+changed pi's key for sending to one without Enter. pi then refuses the prompt: get it back with the Up key, and send it again.
 
 ```
 bark-pi setup --write --no-wake
