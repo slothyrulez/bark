@@ -34,7 +34,7 @@ use crate::sleep::{Clocks, Sleep};
 use crate::{
     Config, ConfigError, Elsewhere, Exposed, FolderError, Folders, History, KeyError, LinkState,
     Machine, Missed, NOT_KNOWN, Outcome, PairingCode, Process, Reply, Request, Status, Unread,
-    check, line, link_secret, open_private, signing_key, store_key,
+    Unwoken, check, line, link_secret, open_private, signing_key, store_key,
 };
 
 /// The most messages in one answer to `Request::Log`.
@@ -49,6 +49,10 @@ const CHECK: Duration = Duration::from_secs(24 * 60 * 60);
 /// How much of a mailbox it lists at once. Claude Code puts a result of more than 50,000 characters
 /// into a file.
 const LISTED: usize = 20;
+
+/// How long no hook of a session has reported before nothing wakes it. Its first one reports within seconds, and
+/// one that waits asks a new node again within 30 seconds.
+const NO_HOOK: Duration = Duration::from_secs(60);
 
 /// How long a machine's further faults leave no line in the log.
 const QUIET: Duration = Duration::from_secs(60);
@@ -130,6 +134,10 @@ pub struct Node {
     woken: HashMap<Woken, Instant>,
     /// Whom each connection that is still open was told to wake, and for which mailbox.
     told: HashMap<u64, (Woken, SessionName)>,
+    /// The sessions that nothing wakes, by the connections that have their mailboxes: what their servers say.
+    claims: HashMap<u64, Claim>,
+    /// Every process that runs and of which a hook has reported since this node started.
+    hooked: HashSet<Process>,
     /// The news of pairings in the answer to each hook that has not said yet that it heard them.
     naming: HashMap<u64, (Process, Vec<PairingNews>)>,
     /// Who tests each connection of a hook, and waits until that has heard it.
@@ -146,6 +154,7 @@ pub struct Node {
     exposed: Vec<Exposed>,
     clocks: Box<dyn FnMut() -> Option<Duration> + Send + Sync>,
     has_address: Box<dyn Fn(IpAddr) -> bool + Send + Sync>,
+    time: Box<dyn Fn() -> Instant + Send + Sync>,
     /// `None` until the clocks were read once.
     sleep: Option<Sleep>,
     /// Last, so that nobody else starts before the rest is closed.
@@ -177,6 +186,13 @@ fn is_conversation(text: &str) -> bool {
 struct Waiting {
     number: u64,
     reply: oneshot::Sender<Reply>,
+}
+
+/// The word of a server that nothing wakes its session.
+struct Claim {
+    why: Unwoken,
+    since: Instant,
+    waiting: Waiting,
 }
 
 /// A session that is woken: by the hook of its process, or by its server. That one is known by the connection
@@ -267,6 +283,8 @@ impl Node {
             waiting: HashMap::new(),
             woken: HashMap::new(),
             told: HashMap::new(),
+            claims: HashMap::new(),
+            hooked: HashSet::new(),
             naming: HashMap::new(),
             tests: HashMap::new(),
             wake_at: None,
@@ -277,6 +295,7 @@ impl Node {
             clocks: Box::new(|| Clocks::read().map(Clocks::apart)),
             sleep: None,
             has_address: Box::new(has_address),
+            time: Box::new(Instant::now),
             _locks: locks,
         })
     }
@@ -296,6 +315,13 @@ impl Node {
     #[doc(hidden)]
     pub fn addresses(mut self, has: impl Fn(IpAddr) -> bool + Send + Sync + 'static) -> Self {
         self.has_address = Box::new(has);
+        self
+    }
+
+    /// Reads this for how long no hook has reported, instead of the clock. For tests.
+    #[doc(hidden)]
+    pub fn time(mut self, now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        self.time = Box::new(now);
         self
     }
 
@@ -418,6 +444,9 @@ impl Node {
                     Request::WaitForMail if !self.sessions.contains_key(&peer.number) => {
                         return self.wait_for_mail(peer, reply).await;
                     }
+                    Request::NothingWakes(why) if !self.sessions.contains_key(&peer.number) => {
+                        return self.nothing_wakes(peer, why, reply);
+                    }
                     Request::Test(name) => return self.test(name, reply).await,
                     Request::Invite(label) => return self.invite(peer, label, reply),
                     Request::Invited => {
@@ -465,6 +494,8 @@ impl Node {
                 self.waiting.retain(|_, waiting| waiting.number != number);
                 // With its session, nothing is left to wake: the connection that waits for it ends.
                 self.waiting.remove(&Woken::Server(number));
+                self.claims
+                    .retain(|session, its| *session != number && its.waiting.number != number);
                 // Whoever tests it hears that from the end of the reply.
                 self.tests.remove(&number);
                 if let Some((woken, mailbox)) = self.told.remove(&number)
@@ -497,6 +528,7 @@ impl Node {
             let _ = reply.send(Reply::Failed(NOT_ITS_SESSION.into()));
             return;
         };
+        self.reported(process);
         let number = peer.number;
         // Who asks again has heard the last answer.
         self.told.remove(&number);
@@ -521,19 +553,10 @@ impl Node {
     /// on the other side of the socket. So no process waits for a mailbox of another one.
     async fn wait_for_mail(&mut self, peer: Peer, reply: oneshot::Sender<Reply>) {
         let number = peer.number;
-        let server = peer.pid.and_then(Process::with);
-        let its = self.sessions.iter();
-        let mut its = its.filter(|(_, session)| server.is_some() && session.server == server);
-        // Of one mailbox, the node lets in one connection of a process. With two, which one it means would
-        // be a guess.
-        let session = match (its.next(), its.next()) {
-            (Some((session, _)), None) => Woken::Server(*session),
-            (None, _) => {
-                let _ = reply.send(Reply::Failed(NO_SESSION_OF_ITS_OWN.into()));
-                return;
-            }
-            (Some(_), Some(_)) => {
-                let _ = reply.send(Reply::Failed(SEVERAL_MAILBOXES.into()));
+        let session = match self.session_of(peer) {
+            Ok(session) => Woken::Server(session),
+            Err(why) => {
+                let _ = reply.send(Reply::Failed(why.into()));
                 return;
             }
         };
@@ -544,6 +567,83 @@ impl Node {
         }
         // Not everybody who waits: after a start of the node, every session asks.
         self.wake_one(session).await;
+    }
+
+    /// The connection that has the mailbox of the one session of the server that asks.
+    fn session_of(&self, server: Peer) -> Result<u64, &'static str> {
+        let server = server.pid.and_then(Process::with);
+        let its = self.sessions.iter();
+        let mut its = its.filter(|(_, session)| server.is_some() && session.server == server);
+        // Of one mailbox, the node lets in one connection of a process. With two, which one it means would
+        // be a guess.
+        match (its.next(), its.next()) {
+            (Some((session, _)), None) => Ok(*session),
+            (None, _) => Err(NO_SESSION_OF_ITS_OWN),
+            (Some(_), Some(_)) => Err(SEVERAL_MAILBOXES),
+        }
+    }
+
+    /// The server of a session says so. It waits, and what it says holds that long.
+    fn nothing_wakes(&mut self, peer: Peer, why: Unwoken, reply: oneshot::Sender<Reply>) {
+        let session = match self.session_of(peer) {
+            Ok(session) => session,
+            Err(why) => {
+                let _ = reply.send(Reply::Failed(why.into()));
+                return;
+            }
+        };
+        let process = self.sessions.get(&session).and_then(|its| its.process);
+        if why == Unwoken::NoHook && process.is_some_and(|it| self.hooked.contains(&it)) {
+            let _ = reply.send(Reply::Noted);
+            return;
+        }
+        let claim = Claim {
+            why,
+            since: (self.time)(),
+            waiting: Waiting {
+                number: peer.number,
+                reply,
+            },
+        };
+        if let Some(old) = self.claims.insert(session, claim) {
+            let _ = old.waiting.reply.send(Reply::Replaced);
+        }
+    }
+
+    /// A hook of this process has said something: they run there.
+    fn reported(&mut self, process: Process) {
+        self.hooked.insert(process);
+        let sessions = &self.sessions;
+        let is_answered = |session: &u64, claim: &mut Claim| {
+            let its = sessions.get(session).and_then(|its| its.process);
+            claim.why == Unwoken::NoHook && its == Some(process)
+        };
+        for (_, claim) in self.claims.extract_if(is_answered) {
+            let _ = claim.waiting.reply.send(Reply::Noted);
+        }
+    }
+
+    /// The sessions that nothing wakes, where that is certain.
+    fn unwoken(&self) -> Vec<(SessionName, Unwoken)> {
+        let now = (self.time)();
+        let claims = self.claims.iter().filter(|(_, claim)| match claim.why {
+            Unwoken::NoHook => now.duration_since(claim.since) >= NO_HOOK,
+            Unwoken::Extension => true,
+        });
+        let named = claims.filter_map(|(session, claim)| {
+            let mailbox = &self.sessions.get(session)?.mailbox;
+            // Something waits to wake it after all.
+            (self.presence(mailbox) == Presence::Running).then(|| (mailbox.clone(), claim.why))
+        });
+        let mut named: Vec<_> = named.collect();
+        named.sort_by(|(one, _), (other, _)| one.cmp(other));
+        named
+    }
+
+    fn why_unwoken(&self, name: &SessionName) -> Option<Unwoken> {
+        let all = self.unwoken();
+        let its = all.into_iter().find(|(its, _)| its == name);
+        its.map(|(_, why)| why)
     }
 
     /// Through the same hook as a message, but nothing is stored.
@@ -578,6 +678,16 @@ impl Node {
                 "a message wakes {name}, through the extension for its agent program. `bark test` cannot try \
                 that: have another session send it a message"
             ),
+            Presence::Running if let Some(why) = self.why_unwoken(&name) => match why {
+                Unwoken::NoHook => format!(
+                    "nothing wakes {name}: no hook of bark has reported there since it was started. \
+                    docs/troubleshooting.md says what to do"
+                ),
+                Unwoken::Extension => format!(
+                    "nothing wakes {name}: the extension for its agent program does not, or its user \
+                    turned that off"
+                ),
+            },
             Presence::Running => format!(
                 "{name} runs, but nothing waits to wake it. Either it is in the middle of a turn: then try \
                 again when it is done. Or it was started before `bark setup --write`, or not in a \
@@ -786,6 +896,7 @@ impl Node {
             let Some(process) = process else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
+            self.reported(process);
             let Some(mailbox) = self.mailbox(process).cloned() else {
                 return Ok(Reply::Unread(Unread::default()));
             };
@@ -806,6 +917,7 @@ impl Node {
             let Some(process) = process else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
+            self.reported(process);
             return Ok(Reply::Titled(self.titled(process, &title).await?));
         }
         if let Request::IsBack = request {
@@ -851,6 +963,9 @@ impl Node {
             let known = |session: &Session| Some((session.mailbox.clone(), session.process?));
             let processes = self.sessions.values().filter_map(known);
             return Ok(Reply::Processes(processes.collect()));
+        }
+        if let Request::Unwoken = request {
+            return Ok(Reply::Unwoken(self.unwoken()));
         }
         if let Request::LastStep = request {
             return Ok(Reply::LastStep(self.store.last_step().await?));
@@ -947,7 +1062,10 @@ impl Node {
                     .sessions
                     .extract_if(|_, session| session.mailbox == *left);
                 // If its server waits for mail, it hears of none any more: the mail there is the new owner's.
-                self.ended.extend(ended.map(|(number, _)| number));
+                for (number, _) in ended {
+                    self.ended.insert(number);
+                    self.claims.remove(&number);
+                }
                 held.retain(|name| name != left);
             }
             let known: Vec<_> = had.iter().chain(&its).chain(left).collect();
@@ -982,11 +1100,13 @@ impl Node {
             Request::Enter { .. }
             | Request::Wait { .. }
             | Request::WaitForMail
+            | Request::NothingWakes(_)
             | Request::Unread { .. }
             | Request::Titled { .. }
             | Request::IsBack
             | Request::Status
             | Request::Processes
+            | Request::Unwoken
             | Request::LastStep
             | Request::Version
             | Request::Heard
@@ -1605,6 +1725,7 @@ impl Node {
         };
         self.waiting.retain(|woken, _| is_there(woken));
         self.woken.retain(|woken, _| is_there(woken));
+        self.hooked.retain(|process| process.runs());
         if let Err(error) = self.store.sweep().await {
             log(&error.to_string());
         }
@@ -2221,8 +2342,10 @@ async fn serve(stream: UnixStream, number: u64, node: mpsc::Sender<Event>) {
             _ if too_long => Reply::Rejected("the request is too long".into()),
             Ok(request) => {
                 let (reply, answer) = oneshot::channel();
-                let waits = matches!(request, Request::Wait { .. } | Request::WaitForMail)
-                    || request.pairs();
+                let waits = matches!(
+                    request,
+                    Request::Wait { .. } | Request::WaitForMail | Request::NothingWakes(_)
+                ) || request.pairs();
                 // A broadcast is not sent for whoever has left.
                 let may_leave = waits || matches!(request, Request::ToAll { .. });
                 is_unheard = waits;
