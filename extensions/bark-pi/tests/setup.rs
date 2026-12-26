@@ -523,9 +523,10 @@ fn where_pi_does_not_load_the_file_nothing_changes() {
     let package = "names what pi loads from that folder, and bark's file is not among it";
     let odd = "is not the JSON that pi reads there, and bark cannot tell whether pi loads its file";
     let set = "has a pattern in `extensions` that may leave bark's file out";
-    let plus = "take that out, or add `+extensions/bark.js` to that list if it starts with `!`";
+    let plus =
+        "add `+extensions/bark.js` to that list, or take the pattern out if it starts with `-`";
     let right = "put that right";
-    let cases: [Case; 21] = [
+    let cases: [Case; 25] = [
         ("extensions/index.ts", "", index, own),
         ("extensions/index.js", "", index, own),
         (
@@ -550,6 +551,31 @@ fn where_pi_does_not_load_the_file_nothing_changes() {
         ("extensions/.gitignore", " !bark.js\n", may, list),
         ("extensions/.gitignore", "*\n!*.js\n", may, list),
         ("settings.json", "zebra", odd, right),
+        // Without a sign it is a filter, on the files that the other entries name.
+        (
+            "settings.json",
+            r#"{"extensions": ["~/.pi/agent/extensions", "*.ts"]}"#,
+            set,
+            plus,
+        ),
+        (
+            "settings.json",
+            r#"{"extensions": ["*.ts", "~/.pi/agent/extensions"]}"#,
+            set,
+            plus,
+        ),
+        (
+            "settings.json",
+            r#"{"extensions": ["extensions", "mine.?s"]}"#,
+            set,
+            plus,
+        ),
+        (
+            "settings.json",
+            r#"{"extensions": ["*.ts", "+bark.js"]}"#,
+            set,
+            plus,
+        ),
         ("settings.json", r#"{"extensions": 7}"#, odd, right),
         ("settings.json", r#"{"extensions": ["a", 7]}"#, odd, right),
         (
@@ -631,6 +657,14 @@ fn what_does_not_keep_pi_from_the_file_is_no_reason_to_stop() {
         ),
         (
             "settings.json",
+            r#"{"extensions": ["*.ts", "extensions", "+extensions/bark.js"]}"#,
+        ),
+        (
+            "settings.json",
+            r#"{"extensions": ["extensions", "/x/mine", "+*.ts"]}"#,
+        ),
+        (
+            "settings.json",
             r#"{"extensions": ["!**", "+extensions/bark.js"]}"#,
         ),
     ] {
@@ -688,7 +722,7 @@ fn a_file_that_somebody_turned_off_stays_off() {
                     home.write(&home.own());
                 }
                 let says = format!(
-                    "bark's file is turned off in pi: `extensions` in {} leaves {} out. `pi config` turns it on.\n",
+                    "bark's file is turned off in pi: `extensions` in {} leaves {} out. To turn it on, take that entry out there.\n",
                     settings.display(),
                     home.file().display()
                 );

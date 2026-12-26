@@ -49,7 +49,7 @@ fn not_understood(file: &Path, state: &'static str) -> Loads {
 }
 
 /// What the settings turn off. pi goes by all entries that start with `!`, then by those with `+`, then by those
-/// with `-`. The others name more files.
+/// with `-`. The others name more files, but one with `*` or `?` leaves out what the others name and it does not fit.
 fn by_settings(settings: &Path, script: &Path, most: u64) -> Loads {
     let odd = || not_understood(settings, ", and the settings may turn it off");
     let Ok(all) = object(settings, most) else {
@@ -70,6 +70,9 @@ fn by_settings(settings: &Path, script: &Path, most: u64) -> Loads {
     let mut found: Vec<_> = with('-').map(|path| names(path, script)).collect();
     if !with('+').any(|path| names(path, script) == Some(true)) {
         found.extend(with('!').map(|pattern| matches(pattern, script)));
+        let is_filter =
+            |entry: &&str| !entry.starts_with(['!', '+', '-']) && entry.contains(['*', '?']);
+        found.extend(list.iter().filter(|entry| is_filter(entry)).map(|_| None));
     }
     if found.contains(&Some(true)) {
         return Loads::Off(settings.into());
@@ -78,7 +81,7 @@ fn by_settings(settings: &Path, script: &Path, most: u64) -> Loads {
         return not(
             settings,
             "has a pattern in `extensions` that may leave bark's file out",
-            &format!("take that out, or add `+{NAMED}` to that list if it starts with `!`"),
+            &format!("add `+{NAMED}` to that list, or take the pattern out if it starts with `-`"),
             ", and the settings may turn it off",
         );
     }

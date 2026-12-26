@@ -495,7 +495,7 @@ impl Plan {
                 shown::path(&self.files.servers)
             ),
             (_, Loads::Off(settings)) => format!(
-                "bark's file is turned off in pi: `extensions` in {} leaves {} out. `pi config` turns it on.\n",
+                "bark's file is turned off in pi: `extensions` in {} leaves {} out. To turn it on, take that entry out there.\n",
                 shown::path(settings),
                 shown::path(&self.files.script)
             ),

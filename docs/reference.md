@@ -488,7 +488,8 @@ same as for [`bark-codex setup`](#bark-codex-setup). It takes the first `pi` in 
 one that lies in the folder where you stand, and starts it from `/`. `bark-pi --version` says which one this is.
 
 **`pi mcp list` does not show bark**: it does not load files such as this one. In a window, `/mcp` shows it, and `bark.js` is among the
-extensions when pi starts. With `pi --no-mcp`, pi says at each start that the file has a fault.
+extensions when pi starts. With `pi --no-mcp`, pi says at each start that the file has a fault. `-builtin:mcp` in `extensions` of pi's
+`settings.json` turns off all of MCP in pi, and so bark too: setup does not look for that.
 
 #### What keeps pi from the file
 
@@ -499,8 +500,8 @@ pi. It knows the reasons that pi 1.11.0 has, and names the file that is in the w
 - An `index.ts` or `index.js` right in `extensions/`: pi loads only that one. Move it into a folder of its own in there
 - A `package.json` there with files in `pi.extensions`: pi loads only those. Add `./bark.js` to them
 - A `.gitignore`, `.ignore` or `.fdignore` there with a line that fits `bark.js`. Add the line `!bark.js` at its end
-- An entry in `extensions` of pi's `settings.json` that turns files off by a pattern. bark does not work out what `*` and other such
-  signs fit. Add `+extensions/bark.js` to that list
+- An entry in `extensions` of pi's `settings.json` that turns files off by a pattern, or one with `*` or `?` and no sign before it:
+  pi then leaves out what it does not fit. bark does not work out what such signs fit. Add `+extensions/bark.js` to that list
 - One of the two JSON files is not JSON
 
 If `settings.json` turns off `bark.js` by its name, as `pi config` does it, that is your word: setup says so, changes nothing and

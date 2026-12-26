@@ -1124,12 +1124,57 @@ fn what_the_extension_for_pi_says_is_shown_in_full() {
             ),
         );
     }
-    // The sentences for what the test cannot well make.
-    fs::remove_file(folder.join("extensions/bark.js")).unwrap();
+    // What keeps pi from the file, with it and without it.
+    let off = r#"{"extensions": ["-extensions/bark.js"]}"#;
+    for (name, text, how) in [
+        ("settings.json", off, "turned off in the settings"),
+        ("settings.json", "zebra", "and the settings may turn it off"),
+        (
+            "extensions/index.ts",
+            "",
+            "and pi takes another file in its place",
+        ),
+        (
+            "extensions/package.json",
+            "zebra",
+            "and pi may take another file in its place",
+        ),
+        (
+            "extensions/.gitignore",
+            "*",
+            "and another file there turns it off",
+        ),
+        (
+            "extensions/.gitignore",
+            "z[e]bra",
+            "and another file there may turn it off",
+        ),
+    ] {
+        let path = folder.join(name);
+        fs::write(&path, text).unwrap();
+        for (is_there, stands) in [(true, "starts this bark"), (false, "missing")] {
+            match is_there {
+                true => fs::write(folder.join("extensions/bark.js"), script(this)).unwrap(),
+                false => fs::remove_file(folder.join("extensions/bark.js")).unwrap(),
+            }
+            let report = user.report();
+            holds(&report, &format!("== bark-pi\n\nFile: {stands}, {how}\n"));
+        }
+        fs::remove_file(path).unwrap();
+    }
     let report = user.report();
     holds(&report, "== bark-pi\n\nFile: missing\n");
     let report = user.report_of(user.command(&user.bark()).env_remove("HOME").arg("report"));
     holds(&report, "== bark-pi\n\nSettings: not found\n\n== ");
+
+    // The sentences for what the test cannot well make: a stand-in says them.
+    let user = User::with(&[]);
+    let said = "File: starts this bark, with an older text\nFile: cannot be read\n";
+    user.beside(
+        "bark-pi",
+        &with_any_bark(&format!("printf 'agent: 1.11.0\n{said}'")),
+    );
+    holds(&user.report(), &format!("== bark-pi\n\n{said}"));
 }
 
 /// On a Mac, bark is started through a link, and its extensions lie next to the real file. bark is named by the
