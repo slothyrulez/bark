@@ -165,10 +165,11 @@ a session that runs. No extension that comes with bark does that yet.
   longer that a message wakes the session, bark asks `--ask` again in the same way, not sooner, and when that ends with 0, the
   mail that came wakes the session. Do not end so if you never wake: bark would start you again for as long as the session
   works.
-- **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds. When a
-  signal ends `bark mcp` meanwhile, bark does not end the extension: one that hangs then runs on.
-- **It is asked once for each `bark mcp`,** but for 5. A session that runs does not notice that waking was turned on later. The next one
-  does.
+- **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds, as for
+  `--version` before it. No answer by then counts as 5, because the computer may only have been busy. When a signal ends
+  `bark mcp` meanwhile, bark does not end the extension: one that hangs then runs on.
+- **Any other answer is asked for once in each `bark mcp`.** A session that runs does not notice that waking was turned on later.
+  The next one does.
 - **`wake` says that there is mail, and no more.** It gets no word of a message: not who wrote, and not how many there are.
   What the extension puts into the session is a fixed sentence of its own, which sends the agent to its inbox. The agent may
   read it days later, or when the inbox is empty again: the sentence must be true then too.
@@ -177,12 +178,13 @@ a session that runs. No extension that comes with bark does that yet.
   named none, or two calls named different ones, bark does not know which conversation to wake: it does not ask the extension,
   and wakes nobody. `who` then says no longer that a message wakes the session.
 - **0 means that the session was told.** Then bark does not ask again before the session has listed its inbox: until then it
-  knows that there is mail. After any other end but 3 and 5, the mail that came stays in the inbox, and only mail that comes later
-  makes bark ask again. After 3, bark does not ask any more.
-- **Within 10 seconds.** Then bark ends the extension, and with it what the extension started, as for `state`. It also does
-  when `bark mcp` ends meanwhile, because the agent program closed it or ended it with a signal. The mail then wakes the
-  session when it comes back, so a session may be told twice. bark cannot end the extension when `bark mcp` is killed. So give
-  the agent program a limit of your own.
+  knows that there is mail. After any other end but 3 and 5, the mail that came stays in the inbox, and only mail that comes
+  later makes bark ask again. After 3, bark does not ask any more.
+- **Within 10 seconds.** Then bark ends the extension, and with it what the extension started, as for `state`. That is no 5: it
+  may have told the session already, so only mail that comes later makes bark ask again. bark also ends it when `bark mcp` ends
+  meanwhile, because the agent program closed it or ended it with a signal. The mail then wakes the session when it comes back,
+  so a session may be told twice. bark cannot end the extension when `bark mcp` is killed. So give the agent program a limit of
+  your own.
 - **A `bark mcp` whose extension wakes ends on `HUP`, `INT` and `TERM`,** also when it was started with one of them ignored, as
   `nohup` does. Every other one leaves the signals as they were.
 

@@ -20,7 +20,7 @@ use super::{AGAIN, PAUSE, Said, Session, watch};
 use crate::agents;
 use crate::extension::{self, Woke};
 
-/// At most so often an extension is asked again that said "not yet": each time starts it twice.
+/// At most so often an extension is asked again that said "not yet" or nothing: each time starts it twice.
 const NOT_YET: Duration = Duration::from_secs(60);
 
 /// One of the two questions to the extension: whether it would wake the session, and to wake it.
@@ -147,7 +147,7 @@ impl Seen {
             question(&agent, thread.as_deref(), &goes_on)
         });
         match asked.await.unwrap_or(Woke::No) {
-            Woke::No if self.ending.load(Ordering::Relaxed) => None,
+            Woke::No | Woke::NotYet if self.ending.load(Ordering::Relaxed) => None,
             woke => Some(woke),
         }
     }

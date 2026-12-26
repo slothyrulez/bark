@@ -256,6 +256,32 @@ fn an_extension_that_always_says_not_yet_is_asked_once_a_minute() {
     assert_eq!(extension.asked(), [ask.clone(), wake.clone(), ask, wake]);
 }
 
+/// No answer in time is no "no": the computer may have been busy just then, and the session runs for hours.
+#[test]
+fn an_extension_that_did_not_answer_in_time_is_asked_again_after_a_later_call() {
+    let sessions = ["version", "ask"].map(|question| {
+        let place = Place::new();
+        let extension = StandIn::new("codex");
+        extension.is_slow_once(question);
+        let here = woken_by(&place, &extension);
+        (question, place, extension, here)
+    });
+    for (question, place, extension, mut here) in sessions {
+        let mut api = other(&place);
+        poll_until("bark to ask", || !extension.will_be_slow(question));
+        only_runs(&mut api, "here");
+        sends(&mut api, "here", "1");
+        let mut again = || {
+            calls(&mut here, "who", &json!({}), Some(THREAD));
+            extension.asked().len() == 2
+        };
+        poll_until_for("the session to be woken", ASKED_AGAIN, &mut again);
+        let ask = extension.got("wake --ask", Some(THREAD));
+        let wake = extension.got("wake", Some(THREAD));
+        assert_eq!(extension.asked(), [ask, wake], "{question}");
+    }
+}
+
 /// No file next to bark at all: nothing is started, and the session works.
 #[test]
 fn a_session_without_an_extension_is_not_woken_and_works() {
