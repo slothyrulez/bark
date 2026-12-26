@@ -12,6 +12,9 @@ pub struct Agent {
     pub program: &'static str,
     /// What it calls itself in the handshake of MCP.
     pub client: &'static str,
+    /// Whether one process of it serves several sessions, each with an MCP server of its own. Then the parent of
+    /// that server is no session.
+    pub shares_parent: bool,
 }
 
 /// Only those whose handshake somebody measured, and that have a program that knows them: Claude Code
@@ -22,18 +25,21 @@ pub const AGENTS: [Agent; 3] = [
         name: "Claude Code",
         program: "claude",
         client: "claude-code",
+        shares_parent: false,
     },
     Agent {
         word: "codex",
         name: "Codex",
         program: "codex",
         client: "codex-mcp-client",
+        shares_parent: true,
     },
     Agent {
         word: "agy",
         name: "Antigravity",
         program: "agy",
         client: "antigravity-client",
+        shares_parent: false,
     },
 ];
 
@@ -45,9 +51,17 @@ pub fn of_client(client: &str) -> Option<AgentName> {
     agent.word.parse().ok()
 }
 
+fn known(agent: &AgentName) -> Option<&'static Agent> {
+    AGENTS.iter().find(|known| known.word == agent.as_str())
+}
+
+/// Whether the parent of its MCP server serves other sessions too.
+pub fn shares_parent(agent: &AgentName) -> bool {
+    known(agent).is_some_and(|known| known.shares_parent)
+}
+
 /// What people call an agent program. A newer node may know one that this bark has no name for: then it is
 /// bark's word itself, which has the form of an [`AgentName`] and so is safe to show.
 pub fn name(agent: &AgentName) -> &str {
-    let known = AGENTS.iter().find(|known| known.word == agent.as_str());
-    known.map_or(agent.as_str(), |known| known.name)
+    known(agent).map_or(agent.as_str(), |known| known.name)
 }

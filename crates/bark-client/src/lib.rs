@@ -24,7 +24,7 @@ pub use local::{
     ALREADY_RUNNING, Elsewhere, History, LinkState, Machine, Missed, NOT_KNOWN, Outcome,
     PairingCode, Reply, Request, Status, Unread, admit, check, line,
 };
-pub use process::{Process, started_by};
+pub use process::{Holder, Process, started_by};
 pub use program::on_path;
 pub use version::{CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, is_version};
 pub use words::{WENT_ON, unexpected};

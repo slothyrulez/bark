@@ -12,6 +12,7 @@ use bark_node::{
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
+use crate::agents;
 use crate::background::{self, window};
 use crate::claude::{conversation, is_interactive};
 
@@ -253,13 +254,15 @@ impl Session {
     async fn enter(&mut self) -> Result<(Client, SessionName), ClientError> {
         let mut client = Client::connect_or_start(&self.folders, &self.program, PATIENCE).await?;
         let window = tokio::task::spawn_blocking(window).await.ok().flatten();
+        // If the handshake comes later, `says` tells this node.
+        let agent = self.agent.get().cloned().flatten();
         let enter = Request::Enter {
             folder: self.folder.clone().into(),
             before: self.name.clone(),
             conversation: conversation(),
             window,
-            // If the handshake comes later, `says` tells this node.
-            agent: self.agent.get().cloned().flatten(),
+            shares_parent: agent.as_ref().is_some_and(agents::shares_parent),
+            agent,
         };
         let name = match client.ask(&enter).await? {
             Reply::Entered(name) => name,

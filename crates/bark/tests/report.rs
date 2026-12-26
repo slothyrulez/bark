@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Output};
 
-use bark_node::{Process, signing_key, store_key};
+use bark_node::{Holder, Process, signing_key, store_key};
 use bark_store::{Comer, Store};
 use bark_testkit::process;
 use bark_testkit::wait::poll_until;
@@ -779,9 +779,11 @@ async fn the_log_names_a_session_on_another_machine_by_the_label_of_its_machine(
         .unwrap();
     let folder = std::path::Path::new("/src/web");
     // This test starts the session, as the one before.
-    let session = Process::with(std::process::id().cast_signed())
-        .unwrap()
-        .stored();
+    let session = Holder {
+        session: Process::with(std::process::id().cast_signed()).unwrap(),
+        server: None,
+    };
+    let session = session.stored();
     let comer = Comer {
         process: Some(&session),
         ..Comer::default()

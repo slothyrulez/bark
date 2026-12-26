@@ -24,7 +24,9 @@ pub struct Comer<'a> {
     pub conversation: Option<&'a str>,
     /// Mailboxes that are not free: their sessions run, and are only not back yet.
     pub held: &'a [SessionName],
-    /// Its own. It holds the mailbox for it from the same step on: the node may die right after it.
+    /// Mailboxes that the same window had last. It may start another MCP server at any time.
+    pub own: &'a [SessionName],
+    /// Whoever holds the mailbox from the same step on: the node may die right after it.
     pub process: Option<&'a str>,
     /// The agent program that it says it is. The mailbox has that from the same step on too, also when it says
     /// none.
@@ -35,20 +37,19 @@ pub struct Comer<'a> {
 struct Free {
     position: i64,
     name: SessionName,
+    used_at: i64,
     conversation: Option<String>,
-    process: Option<String>,
     agent: Option<String>,
     /// Whether it is that of some conversation.
     is_owned: bool,
 }
 
 impl Comer<'_> {
-    /// Whether it was in this mailbox before, although that of its conversation is another one: two sessions may
-    /// go on with the same.
+    /// Whether the same window had this mailbox last. One window has one agent program, but may not have said
+    /// yet which.
     fn was_in(&self, last: &Free) -> bool {
-        self.conversation.is_some()
-            && last.conversation.as_deref() == self.conversation
-            && self.is_process_of(last)
+        let differ = |(own, its): (&AgentName, &String)| own.as_str() != its;
+        self.own.contains(&last.name) && !self.agent.zip(last.agent.as_ref()).is_some_and(differ)
     }
 
     /// Whether it gets the mailbox of a session that ended, because nothing tells the two apart. Only for
@@ -58,13 +59,8 @@ impl Comer<'_> {
         self.conversation.is_none()
             && last.conversation.is_none()
             && !last.is_owned
-            && (self.is_process_of(last)
-                || last.agent.as_deref() == self.agent.map(AgentName::as_str))
+            && last.agent.as_deref() == self.agent.map(AgentName::as_str)
             && is_default(folder, &last.name)
-    }
-
-    fn is_process_of(&self, last: &Free) -> bool {
-        self.process.is_some() && last.process.as_deref() == self.process
     }
 }
 
@@ -84,9 +80,9 @@ impl Store {
         self.enter_as(folder, &comer).await
     }
 
-    /// Gives a session its mailbox: the one it had before, or that of its conversation. If that is not free,
-    /// or if it had none, it gets a new one. It never gets that of another session, but for those that
-    /// nobody can tell apart.
+    /// Gives a session its mailbox: the one it had before, or that of its conversation, or the one that its
+    /// window had. If none of these is free it gets a new one. It never gets that of another session, but for
+    /// those that nobody can tell apart.
     pub async fn enter_as(
         &mut self,
         folder: &Path,
@@ -110,13 +106,12 @@ impl Store {
             let free: Vec<_> = free.into_iter().filter(|it| is_free(&it.name)).collect();
             let at = |position: Option<i64>| free.iter().find(|it| Some(it.position) == position);
             let is_back = at(had);
-            let own = is_back
-                .or_else(|| at(its))
-                .or_else(|| free.iter().find(|it| comer.was_in(it)));
-            // Its program may start another MCP server at any time, so its own process comes first.
-            let follows = || free.iter().filter(|it| comer.follows(folder, it));
-            let next = || follows().min_by_key(|it| (!comer.is_process_of(it), it.position));
-            let mailbox = own.or_else(next);
+            // Of several, the one where it had this conversation, or else the last one.
+            let of_window = free.iter().filter(|it| comer.was_in(it));
+            let is_same = |it: &Free| it.conversation.as_deref() == comer.conversation;
+            let of_window = of_window.max_by_key(|it| (is_same(it), it.used_at, it.position));
+            let own = is_back.or_else(|| at(its)).or(of_window);
+            let mailbox = own.or_else(|| free.iter().find(|it| comer.follows(folder, it)));
             let (position, name) = match mailbox {
                 Some(Free { position, name, .. }) => {
                     let sql = "UPDATE mailboxes SET process = ?2, agent = ?3 WHERE position = ?1";
@@ -521,7 +516,7 @@ async fn pour(step: &Connection, from: i64, to: i64) -> Result<(), StoreError> {
 
 /// The mailboxes of a folder, the oldest first.
 async fn all_in(step: &Connection, folder: &[u8]) -> Result<Vec<Free>, StoreError> {
-    let sql = "SELECT position, name, conversation, process, agent,
+    let sql = "SELECT position, name, used_at, conversation, agent,
             EXISTS (SELECT 1 FROM owners WHERE mailbox = position)
         FROM mailboxes WHERE folder = ?1 ORDER BY position";
     let mut rows = step.query(sql, (folder,)).await?;
@@ -530,8 +525,8 @@ async fn all_in(step: &Connection, folder: &[u8]) -> Result<Vec<Free>, StoreErro
         all.push(Free {
             position: row.get(0)?,
             name: parsed(row.get(1)?)?,
-            conversation: row.get(2)?,
-            process: row.get(3)?,
+            used_at: row.get(2)?,
+            conversation: row.get(3)?,
             agent: row.get(4)?,
             is_owned: row.get::<i64>(5)? != 0,
         });

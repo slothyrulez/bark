@@ -49,29 +49,51 @@ impl Process {
         pid: -1,
         started: 0,
     };
+}
 
-    /// To keep it for longer than the system may run: with the start of the system.
+/// Who had a mailbox last, as it is kept for longer than the system may run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holder {
+    /// The process that lasts as long as the session.
+    pub session: Process,
+    /// The MCP server that had the mailbox for it. One session may start several, one after the other or side
+    /// by side. `None` if that is not known.
+    pub server: Option<Process>,
+}
+
+impl Holder {
+    /// Whoever it was, it has ended.
+    pub const ENDED: Self = Self {
+        session: Process::ENDED,
+        server: None,
+    };
+
     pub fn stored(self) -> String {
+        let Self { session, server } = self;
         let system = this_start().map(str::to_owned);
         let stored = Stored {
-            process: self,
+            session,
+            server,
             system,
         };
         serde_json::to_string(&stored).expect("numbers and a text")
     }
 
-    /// `None` for what is no process. One from before the system started again has ended, although another
+    /// `None` for what is none. One from before the system started again has ended, although another process
     /// may have its pid and its start time by now. An older bark did not say which start it was: then it
     /// counts as this one.
     pub fn restored(text: &str) -> Option<Self> {
-        let Stored { process, system } = serde_json::from_str(text).ok()?;
-        let is_earlier = match (system.as_deref(), this_start()) {
+        let stored: Stored = serde_json::from_str(text).ok()?;
+        let is_earlier = match (stored.system.as_deref(), this_start()) {
             (Some(its), Some(this)) => its != this,
             _ => false,
         };
         Some(match is_earlier {
             true => Self::ENDED,
-            false => process,
+            false => Self {
+                session: stored.session,
+                server: stored.server,
+            },
         })
     }
 }
@@ -79,7 +101,9 @@ impl Process {
 #[derive(Serialize, Deserialize)]
 struct Stored {
     #[serde(flatten)]
-    process: Process,
+    session: Process,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<Process>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     system: Option<String>,
 }

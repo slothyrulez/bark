@@ -43,6 +43,10 @@ pub enum Request {
         /// A node that does not know this refuses it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<AgentName>,
+        /// Its parent serves other sessions too, so that is not the session: it lasts as long as the process on
+        /// this connection. A node that does not know this refuses it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shares_parent: bool,
     },
     /// All of it is done, or nothing. Asked again with the same ids, it sends nothing again.
     Send {
@@ -104,6 +108,10 @@ pub enum Request {
     /// connection gets the word, and the answer is `Noted`. Not a part of `Enter` alone: a session must
     /// not wait for the word before it can be reached.
     Agent(AgentName),
+    /// Which conversation the session on this connection has now, as its own calls say. It may change while the
+    /// session runs. The answer is `Noted`, or `Entered` if that conversation has another mailbox, where the
+    /// session is from then on.
+    Conversation(String),
     /// From a hook too. This changes nothing. The news of pairings in the answer come again until it says
     /// `Heard`.
     Unread {
@@ -169,6 +177,11 @@ impl Request {
         // The newest part goes first.
         if let Self::Wait { says_heard, .. } = &mut older
             && std::mem::take(says_heard)
+        {
+            return Some(older);
+        }
+        if let Self::Enter { shares_parent, .. } = &mut older
+            && std::mem::take(shares_parent)
         {
             return Some(older);
         }

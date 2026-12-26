@@ -532,6 +532,7 @@ fn a_session_in_the_background_enters_an_older_node_too() {
                 window: None,
                 conversation: Some(_),
                 agent: None,
+                shares_parent: false,
                 ..
             }
         ),
@@ -2000,18 +2001,72 @@ fn a_session_that_runs_keeps_its_mailbox() {
     assert_eq!(start("own").name(), "front");
 }
 
-/// Its Claude Code started the MCP server again, and that does not know what it was called. It could also
-/// be another agent of the same program, so it has to ask for the name.
+/// A session of this process, which stands for a window that starts one MCP server after another.
+fn of_this_window(place: &Place, conversation: &str) -> Server {
+    let mut command = Command::new(BARK);
+    command.arg("mcp").envs(place.environment());
+    as_claude(&mut command, "sdk-ts", "/src/web").env("CLAUDE_CODE_SESSION_ID", conversation);
+    Server::session(command)
+}
+
+/// Somebody wrote to that session, and it may come back.
 #[test]
-fn a_session_takes_its_own_mailbox_back() {
+fn a_new_session_never_gets_the_mail_of_a_closed_one() {
     let place = Place::new();
-    let mut before = Server::ready(&place, "/src/web");
-    before.works("rename", json!({"name": "front"}));
-    before.end();
-    let mut after = Server::ready(&place, "/src/web");
-    assert_eq!(after.name(), "web-2");
-    let said = after.works("rename", json!({"name": "front"}));
-    assert_eq!(said, "You are front.");
+    let start = |conversation| resumed(&place, "/src/web", "sdk-ts", conversation);
+    let mut api = apart(&place, "/src/api", "sdk-ts");
+    let mut one = start("one");
+    assert_eq!(one.name(), "web");
+    api.works("send", json!({"to": "web", "text": "for the first"}));
+    one.end();
+    let mut two = start("two");
+    assert_eq!(two.name(), "web-2");
+    let nothing = two.works("inbox", json!({}));
+    assert!(!nothing.contains("for the first"), "{nothing}");
+    let mut one = start("one");
+    assert_eq!(one.name(), "web");
+    assert_eq!(one.inbox()["messages"].as_array().unwrap().len(), 1);
+}
+
+/// Its program started the MCP server again, and that does not know what it was called. A mailbox of the same
+/// folder that another window left is older.
+#[test]
+fn a_window_that_starts_another_server_keeps_its_mailbox() {
+    for (before, after) in [("", ""), ("one", "one"), ("one", "two"), ("", "two")] {
+        let place = Place::new();
+        let mut first = resumed(&place, "/src/web", "sdk-ts", "first");
+        let mut second = of_this_window(&place, before);
+        let mut api = apart(&place, "/src/api", "sdk-ts");
+        assert_eq!([first.name(), second.name()], ["web", "web-2"]);
+        api.works("send", json!({"to": "web-2", "text": "for the second"}));
+        first.end();
+        for name in ["web-2", "front", "front"] {
+            second.works("rename", json!({"name": name}));
+            second.end();
+            second = of_this_window(&place, after);
+            assert_eq!(second.name(), name, "{before:?}, {after:?}");
+        }
+        assert_eq!(second.inbox()["messages"].as_array().unwrap().len(), 1);
+    }
+}
+
+/// Another agent of the same window runs beside it, also while it is not back after a start of the node.
+#[test]
+fn a_second_server_of_a_window_gets_no_mailbox_that_is_in_use() {
+    let place = Place::new();
+    let mut one = of_this_window(&place, "");
+    one.works("rename", json!({"name": "front"}));
+    let mut two = of_this_window(&place, "");
+    assert_eq!(two.name(), "web-2");
+    two.end();
+    place.kill();
+    let mut two = of_this_window(&place, "");
+    assert_eq!(two.name(), "web-2");
+    let said = two.fails("rename", json!({"name": "front"}));
+    assert!(said.contains("front"), "{said}");
+    let mut three = of_this_window(&place, "");
+    assert_eq!(three.name(), "web-3");
+    assert_eq!(one.name(), "front");
 }
 
 /// It has ended, and only its parent has not looked yet.
@@ -2044,6 +2099,7 @@ async fn an_old_name_does_not_open_the_mailbox_of_a_session_that_runs() {
         conversation: None,
         window: None,
         agent: None,
+        shares_parent: false,
     };
     // Nor does it get it as a free one with a default name.
     let mut client = Client::connect(&place.folders).await.unwrap();
@@ -2072,6 +2128,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
             conversation: None,
             window: None,
             agent: None,
+            shares_parent: false,
         };
         let entered = ask(&mut client, &enter).await;
         assert_eq!(
@@ -2087,10 +2144,12 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         has_left(&place, "front").await;
     }
     // With a second one of the same process, nobody can tell which is whose.
+    let first = place.session("/src/web").await;
     let mut second = place.session("/src/web").await;
     let ops = Request::Rename("ops".parse().unwrap());
     assert_eq!(ask(&mut second, &ops).await, Reply::Renamed(Renamed::Done));
-    drop(second);
+    drop((first, second));
+    has_left(&place, "front").await;
     has_left(&place, "ops").await;
     let mut unsure = Client::connect(&place.folders).await.unwrap();
     let enter = Request::Enter {
@@ -2099,6 +2158,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         conversation: None,
         window: None,
         agent: None,
+        shares_parent: false,
     };
     let Reply::Entered(name) = ask(&mut unsure, &enter).await else {
         panic!("it did not enter");
@@ -2119,6 +2179,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         conversation: None,
         window: None,
         agent: None,
+        shares_parent: false,
     };
     ask(&mut new, &enter).await;
     assert_eq!(ask(&mut new, &Request::IsBack).await, Reply::IsBack(false));

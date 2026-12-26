@@ -10,9 +10,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use bark_node::{
-    Acked, BROADCAST_MAX, Broadcast, Client, ClientError, Folders, Load, Node, NodeError, Notices,
-    Outcome, Page, Presence, Process, Reason, Renamed, Reply, Request, Sent, SessionAddress,
-    Unread, Waiting, admit, store_key,
+    Acked, BROADCAST_MAX, Broadcast, Client, ClientError, Folders, Holder, Load, Node, NodeError,
+    Notices, Outcome, Page, Presence, Process, Reason, Renamed, Reply, Request, Sent,
+    SessionAddress, Unread, Waiting, admit, store_key,
 };
 use bark_proto::{MessageId, Refusal, SessionName, Text};
 use bark_store::{Comer, Store};
@@ -106,6 +106,7 @@ async fn enter(client: &mut Client, folder: &str, before: Option<&SessionName>) 
         conversation: None,
         window: None,
         agent: None,
+        shares_parent: false,
     };
     match client.ask(&request).await.unwrap() {
         Reply::Entered(name) => name,
@@ -255,6 +256,7 @@ async fn a_connection_speaks_only_for_its_own_mailbox() {
         conversation: None,
         window: None,
         agent: None,
+        shares_parent: false,
     };
     let reply = client.ask(&again).await.unwrap();
     assert!(matches!(reply, Reply::Failed(_)), "{reply:?}");
@@ -515,6 +517,7 @@ async fn a_folder_whose_name_is_not_unicode_has_a_mailbox_too() {
         conversation: None,
         window: None,
         agent: None,
+        shares_parent: false,
     };
     let reply = client.ask(&request).await.unwrap();
     assert_eq!(reply, Reply::Entered("caf".parse().unwrap()));
@@ -1737,6 +1740,7 @@ async fn resume(client: &mut Client, folder: &str, conversation: &str) -> Sessio
         conversation: Some(conversation.into()),
         window: None,
         agent: None,
+        shares_parent: false,
     };
     match client.ask(&request).await.unwrap() {
         Reply::Entered(name) => name,
@@ -1811,25 +1815,6 @@ async fn others(client: &mut Client) -> Vec<String> {
     }
 }
 
-/// Somebody wrote to that session, and it may come back.
-#[tokio::test]
-async fn a_new_session_never_gets_the_mail_of_a_closed_one() {
-    let root = tempfile::tempdir().unwrap();
-    let node = start(&folders(&root));
-    let (mut api, _) = node.session("/src/api").await;
-    let mut one = node.client().await;
-    assert_eq!(resume(&mut one, "/src/web", "1").await.as_str(), "web");
-    send(&mut api, "web", "for the first", None).await;
-    drop(one);
-    until(&mut api, "web", Presence::Away).await;
-    let mut two = node.client().await;
-    assert_eq!(resume(&mut two, "/src/web", "2").await.as_str(), "web-2");
-    assert!(inbox(&mut two).await.is_empty());
-    let mut one = node.client().await;
-    assert_eq!(resume(&mut one, "/src/web", "1").await.as_str(), "web");
-    assert_eq!(inbox(&mut one).await.len(), 1);
-}
-
 /// After a `/clear` it is the same session. Whoever goes on with the conversation from before gets it too.
 #[tokio::test]
 async fn both_conversations_of_a_session_that_was_cleared_lead_to_its_mailbox() {
@@ -1861,10 +1846,11 @@ async fn a_session_goes_to_the_mailbox_of_the_conversation_that_its_hook_names()
     let mut web = node.client().await;
     resume(&mut web, "/src/web", "1").await;
     send(&mut api, "web", "for the first", None).await;
-    drop(web);
-    until(&mut api, "web", Presence::Away).await;
-    let mut web = node.client().await;
+    // Both are of this process, which would get its mailbox back at once.
+    let old = std::mem::replace(&mut web, node.client().await);
     assert_eq!(resume(&mut web, "/src/web", "new").await.as_str(), "web-2");
+    drop(old);
+    until(&mut api, "web", Presence::Away).await;
     assert_eq!(went_to(&node).await, None);
     has_now(&node, "1").await;
     assert_eq!(inbox(&mut web).await.len(), 1);
@@ -1883,6 +1869,7 @@ async fn a_session_goes_to_the_mailbox_of_the_conversation_that_its_hook_names()
         conversation: Some("new".into()),
         window: None,
         agent: None,
+        shares_parent: false,
     };
     let entered = web.ask(&back).await.unwrap();
     assert_eq!(entered, Reply::Entered("web".parse().unwrap()));
@@ -1896,10 +1883,10 @@ async fn a_session_that_goes_on_with_another_conversation_leaves_its_mailbox_beh
     let node = start(&folders);
     let mut old = node.client().await;
     assert_eq!(resume(&mut old, "/src/web", "1").await.as_str(), "web");
-    drop(old);
-    until_away(&node, "web").await;
     let mut web = node.client().await;
     assert_eq!(resume(&mut web, "/src/web", "2").await.as_str(), "web-2");
+    drop(old);
+    until_away(&node, "web").await;
     send(&mut web, "web-2", "for the second", None).await;
     has_now(&node, "2").await;
     has_now(&node, "1").await;
@@ -1918,6 +1905,7 @@ async fn a_session_that_goes_on_with_another_conversation_leaves_its_mailbox_beh
         conversation: Some("2".into()),
         window: None,
         agent: None,
+        shares_parent: false,
     };
     let entered = web.ask(&back).await.unwrap();
     assert_eq!(entered, Reply::Entered("web".parse().unwrap()));
@@ -1934,10 +1922,10 @@ async fn what_a_session_got_and_asked_before_its_hook_spoke_goes_along() {
     let mut web = node.client().await;
     resume(&mut web, "/src/web", "1").await;
     has_now(&node, "1").await;
-    drop(web);
-    until(&mut api, "web", Presence::Away).await;
-    let mut web = node.client().await;
+    let old = std::mem::replace(&mut web, node.client().await);
     assert_eq!(resume(&mut web, "/src/web", "new").await.as_str(), "web-2");
+    drop(old);
+    until(&mut api, "web", Presence::Away).await;
     send(&mut api, "web-2", "in between", None).await;
     let asked = send(&mut web, "api", "a question", None).await;
     has_now(&node, "1").await;
@@ -1962,6 +1950,37 @@ async fn a_session_keeps_its_mailbox_while_that_of_its_conversation_is_in_use() 
     assert_eq!(went_to(&node).await, None);
     assert_eq!(inbox(&mut two).await.len(), 1);
     assert!(inbox(&mut one).await.is_empty());
+}
+
+/// Its program tells the conversation with each call, and has gone back to an older one. The answer to that
+/// call says where it is, so no hook has to.
+#[tokio::test]
+async fn a_session_says_itself_which_conversation_it_has_now() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut one, mut web) = (node.client().await, node.client().await);
+    assert_eq!(resume(&mut one, "/src/web", "1").await.as_str(), "web");
+    assert_eq!(resume(&mut web, "/src/web", "2").await.as_str(), "web-2");
+    let says = |conversation: &str| Request::Conversation(conversation.into());
+    for conversation in ["2", "2", "3", "2", "", &"x".repeat(101)] {
+        assert_eq!(web.ask(&says(conversation)).await.unwrap(), Reply::Noted);
+    }
+    // In use, so it stays.
+    assert_eq!(web.ask(&says("1")).await.unwrap(), Reply::Noted);
+    assert_eq!(web.ask(&says("3")).await.unwrap(), Reply::Noted);
+    drop(one);
+    until(&mut api, "web", Presence::Away).await;
+    send(&mut api, "web-2", "for the second", None).await;
+    let went = web.ask(&says("1")).await.unwrap();
+    assert_eq!(went, Reply::Entered("web".parse().unwrap()));
+    assert_eq!(went_to(&node).await, None);
+    assert!(inbox(&mut web).await.is_empty());
+    let back = web.ask(&says("3")).await.unwrap();
+    assert_eq!(back, Reply::Entered("web-2".parse().unwrap()));
+    assert_eq!(inbox(&mut web).await.len(), 1);
+    let nobody = node.client().await.ask(&says("1")).await;
+    assert!(matches!(nobody, Ok(Reply::Failed(_))), "{nobody:?}");
 }
 
 /// Two sessions go on with the same conversation. Others know each by its name, so it keeps that.
@@ -2032,7 +2051,13 @@ async fn a_session_from_before_the_system_started_again_has_ended() {
     drop(web);
     node.stop();
 
-    let earlier = own.stored().replace(this.trim(), "4f6147ba-6f13-414e-a419");
+    let holder = Holder {
+        session: own,
+        server: None,
+    };
+    let earlier = holder
+        .stored()
+        .replace(this.trim(), "4f6147ba-6f13-414e-a419");
     with(earlier).await;
     let node = start(&folders);
     let (mut web, _) = node.session("/src/web").await;
@@ -2102,6 +2127,7 @@ async fn if_the_name_it_had_is_taken_the_conversation_counts() {
             conversation: Some(conversation.into()),
             window: None,
             agent: None,
+            shares_parent: false,
         };
         let entered = client.ask(&request).await.unwrap();
         assert_eq!(entered, Reply::Entered(expected.parse().unwrap()));
@@ -2164,6 +2190,7 @@ async fn a_session_that_comes_back_by_name_keeps_the_newer_conversation() {
         conversation: Some("2".into()),
         window: None,
         agent: None,
+        shares_parent: false,
     };
     let entered = web.ask(&back).await.unwrap();
     assert_eq!(entered, Reply::Entered("web-2".parse().unwrap()));
@@ -2230,6 +2257,7 @@ async fn enter_as(client: &mut Client, folder: &str, before: Option<&str>, agent
         conversation: None,
         window: None,
         agent: agent.map(|it| it.parse().unwrap()),
+        shares_parent: false,
     };
     let entered = client.ask(&request).await.unwrap();
     assert!(matches!(entered, Reply::Entered(_)), "{entered:?}");
@@ -2438,6 +2466,7 @@ async fn a_node_of_an_older_bark_is_asked_again_without_the_agent() {
         conversation: Some("one".into()),
         window,
         agent: agent.map(|it| it.parse().unwrap()),
+        shares_parent: false,
     };
     let window = Process {
         pid: 42,

@@ -76,6 +76,7 @@ fn requests() -> Vec<Request> {
             conversation: None,
             window: None,
             agent: None,
+            shares_parent: false,
         },
         Request::Enter {
             folder: "/home/me".into(),
@@ -83,6 +84,7 @@ fn requests() -> Vec<Request> {
             conversation: Some("c1".into()),
             window: Some(PROCESS),
             agent: None,
+            shares_parent: false,
         },
         Request::Enter {
             folder: "/home/me".into(),
@@ -90,6 +92,7 @@ fn requests() -> Vec<Request> {
             conversation: Some("c1".into()),
             window: Some(PROCESS),
             agent: Some("codex".parse().unwrap()),
+            shares_parent: true,
         },
         Request::Send {
             to: vec![("api".parse().unwrap(), id(1))],
@@ -134,6 +137,7 @@ fn requests() -> Vec<Request> {
         },
         Request::Heard,
         Request::Agent("codex".parse().unwrap()),
+        Request::Conversation("c1".into()),
         Request::Unread { session: 42 },
         Request::Titled {
             session: 42,
@@ -173,6 +177,7 @@ fn requests() -> Vec<Request> {
             | Request::Wait { .. }
             | Request::Heard
             | Request::Agent(_)
+            | Request::Conversation(_)
             | Request::Unread { .. }
             | Request::Titled { .. }
             | Request::IsBack

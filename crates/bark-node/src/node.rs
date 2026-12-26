@@ -32,9 +32,9 @@ use crate::log::{self, log};
 use crate::machines::{self, Machines};
 use crate::sleep::{Clocks, Sleep};
 use crate::{
-    Config, ConfigError, Elsewhere, Exposed, FolderError, Folders, History, KeyError, LinkState,
-    Machine, Missed, NOT_KNOWN, Outcome, PairingCode, Process, Reply, Request, Status, Unread,
-    check, line, link_secret, open_private, signing_key, store_key,
+    Config, ConfigError, Elsewhere, Exposed, FolderError, Folders, History, Holder, KeyError,
+    LinkState, Machine, Missed, NOT_KNOWN, Outcome, PairingCode, Process, Reply, Request, Status,
+    Unread, check, line, link_secret, open_private, signing_key, store_key,
 };
 
 /// The most messages in one answer to `Request::Log`.
@@ -152,7 +152,10 @@ pub struct Node {
 
 struct Session {
     mailbox: SessionName,
+    /// What lasts as long as the session.
     process: Option<Process>,
+    /// What is on the other side of this connection.
+    server: Option<Process>,
     /// Whether it had this mailbox before it entered.
     is_back: bool,
     /// It has the mailbox of its window, and has not heard so.
@@ -167,6 +170,13 @@ struct Session {
     is_confirmed: bool,
 }
 
+impl Session {
+    fn holder(&self) -> Option<Holder> {
+        let server = self.server;
+        self.process.map(|session| Holder { session, server })
+    }
+}
+
 /// Claude Code's are UUIDs. In bytes.
 const CONVERSATION_MAX: usize = 100;
 
@@ -174,12 +184,18 @@ fn is_conversation(text: &str) -> bool {
     (1..=CONVERSATION_MAX).contains(&text.len())
 }
 
-/// The mailboxes of sessions that run, other than the one of this process. After a start of the node they come
+/// The mailboxes of sessions that run, other than the one that asks. After a start of the node they come
 /// back one by one, and until then nobody gets theirs.
-fn held(all: &[(SessionName, Process)], own: Option<Process>) -> Vec<SessionName> {
-    let others = all.iter().filter(|(_, its)| Some(*its) != own);
-    let running = others.filter(|(_, its)| its.runs());
-    running.map(|(name, _)| name.clone()).collect()
+fn held(all: &[(SessionName, Holder)], own: Option<Holder>) -> Vec<SessionName> {
+    let is_held = |its: &Holder| match own {
+        // The same window may run several MCP servers, each with a mailbox.
+        Some(own) if own.session == its.session => {
+            its.server != own.server && its.server.is_some_and(Process::runs)
+        }
+        _ => its.session.runs(),
+    };
+    let held = all.iter().filter(|(_, its)| is_held(its));
+    held.map(|(name, _)| name.clone()).collect()
 }
 
 struct Waiting {
@@ -498,23 +514,12 @@ impl Node {
             let _ = old.reply.send(Reply::Replaced);
         }
         let conversation = conversation.filter(|it| is_conversation(it));
-        if let Some(its) = self.newest_session(process) {
-            let is_new = conversation.is_some() && its.conversation != conversation;
-            let is_known = its.is_confirmed && !is_new;
-            its.is_confirmed |= conversation.is_some();
-            if is_new {
-                // After a `/clear` the agent knows nothing of what its hook has named.
-                its.named.clear();
-                its.conversation.clone_from(&conversation);
-            }
-            let mailbox = its.mailbox.clone();
-            if let Some(conversation) = &conversation
-                && !is_known
-                && let Err(error) = self.names(process, &mailbox, conversation, is_new).await
-            {
-                // It only gets another mailbox when it comes back, so it goes on.
-                log(&error.to_string());
-            }
+        if let Some(session) = self.newest(process)
+            && let Some(conversation) = conversation
+            && self.names(session, conversation).await.is_some()
+            && let Some(its) = self.sessions.get_mut(&session)
+        {
+            its.went_to = true;
         }
         self.wake().await;
     }
@@ -552,50 +557,71 @@ impl Node {
         let _ = reply.send(Reply::Rejected(why));
     }
 
-    /// A hook of the session in this mailbox has named its conversation, which is another one now if it
-    /// `is_new`. Then the session may have to go to the mailbox of that.
-    async fn names(
-        &mut self,
-        process: Process,
-        mailbox: &SessionName,
-        conversation: &str,
-        is_new: bool,
-    ) -> Result<(), StoreError> {
-        if !is_new {
-            return self.store.confirms(mailbox, conversation).await;
+    /// The session on this connection has this conversation now, as itself or its hook says. The mailbox where
+    /// it is from now on, if that is another one. After an error it goes on where it is.
+    async fn names(&mut self, session: u64, conversation: String) -> Option<SessionName> {
+        let its = self.sessions.get_mut(&session)?;
+        let is_new = its.conversation.as_ref() != Some(&conversation);
+        if !is_new && its.is_confirmed {
+            return None;
         }
-        let held = held(&self.processes().await?, Some(process));
-        let ended = Process::ENDED.stored();
-        let went = self.store.goes_on(mailbox, conversation, &held, &ended);
-        if let Some(name) = went.await? {
-            self.moved(mailbox, &name).await;
-            if let Some(session) = self.newest_session(process) {
-                session.went_to = true;
+        its.is_confirmed = true;
+        if is_new {
+            // After a `/clear` the agent knows nothing of what its hook has named.
+            its.named.clear();
+            its.conversation = Some(conversation.clone());
+        }
+        let (own, mailbox) = (its.holder(), its.mailbox.clone());
+        let went = match is_new {
+            true => self.goes_on(own, &mailbox, &conversation).await,
+            false => {
+                let confirms = self.store.confirms(&mailbox, &conversation).await;
+                confirms.map(|()| None)
             }
-        }
-        Ok(())
+        };
+        went.unwrap_or_else(|error| {
+            log(&error.to_string());
+            None
+        })
     }
 
-    /// Which process last had each mailbox, where that is known.
-    async fn processes(&self) -> Result<Vec<(SessionName, Process)>, StoreError> {
+    async fn goes_on(
+        &mut self,
+        own: Option<Holder>,
+        mailbox: &SessionName,
+        conversation: &str,
+    ) -> Result<Option<SessionName>, StoreError> {
+        let held = held(&self.holders().await?, own);
+        let ended = Holder::ENDED.stored();
+        let went = self.store.goes_on(mailbox, conversation, &held, &ended);
+        let went = went.await?;
+        if let Some(name) = &went {
+            self.moved(mailbox, name).await;
+        }
+        Ok(went)
+    }
+
+    /// Who had each mailbox last, where that is known.
+    async fn holders(&self) -> Result<Vec<(SessionName, Holder)>, StoreError> {
         let all = self.store.processes().await?.into_iter();
-        let all = all.filter_map(|(name, its)| Some((name, Process::restored(&its)?)));
+        let all = all.filter_map(|(name, its)| Some((name, Holder::restored(&its)?)));
         Ok(all.collect())
     }
 
-    /// For the session of this process, which is in the mailbox `from`.
+    /// For the session of this holder, which is in the mailbox `from`.
     async fn rename(
         &mut self,
         from: &SessionName,
         to: SessionName,
-        process: Option<Process>,
+        own: Option<Holder>,
     ) -> Result<Renamed, StoreError> {
         let mut renamed = self.store.rename(from, &to).await?;
-        if renamed == Renamed::Taken
-            && let Some(last) = self.last_in(&to).await?
-            && (Some(last) == process || !last.runs())
-        {
-            renamed = self.store.take_over(from, &to).await?;
+        if renamed == Renamed::Taken {
+            let all = self.holders().await?;
+            let is_known = all.iter().any(|(name, _)| *name == to);
+            if is_known && !held(&all, own).contains(&to) {
+                renamed = self.store.take_over(from, &to).await?;
+            }
         }
         if renamed == Renamed::Done {
             self.moved(from, &to).await;
@@ -629,17 +655,17 @@ impl Node {
     }
 
     /// The one mailbox among these that has no session now, if there is just one.
-    fn only_free(&self, mailboxes: Vec<(SessionName, Process)>) -> Option<SessionName> {
-        let names = mailboxes.into_iter().map(|(name, _)| name);
-        let is_free = |name: &SessionName| self.sessions.values().all(|its| its.mailbox != *name);
-        let mut free = names.filter(is_free);
-        free.next().filter(|_| free.next().is_none())
+    fn only_free(&self, mailboxes: &[SessionName]) -> Option<SessionName> {
+        let is_free = |name: &&SessionName| self.sessions.values().all(|its| its.mailbox != **name);
+        let mut free = mailboxes.iter().filter(is_free);
+        free.next().filter(|_| free.next().is_none()).cloned()
     }
 
     /// The process that last had this mailbox. After a start of the node it may run without being back.
     async fn last_in(&self, mailbox: &SessionName) -> Result<Option<Process>, StoreError> {
         let process = self.store.process_of(mailbox).await?;
-        Ok(process.and_then(|process| Process::restored(&process)))
+        let last = process.and_then(|process| Holder::restored(&process));
+        Ok(last.map(|last| last.session))
     }
 
     /// Whether the session of this process has to hear it. It hears it once.
@@ -866,6 +892,7 @@ impl Node {
                 conversation,
                 window,
                 agent,
+                shares_parent,
             } = request
             else {
                 return Ok(Reply::Failed("enter a mailbox first".into()));
@@ -879,24 +906,33 @@ impl Node {
                 ),
                 None => (None, false),
             };
-            let process = peer.pid.and_then(Process::parent);
-            let written = process.map(Process::stored);
-            let all = self.processes().await?;
-            let mut held = held(&all, process);
-            let (own, others): (Vec<_>, Vec<_>) =
-                all.into_iter().partition(|(_, its)| Some(*its) == process);
+            let server = peer.pid.and_then(Process::with);
+            let process = match shares_parent {
+                true => server,
+                false => peer.pid.and_then(Process::parent),
+            };
+            let holder = process.map(|session| Holder { session, server });
+            let written = holder.map(Holder::stored);
+            let all = self.holders().await?;
+            let mut held = held(&all, holder);
+            let (own, others): (Vec<_>, Vec<_>) = all
+                .into_iter()
+                .partition(|(_, its)| Some(its.session) == process);
+            let own = own.into_iter().map(|(name, _)| name);
+            let own: Vec<_> = own.filter(|name| !held.contains(name)).collect();
             // Its name from before may be nobody's or another's by now, if a hook renamed the mailbox. Then
             // it is the one of its process, if there is only one: a program may run several agents. An
             // older bark did not say which process it was.
+            let knew = before.is_some();
             let had = match before {
                 Some(before) if self.store.leads_to(&before).await?.is_some() => {
                     let last = self.last_in(&before).await?;
                     match last.is_none() || last == process {
                         true => Some(before),
-                        false => self.only_free(own),
+                        false => self.only_free(&own),
                     }
                 }
-                Some(_) => self.only_free(own),
+                Some(_) => self.only_free(&own),
                 None => None,
             };
             let its_own = match &had {
@@ -905,7 +941,7 @@ impl Node {
             };
             // A session that moved to the background left its mailbox in its window. It gets that when it
             // comes for the first time, and never later: what the window has then may be somebody else's.
-            let mut its_window = others.iter().filter(|(_, its)| Some(*its) == window);
+            let mut its_window = others.iter().filter(|(_, its)| Some(its.session) == window);
             let left = match (its_window.next(), its_window.next()) {
                 (Some((left, _)), None) if is_first && had.is_none() && its.is_none() => {
                     self.store.is_in(folder, left).await?.then_some(left)
@@ -928,6 +964,8 @@ impl Node {
                 before: had.as_ref(),
                 conversation: conversation.as_deref(),
                 held: &held,
+                // It said which one it had. If that did not lead there, a guess could be that of another agent.
+                own: if knew { &[] } else { &own },
                 process: written.as_deref(),
                 agent: agent.as_ref(),
             };
@@ -938,6 +976,7 @@ impl Node {
             let session = Session {
                 mailbox: name.clone(),
                 process,
+                server,
                 is_back,
                 went_on,
                 went_to: false,
@@ -1032,13 +1071,21 @@ impl Node {
                 self.store.says(&name, &agent).await?;
                 Ok(Reply::Noted)
             }
+            Request::Conversation(conversation) => {
+                let went = match is_conversation(&conversation) {
+                    true => self.names(number, conversation).await,
+                    false => None,
+                };
+                self.wake().await;
+                Ok(went.map_or(Reply::Noted, Reply::Entered))
+            }
             Request::Rename(to) => {
                 if to.passes_for_another() {
                     let reason = format!("a session named {to} could pass for somebody else");
                     return Ok(Reply::Rejected(reason));
                 }
-                let process = self.sessions.get(&number).and_then(|its| its.process);
-                Ok(Reply::Renamed(self.rename(&name, to, process).await?))
+                let own = self.sessions.get(&number).and_then(Session::holder);
+                Ok(Reply::Renamed(self.rename(&name, to, own).await?))
             }
             Request::Send {
                 to,
