@@ -130,19 +130,21 @@ pub fn setup(write: bool, program: &Path) -> Result<Said> {
         Server::Current { enabled: false } => {
             // Codex reads more files than the user's, and any of them may say it.
             let off = toml::Value::Boolean(false);
-            let off = |entry: toml::Table| entry.get("enabled") == Some(&off);
-            let there = entry(&settings).is_ok_and(|entry| entry.is_some_and(off));
+            let off = |entry: &toml::Table| entry.get("enabled") == Some(&off);
             // Setup does not turn it on: somebody turned it off.
-            return Ok(Said::same(if there {
-                format!(
+            return Ok(Said::same(match entry(&settings) {
+                Ok(Some(entry)) if off(&entry) => format!(
                     "bark is already in Codex, but turned off there: its server has `enabled = false` in \
                     {file}.\n"
-                )
-            } else {
-                format!(
+                ),
+                Ok(_) => format!(
                     "bark is already in Codex, but turned off, and not by {file}: another file that \
                     Codex reads says so.\n"
-                )
+                ),
+                Err(why) => format!(
+                    "bark is already in Codex, but turned off. bark cannot tell whether {file} says so, \
+                    which {why}.\n"
+                ),
             }));
         }
         Server::Old { command } => {
@@ -192,14 +194,15 @@ pub fn setup(write: bool, program: &Path) -> Result<Said> {
     )))
 }
 
-/// What the user's file has for the server `bark`, if anything, or why that cannot be said.
+/// What the user's file has for the server `bark`, if anything, or why that cannot be said. No file has
+/// nothing.
 ///
 /// Only a file is read, and only as far as such a file is ever long: a pipe under that name would never end,
 /// and a start of a file is not what it holds.
 fn entry(settings: &Path) -> std::result::Result<Option<toml::Table>, String> {
     let text = match read_file(settings, LONGEST) {
         Ok(Some(text)) => text,
-        Ok(None) => return Err("is not there".into()),
+        Ok(None) => return Ok(None),
         Err(NotRead::NotAFile) => return Err("is not a file".into()),
         Err(NotRead::TooLong) => return Err("is too long for a file of Codex".into()),
         Err(NotRead::Failed(error)) => return Err(format!("cannot be read ({error})")),
@@ -226,17 +229,21 @@ fn still(what: &str, asked: &[impl AsRef<str>]) -> Box<dyn std::error::Error> {
 /// somebody set for the old one would be gone. `codex mcp get` shows only some of it, so this reads the file.
 /// A file holds no defaults: whatever the entry has beyond what `add` writes is somebody's.
 fn stays(settings: &Path, command: &str) -> Option<String> {
+    let file = path(settings);
     // Codex reads more files than this one. Nobody here has seen what `add` does to an entry from another.
-    let elsewhere = |why: &str| {
-        let settings = path(settings);
-        Some(format!(
-            "Codex does not have it from {settings}, which {why}"
-        ))
-    };
+    let elsewhere = |why: &str| Some(format!("Codex does not have it from {file}, which {why}"));
     let entry = match entry(settings) {
         Ok(Some(entry)) if starts(&entry, command) => entry,
+        Ok(None) if matches!(settings.try_exists(), Ok(false)) => {
+            return elsewhere("is not there");
+        }
         Ok(_) => return elsewhere("has no such entry"),
-        Err(why) => return elsewhere(&why),
+        // It may be in there.
+        Err(why) => {
+            return Some(format!(
+                "bark cannot tell whether Codex has it from {file}, which {why}"
+            ));
+        }
     };
     let own = |(name, value): &(&String, &toml::Value)| match name.as_str() {
         "command" | "args" => false,
