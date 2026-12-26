@@ -8,13 +8,13 @@ use std::io::{self, IsTerminal as _, Write as _};
 use std::process::ExitCode;
 
 use bark_node::{NOT_INSTALLED, NOTHING_TO_DO};
-
 use rustix::termios::{QueueSelector, tcflush};
 
 use crate::agents::{AGENTS, Agent};
 use crate::extension::{self, Look};
 use crate::report::Done;
-use record::{Record, Stands, looked, set};
+pub use record::Stands;
+use record::{absent, kept, looked, set};
 
 /// What somebody asked of `bark setup`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,78 +32,65 @@ pub fn setup(agent: Option<&str>, does: Does) -> Done {
     }
 }
 
-/// One part, by its name. Whoever names it has read what it would do, so nothing is asked, and how it ends is
-/// its own word. Only how to go on is bark's to say, since the part does not know how it was named.
+/// One part, by its name. Whoever names it has read what it would do, so nothing is asked, and a fault ends with
+/// the number of the part. Only how to go on is bark's to say, since the part does not know how it was named.
 fn one(part: &str, does: Does) -> Done {
     let code = match does {
         Does::Show => {
             let code = extension::waits(part, &["setup"])?;
-            return Ok(match code {
-                0 => {
-                    looked(part, Stands::NotIn);
-                    print(&format!(
-                        "\n`bark setup {part} --write` adds what is missing, and `bark setup {part} --remove` \
-                        takes it out again.\n"
-                    ))?;
-                    ExitCode::SUCCESS
-                }
+            let stands = match code {
+                0 => Stands::NotIn,
                 // Two that are no fault. Which one it is, the part has said.
-                NOTHING_TO_DO => {
-                    looked(part, Stands::In);
-                    ExitCode::SUCCESS
-                }
-                NOT_INSTALLED => {
-                    looked(part, Stands::NotFound);
-                    ExitCode::SUCCESS
-                }
-                code => code.into(),
-            });
-        }
-        Does::Write => {
-            let code = extension::waits(part, &["setup", "--write"])?;
+                NOTHING_TO_DO => Stands::In,
+                NOT_INSTALLED => Stands::NotFound,
+                code => return Ok(code.into()),
+            };
+            looked(part, stands);
             if code == 0 {
-                set(part, Stands::In);
-            } else {
-                after(part);
+                print(&format!("\n{}", adds(&format!("bark setup {part}"))))?;
             }
-            code
+            0
         }
-        Does::Remove => {
-            match extension::waits(part, &["setup", "--remove"])? {
-                // Also where neither bark nor the agent program was there: somebody said that they do not want it.
-                0 | NOT_INSTALLED => {
-                    set(part, Stands::NotWanted);
-                    0
-                }
-                code => code,
+        Does::Write => writes(part).0?,
+        Does::Remove => match extension::waits(part, &["setup", "--remove"])? {
+            // Also where neither bark nor the agent program was there: somebody said that they do not want it.
+            0 | NOT_INSTALLED => {
+                set(part, Stands::NotWanted);
+                0
             }
-        }
+            code => code,
+        },
     };
     Ok(code.into())
 }
 
-/// A part that was asked to add bark ended with a fault. It may have done all, or half, or nothing: it is asked
-/// once more how it stands now. Whether bark is in after that, where it is known.
-fn after(part: &str) -> Option<bool> {
-    let stands = match extension::looks(part) {
-        Look::In(_) => Stands::In,
-        Look::Plan(_) => Stands::NotIn,
-        Look::NotFound => Stands::NotFound,
-        Look::Cannot(_) => return None,
-    };
-    set(part, stands);
-    Some(stands == Stands::In)
+/// How to go on from the plan of one part.
+fn adds(setup: &str) -> String {
+    format!("`{setup} --write` adds what is missing, and `{setup} --remove` takes it out again.\n")
 }
 
-/// For `bark status`: each agent program that is on this computer now, and that setup never saw bark in. Somebody
-/// installed it since, or never said yes, or added bark in another way: so it says no more than that setup had
-/// something to add. Nothing is started for it: it is what the file says,
-/// and looking again or taking bark out ends the line.
+/// Has a part add bark. How it ended, and whether bark is known to be in after that. With a fault it may have done
+/// all, or half, or nothing: so it is asked once more how it stands now.
+fn writes(part: &str) -> (Result<u8, Box<dyn std::error::Error>>, bool) {
+    let ended = extension::waits(part, &["setup", "--write"]);
+    let stands = match ended {
+        Ok(0) => Some(Stands::In),
+        _ => extension::looks(part).stands(),
+    };
+    if let Some(stands) = stands {
+        set(part, stands);
+    }
+    (ended, stands == Some(Stands::In))
+}
+
+/// For `bark status`: each agent program that is on this computer now, and that bark was not in by what setup kept.
+/// Somebody installed it since, or never said yes, or added bark in another way: so it says no more than that setup
+/// has something to add. Nothing is started for it: it is what the file says, and looking again or taking bark out
+/// ends the line.
 pub fn missing() -> String {
-    let kept = Record::read();
     let path = std::env::var_os("PATH");
     let lines = AGENTS.iter().filter_map(|agent| {
-        let was_out = matches!(kept.of(agent.word)?, Stands::NotIn | Stands::NotFound);
+        let was_out = matches!(kept(agent.word)?, Stands::NotIn | Stands::NotFound);
         let word = agent.word;
         (was_out && bark_node::on_path(agent.program, path.as_deref()).is_some()).then(|| {
             format!(
@@ -142,19 +129,17 @@ fn all(does: Does) -> Done {
     let mut is_in = Vec::new();
     let mut plans = Vec::new();
     for agent in parts {
-        match extension::looks(agent.word) {
-            Look::NotFound => looked(agent.word, Stands::NotFound),
+        let look = extension::looks(agent.word);
+        if let Some(stands) = look.stands() {
+            looked(agent.word, stands);
+        }
+        match look {
+            Look::Plan(plan) => plans.push((agent, plan)),
+            Look::In(line) => is_in.push(line),
+            Look::NotFound => {}
             Look::Cannot(why) => {
                 leaves(agent, &why);
                 left.push(agent);
-            }
-            Look::In(line) => {
-                looked(agent.word, Stands::In);
-                is_in.push(line);
-            }
-            Look::Plan(plan) => {
-                looked(agent.word, Stands::NotIn);
-                plans.push((agent, plan));
             }
         }
     }
@@ -178,22 +163,19 @@ fn all(does: Does) -> Done {
 fn how(plans: &[(&'static Agent, String)], whole: bool) -> String {
     let word = plans[0].0.word;
     match (plans, whole) {
-        ([_], true) => "`bark setup --write` adds what is missing, and `bark setup --remove` takes it out again.\n".into(),
+        ([_], true) => adds("bark setup"),
+        ([_], false) => adds(&format!("bark setup {word}")),
         (_, true) => format!(
             "`bark setup --write` adds all of it, and `bark setup --remove` takes it out again. With a name it is \
             only that one: `bark setup {word} --write`.\n"
         ),
-        ([_], false) => format!(
-            "`bark setup {word} --write` adds what is missing, and `bark setup {word} --remove` takes it out \
-            again.\n"
-        ),
         (_, false) => {
-            let each = plans.iter().map(|(agent, _)| format!("`bark setup {} --write`", agent.word));
-            let each: Vec<_> = each.collect();
-            let each: Vec<_> = each.iter().map(String::as_str).collect();
+            let each = plans
+                .iter()
+                .map(|(agent, _)| format!("`bark setup {} --write`", agent.word));
             format!(
                 "{} add what is shown here, each its own. With `--remove` they take it out again.\n",
-                list(&each)
+                list(each)
             )
         }
     }
@@ -205,22 +187,17 @@ fn remove(parts: &[&Agent], mut well: bool) -> Done {
     // Whether there was anything to say, of any of them.
     let mut some = !well;
     for agent in parts {
-        match extension::removes(agent.word) {
-            Ok(NOT_INSTALLED) => {
-                // Bark is not in it, whatever was kept. Not that somebody does not want it there: nobody named it.
-                if Record::read().of(agent.word) != Some(Stands::NotWanted) {
-                    set(agent.word, Stands::NotFound);
-                }
-                continue;
-            }
-            Ok(0) => set(agent.word, Stands::NotWanted),
-            Ok(_) => well = false,
-            Err(why) => {
-                fault(&format!("bark: {why}"));
-                well = false;
-            }
+        let code = extension::removes(agent.word).unwrap_or_else(|why| {
+            fault(&format!("bark: {why}"));
+            1
+        });
+        some |= code != NOT_INSTALLED;
+        well &= matches!(code, 0 | NOT_INSTALLED);
+        match code {
+            0 => set(agent.word, Stands::NotWanted),
+            NOT_INSTALLED => absent(agent.word),
+            _ => {}
         }
-        some = true;
     }
     match some {
         true => Ok(ended(well)),
@@ -279,11 +256,11 @@ fn write(
         io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal();
     if asks {
         print(&shows(plans, !is_in.is_empty()))?;
-        let names: Vec<_> = plans.iter().map(|(agent, _)| agent.name).collect();
+        let names = list(plans.iter().map(|(agent, _)| agent.name));
         // What was typed until now was no answer to this. Before the question stands there, and not after it: an
         // answer to it may come at once.
         let _ = tcflush(io::stdin(), QueueSelector::IFlush);
-        print(&format!("Add bark to {}? [y/N] ", list(&names)))?;
+        print(&format!("Add bark to {names}? [y/N] "))?;
         let mut answer = String::new();
         // No answer, such as at the end of the input, is no yes.
         let _ = io::stdin().read_line(&mut answer);
@@ -307,38 +284,40 @@ fn write(
             tell(&format!("== {}\n\n", agent.name));
         }
         // The yes was for what was shown, and that may be a while ago.
-        let now = match asks {
-            true => again(agent, plan),
-            false => Again::Same,
-        };
-        match now {
-            Again::Same => match extension::waits(agent.word, &["setup", "--write"]) {
-                Ok(0) => {
-                    set(agent.word, Stands::In);
-                    came.added.push(agent.name);
-                }
-                ended => {
-                    if let Err(why) = ended {
-                        fault(&format!("bark: {why}"));
-                    }
-                    // Where the part cannot say it now, nobody may be told that bark is in.
-                    if after(agent.word).unwrap_or(false) {
-                        came.added.push(agent.name);
-                        came.odd.push(agent.name);
-                    } else {
-                        came.failed.push(*agent);
-                    }
-                }
-            },
-            Again::In(line) => {
+        let stays = match asks.then(|| extension::looks(agent.word)) {
+            Some(Look::In(line)) => {
                 looked(agent.word, Stands::In);
                 tell(&line);
                 came.added.push(agent.name);
+                None
             }
-            Again::Other(why) => {
-                leaves(agent, &why);
-                came.failed.push(*agent);
+            Some(Look::Plan(now)) if now != *plan => {
+                Some("its plan has changed since it was shown, so nothing changed there".to_owned())
             }
+            Some(Look::NotFound) => Some(format!(
+                "`{}` is not on the PATH any more, so nothing changed there",
+                agent.program
+            )),
+            Some(Look::Cannot(why)) => Some(why),
+            None | Some(Look::Plan(_)) => {
+                let (ended, is_in) = writes(agent.word);
+                let well = matches!(ended, Ok(0));
+                if let Err(why) = ended {
+                    fault(&format!("bark: {why}"));
+                }
+                match is_in {
+                    true => came.added.push(agent.name),
+                    false => came.failed.push(*agent),
+                }
+                if is_in && !well {
+                    came.odd.push(agent.name);
+                }
+                None
+            }
+        };
+        if let Some(why) = stays {
+            leaves(agent, &why);
+            came.failed.push(*agent);
         }
         if titles {
             tell("\n");
@@ -349,43 +328,15 @@ fn write(
         sum.push(came.said());
     }
     if !left.is_empty() {
-        let names: Vec<_> = left.iter().map(|agent| agent.name).collect();
-        let (was, reasons) = match left {
-            [_] => ("was", "its reason is"),
-            _ => ("were", "their reasons are"),
-        };
-        sum.push(format!("{} {was} left out: {reasons} above.", list(&names)));
+        let names = list(left.iter().map(|agent| agent.name));
+        let was = if left.len() == 1 { "was" } else { "were" };
+        sum.push(format!("{names} {was} left out: {}.", reasons(left.len())));
     }
     if !sum.is_empty() {
         let above = if titles { "" } else { "\n" };
         tell(&format!("{above}{}\n", sum.join(" ")));
     }
     Ok(left.is_empty() && came.failed.is_empty() && came.odd.is_empty())
-}
-
-/// How a part stands right before it would write.
-enum Again {
-    /// It would still do what was shown.
-    Same,
-    /// Somebody else has done it by now. Its line about that.
-    In(String),
-    /// It would do something else, or cannot say.
-    Other(String),
-}
-
-fn again(agent: &Agent, plan: &str) -> Again {
-    match extension::looks(agent.word) {
-        Look::Plan(now) if now == plan => Again::Same,
-        Look::Plan(_) => {
-            Again::Other("its plan has changed since it was shown, so nothing changed there".into())
-        }
-        Look::In(line) => Again::In(line),
-        Look::NotFound => Again::Other(format!(
-            "`{}` is not on the PATH any more, so nothing changed there",
-            agent.program
-        )),
-        Look::Cannot(why) => Again::Other(why),
-    }
 }
 
 /// What came of all the parts together.
@@ -399,46 +350,40 @@ struct Came {
 }
 
 impl Came {
+    /// Where bark is in now and where not, and where to read why.
     fn said(&self) -> String {
-        let said = stands(&self.added, &self.failed);
-        let reasons = match self.odd.as_slice() {
-            [] => return said,
-            [_] => "its reason is",
-            _ => "their reasons are",
+        let added = list(self.added.iter().copied());
+        let names = list(self.failed.iter().map(|agent| agent.name));
+        let why = reasons(self.failed.len());
+        let how = match self.failed.as_slice() {
+            [one] => format!("`bark setup {} --write` adds it", one.word),
+            _ => "`bark setup --write` adds them".into(),
         };
-        format!(
-            "{said} In {} not all went well: {reasons} above.",
-            list(&self.odd)
-        )
+        let mended = format!("{why}. When that is mended, {how}.");
+        let mut said = match (self.added.is_empty(), self.failed.is_empty()) {
+            (_, true) => format!("bark is in {added} now."),
+            (true, false) => format!("bark is not in {names}: {mended}"),
+            (false, false) => format!("bark is in {added} now, but not in {names}: {mended}"),
+        };
+        if !self.odd.is_empty() {
+            let (odd, why) = (list(self.odd.iter().copied()), reasons(self.odd.len()));
+            said += &format!(" In {odd} not all went well: {why}.");
+        }
+        said
     }
 }
 
-/// Where bark is in now and where not.
-fn stands(added: &[&str], failed: &[&Agent]) -> String {
-    let names: Vec<_> = failed.iter().map(|agent| agent.name).collect();
-    let mended = match failed {
-        [] => String::new(),
-        [one] => format!(
-            ": its reason is above. When that is mended, `bark setup {} --write` adds it.",
-            one.word
-        ),
-        _ => {
-            ": their reasons are above. When that is mended, `bark setup --write` adds them.".into()
-        }
-    };
-    match (added, failed) {
-        (_, []) => format!("bark is in {} now.", list(added)),
-        ([], _) => format!("bark is not in {}{mended}", list(&names)),
-        _ => {
-            let (added, names) = (list(added), list(&names));
-            format!("bark is in {added} now, but not in {names}{mended}")
-        }
+fn reasons(of: usize) -> &'static str {
+    match of {
+        1 => "its reason is above",
+        _ => "their reasons are above",
     }
 }
 
 /// `A`, `A and B`, `A, B and C`.
-fn list(names: &[&str]) -> String {
-    match names {
+fn list(names: impl Iterator<Item = impl Into<String>>) -> String {
+    let names: Vec<String> = names.map(Into::into).collect();
+    match names.as_slice() {
         [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => names.concat(),
     }

@@ -1,7 +1,6 @@
 //! What `bark setup` learned of each agent program when it last looked, in one small file. `bark status` reads it,
 //! and says where bark is still missing.
 
-use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
@@ -9,15 +8,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bark_node::Folders;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-
-use crate::agents::AGENTS;
 
 /// Of this form. A file with another number is of another bark, and is as none.
 const VERSION: u64 = 1;
 
-/// How bark stands in one agent program.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// How bark stands in one agent program, by its word in the file.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Stands {
     In,
     /// The agent program is there, and bark is not in it.
@@ -28,41 +27,26 @@ pub enum Stands {
     NotWanted,
 }
 
-const WORDS: [(Stands, &str); 4] = [
-    (Stands::In, "in"),
-    (Stands::NotIn, "not_in"),
-    (Stands::NotFound, "not_found"),
-    (Stands::NotWanted, "not_wanted"),
-];
-
-/// By bark's word for each agent program. One that setup never learned anything of has none.
-pub struct Record(BTreeMap<&'static str, Stands>);
-
-impl Record {
-    /// What the file holds. Missing, broken, of another bark, or with a word that this bark does not know: so
-    /// much of it is as if it were not there. It is only what was true when somebody last looked.
-    pub fn read() -> Self {
-        let agents = file().map(|file| agents(&file)).unwrap_or_default();
-        let known = AGENTS.iter().filter_map(|agent| {
-            let said = agents.get(agent.word)?.as_str()?;
-            let stands = WORDS.iter().find(|(_, word)| *word == said)?.0;
-            Some((agent.word, stands))
-        });
-        Self(known.collect())
-    }
-
-    pub fn of(&self, word: &str) -> Option<Stands> {
-        self.0.get(word).copied()
-    }
+/// What the file holds of this agent program. A file that is missing, broken or of another bark holds nothing, and
+/// neither does a word that this bark does not know. It is only what was true when somebody last looked.
+pub fn kept(word: &str) -> Option<Stands> {
+    Stands::deserialize(agents(&file().ok()?).get(word)?).ok()
 }
 
 /// What a look found. It never takes away that bark is in: the look may be from a shell that does not find the agent
 /// program, and a plan may only renew something. And where somebody took bark out, one that still finds it missing
 /// changes nothing: they know, and `bark status` is not to remind them.
 pub fn looked(word: &str, stands: Stands) {
-    let was = Record::read().of(word);
-    if stands == Stands::In || !matches!(was, Some(Stands::In | Stands::NotWanted)) {
+    if stands == Stands::In || !matches!(kept(word), Some(Stands::In | Stands::NotWanted)) {
         set(word, stands);
+    }
+}
+
+/// Neither bark nor the agent program is there: a part said so that was asked to take bark out. Unlike a look, it
+/// knows that bark is not in. But nobody named it, so nobody said that they do not want bark there.
+pub fn absent(word: &str) {
+    if kept(word) != Some(Stands::NotWanted) {
+        set(word, Stands::NotFound);
     }
 }
 
@@ -99,11 +83,7 @@ fn agents(file: &Path) -> Map<String, Value> {
 /// Writes the file whole: a new one for this user only, then by its name in the place of the old one.
 fn write(file: &Path, word: &str, stands: Stands) -> std::io::Result<()> {
     let mut agents = agents(file);
-    for (it, said) in WORDS {
-        if it == stands {
-            agents.insert(word.to_owned(), json!(said));
-        }
-    }
+    agents.insert(word.to_owned(), json!(stands));
     let text = json!({"version": VERSION, "agents": agents}).to_string() + "\n";
     if let Some(folder) = file.parent() {
         // The node makes it so too, when it starts first.

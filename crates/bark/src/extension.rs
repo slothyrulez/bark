@@ -16,6 +16,7 @@ use bark_node::{
 };
 
 use crate::private::{Names, own_version, shown};
+use crate::setup::Stands;
 
 /// How long an extension may take to say which one it is. For how its agent program is set up it has
 /// `STATE_PATIENCE`, which the extensions know too.
@@ -120,6 +121,18 @@ pub enum Look {
     NotFound,
     /// It could not say, and why.
     Cannot(String),
+}
+
+impl Look {
+    /// How bark stands there by this answer.
+    pub fn stands(&self) -> Option<Stands> {
+        match self {
+            Self::Plan(_) => Some(Stands::NotIn),
+            Self::In(_) => Some(Stands::In),
+            Self::NotFound => Some(Stands::NotFound),
+            Self::Cannot(_) => None,
+        }
+    }
 }
 
 /// Asks an extension, which [`version`] has shown to be one, what its `setup` would do. For when bark asks all

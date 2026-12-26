@@ -592,7 +592,6 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
     // Without a Claude Code, and with nothing of bark's to take out, `--remove` has a number of its own. Not where
     // it has something else to say: bark, which asks every part, keeps quiet about that number.
     let bin = user.root.path().join("bin");
-    let claude = fs::read_to_string(bin.join("claude")).unwrap();
     fs::remove_file(bin.join("claude")).unwrap();
     let removes = || {
         let ran = user.setup(BARK, &["--remove"]);
@@ -605,12 +604,10 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
     let (code, said) = removes();
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("also runs bark"), "{said}");
-    user.claude(claude.trim_start_matches("#!/bin/sh\n"));
 
     // There is no Claude Code, and nothing is to do: nobody misses it.
     fs::write(user.servers(), server.to_string()).unwrap();
     fs::write(user.settings(), settings.to_string()).unwrap();
-    fs::remove_file(user.root.path().join("bin/claude")).unwrap();
     assert_eq!(shows(&user), same);
     // It is missed where the server has to change: one sentence, and that is no fault. And where the files
     // cannot be read: what they hold is nothing to somebody without a Claude Code.

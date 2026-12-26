@@ -204,10 +204,7 @@ exit "$(cat "$dir/$what.code" 2>/dev/null || echo 0)"
     fn at_terminal(&self, args: &[&str], typed: Option<&str>) -> Seen {
         let terminal = Terminal::new();
         let mut command = self.command(args);
-        command
-            .stdin(terminal.end())
-            .stdout(terminal.end())
-            .stderr(terminal.end());
+        terminal.gives(&mut command);
         let typed: Vec<_> = typed.iter().map(|typed| (ASKS, *typed)).collect();
         let mut seen = terminal.run(&mut command, &typed);
         seen.terminal = unhurried(&seen.terminal);
@@ -717,8 +714,7 @@ fn a_part_that_is_missing_or_not_of_this_bark() {
     assert!(parts.calls("codex").is_empty());
 }
 
-/// Taking it out needs no question. Each part that has its agent program is asked in turn, and one that fails
-/// does not stop the next.
+/// Taking it out needs no question. Every part is asked in turn, and one that fails does not stop the next.
 #[test]
 fn it_is_taken_out_of_all_of_them_without_a_question() {
     let parts = Parts::new(&["claude", "codex", "agy"]);
@@ -836,6 +832,22 @@ fn by_name_it_is_one_part_and_no_question() {
     );
     assert_eq!(parts.kept(), record(&[("codex", "not_wanted")]));
 
+    // Something ended it after it had put bark in: how it stands is asked again, as without a name.
+    fs::remove_file(parts.record()).unwrap();
+    parts.is_new("codex");
+    parts.does(
+        "codex",
+        "write",
+        "echo 3 > \"$dir/plan.code\"\nkill -KILL $$\n",
+    );
+    let (shown, faults, code) = parts.run(&["codex", "--write"]);
+    let ended = "bark: `bark-codex` was ended before it was done, by signal 9\n";
+    assert_eq!(
+        (shown.as_str(), faults.as_str(), code),
+        ("", ended, Some(1))
+    );
+    assert_eq!(parts.kept(), record(&[("codex", "in")]));
+
     // Nobody else was asked anything.
     assert!(parts.calls("claude").is_empty());
     assert!(parts.calls("agy").is_empty());
@@ -951,10 +963,9 @@ fn each_word_is_kept_at_once_and_alone() {
     assert_eq!(parts.kept(), all);
 
     // Also a word of a bark that knows one more.
-    let more = json!({"version": 1, "agents": {"dog": "in"}}).to_string();
-    fs::write(parts.record(), more).unwrap();
+    fs::write(parts.record(), record(&[("dog", "in")]).to_string()).unwrap();
     parts.run(&["codex"]);
-    let kept = json!({"version": 1, "agents": {"dog": "in", "codex": "not_in"}});
+    let kept = record(&[("dog", "in"), ("codex", "not_in")]);
     assert_eq!(parts.kept(), kept);
 
     // Stopped while the second part works.
@@ -973,10 +984,7 @@ fn what_was_typed_before_the_question_is_no_answer() {
     parts.does("claude", "plan", "sleep 2\n");
     let terminal = Terminal::new();
     let mut command = parts.command(&["--write"]);
-    command
-        .stdin(terminal.end())
-        .stdout(terminal.end())
-        .stderr(terminal.end());
+    terminal.gives(&mut command);
     let early = ("bark: waiting for bark-claude\n", "y\n");
     let seen = terminal.run(&mut command, &[early, (ASKS, "n\n")]);
     assert!(

@@ -62,6 +62,15 @@ impl Terminal {
         self.theirs.try_clone().unwrap().into()
     }
 
+    /// The program's side for all three, as when somebody starts it by hand.
+    #[track_caller]
+    pub fn gives(&self, command: &mut Command) {
+        command
+            .stdin(self.end())
+            .stdout(self.end())
+            .stderr(self.end());
+    }
+
     /// Runs the program to its end. Each of `typed` is a text that the terminal must show first, and what is typed
     /// then: so an answer comes after its question, as from somebody who reads.
     #[track_caller]

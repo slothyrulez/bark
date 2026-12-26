@@ -1442,10 +1442,7 @@ fn the_real_parts_of_two_agent_programs_go_together() {
         .replace("/home/you", home.root.path().to_str().unwrap());
     let terminal = Terminal::new();
     let mut command = setup(&["--write"]);
-    command
-        .stdin(terminal.end())
-        .stdout(terminal.end())
-        .stderr(terminal.end());
+    terminal.gives(&mut command);
     let seen = terminal.run(&mut command, &[("[y/N] ", "y\n")]);
     assert_eq!(seen.terminal, example);
     assert_eq!(seen.status.code(), Some(0));
