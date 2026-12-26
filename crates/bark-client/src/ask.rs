@@ -24,6 +24,11 @@ pub const ASK_SLACK: Duration = GRACE.saturating_add(Duration::from_millis(500))
 /// with [`state_fits`] when it is built.
 pub const STATE_PATIENCE: Duration = Duration::from_secs(10);
 
+/// How long bark waits for an extension to say whether it would wake a session, which is `wake --ask`.
+pub const WOULD_WAKE_PATIENCE: Duration = Duration::from_secs(5);
+/// And to wake one, which is `wake`. As long as for `state`: it asks its agent program too.
+pub const WAKE_PATIENCE: Duration = Duration::from_secs(10);
+
 /// How long an extension may take for `state` at most, as the page for extensions says: a second less than
 /// bark waits, for the start of the extension itself.
 pub const STATE_WITHIN: Duration = STATE_PATIENCE.saturating_sub(Duration::from_secs(1));
@@ -90,6 +95,17 @@ pub enum Unanswered {
 /// in its group: a child may hold its output open. A child that moved to a group of its own stays. So the answer
 /// comes at the latest [`ASK_SLACK`] after `patience`, whatever the program does.
 pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Answer, Unanswered> {
+    ask_while(command, patience, most, &|| true)
+}
+
+/// As [`ask`], and only while `goes_on` says so: when whoever asks ends, the program must not run on without
+/// it. Then it is ended as when `patience` is over.
+pub fn ask_while(
+    command: &mut Command,
+    patience: Duration,
+    most: usize,
+    goes_on: &dyn Fn() -> bool,
+) -> Result<Answer, Unanswered> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -107,7 +123,7 @@ pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Ans
     let until = Instant::now() + patience;
     let ended = loop {
         match child.try_wait() {
-            Ok(None) if Instant::now() < until => std::thread::sleep(INTERVAL),
+            Ok(None) if Instant::now() < until && goes_on() => std::thread::sleep(INTERVAL),
             Ok(ended) => break ended,
             Err(_) => break None,
         }

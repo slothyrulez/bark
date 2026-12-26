@@ -7,6 +7,7 @@ mod server;
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::net::UnixListener;
+use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -153,7 +154,8 @@ fn a_test_counts_only_when_the_hook_has_heard_it() {
     assert_eq!(web.name(), "web");
     let mut api = Other::new(&place);
     for is_killed in [false, true] {
-        let mut deaf = hook(&place, "wait").spawn().unwrap();
+        // In a process group of its own: a Mac may send a hangup to the whole group of a stopped process.
+        let mut deaf = hook(&place, "wait").process_group(0).spawn().unwrap();
         api.until_web_listens();
         let pid = rustix::process::Pid::from_child(&deaf);
         kill_process(pid, Signal::STOP).unwrap();

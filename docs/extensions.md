@@ -29,6 +29,8 @@ starts the extension in the folder that its user is in, which may be a project w
 | `setup` | What bark needs in the agent program, or that nothing is missing. It changes nothing | 0, 3 or 4, or 1 with the reason on stderr: see below |
 | `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
 | `setup --remove` | What it took out, or that there was nothing | 0 or 4, or 1 with the reason on stderr: see below |
+| `wake --ask` | Nothing that bark reads | 0 if it wakes sessions, 3 if it would but its user turned that off, 5 if not yet, anything else if it does not |
+| `wake` | Nothing that bark reads | 0 if the session was told that it has mail, 3 if its user turned that off, 5 if it cannot for now, anything else if it could not |
 
 An extension may have more commands. `bark setup <agent>` starts `bark-<agent> --bark … setup`, with `--write` or `--remove` if
 it has one, after it has asked that file for `--version`. `bark hook` starts `bark-claude`, without asking first, and there the
@@ -128,8 +130,8 @@ So an extension without its agent program still looks into the files that it can
 
 - **It takes out what is bark's, and names the rest with its file**: a server or a hook of somebody else that has bark's name or
   runs bark stays, and does not keep bark's own from going out. That is the same with and without the agent program, and also
-  when it ends with 1. Where the agent program does not tell from which file it has something, as Codex, it says that it is from
-  another file than the usual one.
+  when bark's own cannot go. Where the agent program does not tell from which file it has something, as Codex, it says that it is
+  from another file than the usual one.
 - **It has the agent program take out only what it has seen to be bark's.** `codex mcp remove bark` takes out whatever has that
   name, so `bark-codex` first looks whose it is in the file that this changes.
 - **It takes out what it can without the agent program**, such as hooks, before it says that the rest is still there.
@@ -178,6 +180,49 @@ $ bark-codex state
 agent: 0.180.0
 Server: missing
 ```
+
+## `wake`
+
+A session of Claude Code is woken by a hook, which waits at the node while the session is idle. An agent program without such
+a hook does not hear from bark that mail has come. Its extension can tell it, if the agent program has a way to put a line into
+a session that runs. No extension that comes with bark does that yet.
+
+- **bark asks once whether it does: `wake --ask`.** After the first tool call of a session, its `bark mcp` asks the extension
+  of its agent program. With 0, `bark mcp` waits at the node for the mail of the session, and `who` tells other sessions that
+  a message wakes it. With anything else it does not wait, and the extension is never asked to wake. 3 says that it would, but
+  its user turned that off.
+- **5 is "not yet: ask again".** For an extension that needs something from the session before it can wake it. bark asks again
+  after a later tool call, at most once a minute. `wake` may end with it too, when what it needs is gone. Then `who` says no
+  longer that a message wakes the session, and bark asks `--ask` again when a minute is over. For that it needs a tool call
+  since it asked the last time, and one from before the `wake` counts too. When `--ask` then ends with 0, the mail that came
+  wakes the session. Do not end so if you never wake: bark would start you again for as long as the session works.
+- **A `wake` that does not start counts as 5.** An update may have taken the file away for a moment. Nobody was told, so bark
+  asks again in the same way. If the file still does not start then, bark asks no more in this `bark mcp`.
+- **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds, as for
+  `--version` before it. No answer by then counts as 5, because the computer may only have been busy. When a signal ends
+  `bark mcp` meanwhile, bark does not end the extension: one that hangs then runs on.
+- **Any other answer is asked for once in each `bark mcp`.** A session that runs does not notice that waking was turned on later.
+  The next one does.
+- **The session may be at work when `wake` comes.** bark does not know whether it is idle.
+- **`wake` says that there is mail, and no more.** It gets no word of a message: not who wrote, and not how many there are.
+  What the extension puts into the session is a fixed sentence of its own, which sends the agent to its inbox. The agent may
+  read it days later, or when the inbox is empty again: the sentence must be true then too.
+- **`--thread <id>` names the conversation**, for an agent program whose tool calls say in `_meta` from which one they come,
+  as those of Codex do with `threadId`. It has the form of a UUID, and comes with `wake --ask` and with `wake`. When a call
+  named none, or two calls named different ones, bark does not know which conversation to wake: it does not ask the extension,
+  and wakes nobody. `who` then says no longer that a message wakes the session.
+- **0 means that the session was told.** Then bark does not ask again before the session has listed its inbox: until then it
+  knows that there is mail. After any other end but 3 and 5, the mail that came stays in the inbox, and only mail that comes
+  later makes bark ask again. After 3, bark does not ask any more.
+- **What it starts ends with it.** When `wake` ends, with 0 too, bark ends what it left running, as far as that has not left the
+  extension's group of processes. So tell the session before you end, and leave that to no helper.
+- **Within 10 seconds.** Then bark ends the extension, and with it what the extension started, as for `state`. That is no 5: it
+  may have told the session already, so only mail that comes later makes bark ask again. bark also ends it when `bark mcp` ends
+  meanwhile, because the agent program closed it or ended it with a signal. The mail then wakes the session when it comes back,
+  so a session may be told twice. bark cannot end the extension when `bark mcp` is killed. So give the agent program a limit of
+  your own.
+- **A `bark mcp` whose extension wakes ends on `HUP`, `INT` and `TERM`,** also when it was started with one of them ignored, as
+  `nohup` does. Every other one leaves the signals as they were.
 
 ## What bark makes of it
 
