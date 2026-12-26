@@ -1,8 +1,7 @@
 //! The MCP server of one session. It keeps nothing but a connection to the node.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, PoisonError};
+use std::sync::{Arc, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bark_node::{
@@ -27,8 +26,24 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// program that bark does not know. Empty before the handshake. A later handshake changes nothing.
 type Said = Arc<OnceLock<Option<AgentName>>>;
 
-/// The mailbox where the session is since its last call, if the agent does not know yet.
-type WentTo = Arc<std::sync::Mutex<Option<SessionName>>>;
+/// What the agent does not know yet about its mailbox. Not in `Session`, because that is locked while the node
+/// is asked, and an answer that is ready must not wait for the next one.
+#[derive(Clone, Default)]
+struct News(Arc<std::sync::Mutex<Unheard>>);
+
+#[derive(Default)]
+struct Unheard {
+    /// The session moved to the background with it.
+    went_on: bool,
+    /// The session is in this one since its last call.
+    went_to: Option<SessionName>,
+}
+
+impl News {
+    fn unheard(&self) -> MutexGuard<'_, Unheard> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
@@ -36,8 +51,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         Some(folder) => folder.into(),
         None => std::env::current_dir()?,
     };
-    let went_on = Arc::new(AtomicBool::new(false));
-    let went_to = WentTo::default();
+    let news = News::default();
     let said = Said::default();
     let session = Arc::new(Mutex::new(Session {
         folders: Folders::locate(|name| std::env::var_os(name))?,
@@ -46,8 +60,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         name: None,
         moved: None,
         conversation: Conversation::default(),
-        went_on: Arc::clone(&went_on),
-        went_to: Arc::clone(&went_to),
+        news: news.clone(),
         agent: Arc::clone(&said),
         used_after: None,
         client: None,
@@ -57,7 +70,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if is_interactive() {
         tokio::spawn(stay(Arc::clone(&session)));
     }
-    tools::serve(session, went_on, went_to, said).await
+    tools::serve(session, news, said).await
 }
 
 /// Keeps the session in its mailbox, before it calls a tool and after the node was started again.
@@ -160,10 +173,7 @@ struct Session {
     /// It came back to another mailbox, and the agent does not know yet.
     moved: Option<SessionName>,
     conversation: Conversation,
-    /// It moved to the background, and the agent does not know yet. Shared, because `Session` is locked while
-    /// the node is asked, and an answer that is ready must not wait for the next one.
-    went_on: Arc<AtomicBool>,
-    went_to: WentTo,
+    news: News,
     /// Shared, because the handshake does not wait for `Session` either.
     agent: Said,
     /// The job to which its session had moved when it last got a mailbox. So somebody uses it again.
@@ -212,23 +222,15 @@ impl Session {
                 self.client = Some(client);
                 return Err(Failure::Cancelled);
             }
-            let client = match self.names(client).await {
-                Ok(client) => Some(client),
+            match self.names(client).await {
+                Ok(client) => match self.ask_over(client, request).await {
+                    Ok(reply) => return known(reply, asked),
+                    // It would say the same again.
+                    Err(error @ ClientError::OtherVersion) => return Err(failed(error, !reads)),
+                    Err(_) => asked = !reads,
+                },
                 Err(error @ ClientError::OtherVersion) => return Err(failed(error, false)),
-                Err(_) => None,
-            };
-            let reply = match client {
-                Some(client) => Some(self.ask_over(client, request).await),
-                None => None,
-            };
-            match reply {
-                None => {}
-                Some(Ok(reply)) => return known(reply, asked),
-                // It would say the same again.
-                Some(Err(error @ ClientError::OtherVersion)) => {
-                    return Err(failed(error, !reads));
-                }
-                Some(Err(_)) => asked = !reads,
+                Err(_) => {}
             }
         }
         let before = self.name.clone();
@@ -270,7 +272,7 @@ impl Session {
         // An older node says that it does not know this, and the session stays where it is.
         if let Reply::Entered(name) = client.ask(&asked).await? {
             self.name = Some(name.clone());
-            *self.went_to.lock().unwrap_or_else(PoisonError::into_inner) = Some(name);
+            self.news.unheard().went_to = Some(name);
         }
         self.conversation.heard = Some(conversation);
         self.conversation.is_new = false;
@@ -332,7 +334,7 @@ impl Session {
         let name = match client.ask(&enter).await? {
             Reply::Entered(name) => name,
             Reply::WentOn(name) => {
-                self.went_on.store(true, Ordering::Relaxed);
+                self.news.unheard().went_on = true;
                 name
             }
             other => return Err(unexpected(other)),

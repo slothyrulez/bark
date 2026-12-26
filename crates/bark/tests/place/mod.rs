@@ -265,3 +265,18 @@ impl Drop for Place {
         let _ = &self.root;
     }
 }
+
+/// This test starts a session in `/src/web`, before any node runs.
+pub async fn enter_here(store: &mut bark_store::Store) -> bark_proto::SessionName {
+    let session = bark_node::Holder {
+        session: bark_node::Process::with(std::process::id().cast_signed()).unwrap(),
+        server: None,
+    };
+    let session = session.stored();
+    let comer = bark_store::Comer {
+        process: Some(&session),
+        ..bark_store::Comer::default()
+    };
+    let folder = Path::new("/src/web");
+    store.enter_as(folder, &comer).await.unwrap()
+}

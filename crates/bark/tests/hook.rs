@@ -470,26 +470,14 @@ fn whatever_is_wrong_it_never_rejects_a_prompt() {
 /// As if the user, or an agent through its shell, had paired this machine while the node was off.
 #[tokio::test]
 async fn before_a_prompt_it_says_that_a_machine_was_paired() {
-    use bark_node::{Holder, Process};
     use bark_proto::SigningKey;
-    use bark_store::{Comer, Partner, Store};
+    use bark_store::{Partner, Store};
     let place = Place::new();
     place.folders.prepare().unwrap();
     let key = bark_node::store_key(&place.folders, None).unwrap();
     let own = bark_node::signing_key(&place.folders, None).unwrap();
     let mut store = Store::open(&place.folders.database(), &key).await.unwrap();
-    // This test starts the session, as the one before.
-    let session = Holder {
-        session: Process::with(std::process::id().cast_signed()).unwrap(),
-        server: None,
-    };
-    let session = session.stored();
-    let comer = Comer {
-        process: Some(&session),
-        ..Comer::default()
-    };
-    let folder = std::path::Path::new("/src/web");
-    store.enter_as(folder, &comer).await.unwrap();
+    place::enter_here(&mut store).await;
     let partner = |machine: u8| Partner {
         machine: SigningKey::from_bytes(&[machine; 32]).machine_key(),
         link: [machine; 32],
@@ -519,10 +507,7 @@ async fn before_a_prompt_it_says_that_a_machine_was_paired() {
 
 /// A session of `/src/web` that goes on with that conversation, as after `claude --resume`.
 fn resumed(place: &Place, conversation: &str) -> Server {
-    let mut command = Command::new(BARK);
-    command.arg("mcp").envs(place.environment());
-    as_claude(&mut command, "cli", "/src/web").env("CLAUDE_CODE_SESSION_ID", conversation);
-    Server::session(command)
+    Server::of_this_window(place, "/src/web", "cli", conversation)
 }
 
 /// `claude --continue`: its MCP server is told a conversation that nobody has. The hook is there first, knows the
@@ -530,25 +515,19 @@ fn resumed(place: &Place, conversation: &str) -> Server {
 #[test]
 fn a_session_whose_hook_knows_better_gets_the_mailbox_of_that_conversation() {
     let place = Place::new();
-    let mut elsewhere = Command::new("sh");
-    elsewhere
-        .args(["-c", "\"$0\" mcp; exit", BARK])
-        .envs(place.environment());
-    as_claude(&mut elsewhere, "cli", "/src/web").env("CLAUDE_CODE_SESSION_ID", "one");
-    let mut one = Server::session(elsewhere);
+    let mut one = Server::of_another_window(&place, "/src/web", "cli", "one");
     assert_eq!(one.name(), "web");
     let mut api = Other::new(&place);
-    api.0
-        .works("send", json!({"to": "web", "text": "for the first"}));
+    api.send("for the first");
     one.end();
-    let mut waits = hook(&place, "wait")
+    let waits = hook(&place, "wait")
         .env("CLAUDE_CODE_SESSION_ID", "one")
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(300));
     let mut web = resumed(&place, "wrong");
     assert_eq!(web.name(), "web");
-    assert_eq!(waits.wait().unwrap().code(), Some(2));
+    assert_eq!(end(waits).0, Some(2));
     assert_eq!(web.inbox()["messages"].as_array().unwrap().len(), 1);
 }
 

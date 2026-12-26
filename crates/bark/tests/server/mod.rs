@@ -68,6 +68,32 @@ impl Server {
         server
     }
 
+    /// Of this process, which stands for a window that starts one MCP server after another.
+    pub fn of_this_window(place: &Place, folder: &str, entry: &str, conversation: &str) -> Self {
+        let mut command = Command::new(BARK);
+        command.arg("mcp");
+        Self::resumed(command, place, folder, entry, conversation)
+    }
+
+    /// Of a process of its own, as each Claude Code is.
+    pub fn of_another_window(place: &Place, folder: &str, entry: &str, conversation: &str) -> Self {
+        let mut command = Command::new("sh");
+        command.args(["-c", "\"$0\" mcp; exit", BARK]);
+        Self::resumed(command, place, folder, entry, conversation)
+    }
+
+    fn resumed(
+        mut command: Command,
+        place: &Place,
+        folder: &str,
+        entry: &str,
+        conversation: &str,
+    ) -> Self {
+        command.envs(place.environment());
+        as_claude(&mut command, entry, folder).env("CLAUDE_CODE_SESSION_ID", conversation);
+        Self::session(command)
+    }
+
     pub fn end(mut self) {
         drop(self.input.take());
         ended(&mut self.child);

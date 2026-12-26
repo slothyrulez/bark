@@ -152,10 +152,8 @@ pub struct Node {
 
 struct Session {
     mailbox: SessionName,
-    /// What lasts as long as the session.
-    process: Option<Process>,
-    /// What is on the other side of this connection.
-    server: Option<Process>,
+    /// What lasts as long as the session, and what is on the other side of this connection.
+    holder: Option<Holder>,
     /// Whether it had this mailbox before it entered.
     is_back: bool,
     /// It has the mailbox of its window, and has not heard so.
@@ -171,9 +169,8 @@ struct Session {
 }
 
 impl Session {
-    fn holder(&self) -> Option<Holder> {
-        let server = self.server;
-        self.process.map(|session| Holder { session, server })
+    fn process(&self) -> Option<Process> {
+        self.holder.map(|its| its.session)
     }
 }
 
@@ -187,15 +184,18 @@ fn is_conversation(text: &str) -> bool {
 /// The mailboxes of sessions that run, other than the one that asks. After a start of the node they come
 /// back one by one, and until then nobody gets theirs.
 fn held(all: &[(SessionName, Holder)], own: Option<Holder>) -> Vec<SessionName> {
-    let is_held = |its: &Holder| match own {
+    let held = all.iter().filter(|(_, its)| is_held(its, own));
+    held.map(|(name, _)| name.clone()).collect()
+}
+
+fn is_held(its: &Holder, own: Option<Holder>) -> bool {
+    match own {
         // The same window may run several MCP servers, each with a mailbox.
         Some(own) if own.session == its.session => {
             its.server != own.server && its.server.is_some_and(Process::runs)
         }
         _ => its.session.runs(),
-    };
-    let held = all.iter().filter(|(_, its)| is_held(its));
-    held.map(|(name, _)| name.clone()).collect()
+    }
 }
 
 struct Waiting {
@@ -523,10 +523,8 @@ impl Node {
         }
         if let Some(session) = self.newest(process)
             && let Some(conversation) = conversation
-            && self.names(session, conversation).await.is_some()
-            && let Some(its) = self.sessions.get_mut(&session)
         {
-            its.went_to = true;
+            self.names(session, conversation, true).await;
         }
         self.wake().await;
     }
@@ -565,8 +563,14 @@ impl Node {
     }
 
     /// The session on this connection has this conversation now, as itself or its hook says. The mailbox where
-    /// it is from now on, if that is another one. After an error it goes on where it is.
-    async fn names(&mut self, session: u64, conversation: String) -> Option<SessionName> {
+    /// it is from now on, if that is another one. Its hook `tells` the agent then, or whoever asked does. After an
+    /// error it goes on where it is.
+    async fn names(
+        &mut self,
+        session: u64,
+        conversation: String,
+        tells: bool,
+    ) -> Option<SessionName> {
         let its = self.sessions.get_mut(&session)?;
         let is_new = its.conversation.as_ref() != Some(&conversation);
         if !is_new && its.is_confirmed {
@@ -578,7 +582,7 @@ impl Node {
             its.named.clear();
             its.conversation = Some(conversation.clone());
         }
-        let (own, mailbox) = (its.holder(), its.mailbox.clone());
+        let (own, mailbox) = (its.holder, its.mailbox.clone());
         let went = match is_new {
             true => self.goes_on(own, &mailbox, &conversation).await,
             false => {
@@ -586,10 +590,16 @@ impl Node {
                 confirms.map(|()| None)
             }
         };
-        went.unwrap_or_else(|error| {
+        let went = went.unwrap_or_else(|error| {
             log(&error.to_string());
             None
-        })
+        });
+        if went.is_some()
+            && let Some(its) = self.sessions.get_mut(&session)
+        {
+            its.went_to |= tells;
+        }
+        went
     }
 
     async fn goes_on(
@@ -623,12 +633,11 @@ impl Node {
         own: Option<Holder>,
     ) -> Result<Renamed, StoreError> {
         let mut renamed = self.store.rename(from, &to).await?;
-        if renamed == Renamed::Taken {
-            let all = self.holders().await?;
-            let is_known = all.iter().any(|(name, _)| *name == to);
-            if is_known && !held(&all, own).contains(&to) {
-                renamed = self.store.take_over(from, &to).await?;
-            }
+        if renamed == Renamed::Taken
+            && let Some(its) = self.last_in(&to).await?
+            && !is_held(&its, own)
+        {
+            renamed = self.store.take_over(from, &to).await?;
         }
         if renamed == Renamed::Done {
             self.moved(from, &to).await;
@@ -661,24 +670,16 @@ impl Node {
         Ok(named)
     }
 
-    /// The one mailbox among these that has no session now, if there is just one.
-    fn only_free(&self, mailboxes: &[SessionName]) -> Option<SessionName> {
-        let is_free = |name: &&SessionName| self.sessions.values().all(|its| its.mailbox != **name);
-        let mut free = mailboxes.iter().filter(is_free);
-        free.next().filter(|_| free.next().is_none()).cloned()
-    }
-
-    /// The process that last had this mailbox. After a start of the node it may run without being back.
-    async fn last_in(&self, mailbox: &SessionName) -> Result<Option<Process>, StoreError> {
-        let process = self.store.process_of(mailbox).await?;
-        let last = process.and_then(|process| Holder::restored(&process));
-        Ok(last.map(|last| last.session))
+    /// Who had this mailbox last. After a start of the node that may run without being back.
+    async fn last_in(&self, mailbox: &SessionName) -> Result<Option<Holder>, StoreError> {
+        let last = self.store.process_of(mailbox).await?;
+        Ok(last.and_then(|last| Holder::restored(&last)))
     }
 
     /// Whether the session of this process has to hear it. It hears it once.
     fn hears_that_it_went_on(&mut self, process: Process) -> bool {
         let mut sessions = self.sessions.values_mut();
-        sessions.any(|its| its.process == Some(process) && std::mem::take(&mut its.went_on))
+        sessions.any(|its| its.process() == Some(process) && std::mem::take(&mut its.went_on))
     }
 
     /// The mailbox that the session of this process has now, if it has to hear it. It hears it once.
@@ -714,7 +715,7 @@ impl Node {
     /// Its newest connection, because an MCP server may be started again.
     fn newest(&self, of: Process) -> Option<u64> {
         let its = self.sessions.iter();
-        let its = its.filter(|(_, session)| session.process == Some(of));
+        let its = its.filter(|(_, session)| session.process() == Some(of));
         its.map(|(number, _)| *number).max()
     }
 
@@ -859,7 +860,7 @@ impl Node {
             return Ok(Reply::Version(crate::VERSION.clone()));
         }
         if let Request::Processes = request {
-            let known = |session: &Session| Some((session.mailbox.clone(), session.process?));
+            let known = |session: &Session| Some((session.mailbox.clone(), session.process()?));
             let processes = self.sessions.values().filter_map(known);
             return Ok(Reply::Processes(processes.collect()));
         }
@@ -906,19 +907,27 @@ impl Node {
             };
             let folder = Path::new(&folder);
             let conversation = conversation.filter(|it| is_conversation(it));
-            let (its, is_first) = match &conversation {
-                Some(conversation) => (
-                    self.store.mailbox_of(folder, conversation).await?,
-                    !self.store.has_come(conversation).await?,
-                ),
-                None => (None, false),
-            };
             let server = peer.pid.and_then(Process::with);
             let process = match shares_parent {
                 true => server,
                 false => peer.pid.and_then(Process::parent),
             };
             let holder = process.map(|session| Holder { session, server });
+            // Its hook may have been there first, and knows better.
+            let hook = process.and_then(|process| self.waiting.get(&process));
+            let hook = hook.filter(|hook| !hook.reply.is_closed());
+            let by_hook = hook.and_then(|hook| hook.conversation.clone());
+            let conversation = match before {
+                None => by_hook.clone().or(conversation),
+                Some(_) => conversation,
+            };
+            let is_first = match &conversation {
+                Some(its) => {
+                    !self.store.has_come(its).await?
+                        && self.store.mailbox_of(folder, its).await?.is_none()
+                }
+                None => false,
+            };
             let written = holder.map(Holder::stored);
             let all = self.holders().await?;
             let mut held = held(&all, holder);
@@ -927,30 +936,23 @@ impl Node {
                 .partition(|(_, its)| Some(its.session) == process);
             let own = own.into_iter().map(|(name, _)| name);
             let own: Vec<_> = own.filter(|name| !held.contains(name)).collect();
-            // Its name from before may be nobody's or another's by now, if a hook renamed the mailbox. Then
-            // it is the one of its process, if there is only one: a program may run several agents. An
-            // older bark did not say which process it was.
-            let knew = before.is_some();
-            let had = match before {
-                Some(before) if self.store.leads_to(&before).await?.is_some() => {
-                    let last = self.last_in(&before).await?;
-                    match last.is_none() || last == process {
-                        true => Some(before),
-                        false => self.only_free(&own),
-                    }
+            // Its name from before may be nobody's or another's by now, if a hook renamed the mailbox. An older
+            // bark did not say which process it was.
+            let its_own = match &before {
+                Some(before) => {
+                    let last = self.last_in(before).await?.map(|its| its.session);
+                    let is_its = last.is_none() || last == process;
+                    let leads_to = self.store.leads_to(before).await?;
+                    leads_to.filter(|_| is_its)
                 }
-                Some(_) => self.only_free(&own),
                 None => None,
             };
-            let its_own = match &had {
-                Some(had) => self.store.leads_to(had).await?,
-                None => None,
-            };
+            let is_lost = before.is_some() && its_own.is_none();
             // A session that moved to the background left its mailbox in its window. It gets that when it
             // comes for the first time, and never later: what the window has then may be somebody else's.
             let mut its_window = others.iter().filter(|(_, its)| Some(its.session) == window);
             let left = match (its_window.next(), its_window.next()) {
-                (Some((left, _)), None) if is_first && had.is_none() && its.is_none() => {
+                (Some((left, _)), None) if is_first && before.is_none() => {
                     self.store.is_in(folder, left).await?.then_some(left)
                 }
                 _ => None,
@@ -968,22 +970,24 @@ impl Node {
                 held.retain(|name| name != left);
             }
             let comer = Comer {
-                before: had.as_ref(),
+                before: before.as_ref().filter(|_| !is_lost),
                 conversation: conversation.as_deref(),
                 held: &held,
-                // It said which one it had. If that did not lead there, a guess could be that of another agent.
-                own: if knew { &[] } else { &own },
+                own: &own,
+                is_lost,
                 process: written.as_deref(),
                 agent: agent.as_ref(),
             };
             let name = self.store.enter_as(folder, &comer).await?;
             let went_on = left == Some(&name);
             let mailbox = self.store.leads_to(&name).await?;
-            let is_back = its_own.is_some() && its_own == mailbox;
+            let is_back = match is_lost {
+                true => own.contains(&name),
+                false => its_own.is_some() && its_own == mailbox,
+            };
             let session = Session {
                 mailbox: name.clone(),
-                process,
-                server,
+                holder,
                 is_back,
                 went_on,
                 went_to: false,
@@ -992,21 +996,15 @@ impl Node {
                 is_confirmed: false,
             };
             self.sessions.insert(number, session);
-            // The hook may have been there first, and knows better.
-            let hook = process.and_then(|process| self.waiting.get(&process));
-            if let Some(conversation) = hook.and_then(|hook| hook.conversation.clone())
-                && let Some(name) = self.names(number, conversation).await
-            {
-                if let Some(session) = self.sessions.get_mut(&number) {
-                    session.went_to = is_back;
-                }
-                self.wake().await;
-                return Ok(Reply::Entered(name));
-            }
+            // Who is back takes the name that it gets now for its own, and would not tell the agent.
+            let went = match by_hook {
+                Some(conversation) => self.names(number, conversation, is_back).await,
+                None => None,
+            };
             self.wake().await;
-            return Ok(match went_on {
-                true => Reply::WentOn(name),
-                false => Reply::Entered(name),
+            return Ok(match went {
+                None if went_on => Reply::WentOn(name),
+                went => Reply::Entered(went.unwrap_or(name)),
             });
         };
         match request {
@@ -1091,10 +1089,9 @@ impl Node {
             }
             Request::Conversation(conversation) => {
                 let went = match is_conversation(&conversation) {
-                    true => self.names(number, conversation).await,
+                    true => self.names(number, conversation, false).await,
                     false => None,
                 };
-                self.wake().await;
                 Ok(went.map_or(Reply::Noted, Reply::Entered))
             }
             Request::Rename(to) => {
@@ -1102,7 +1099,7 @@ impl Node {
                     let reason = format!("a session named {to} could pass for somebody else");
                     return Ok(Reply::Rejected(reason));
                 }
-                let own = self.sessions.get(&number).and_then(Session::holder);
+                let own = self.sessions.get(&number).and_then(|its| its.holder);
                 Ok(Reply::Renamed(self.rename(&name, to, own).await?))
             }
             Request::Send {

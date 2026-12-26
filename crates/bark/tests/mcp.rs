@@ -1935,12 +1935,7 @@ fn apart(place: &Place, folder: &str, entry: &str) -> Server {
 }
 
 fn resumed(place: &Place, folder: &str, entry: &str, conversation: &str) -> Server {
-    let mut command = Command::new("sh");
-    command
-        .args(["-c", "\"$0\" mcp; exit", BARK])
-        .envs(place.environment());
-    as_claude(&mut command, entry, folder).env("CLAUDE_CODE_SESSION_ID", conversation);
-    Server::session(command)
+    Server::of_another_window(place, folder, entry, conversation)
 }
 
 #[test]
@@ -2003,10 +1998,7 @@ fn a_session_that_runs_keeps_its_mailbox() {
 
 /// A session of this process, which stands for a window that starts one MCP server after another.
 fn of_this_window(place: &Place, conversation: &str) -> Server {
-    let mut command = Command::new(BARK);
-    command.arg("mcp").envs(place.environment());
-    as_claude(&mut command, "sdk-ts", "/src/web").env("CLAUDE_CODE_SESSION_ID", conversation);
-    Server::session(command)
+    Server::of_this_window(place, "/src/web", "sdk-ts", conversation)
 }
 
 /// Somebody wrote to that session, and it may come back.
@@ -2346,8 +2338,13 @@ fn who_over(session: &mut Server, line: &mut Line) -> String {
         "params": {"name": "who", "arguments": {}}});
     session.write(&call.to_string());
     assert_eq!(line.any(), Request::Who);
+    answers_who(session, line, "web")
+}
+
+/// The node was asked for `who`, and says that nobody else is there.
+fn answers_who(session: &mut Server, line: &mut Line, name: &str) -> String {
     line.say(&Reply::Who {
-        name: "web".parse().unwrap(),
+        name: name.parse().unwrap(),
         others: vec![],
     });
     assert_eq!(line.any(), Request::Elsewhere);
@@ -2652,27 +2649,17 @@ fn an_older_node_hears_a_conversation_once_and_the_next_node_again() {
         session.write(&call.to_string());
     };
     let is = |conversation: &str| Request::Conversation(conversation.into());
-    let said = Reply::Who {
-        name: "here".parse().unwrap(),
-        others: vec![],
-    };
     asks(&mut session, "one");
     let mut line = Line(BufReader::new(stub.accept()));
     let mut heard = vec![before_it_asks(&mut line, "here")];
     for thread in ["one", "two", "two"] {
-        line.say(&said);
-        assert_eq!(line.any(), Request::Elsewhere);
-        line.say(&Reply::Elsewhere(vec![]));
-        session.line();
+        answers_who(&mut session, &mut line, "here");
         asks(&mut session, thread);
         heard.push(before_it_asks(&mut line, "here"));
     }
     let expected = [vec![is("one"), is("one")], vec![], vec![is("two")], vec![]];
     assert_eq!(heard, expected);
-    line.say(&said);
-    assert_eq!(line.any(), Request::Elsewhere);
-    line.say(&Reply::Elsewhere(vec![]));
-    session.line();
+    answers_who(&mut session, &mut line, "here");
 
     drop((line, stub.watch.take()));
     asks(&mut session, "three");

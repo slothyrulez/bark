@@ -829,6 +829,42 @@ async fn a_window_with_another_agent_program_does_not_get_the_mailbox() {
     }
 }
 
+/// It says a name that leads nowhere, as after a renaming that nobody told it. Its window knows better than a
+/// conversation from before a `/clear`. But if that had several, one could be that of another agent.
+#[tokio::test]
+async fn a_session_that_lost_its_mailbox_gets_the_only_one_of_its_window() {
+    let mut node = Node::new().await;
+    for conversation in ["one", "two", "three"] {
+        node.resume("/src/web", conversation).await;
+    }
+    node = node.reopen().await;
+    let (both, folder) = ([name("web-2"), name("web-3")], Path::new("/src/web"));
+    for (own, expected) in [(&both[..1], "web-2"), (&both, "web"), (&[], "web")] {
+        let comer = Comer {
+            conversation: Some("one"),
+            own,
+            is_lost: true,
+            ..Comer::default()
+        };
+        let entered = node.store.enter_as(folder, &comer).await;
+        assert_eq!(entered.unwrap(), name(expected), "{own:?}");
+        node.leave(expected).await;
+    }
+}
+
+/// Otherwise nobody could tell which one it leads to.
+#[tokio::test]
+async fn a_conversation_has_one_mailbox_in_each_folder() {
+    let mut node = Node::new().await;
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    assert_eq!(node.resume("/src/web", "window").await, "web-2");
+    let left = name("web-2");
+    let comes = node.store.comes("one", Some("background"), Some(&left));
+    comes.await.unwrap();
+    let its = node.store.mailbox_of(Path::new("/src/web"), "one").await;
+    assert_eq!(its.unwrap(), Some(name("web")));
+}
+
 /// It gets the mailbox of its window only then, so this has to outlive the node and the mailbox.
 #[tokio::test]
 async fn a_conversation_comes_for_the_first_time_only_once() {
@@ -904,7 +940,8 @@ async fn a_conversation_of_an_older_bark_does_not_come_for_the_first_time() {
     let mut older = all[..made.unwrap()].to_vec();
     let filled = format!(
         "{}; INSERT INTO mailboxes (name, folder, used_at, conversation) VALUES
-        ('web', X'2f7372632f776562', 0, 'one'), ('api', X'2f7372632f617069', 0, NULL)",
+        ('web', X'2f7372632f776562', 0, 'one'), ('web-2', X'2f7372632f776562', 5, 'one'),
+        ('web-3', X'2f7372632f776562', 1, 'one'), ('api', X'2f7372632f617069', 0, NULL)",
         older[older.len() - 1]
     );
     *older.last_mut().unwrap() = &filled;
@@ -913,9 +950,9 @@ async fn a_conversation_of_an_older_bark_does_not_come_for_the_first_time() {
     let store = Store::open(&path, &key).await.unwrap();
     assert!(store.has_come("one").await.unwrap());
     assert!(!store.has_come("two").await.unwrap());
-    // It is still that of the session that had it last.
+    // The one that a session with it used last is still its own.
     let its = store.mailbox_of(Path::new("/src/web"), "one").await;
-    assert_eq!(its.unwrap(), Some(name("web")));
+    assert_eq!(its.unwrap(), Some(name("web-2")));
 }
 
 /// As after `/clear`: nobody had the new conversation before.

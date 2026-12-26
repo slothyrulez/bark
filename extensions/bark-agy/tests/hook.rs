@@ -702,11 +702,7 @@ fn window() -> Request {
 fn mail(place: &Place) -> Receiver<Vec<String>> {
     let reply = Reply::Unread(Unread {
         from: vec![("api".into(), 1)],
-        notices: 0,
-        listed: 0,
-        pairings: Vec::new(),
-        went_on: false,
-        went_to: None,
+        ..Unread::default()
     });
     stand_in(place, vec![line(&reply)])
 }
@@ -716,11 +712,7 @@ fn it_asks_for_the_mailbox_of_the_window_and_for_no_other() {
     let place = Place::new();
     let reply = Reply::Unread(Unread {
         from: vec![("api".into(), 2), ("web@laptop".into(), 1)],
-        notices: 0,
-        listed: 0,
-        pairings: Vec::new(),
-        went_on: false,
-        went_to: None,
+        ..Unread::default()
     });
     let asked = stand_in(&place, vec![line(&reply)]);
     assert_eq!(place.says(&turn()), unread(3));
@@ -733,12 +725,9 @@ fn it_asks_for_the_mailbox_of_the_window_and_for_no_other() {
 fn it_says_each_kind_from_the_first_one_on() {
     let place = Place::new();
     let reply = Reply::Unread(Unread {
-        from: Vec::new(),
         notices: 1,
         listed: 1,
-        pairings: Vec::new(),
-        went_on: false,
-        went_to: None,
+        ..Unread::default()
     });
     let _node = stand_in(&place, vec![line(&reply)]);
     let expected = "bark: 1 of yours ended without an acknowledgement, 1 listed before, not acknowledged. The \
@@ -752,11 +741,7 @@ fn a_node_whose_numbers_break_it_gets_the_answer_that_changes_nothing() {
     let place = Place::new();
     let reply = Reply::Unread(Unread {
         from: vec![("api".into(), usize::MAX), ("web@laptop".into(), 1)],
-        notices: 0,
-        listed: 0,
-        pairings: Vec::new(),
-        went_on: false,
-        went_to: None,
+        ..Unread::default()
     });
     let _node = stand_in(&place, vec![line(&reply)]);
     assert_eq!(place.says(&turn()), NOTHING);

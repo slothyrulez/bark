@@ -2,8 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
@@ -25,7 +24,7 @@ use tokio::sync::Mutex;
 
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
-use super::{Failure, RECONNECT, Said, Session, WentTo, failed, only_reads};
+use super::{Failure, News, RECONNECT, Said, Session, Unheard, failed, only_reads};
 use crate::agents;
 use crate::words::{self, ago};
 
@@ -58,14 +57,12 @@ const NEWEST: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 
 pub async fn serve(
     session: Arc<Mutex<Session>>,
-    went_on: Arc<AtomicBool>,
-    went_to: WentTo,
+    news: News,
     agent: Said,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = Server {
         session,
-        went_on,
-        went_to,
+        news,
         agent,
     };
     let server = server.serve(rmcp::transport::stdio()).await?;
@@ -75,8 +72,7 @@ pub async fn serve(
 
 struct Server {
     session: Arc<Mutex<Session>>,
-    went_on: Arc<AtomicBool>,
-    went_to: WentTo,
+    news: News,
     /// Which agent program the first handshake was from.
     agent: Said,
 }
@@ -252,15 +248,14 @@ impl Server {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
         };
-        if self.went_on.swap(false, Ordering::Relaxed) {
+        let Unheard { went_on, went_to } = std::mem::take(&mut *self.news.unheard());
+        let went_on = went_on.then(|| WENT_ON.to_owned());
+        for news in went_on
+            .into_iter()
+            .chain(went_to.as_ref().map(bark_node::went_to))
+        {
             // The agent sees both parts in one line otherwise.
-            let news = format!("\n{WENT_ON}");
-            result.content.push(ContentBlock::text(news));
-        }
-        let mut went_to = self.went_to.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(name) = went_to.take() {
-            let news = format!("\n{}", bark_node::went_to(&name));
-            result.content.push(ContentBlock::text(news));
+            result.content.push(ContentBlock::text(format!("\n{news}")));
         }
         result
     }

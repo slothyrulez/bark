@@ -172,17 +172,20 @@ INSERT INTO conversations SELECT DISTINCT conversation FROM mailboxes WHERE conv
     // Which agent program its last session was, in bark's own word for it. NULL: it did not say, or an older
     // bark did not ask.
     "ALTER TABLE mailboxes ADD COLUMN agent TEXT",
-    // Whose each mailbox is: that of the session that had these conversations. At most one mailbox of a
-    // folder is that of a conversation. `mailboxes.conversation` is only what its last session said: a second
-    // session may say the same.
+    // Whose each mailbox is: that of the session that had these conversations. `mailboxes.conversation` is only
+    // what its last session said: a second session may say the same. Then the one used last has it.
     "CREATE TABLE owners (
     conversation TEXT NOT NULL,
+    -- That of the mailbox.
+    folder BLOB NOT NULL,
     mailbox INTEGER NOT NULL,
     -- Whether a hook has named it too. An MCP server may be told one that nobody has.
     confirmed INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (conversation, mailbox)
+    UNIQUE (conversation, folder)
 );
-INSERT INTO owners SELECT conversation, position, 1 FROM mailboxes WHERE conversation IS NOT NULL",
+CREATE INDEX owners_mailbox ON owners (mailbox);
+INSERT OR IGNORE INTO owners SELECT conversation, folder, position, 1 FROM mailboxes
+    WHERE conversation IS NOT NULL ORDER BY used_at DESC, position DESC",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.

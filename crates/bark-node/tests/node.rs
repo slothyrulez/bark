@@ -1734,9 +1734,19 @@ async fn a_forward_that_waited_meets_the_setting_of_when_it_is_handed_over() {
 }
 
 async fn resume(client: &mut Client, folder: &str, conversation: &str) -> SessionName {
+    comes_back(client, folder, None, conversation).await
+}
+
+/// It says which mailbox it had, as after a restart of the node.
+async fn comes_back(
+    client: &mut Client,
+    folder: &str,
+    before: Option<&str>,
+    conversation: &str,
+) -> SessionName {
     let request = Request::Enter {
         folder: folder.into(),
-        before: None,
+        before: before.map(|name| name.parse().unwrap()),
         conversation: Some(conversation.into()),
         window: None,
         agent: None,
@@ -1769,15 +1779,19 @@ async fn sessions_of_one_folder_come_back_to_their_mailboxes_in_any_order() {
     assert!(inbox(&mut one).await.is_empty());
 }
 
-/// The hook of the newest session of this process says which conversation that has now. It may hear of mail.
-async fn has_now(node: &Running, conversation: &str) {
-    let mut hook = node.client().await;
-    let wait = Request::Wait {
+/// What a hook of this process asks.
+fn waits(conversation: &str) -> Request {
+    Request::Wait {
         session: session(),
         conversation: Some(conversation.into()),
         says_heard: false,
-    };
-    if let Ok(heard) = timeout(Duration::from_millis(200), hook.ask(&wait)).await {
+    }
+}
+
+/// The hook of the newest session of this process says which conversation that has now. It may hear of mail.
+async fn has_now(node: &Running, conversation: &str) {
+    let mut hook = node.client().await;
+    if let Ok(heard) = timeout(Duration::from_millis(200), hook.ask(&waits(conversation))).await {
         assert!(matches!(heard, Ok(Reply::Unread(_))), "{heard:?}");
     }
 }
@@ -1788,22 +1802,6 @@ async fn went_to(node: &Running) -> Option<String> {
     match node.client().await.ask(&unread).await.unwrap() {
         Reply::Unread(unread) => unread.went_to.map(|name| name.to_string()),
         other => panic!("{other:?}"),
-    }
-}
-
-/// Asked by a client without a mailbox.
-async fn until_away(node: &Running, name: &str) {
-    let mut client = node.client().await;
-    let end = Instant::now() + DEADLINE;
-    loop {
-        let Reply::Status(status) = client.ask(&Request::Status).await.unwrap() else {
-            panic!("no status");
-        };
-        let mut all = status.mailboxes.iter();
-        if all.any(|(its, is)| its.name.as_str() == name && *is == Presence::Away) {
-            return;
-        }
-        assert!(Instant::now() < end, "{name} is never away");
     }
 }
 
@@ -1863,16 +1861,8 @@ async fn a_session_goes_to_the_mailbox_of_the_conversation_that_its_hook_names()
     // It says the name that it was given first, and the conversation too.
     let node = start(&folders);
     let mut web = node.client().await;
-    let back = Request::Enter {
-        folder: "/src/web".into(),
-        before: Some("web-2".parse().unwrap()),
-        conversation: Some("new".into()),
-        window: None,
-        agent: None,
-        shares_parent: false,
-    };
-    let entered = web.ask(&back).await.unwrap();
-    assert_eq!(entered, Reply::Entered("web".parse().unwrap()));
+    let name = comes_back(&mut web, "/src/web", Some("web-2"), "new").await;
+    assert_eq!(name.as_str(), "web");
 }
 
 /// Somebody resumes another conversation inside a session. What came for the first one waits for that.
@@ -1886,11 +1876,11 @@ async fn a_session_that_goes_on_with_another_conversation_leaves_its_mailbox_beh
     let mut web = node.client().await;
     assert_eq!(resume(&mut web, "/src/web", "2").await.as_str(), "web-2");
     drop(old);
-    until_away(&node, "web").await;
+    until(&mut web, "web", Presence::Away).await;
     send(&mut web, "web-2", "for the second", None).await;
     has_now(&node, "2").await;
     has_now(&node, "1").await;
-    until_away(&node, "web-2").await;
+    until(&mut web, "web-2", Presence::Away).await;
     assert_eq!(others(&mut web).await, ["web-2"]);
     assert!(inbox(&mut web).await.is_empty());
     assert_eq!(went_to(&node).await.as_deref(), Some("web"));
@@ -1899,16 +1889,8 @@ async fn a_session_that_goes_on_with_another_conversation_leaves_its_mailbox_beh
 
     let node = start(&folders);
     let (mut web, mut two) = (node.client().await, node.client().await);
-    let back = Request::Enter {
-        folder: "/src/web".into(),
-        before: Some("web-2".parse().unwrap()),
-        conversation: Some("2".into()),
-        window: None,
-        agent: None,
-        shares_parent: false,
-    };
-    let entered = web.ask(&back).await.unwrap();
-    assert_eq!(entered, Reply::Entered("web".parse().unwrap()));
+    let name = comes_back(&mut web, "/src/web", Some("web-2"), "2").await;
+    assert_eq!(name.as_str(), "web");
     assert_eq!(resume(&mut two, "/src/web", "2").await.as_str(), "web-2");
     assert_eq!(inbox(&mut two).await.len(), 1);
 }
@@ -1952,11 +1934,6 @@ async fn what_a_hook_said_before_its_session_entered_counts() {
         until(&mut api, name, Presence::Away).await;
     }
     send(&mut api, "web", "for the first", None).await;
-    let waits = |conversation: &str| Request::Wait {
-        session: session(),
-        conversation: Some(conversation.into()),
-        says_heard: false,
-    };
     let (mut hook, mut web) = (node.client().await, node.client().await);
     let wait = waits("1");
     let (heard, name) = tokio::join!(in_time(hook.ask(&wait)), async {
@@ -1968,27 +1945,41 @@ async fn what_a_hook_said_before_its_session_entered_counts() {
     assert_eq!(went_to(&node).await, None, "it was never called otherwise");
     assert_eq!(others(&mut web).await, ["api", "web-2"]);
 
-    // It named the same conversation as the session, which somebody leaves now.
+    // Somebody leaves that conversation, for one of another agent program in the same window.
     drop(web);
     until(&mut api, "web", Presence::Away).await;
-    let (mut hook, mut web) = (node.client().await, node.client().await);
+    let (mut hook, mut web, mut old) = (
+        node.client().await,
+        node.client().await,
+        node.client().await,
+    );
+    assert_eq!(resume(&mut old, "/src/new", "4").await.as_str(), "new");
+    let is_codex = Request::Agent("codex".parse().unwrap());
+    old.ask(&is_codex).await.unwrap();
+    drop(old);
+    until(&mut api, "new", Presence::Away).await;
+    let enter = Request::Enter {
+        folder: "/src/new".into(),
+        before: None,
+        conversation: Some("wrong".into()),
+        window: None,
+        agent: Some("claude".parse().unwrap()),
+        shares_parent: false,
+    };
     let wait = waits("3");
     let _ = tokio::join!(
         timeout(Duration::from_millis(500), hook.ask(&wait)),
         async {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            let name = resume(&mut web, "/src/new", "3").await;
-            assert_eq!(name.as_str(), "new");
+            let entered = web.ask(&enter).await.unwrap();
+            assert_eq!(entered, Reply::Entered("new-2".parse().unwrap()));
         }
     );
-    let mut old = node.client().await;
-    assert_eq!(resume(&mut old, "/src/new", "4").await.as_str(), "new-2");
-    drop(old);
-    until(&mut api, "new-2", Presence::Away).await;
-    send(&mut api, "new", "for the third", None).await;
+    send(&mut api, "new-2", "for the third", None).await;
     has_now(&node, "4").await;
     assert!(inbox(&mut web).await.is_empty());
-    assert_eq!(others(&mut web).await, ["api", "new", "web", "web-2"]);
+    let all = others(&mut web).await;
+    assert_eq!(all, ["api", "new-2", "web", "web-2"]);
 }
 
 /// Another session has the mailbox of the conversation that the hook names.
@@ -2239,16 +2230,8 @@ async fn a_session_that_comes_back_by_name_keeps_the_newer_conversation() {
 
     let node = start(&folders);
     let mut web = node.client().await;
-    let back = Request::Enter {
-        folder: "/src/web".into(),
-        before: Some("web-2".parse().unwrap()),
-        conversation: Some("2".into()),
-        window: None,
-        agent: None,
-        shares_parent: false,
-    };
-    let entered = web.ask(&back).await.unwrap();
-    assert_eq!(entered, Reply::Entered("web-2".parse().unwrap()));
+    let name = comes_back(&mut web, "/src/web", Some("web-2"), "2").await;
+    assert_eq!(name.as_str(), "web-2");
     drop(web);
     node.stop();
 
