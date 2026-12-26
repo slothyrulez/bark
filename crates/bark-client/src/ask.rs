@@ -32,6 +32,8 @@ pub struct Answer {
     /// for showing.
     pub aside: String,
     pub well: bool,
+    /// With what it ended. `None` when a signal ended it.
+    pub code: Option<i32>,
     /// It printed more than was kept. `said` is then only the start, and may end in the middle of a line.
     pub cut: bool,
 }
@@ -64,6 +66,17 @@ pub enum Unanswered {
 /// in its group: a child may hold its output open. A child that moved to a group of its own stays. So the answer
 /// comes at the latest [`ASK_SLACK`] after `patience`, whatever the program does.
 pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Answer, Unanswered> {
+    ask_while(command, patience, most, &|| true)
+}
+
+/// As [`ask`], and only while `goes_on` says so: when whoever asks ends, the program must not run on without
+/// it. Then it is ended as when `patience` is over.
+pub fn ask_while(
+    command: &mut Command,
+    patience: Duration,
+    most: usize,
+    goes_on: &dyn Fn() -> bool,
+) -> Result<Answer, Unanswered> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -81,7 +94,7 @@ pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Ans
     let until = Instant::now() + patience;
     let ended = loop {
         match child.try_wait() {
-            Ok(None) if Instant::now() < until => std::thread::sleep(INTERVAL),
+            Ok(None) if Instant::now() < until && goes_on() => std::thread::sleep(INTERVAL),
             Ok(ended) => break ended,
             Err(_) => break None,
         }
@@ -108,6 +121,7 @@ pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Ans
         said,
         aside,
         well: ended.success(),
+        code: ended.code(),
         cut,
     })
 }

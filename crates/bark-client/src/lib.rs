@@ -10,7 +10,7 @@ pub mod shown;
 mod version;
 mod words;
 
-pub use ask::{ASK_SLACK, Answer, STATE_PATIENCE, Unanswered, ask};
+pub use ask::{ASK_SLACK, Answer, STATE_PATIENCE, Unanswered, ask, ask_while};
 pub use client::{Client, ClientError, launch};
 pub use folders::{Exposed, FolderError, Folders, open_private, runtime_in};
 pub use local::{

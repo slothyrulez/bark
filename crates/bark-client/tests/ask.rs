@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use bark_client::{Unanswered, ask};
+use bark_client::{Unanswered, ask, ask_while};
 
 const SOON: Duration = Duration::from_secs(20);
 const MOST: usize = 16 * 1024;
@@ -42,6 +42,10 @@ fn it_gives_what_the_program_printed_and_whether_it_ended_well() {
     assert_eq!(answer.aside, "aside\n");
     let answer = ask(&mut sh("echo one; exit 3"), SOON, MOST).unwrap();
     assert_eq!((answer.said.as_str(), answer.well), ("one\n", false));
+    // With what it ended, for a program that says more with that than yes and no.
+    assert_eq!(answer.code, Some(3));
+    let answer = ask(&mut sh("kill -TERM $$"), SOON, MOST).unwrap();
+    assert_eq!((answer.well, answer.code), (false, None));
     // Nobody types an answer.
     let answer = ask(&mut sh("cat; echo end"), SOON, MOST).unwrap();
     assert_eq!(answer.said, "end\n");
@@ -169,4 +173,26 @@ fn an_answer_says_whether_it_was_cut_and_gives_only_whole_lines() {
     assert_eq!(lines("true", 0), (String::new(), false));
     // Only what it printed counts, not what it wrote about errors.
     assert_eq!(lines("echo one; echo zebra >&2", 4), ("one".into(), false));
+}
+
+/// Whoever asks may end before the program does. Then the program is ended as when its time is over, with
+/// its children, and long before that.
+#[test]
+fn a_program_is_ended_when_whoever_asks_goes_on_no_more() {
+    let folder = tempfile::tempdir().unwrap();
+    let note = folder.path().join("child");
+    let hangs = format!("sleep 61 & echo $! > '{}'; wait", note.display());
+    let started = Instant::now();
+    let goes_on = || !note.exists() || started.elapsed() < Duration::from_millis(500);
+    let answer = ask_while(&mut sh(&hangs), Duration::from_secs(60), MOST, &goes_on);
+    assert_eq!(answer.err(), Some(Unanswered::Silent));
+    assert!(started.elapsed() < ENDED, "{:?}", started.elapsed());
+    gone(&note);
+    // One that is not asked to go on at all is started and ended at once.
+    let started = Instant::now();
+    let answer = ask_while(&mut sh("sleep 61"), Duration::from_secs(60), MOST, &|| {
+        false
+    });
+    assert_eq!(answer.err(), Some(Unanswered::Silent));
+    assert!(started.elapsed() < ENDED, "{:?}", started.elapsed());
 }
