@@ -100,8 +100,9 @@ bark's tools: before that it has no mailbox.
 bark-codex setup --write --no-wake
 ```
 
-That turns it off at once, whatever else is wrong, and it stays off when you run setup again. `--wake` in its place turns it on
-again. To have bark in Codex and never be woken, run this first, and then `bark setup codex --write`.
+That turns it off at once, whatever else is wrong, and it stays off when you run setup again, also if you took bark out in
+between. `--wake` in its place turns it on again. To have bark in Codex and never be woken, run this first, and then
+`bark setup codex --write`.
 
 ## Take it out
 

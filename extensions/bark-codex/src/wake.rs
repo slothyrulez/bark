@@ -49,6 +49,16 @@ pub enum Waking {
     Odd(String),
 }
 
+/// What became of the file when bark went out of Codex. The texts are for its user.
+pub enum Removed {
+    /// There was none.
+    Nothing,
+    /// It is deleted, or it is somebody's and stays.
+    Said(String),
+    /// Somebody has said no, and that stays.
+    No(String),
+}
+
 impl Switch {
     /// Of the Codex that is kept there.
     pub fn at(place: Option<&str>) -> Result<Self> {
@@ -142,6 +152,10 @@ impl Switch {
 
     /// Turns it off in the file that is there, or in a new one. When that cannot be written to its end, less than a
     /// yes is in it. Only for where no other file can take its place: a session may find it half written.
+    ///
+    /// Somebody may put another file there after it was looked at, and no test shows that. So it opens the file
+    /// first, without following a link, and then looks at what it has open. Do not look at the path instead, and do
+    /// not let `open` empty the file.
     fn overwrite(&self) -> io::Result<()> {
         let mut options = OpenOptions::new();
         // Neither what a link leads to, nor waiting for whoever has the other end of a pipe.
@@ -181,10 +195,17 @@ impl Switch {
     }
 
     /// Turns it on only where there is no file: whoever wrote one meanwhile has said something, and that stays.
+    ///
+    /// By a hard link, because that fails where the name is taken. A rename would replace a no that was written
+    /// since anybody looked, and no test shows that. For the same reason a name that is taken is no fault here.
     pub fn turn_on_if_unsaid(&self) -> Result<()> {
         self.put(true, |new| match fs::hard_link(new, &self.0) {
             Err(error) if error.kind() != ErrorKind::AlreadyExists => {
-                Err(self.failed("write", &error))
+                // Some file systems have no hard links.
+                let why = self.failed("write", &error);
+                Err(format!(
+                    "{why}. `bark-codex setup --write --wake` does it in another way"
+                ))
             }
             _ => Ok(()),
         })
@@ -208,20 +229,36 @@ impl Switch {
         Ok(put?)
     }
 
-    /// For when bark goes out of Codex: turns it off and leaves no file, and says so, or why the file stays. Nothing
-    /// if there was none.
-    pub fn remove(&self) -> Result<Option<String>> {
+    /// For when bark goes out of Codex: turns it off and leaves no file. But a no stays: whoever puts bark back has
+    /// not said yes by that.
+    pub fn remove(&self) -> Result<Removed> {
         let file = self.shown();
         if let Some(why) = self.stays_for_good()? {
-            return Ok(Some(format!(
+            return Ok(Removed::Said(format!(
                 "{file} {why}, so it stays. bark wakes nobody with it.\n"
             )));
         }
+        if self.is_no() {
+            return Ok(Removed::No(format!(
+                "Your no to waking stays in {file}, for when bark comes back. Delete the file to forget it.\n"
+            )));
+        }
         match self.delete() {
-            Ok(true) => Ok(Some(format!("Waking is off: {file} is deleted.\n"))),
-            Ok(false) => Ok(None),
+            Ok(true) => Ok(Removed::Said(format!(
+                "Waking is off: {file} is deleted.\n"
+            ))),
+            Ok(false) => Ok(Removed::Nothing),
             Err(error) => Err(self.and_is_on(self.failed("delete", &error).into())),
         }
+    }
+
+    /// Whether somebody has turned it off. On a full disk that leaves an empty file.
+    fn is_no(&self) -> bool {
+        let Ok(Some(all)) = self.holds() else {
+            return false;
+        };
+        all.get(KEY)
+            .is_none_or(|says| says.as_bool() == Some(false))
     }
 
     /// Whether there was one.

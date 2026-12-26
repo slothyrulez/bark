@@ -14,7 +14,7 @@ use bark_client::{EXTENSION, NOT_INSTALLED, WAKE_NOT_YET, WAKE_OFF, shown};
 use clap::{Parser, Subcommand};
 
 use setup::Said;
-use wake::{Switch, Woke};
+use wake::{Removed, Switch, Woke};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -123,21 +123,21 @@ fn remove(bark: Option<&Path>) -> Result<ExitCode> {
     let place = setup::place()?;
     let place = place.as_deref();
     let switched = Switch::at(place)?.remove();
-    let switched = switched.and_then(|said| match said {
-        Some(text) => say(&text, ExitCode::SUCCESS).map(|_| true),
-        None => Ok(false),
-    });
-    if let Err(error) = &switched {
-        fails(error);
+    match &switched {
+        Ok(Removed::Said(text)) => io::stdout().write_all(text.as_bytes())?,
+        Ok(Removed::No(_) | Removed::Nothing) => {}
+        Err(error) => fails(error),
     }
-    let said = setup::remove(bark, place)?;
-    let code = say(&said.text, said.code.into())?;
-    Ok(match switched {
-        Err(_) => ExitCode::FAILURE,
+    let mut said = setup::remove(bark, place)?;
+    match switched {
+        Err(_) => said.code = 1,
         // There was something of bark, or something stays. After any other number nobody reads that.
-        Ok(true) if said.code == NOT_INSTALLED => ExitCode::SUCCESS,
-        Ok(_) => code,
-    })
+        Ok(Removed::Said(_)) if said.code == NOT_INSTALLED => said.code = 0,
+        // A no is nothing of bark. Where there is nothing else either, nobody has to hear of it.
+        Ok(Removed::No(text)) if said.code != NOT_INSTALLED => said.text += &text,
+        Ok(_) => {}
+    }
+    say(&said.text, said.code.into())
 }
 
 /// What was done is said also when the switch did not change then.

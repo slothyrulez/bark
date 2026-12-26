@@ -212,7 +212,8 @@ each change of the server is made by `codex mcp` itself, so the rest of Codex's 
 
 - `bark-codex setup --write` adds it. From then on bark also wakes an idle session when mail comes for it: each time is a turn on
   your Codex account, and the plan says so before you say yes. If you have turned that off, it stays off
-- `bark-codex setup --remove` takes the server out again, after it has turned waking off
+- `bark-codex setup --remove` takes the server out again, after it has turned waking off. If you had turned it off yourself,
+  that stays for when bark comes back
 - `bark-codex setup --write --no-wake` turns waking off, at once and for every session of the Codex that is kept there. It
   does nothing else, so it works whatever is wrong with Codex or with the server, also without either. `who` still says of a
   session that is open that a message wakes it, until the next message comes for it
@@ -230,8 +231,8 @@ each change of the server is made by `codex mcp` itself, so the rest of Codex's 
   says so, but not which file that is: Codex does not tell. If that one is bark's, bark is still in Codex: nothing changes, and
   it ends with 1
 - Without a `codex`, `--remove` cannot take the server out. It reads Codex's `config.toml`: if the server is still there it says
-  so, and ends with 1, also when it cannot read the file. If nothing has the name, and there was no `bark.toml` either, it ends
-  with 4, which is no fault
+  so, and ends with 1, also when it cannot read the file. If nothing has the name, and there was no `bark.toml` either but one
+  with your no, it ends with 4, which is no fault
 - Without an option it ends with 0 after a plan, with 3 when there is nothing to do, and with 4 when it does not find Codex. A
   Codex that has bark's server, but where nobody has said yet whether bark wakes, gets a plan for that alone. Neither 3 nor 4 is
   a fault: by them bark tells the three apart, and `bark setup codex` ends with 0 for each. A fault ends with 1, as everywhere
@@ -269,10 +270,12 @@ wakes nobody, and `--write` makes one that says `wake = true`. Whatever is there
 leaves as it is. It makes none either while bark's server is turned off in Codex: turn that on, and the next setup shows waking
 as something to do. bark wakes only with a file that it can turn off itself: a plain file, not a link, in which `wake` is the
 only key and is `true`. It wakes nobody with anything else under that name. A plain file without another key, such as an empty
-one or one with `wake = "yes"`, it replaces when you turn waking on or off, and `--remove` deletes it. Whatever else is there it
-neither replaces nor deletes, and says why. If it cannot read the file, `--no-wake` and `--remove` end with 1: it may say yes,
-and nobody knows. A comment in the file is lost when bark writes it again. On a full disk `--no-wake` can only empty the file.
-That is off as well, and stays so.
+one or one with `wake = "yes"`, it replaces when you turn waking on or off. `--remove` deletes it, but not your no: one that
+says `wake = false`, or an empty one, stays for when bark comes back, and `--remove` names it. Delete it yourself to forget
+that. Whatever else is there it neither replaces nor deletes, and says why. If it cannot read the file, `--no-wake` and
+`--remove` end with 1: it may say yes, and nobody knows. A comment in the file is lost when bark writes it again. On a full disk
+`--no-wake` writes into the file that is there. Where there is none, it can only leave an empty one. That is off as well, and
+stays so.
 
 The server and this file are two changes. When one of them fails, setup says what it has done and what not, and ends with 1.
 
@@ -295,8 +298,8 @@ Nothing that Codex prints is in it but the number of its version. Every part of 
 
 Tells a session of Codex that it has mail. bark starts it when mail comes; you do not need it. It ends with 3 when waking is
 turned off, and then does nothing. With 5 Codex did not take the line, as for a subagent: `who` then says no longer that a
-message wakes that session. bark asks again a minute later, if the session has called a tool since then, or else after its next
-tool call.
+message wakes that session. bark asks again at most once a minute, and only if the session has used a tool since bark last
+asked.
 
 - `--thread UUID` names the conversation, as Codex does in each call of a tool
 - `--ask` only says whether it would, and starts nothing

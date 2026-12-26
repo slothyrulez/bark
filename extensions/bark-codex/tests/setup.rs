@@ -268,6 +268,14 @@ impl Home {
         format!("bark is already in Codex.\n{}", self.wakes())
     }
 
+    /// What `--remove` says when somebody has turned waking off.
+    fn no_stays(&self) -> String {
+        format!(
+            "Your no to waking stays in {}, for when bark comes back. Delete the file to forget it.\n",
+            self.switch().display()
+        )
+    }
+
     /// The last line of the switch, which says how it stands. `None` without a file.
     fn turned(&self) -> Option<String> {
         let text = fs::read_to_string(self.switch()).ok()?;
@@ -1775,11 +1783,48 @@ fn a_switch_that_says_neither_is_named() {
             fs::read_to_string(&switch).unwrap().lines().last(),
             Some("wake = false")
         );
-        // With its one key, whatever that says, it is bark's.
-        fs::write(&switch, text).unwrap();
-        home.works(&["--remove"]);
-        assert!(!switch.exists());
+    }
+    // With its one key, whatever that says, it is bark's.
+    fs::write(&switch, "wake = \"yes\"\n").unwrap();
+    home.works(&["--remove"]);
+    assert!(!switch.exists());
+}
+
+/// Somebody who takes bark out and puts it back has not said yes meanwhile. bark itself sends people that way, when
+/// the entry has something that it cannot write again.
+#[test]
+fn a_no_outlives_bark() {
+    // An empty one is what a full disk leaves of a no.
+    for no in ["wake = false\n", "", "# not now\n"] {
+        let home = Home::new();
         home.works(&["--write"]);
+        fs::write(home.switch(), no).unwrap();
+        for is in ["bark is no longer in Codex", "bark is not in Codex"] {
+            let gone = home.works(&["--remove"]);
+            assert!(gone.starts_with(is), "{gone}");
+            assert!(gone.ends_with(&home.no_stays()), "{gone}");
+            assert_eq!(gone.matches("aking").count(), 1, "{gone}");
+            assert_eq!(fs::read_to_string(home.switch()).unwrap(), no);
+        }
+        let back = home.works(&["--write"]);
+        assert!(back.contains("bark is in Codex now"), "{back}");
+        assert!(
+            back.contains("bark does not wake a Codex session"),
+            "{back}"
+        );
+        assert_eq!(fs::read_to_string(home.switch()).unwrap(), no);
+
+        // It is nothing of bark that stays: where the rest is gone, there is nothing to say.
+        home.works(&["--remove"]);
+        fs::remove_file(home.path("bin/codex")).unwrap();
+        let ran = run(&mut home.command(&["--remove"]));
+        assert_eq!(ran.status.code(), Some(4), "{ran:?}");
+        let said = String::from_utf8(ran.stdout).unwrap();
+        assert!(
+            !said.contains("bark.toml") && !said.contains("aking"),
+            "{said}"
+        );
+        assert!(ran.stderr.is_empty() && home.switch().exists());
     }
 }
 
@@ -2139,7 +2184,7 @@ fn a_switch_that_cannot_be_changed_is_said_with_what_was_done() {
     assert!(why.ends_with(". Waking is still on\n"), "{why}");
     assert!(switch.exists());
 
-    // It is off already, so there is nothing that it cannot do. Only the file stays with `--remove`.
+    // It is off already, so there is nothing that it cannot do.
     fs::set_permissions(&switch, Permissions::from_mode(0o600)).unwrap();
     fs::write(&switch, "wake = false\n").unwrap();
     let (code, said, why) = runs(&["--write", "--no-wake"], true);
@@ -2148,12 +2193,9 @@ fn a_switch_that_cannot_be_changed_is_said_with_what_was_done() {
         said.starts_with("bark does not wake a Codex session"),
         "{said}"
     );
-    let (code, _, why) = runs(&["--remove"], true);
-    assert_eq!(code, Some(1), "{why}");
-    assert!(
-        why.starts_with(&cannot("delete")) && !why.contains("still"),
-        "{why}"
-    );
+    let (code, said, why) = runs(&["--remove"], true);
+    assert_eq!((code, why.as_str()), (Some(0), ""));
+    assert!(said.contains("Your no to waking stays in "), "{said}");
 }
 
 /// bark does not show what is said with 4, which is for a computer where nothing of bark was and nothing stays.
