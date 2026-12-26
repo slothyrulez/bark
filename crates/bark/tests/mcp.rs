@@ -1663,8 +1663,10 @@ fn a_session_that_an_extension_names_goes_on_in_its_mailbox() {
     let mut first = of_pi(&place, OF_PI, false);
     first.works("rename", json!({"name": "front"}));
     first.end();
-    assert_eq!(of_pi(&place, "another", false).name(), "here-2");
+    let mut another = of_pi(&place, "another", false);
+    assert_eq!(another.name(), "here-2");
     assert_eq!(of_pi(&place, OF_PI, false).name(), "front");
+    assert_eq!(another.name(), "here-2");
 }
 
 /// A new conversation in the window of pi stays in its mailbox, as after a `/clear`. Whoever goes on with an older
