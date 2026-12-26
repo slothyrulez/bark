@@ -5,19 +5,17 @@ mod window;
 
 use std::fs::{self, Permissions};
 use std::io::{Read as _, Write as _};
-use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Once;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use bark_client::Process;
 use bark_testkit::process::{output, run, write_program};
+use bark_testkit::terminal::Terminal;
 use bark_testkit::wait::{poll_until, poll_until_for};
-use rustix::fs::{Mode, OFlags, open};
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::{Value, json};
 use window::{NOTHING, PROGRAM, Place, ROOT, given, input, tells, turn};
 
@@ -197,23 +195,15 @@ impl Woken {
     }
 }
 
-/// The other side of a new terminal. It is one as long as this side is open, so that stays open.
-fn terminal() -> OwnedFd {
-    let own = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
-    grantpt(&own).unwrap();
-    unlockpt(&own).unwrap();
-    let name = ptsname(&own, Vec::new()).unwrap();
-    let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC;
-    let other = open(name.as_c_str(), flags, Mode::empty()).unwrap();
-    std::mem::forget(own);
-    other
-}
-
 /// This test stands for a window, and that has a terminal for its input. What Antigravity 1.6.4 has for its output
 /// is a file.
 fn in_a_terminal() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| rustix::stdio::dup2_stdin(terminal()).unwrap());
+    static TERMINAL: OnceLock<Terminal> = OnceLock::new();
+    TERMINAL.get_or_init(|| {
+        let terminal = Terminal::new();
+        rustix::stdio::dup2_stdin(terminal.theirs()).unwrap();
+        terminal
+    });
 }
 
 fn gives<'a>(address: &'a str, token: &'a str, conversation: &'a str) -> [(&'a str, &'a str); 3] {
@@ -319,6 +309,7 @@ fn the_hook_asks_only_at_the_start_of_a_turn_of_the_user_and_only_when_waking_is
 #[test]
 fn a_run_without_a_window_is_not_asked() {
     let it = Woken::new();
+    let terminal = Terminal::new();
     let runs: [&[&str]; 11] = [
         &["-p", "What is 9 plus 5?"],
         &["--print", "What is 9 plus 5?"],
@@ -333,7 +324,7 @@ fn a_run_without_a_window_is_not_asked() {
         &["--input-format=stream-json"],
     ];
     for args in runs {
-        assert_eq!(it.hook_of(args, terminal().into()), NOTHING, "{args:?}");
+        assert_eq!(it.hook_of(args, terminal.end()), NOTHING, "{args:?}");
         // Nothing is noted either: `bark-agy here` would take that for a window that was asked.
         assert_eq!(it.noted(), 0, "{args:?}");
     }
@@ -342,6 +333,7 @@ fn a_run_without_a_window_is_not_asked() {
 #[test]
 fn a_window_is_asked_whatever_else_it_is_started_with() {
     let it = Woken::new();
+    let terminal = Terminal::new();
     let windows: [&[&str]; 9] = [
         &[],
         &["-i", "What is 9 plus 5?"],
@@ -354,7 +346,7 @@ fn a_window_is_asked_whatever_else_it_is_started_with() {
         &["-c", "--sandbox"],
     ];
     for args in windows {
-        assert_eq!(it.hook_of(args, terminal().into()), asks(), "{args:?}");
+        assert_eq!(it.hook_of(args, terminal.end()), asks(), "{args:?}");
     }
 }
 
@@ -376,11 +368,12 @@ fn whoever_has_no_terminal_for_its_input_is_not_asked() {
 #[test]
 fn whoever_does_not_show_what_it_was_started_with_is_not_asked() {
     let it = Woken::new();
+    let terminal = Terminal::new();
     let window = |title: &str| {
         let hook = r#"exec "$0" hook < "$HOME/turn""#;
         let script = format!("{title} system 'sh', '-c', '{hook}', $ARGV[0]; exit $? >> 8");
         let mut window = it.place.program(Path::new("perl"));
-        window.args(["-e", &script, PROGRAM]).stdin(terminal());
+        window.args(["-e", &script, PROGRAM]).stdin(terminal.end());
         // The place for a title goes on over the variables, and the system shows no more than one page of it.
         window.env("LONG", "a".repeat(9000));
         window
