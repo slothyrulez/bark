@@ -5,13 +5,15 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::process::CommandExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use bark_node::{Answer, CONTRACT, STATE_PATIENCE, Unanswered, ask, is_version};
+use bark_node::{
+    Answer, CONTRACT, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, ask, is_version,
+};
 
 use crate::private::{Names, own_version, shown};
 
@@ -38,16 +40,66 @@ const UNSAID: [&str; 4] = [
 pub fn run(name: &str, args: &[&str]) -> Result<ExitCode, Box<dyn Error>> {
     let mut program = with_bark(name)?;
     let error = program.args(args).exec();
+    Err(unstarted(name, &program, &error))
+}
+
+/// The extension that somebody named on a command line, once it has said that it is one, as for a report. The
+/// name is theirs: nothing is started unless a file next to bark has it, and it is not shown as it is.
+pub fn named(name: &str) -> Result<&str, Box<dyn Error>> {
+    let all = all();
+    // One that is there and cannot be run gets its own reason below.
+    let lies = || is_name(name) && file(name).is_ok_and(|file| file.exists());
+    if !all.iter().any(|it| it == name) && !lies() {
+        if name == crate::claude::NAME {
+            // The one that comes with every bark. Whoever starts it says where it is missing and what brings it.
+            return Ok(name);
+        }
+        let name = bark_node::shown::said(name, false);
+        // Not "the parts of bark": none of them was asked which one it is.
+        let has: Vec<_> = all.iter().map(|it| format!("`bark-{it}`")).collect();
+        return Err(if has.is_empty() {
+            format!("no part of bark is for {name}: no program with such a name lies next to bark")
+        } else {
+            let has = has.join(", ");
+            format!("no part of bark is for {name}. Programs with such a name next to bark: {has}")
+        }
+        .into());
+    }
+    version(name).map_err(|why| format!("`bark-{name}` is left alone: {why}"))?;
+    Ok(name)
+}
+
+/// Has it show what its `setup` would do, and waits for it. It is asked and answers, so it gets nothing to read.
+/// Which of three it is that are no fault, the extension says with how it ends. That is for bark: `bark setup`
+/// ends with 0 for each of them.
+pub fn shows(name: &str) -> Result<ExitCode, Box<dyn Error>> {
+    let mut program = with_bark(name)?;
+    let ended = program.arg("setup").stdin(Stdio::null()).status();
+    let ended = ended.map_err(|error| unstarted(name, &program, &error))?;
+    let Some(code) = ended.code() else {
+        // Something ended it. What it had shown until then is nothing that anybody could say yes to.
+        let signal = ended.signal().map(|signal| format!(", by signal {signal}"));
+        let signal = signal.unwrap_or_default();
+        return Err(format!("`bark-{name}` was ended before it was done{signal}").into());
+    };
+    Ok(match u8::try_from(code) {
+        Ok(NOTHING_TO_DO | NOT_INSTALLED) => ExitCode::SUCCESS,
+        Ok(code) => code.into(),
+        Err(_) => ExitCode::FAILURE,
+    })
+}
+
+fn unstarted(name: &str, program: &Command, error: &std::io::Error) -> Box<dyn Error> {
     // The folder has the name that somebody gave it.
     let file = bark_node::shown::path(Path::new(program.get_program()));
-    Err(match error.kind() {
+    match error.kind() {
         ErrorKind::NotFound => format!(
             "the program `bark-{name}` is missing: {file}. It comes with bark and belongs next to it. \
             Install bark again, with the `install.sh` of the same release or with `make install`"
         ),
         _ => format!("{file} does not start: {error}"),
     }
-    .into())
+    .into()
 }
 
 /// The agents whose extension lies next to bark, by the names of the files. It starts none of them: the folder

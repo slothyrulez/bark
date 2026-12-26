@@ -13,19 +13,23 @@ extension. `bark-claude` and `bark-codex` come with bark. This page says what ba
 
 ## What it answers
 
-bark starts an extension with nothing to read from, and with `--bark` and the full path of the bark that asks before the
-command: `bark-<agent> --bark /home/you/.local/bin/bark state`. Only `--version` comes without it.
+bark starts an extension with `--bark` and the full path of the bark that asks before the command:
+`bark-<agent> --bark /home/you/.local/bin/bark state`. Only `--version` comes without it. Where bark asks and the extension
+answers, which is `--version`, `state` and `setup` alone, the extension gets nothing to read from. A hook, `setup --write` and
+`setup --remove` take bark's place, and have what bark had.
 
 | Command | What it prints | Exit code |
 |---|---|---|
 | `--version` | Two lines: `bark-<agent>` and its version, then `bark extension 1` | 0 |
 | `state` | First `agent: ` and the version of the agent program. Then sentences of its own about how bark is set up there | 0, also when the agent program is not installed |
-| `setup` | What bark needs in the agent program. It changes nothing | 0, or 1 with the reason on stderr, such as that the agent program is not installed |
+| `setup` | What bark needs in the agent program, or that nothing is missing. It changes nothing | 0, 3 or 4, or 1 with the reason on stderr: see below |
 | `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
 | `setup --remove` | What it took out, or that there was nothing | 0, or 1 with the reason on stderr |
 
-An extension may have more commands. bark hands `bark setup` and `bark hook` over to `bark-claude`, which takes its place as the
-same process, so what Claude Code writes to a hook and the hook's exit code pass as they are.
+An extension may have more commands. `bark setup <agent>` starts `bark-<agent> --bark … setup`, with `--write` or `--remove` if
+it has one, after it has asked that file for `--version`. `bark setup` without a name and `bark hook` start `bark-claude`,
+without asking first. For `bark hook`, and for `setup` with `--write` or `--remove`, the extension takes bark's place as the same
+process, so what Claude Code writes to a hook and the hook's exit code pass as they are. `setup` alone runs as a child of bark.
 
 ## `--version` comes first
 
@@ -50,6 +54,46 @@ bark extension 1
 - **The second line is `bark extension 1`.** The number is that of this page. It goes up when bark expects of an extension what
   one written for the old number does not do. An extension with another number is asked nothing more, and the report says
   which one it is and `made for another bark`. In bark's repository, `bark_client::EXTENSION` is both lines after the name.
+
+## `setup` alone
+
+How `setup` ends, without `--write` or `--remove`, says which of four it is, so that bark does not have to read the sentences:
+
+| Exit code | What it means | What it prints |
+|---|---|---|
+| 0 | `--write` would change something | The plan, on stdout: what is missing, and nothing that is there |
+| 3 | Nothing to do: all is there already | One sentence on stdout, such as `bark is already in Codex.` |
+| 4 | The extension does not find its agent program, and needs it for what is to be done | One sentence on stdout. It is no fault |
+| 1 | It cannot say, or `--write` would refuse | The reason on stderr, nothing on stdout |
+
+- **What is shown is what `--write` does.** Whatever `--write` would refuse before it changes anything, `setup` alone refuses
+  too, with 1: an entry that somebody else made, a file that it cannot read. Nobody shall say yes to a plan that then fails.
+  `setup` alone refuses what it can see without writing. That a file cannot be written shows only when `--write` tries: so
+  `--write` tries whether it can write each file before it changes the first thing, and ends with 1 while nothing has changed.
+  It keeps nothing from that try: the agent program, or another setup, may write there meanwhile. And when it stops half way
+  after all, it reads how things stand and says what is done with what failed.
+- **3 also when somebody turned bark off there** and setup would not turn it on. The sentence says so.
+- **3 is about the files of the agent program.** `--write` may then still do something that fails, and end with 1: the one
+  for Claude Code starts the node.
+- **4 only where the agent program is needed.** `bark-codex` always needs `codex`, which keeps the server, so, started by
+  bark, it says 4 first of all, whatever else is wrong. Started by hand without `--bark`, it first looks for the bark beside
+  it. `bark-claude` needs `claude` only when the server has to change: where the server is there, it shows a plan for the
+  hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold.
+- **4 only here.** `--write` without an agent program that it needs ends with 1, before it changes anything. `--remove` takes
+  out what it can without it, and ends with 1 if something is left.
+- **4 says what was looked for**, such as that `codex` is not on the PATH, and not that the agent program is not installed:
+  somebody may start theirs in another way.
+- **Look for the agent program once, and start the file that was found.** `bark_client::on_path` gives it: the first file
+  with that name that this user may run, in a part of the `PATH` that is a full path. An empty part, or one that is no full path,
+  leads to the folder where somebody stands, and a file with that name in the repository of somebody else is not their agent
+  program. Started by a bare name, the system would look again and take that one.
+- **Say in the plan what `--write` will complain about after it has written**, such as that Claude Code has all hooks turned
+  off. And what it would replace.
+- **Not 2.** A program gives that for a command line that it does not know.
+- **`bark setup` itself ends with 0** for 0, 3 and 4. The numbers are for bark. An extension that something ended before it
+  was done gives 1, and bark says which program that was.
+
+In bark's repository they are `bark_client::NOTHING_TO_DO` and `bark_client::NOT_INSTALLED`.
 
 ## `state`
 

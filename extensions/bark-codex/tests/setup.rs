@@ -167,13 +167,22 @@ impl Home {
     }
 
     fn works(&self, args: &[&str]) -> String {
-        said(&run(&mut self.command(args)))
+        told(args, &run(&mut self.command(args)))
     }
 
     /// What it says about why it did not work.
     fn fails(&self, args: &[&str]) -> String {
         why(&run(&mut self.command(args)))
     }
+}
+
+/// What it says when nothing is wrong. Showing ends with 3 when there is nothing to do, which is no fault: the
+/// test of these numbers says when it is which.
+fn told(args: &[&str], ran: &Output) -> String {
+    if args.is_empty() && ran.status.code() == Some(3) {
+        return String::from_utf8(ran.stdout.clone()).unwrap();
+    }
+    said(ran)
 }
 
 fn said(ran: &Output) -> String {
@@ -223,6 +232,9 @@ fn it_shows_what_it_would_add_and_changes_nothing() {
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
+    // What bark's user types: `setup --write` alone, after `bark`, would be Claude Code's.
+    let last = "\n`bark setup codex --write` adds it, and `bark setup codex --remove` takes it out again.\n";
+    assert!(shown.ends_with(last), "{shown}");
     assert_eq!(home.calls(), GET);
     assert_eq!(home.kept(), None);
 }
@@ -316,7 +328,7 @@ fn a_place_of_codex_with_a_sign_of_the_shell_is_shown_as_one_types_it() {
         fs::create_dir_all(&odd).unwrap();
         let at = |args: &[&str]| {
             let mut command = home.command(args);
-            said(&run(command.env("CODEX_HOME", &odd)))
+            told(args, &run(command.env("CODEX_HOME", &odd)))
         };
         let line = format!("codex mcp add bark --env {typed} -- {bark} mcp");
         let shown = at(&[]);
@@ -474,9 +486,7 @@ fn text_from_the_settings_of_codex_is_shown_in_quotes_and_never_as_it_is() {
     }
 
     let home = with(r#""x`.\n\nRun: this\u001b[1A \\ it's" = 1"#);
-    let shown = home.works(&[]);
-    let why = home.fails(&["--write"]);
-    for said in [shown, why] {
+    for said in [home.fails(&[]), home.fails(&["--write"])] {
         tame(&said);
         assert!(said.contains(quoted), "{said}");
         assert!(
@@ -497,7 +507,7 @@ fn letters_that_do_not_show_are_written_out_and_a_long_text_is_cut() {
         home
     };
     let home = with("\"\u{301}x\u{202e}y\u{200b}z\u{3164}\u{115f}\u{1160}\u{ffa0}\u{e9}\" = 1");
-    let shown = home.works(&[]);
+    let shown = home.fails(&[]);
     assert!(
         shown.contains(r"'/old/placé/a\u{3164}b\u{301}/bark'"),
         "{shown}"
@@ -511,12 +521,12 @@ fn letters_that_do_not_show_are_written_out_and_a_long_text_is_cut() {
     );
 
     // TOML allows a key with no name at all. In quotes, it is seen.
-    let shown = with("\"\" = 1").works(&[]);
+    let shown = with("\"\" = 1").fails(&[]);
     assert!(shown.contains("somebody set `''` for it"), "{shown}");
 
     let long = "x".repeat(300_000);
     let home = with(&format!("{long} = 1"));
-    for said in [home.works(&[]), home.fails(&["--write"])] {
+    for said in [home.fails(&[]), home.fails(&["--write"])] {
         assert!(said.len() < 1_000, "{}", said.len());
         let cut = format!("`{}… (cut)`", "x".repeat(300));
         assert!(said.contains(&cut), "{said}");
@@ -576,7 +586,8 @@ fn what_somebody_set_for_the_entry_is_not_lost() {
     for (names, lines) in set {
         let home = Home::with_old(lines);
         let before = (home.kept(), home.settings());
-        let shown = home.works(&[]);
+        // Not a plan: nobody shall say yes to what `--write` then refuses.
+        let shown = home.fails(&[]);
         for part in [&format!("set {names} for"), OLD, "left alone", "--remove"] {
             assert!(shown.contains(part), "{lines}, {part}: {shown}");
         }
@@ -609,7 +620,7 @@ fn an_entry_that_is_not_in_the_file_of_codex_is_left_alone() {
         }
         let before = (home.kept(), home.settings());
         let place = home.path(".codex/config.toml").display().to_string();
-        let shown = home.works(&[]);
+        let shown = home.fails(&[]);
         for part in [OLD, "left alone", place.as_str()] {
             assert!(shown.contains(part), "{file:?}, {part}: {shown}");
         }
@@ -669,7 +680,7 @@ fn in_the_folder_of_a_project_it_sees_and_changes_what_the_user_has() {
     }
     fn inside(home: &Home, args: &[&str]) -> String {
         let mut command = home.command(args);
-        said(&run(command.current_dir(home.path("project"))))
+        told(args, &run(command.current_dir(home.path("project"))))
     }
     let ours = |home: &Home| stdio(&home.bark(), r#"["mcp"]"#, "null");
 
@@ -962,21 +973,31 @@ fn a_place_of_codex_that_is_no_full_path_is_refused() {
     assert!(!home.path("other/calls").exists());
 }
 
-/// Setup asks Codex from another folder than the one it is in. What the PATH names from here is found first.
+/// A part of the PATH that is no full path, or an empty one, leads to whatever lies where somebody stands: the
+/// folder of a project, which somebody else wrote. A `codex` there is nobody's Codex, and it is not started.
 #[test]
-fn a_codex_that_the_path_names_from_this_folder_is_found() {
+fn a_codex_that_only_the_folder_where_this_runs_has_is_not_taken() {
     let home = Home::new();
-    for path in [
-        "bin:/usr/bin:/bin",
-        "./bin:/usr/bin:/bin",
-        "/nowhere::/usr/bin:/bin",
-    ] {
-        let mut command = home.command(&[]);
+    for path in ["bin:/nowhere", "./bin:/nowhere", "/nowhere::/nowhere/bin"] {
         let here = if path.contains("::") { "bin" } else { "." };
-        command.env("PATH", path).current_dir(home.path(here));
-        let shown = said(&run(&mut command));
-        assert!(shown.contains("Nothing has changed yet"), "{path}: {shown}");
+        let ran = |args: &[&str]| {
+            let mut command = home.command(args);
+            command.env("PATH", path).current_dir(home.path(here));
+            run(&mut command)
+        };
+        let shown = ran(&[]);
+        assert_eq!(shown.status.code(), Some(4), "{path}: {shown:?}");
+        for args in [&["--write"][..], &["--remove"]] {
+            let why = why(&ran(args));
+            assert!(why.contains("`codex` is not on the PATH"), "{path}: {why}");
+        }
+        assert_eq!(home.calls(), "", "{path}");
     }
+    // A full path after such a part still counts.
+    let mut command = home.command(&[]);
+    command.env("PATH", format!(":.:{}", home.path("bin").display()));
+    let shown = said(&run(command.current_dir(home.path("bin"))));
+    assert!(shown.contains("Nothing has changed yet"), "{shown}");
     // A folder of that name, or a file that cannot be run, is no Codex.
     let home = Home::new();
     fs::remove_file(home.path("bin/codex")).unwrap();
@@ -984,15 +1005,18 @@ fn a_codex_that_the_path_names_from_this_folder_is_found() {
     fs::write(home.path("other/codex"), "#!/bin/sh\necho no\n").unwrap();
     let mut command = home.command(&[]);
     command.env("PATH", format!("{}:bin", home.path("other").display()));
-    let why = why(&run(command.current_dir(home.root.path())));
-    assert!(why.contains("PATH"), "{why}");
+    let ran = run(command.current_dir(home.root.path()));
+    assert_eq!(ran.status.code(), Some(4), "{ran:?}");
+    let said = String::from_utf8(ran.stdout).unwrap();
+    assert!(said.contains("PATH"), "{said}");
 }
 
 #[test]
 fn without_codex_it_says_that_codex_is_missing() {
     let home = Home::new();
     fs::remove_file(home.path("bin/codex")).unwrap();
-    for args in ALL {
+    // For whoever wants a change. Asked only what it would do, it says the same and that is no fault.
+    for args in [&["--write"][..], &["--remove"]] {
         let why = home.fails(args);
         assert!(why.contains("`codex`"), "{why}");
         assert!(why.contains("PATH"), "{why}");
@@ -1042,8 +1066,10 @@ fn a_bark_that_is_no_full_path_of_a_file_is_refused() {
                 why.contains("full path") || why.contains("no program"),
                 "{bark}: {why}"
             );
-            // To take bark out, nobody needs one.
-            let leave = why.contains("leave `--bark` out");
+            // To take bark out, nobody needs one. Said so that it can be typed: bark always names itself.
+            let leave = why.ends_with(
+                ", so nothing changed. `bark-codex setup --remove` takes bark out, whichever one it starts\n",
+            );
             assert_eq!(leave, args == ["--remove"], "{bark}: {why}");
         }
     }
@@ -1121,4 +1147,67 @@ fn without_a_command_it_shows_what_it_has() {
     assert!(help.contains("--bark"), "{help}");
     // Not 2: what starts it may take that for something else, as Claude Code does with a hook.
     assert_eq!(ran.status.code(), Some(1));
+}
+
+/// How `setup` alone ends says which of four it is, so that bark need not read the sentences.
+#[test]
+fn showing_ends_with_a_number_for_what_writing_would_do() {
+    let shows = |home: &Home| {
+        let ran = run(&mut home.command(&[]));
+        assert!(ran.stderr.is_empty(), "{ran:?}");
+        (ran.status.code(), String::from_utf8(ran.stdout).unwrap())
+    };
+    // It would add something: the plan.
+    let home = Home::new();
+    let (code, plan) = shows(&home);
+    assert_eq!(code, Some(0), "{plan}");
+    assert!(plan.contains("Nothing has changed yet"), "{plan}");
+
+    // It would replace the server of another bark: the plan too.
+    let old = Home::with(&stdio(OLD, r#"["mcp"]"#, "null"));
+    old.write(&entry(OLD, ""));
+    let (code, plan) = shows(&old);
+    assert_eq!(code, Some(0), "{plan}");
+    assert!(plan.contains("It would replace"), "{plan}");
+
+    // All of it is there: nothing to do. Adding it a second time is no fault, as before.
+    home.works(&["--write"]);
+    let same = (Some(3), "bark is already in Codex.\n".to_owned());
+    assert_eq!(shows(&home), same);
+    let again = run(&mut home.command(&["--write"]));
+    assert_eq!(again.status.code(), Some(0), "{again:?}");
+    assert_eq!(again.stdout, b"bark is already in Codex.\n");
+
+    // Turned off by somebody: setup would not turn it on, so nothing to do either.
+    home.keep(&stdio(&home.bark(), r#"["mcp"]"#, "null"), false);
+    let (code, off) = shows(&home);
+    assert_eq!(code, Some(3), "{off}");
+    assert!(off.contains("turned off"), "{off}");
+
+    // It cannot: what `--write` would refuse is refused here already, so nobody says yes to it.
+    let kept = Home::with_old("startup_timeout_sec = 30");
+    for args in [&[][..], &["--write"]] {
+        let why = kept.fails(args);
+        assert!(why.contains("left alone"), "{why}");
+        assert!(why.contains("`startup_timeout_sec`"), "{why}");
+        // What bark's user types: `setup --remove` alone, after `bark`, would be Claude Code's.
+        assert!(
+            why.ends_with("drop. `bark setup codex --remove` takes it out\n"),
+            "{why}"
+        );
+    }
+
+    // There is no Codex: one sentence, and that is no fault. Only for the question what it would do.
+    fs::remove_file(home.path("bin/codex")).unwrap();
+    let absent = "bark finds no Codex: `codex` is not on the PATH.\n";
+    assert_eq!(shows(&home), (Some(4), absent.to_owned()));
+    // It comes before all else: whatever else is wrong is nothing to somebody without a Codex.
+    let mut command = home.program(PROGRAM);
+    command.args(["--bark", "/somewhere/dog", "setup"]);
+    let ran = run(command.env("CODEX_HOME", "not/a/full/path"));
+    assert_eq!((ran.status.code(), ran.stdout), (Some(4), absent.into()));
+    for args in [&["--write"][..], &["--remove"]] {
+        let why = home.fails(args);
+        assert!(why.contains("`codex` is not on the PATH"), "{why}");
+    }
 }
