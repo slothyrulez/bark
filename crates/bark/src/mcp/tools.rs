@@ -248,12 +248,9 @@ impl Server {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
         };
-        let Unheard { went_on, went_to } = std::mem::take(&mut *self.news.unheard());
+        let Unheard { went_on, named } = std::mem::take(&mut *self.news.unheard());
         let went_on = went_on.then(|| WENT_ON.to_owned());
-        for news in went_on
-            .into_iter()
-            .chain(went_to.as_ref().map(bark_node::went_to))
-        {
+        for news in went_on.into_iter().chain(named) {
             // The agent sees both parts in one line otherwise.
             result.content.push(ContentBlock::text(format!("\n{news}")));
         }

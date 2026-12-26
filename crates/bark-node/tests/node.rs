@@ -1918,6 +1918,34 @@ async fn what_a_session_got_and_asked_before_its_hook_spoke_goes_along() {
     assert_eq!(inbox(&mut web).await.len(), 2);
 }
 
+/// What its server was started with may be a conversation of somebody else. If the hook knows better, the session
+/// is never in that one's mailbox: when it left there, it would take the mail along.
+#[tokio::test]
+async fn a_session_whose_hook_was_there_first_touches_no_other_mailbox() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut one, mut two) = (node.client().await, node.client().await);
+    assert_eq!(resume(&mut one, "/src/web", "1").await.as_str(), "web");
+    assert_eq!(resume(&mut two, "/src/web", "2").await.as_str(), "web-2");
+    drop((one, two));
+    for name in ["web", "web-2"] {
+        until(&mut api, name, Presence::Away).await;
+    }
+    send(&mut api, "web-2", "for the second", None).await;
+    let (mut hook, mut web) = (node.client().await, node.client().await);
+    let wait = waits("1");
+    let hears = tokio::time::timeout(Duration::from_millis(600), hook.ask(&wait));
+    let (heard, name) = tokio::join!(hears, async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        resume(&mut web, "/src/web", "2").await
+    });
+    assert_eq!(name.as_str(), "web");
+    assert!(heard.is_err(), "there is nothing for it: {heard:?}");
+    assert!(inbox(&mut web).await.is_empty());
+    assert_eq!(others(&mut web).await, ["api", "web-2"]);
+}
+
 /// Usually the hook is there first. Then the session is at once where it belongs, and is woken for what waits
 /// there. What the hook said counts for later too: somebody may come back with that conversation.
 #[tokio::test]

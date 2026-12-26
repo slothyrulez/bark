@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bark_node::{
     AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
-    unexpected,
+    named_now, unexpected, went_to,
 };
 use tokio::sync::Mutex;
 use tokio::time::sleep;
@@ -35,8 +35,8 @@ struct News(Arc<std::sync::Mutex<Unheard>>);
 struct Unheard {
     /// The session moved to the background with it.
     went_on: bool,
-    /// The session is in this one since its last call.
-    went_to: Option<SessionName>,
+    /// Its mailbox has another name now, in words for the agent.
+    named: Option<String>,
 }
 
 impl News {
@@ -246,10 +246,13 @@ impl Session {
         if let Some(before) = before
             && before != name
             && !renamed
-            && !is_back(&mut client).await
         {
-            self.client = Some(client);
-            return Err(Failure::Moved { to: name, asked });
+            if !is_back(&mut client).await {
+                self.client = Some(client);
+                return Err(Failure::Moved { to: name, asked });
+            }
+            // A hook would have told the agent, but the node may have stopped before that.
+            self.news.unheard().named = Some(named_now(&name));
         }
         let named = self.names(client).await;
         let client = named.map_err(|error| failed(error, asked))?;
@@ -272,7 +275,7 @@ impl Session {
         // An older node says that it does not know this, and the session stays where it is.
         if let Reply::Entered(name) = client.ask(&asked).await? {
             self.name = Some(name.clone());
-            self.news.unheard().went_to = Some(name);
+            self.news.unheard().named = Some(went_to(&name));
         }
         self.conversation.heard = Some(conversation);
         self.conversation.is_new = false;

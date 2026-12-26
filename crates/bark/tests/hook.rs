@@ -575,6 +575,62 @@ fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
     assert_eq!(one.name(), "web");
 }
 
+/// The mailboxes whose session runs, each with its conversation, as other programs see it.
+fn running(place: &Place) -> Vec<(String, Option<String>)> {
+    let mut status = Command::new(BARK);
+    status.args(["status", "--json"]).envs(place.environment());
+    let status: Value = serde_json::from_slice(&process::run(&mut status).stdout).unwrap();
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    let mailboxes = status["mailboxes"].as_array().unwrap().iter();
+    mailboxes
+        .filter(|it| it["state"] != "away")
+        .map(|it| (text(&it["name"]).unwrap(), text(&it["session"])))
+        .collect()
+}
+
+/// The hook of this window names the conversation that it has now, and its session is in that mailbox.
+fn has_now(place: &Place, name: &str, conversation: &str) {
+    let mut waits = hook(place, "wait")
+        .env("CLAUDE_CODE_SESSION_ID", conversation)
+        .spawn()
+        .unwrap();
+    let expected = (name.to_owned(), Some(conversation.to_owned()));
+    poll_until("the node knows the conversation", || {
+        running(place).contains(&expected)
+    });
+    waits.kill().unwrap();
+    waits.wait().unwrap();
+}
+
+/// Its hook would have said it at the next prompt, but the node forgot that when it was started again. Without a
+/// word the agent goes on under a name that it does not know.
+#[test]
+fn a_session_hears_its_new_name_also_if_the_node_starts_again_before_that() {
+    let place = Place::new();
+    let mut one = Server::of_another_window(&place, "/src/web", "cli", "one");
+    assert_eq!(one.name(), "web");
+    let mut two = resumed(&place, "two");
+    assert_eq!(two.name(), "web-2");
+    has_now(&place, "web-2", "two");
+    one.end();
+    poll_until("the session of web is gone", || {
+        !two.works("who", json!({})).contains("Running: web")
+    });
+    has_now(&place, "web", "one");
+    place.kill();
+    let mut inbox = || {
+        let call = json!({"name": "inbox", "arguments": {}});
+        two.ask("tools/call", call)["result"]["content"].to_string()
+    };
+    let first = inbox();
+    assert!(first.contains("bark: you are web now."), "{first}");
+    let second = inbox();
+    assert!(!second.contains("bark: you are"), "only once: {second}");
+    // The server says what it was started with, and its hook has said a newer one.
+    let has = running(&place);
+    assert!(has.contains(&("web".into(), Some("one".into()))), "{has:?}");
+}
+
 /// The hook before a prompt, as Claude Code runs it in a session with this name.
 fn prompt(place: &Place, title: &str) -> String {
     let input = json!({"session_id": "1", "session_title": title, "prompt": "SECRET"});

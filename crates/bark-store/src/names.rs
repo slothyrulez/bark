@@ -124,6 +124,8 @@ impl Store {
             let is_back = had.and_then(at);
             let of_conversation = its.as_ref().and_then(|(position, _)| at(*position));
             let of_window = comer.of_window(&free);
+            // It says what it was started with. The hooks of its window may have told a newer one since.
+            let knows_newer = is_back.is_some() || comer.is_lost && of_window.is_some();
             let own = match comer.is_lost {
                 true => of_window.or(of_conversation),
                 false => is_back.or(of_conversation).or(of_window),
@@ -142,8 +144,7 @@ impl Store {
                 None => new_in(step, now, folder, comer, &all).await?,
             };
             if let Some(conversation) = comer.conversation {
-                // It says what it was started with. Its hooks may have told a newer one since.
-                if is_back.is_none() {
+                if !knows_newer {
                     says_now(step, position, conversation).await?;
                 }
                 if its.is_none() {

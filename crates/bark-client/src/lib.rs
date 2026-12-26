@@ -27,7 +27,7 @@ pub use local::{
 pub use process::{Holder, Process, started_by};
 pub use program::on_path;
 pub use version::{CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, is_version};
-pub use words::{WENT_ON, unexpected, went_to};
+pub use words::{WENT_ON, named_now, unexpected, went_to};
 
 // Parts of requests and replies.
 pub use bark_proto::{
