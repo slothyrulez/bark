@@ -134,6 +134,8 @@ Claude Code keeps the server, so setup needs `claude` on the `PATH` where the se
 reach Claude Code in a way that setup does not see, and the server is there, `bark setup --write` still renews the hooks. It
 takes the first `claude` in a part of the `PATH` that is a full path, never one that lies in the folder where you stand.
 `bark setup --remove` takes the hooks out first, also without a `claude`, and says so if the server is then still there.
+The server is in `.claude.json`, or in `.config.json` in Claude Code's folder if that older file is there: Claude Code uses it
+then, and so does setup.
 
 A server `bark` that starts another bark, from an earlier install somewhere else, is replaced, and the plan says so. Not if its
 entry has more than Claude Code writes by itself, such as a `timeout` or variables in `env`: `claude mcp add` would drop
