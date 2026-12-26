@@ -1,5 +1,7 @@
 //! The encrypted link between paired machines, and pairing. The only crate that knows iroh.
 
+#![deny(clippy::disallowed_methods)]
+
 mod code;
 mod connection;
 mod keeper;

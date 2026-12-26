@@ -1,5 +1,7 @@
 //! The daemon that owns all state: store, link and local socket.
 
+#![deny(clippy::disallowed_methods)]
+
 mod address;
 mod asking;
 mod config;

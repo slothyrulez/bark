@@ -1,7 +1,7 @@
 # Other agents
 
-bark's tools work in other agents that speak MCP. `bark setup` puts bark into Claude Code, `bark setup codex` into Codex, and
-`bark setup agy` into Antigravity. To the others you add it yourself.
+bark's tools work in other agents that speak MCP. `bark setup` puts bark into Claude Code, Codex and Antigravity,
+where it finds them. To the others you add it yourself.
 
 These each sent a message to a Claude Code session, and read and acknowledged its answer, on Linux:
 

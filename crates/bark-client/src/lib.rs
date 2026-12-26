@@ -1,6 +1,8 @@
 //! What a program needs to talk to the node of its machine: where that is, what one can ask it, and a
 //! connection. It knows neither the database nor the network.
 
+#![deny(clippy::disallowed_methods)]
+
 mod ask;
 mod client;
 mod files;

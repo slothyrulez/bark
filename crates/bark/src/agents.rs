@@ -9,7 +9,6 @@ pub struct Agent {
     /// What people call it.
     pub name: &'static str,
     /// The file that starts it, as it is found on the PATH.
-    #[expect(dead_code, reason = "for the setup of all agent programs")]
     pub program: &'static str,
     /// What it calls itself in the handshake of MCP.
     pub client: &'static str,

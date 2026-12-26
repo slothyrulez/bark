@@ -1,13 +1,15 @@
 //! What bark needs in Codex: its entry among the servers there. Codex keeps that entry itself, so this
 //! asks `codex` for every change.
 
+#![deny(clippy::disallowed_methods)]
+
 mod setup;
 
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bark_client::{EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, shown};
+use bark_client::{EXTENSION, shown};
 use clap::{Parser, Subcommand};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -66,25 +68,17 @@ fn main() -> ExitCode {
 }
 
 fn run(bark: Option<PathBuf>, write: bool, remove: bool) -> Result<ExitCode> {
-    if remove {
+    let said = if remove {
         // Also without a bark: whoever deleted the program first still gets its entry out of Codex.
-        return say(&setup::remove(bark.as_deref())?, ExitCode::SUCCESS);
-    }
-    let bark = match bark {
-        Some(bark) => bark,
-        None => beside()?,
+        setup::remove(bark.as_deref())?
+    } else {
+        let bark = match bark {
+            Some(bark) => bark,
+            None => beside()?,
+        };
+        setup::setup(write, &bark)?
     };
-    // How it ends when it only shows tells bark what writing would do.
-    match setup::setup(write, &bark) {
-        Ok(said) if said.same && !write => say(&said.text, NOTHING_TO_DO.into()),
-        Ok(said) => say(&said.text, ExitCode::SUCCESS),
-        // Not "is not installed": somebody may reach theirs in another way, and then `--write` fails as well.
-        Err(error) if !write && error.is::<setup::NotInstalled>() => say(
-            "bark finds no Codex: `codex` is not on the PATH.\n",
-            NOT_INSTALLED.into(),
-        ),
-        Err(error) => Err(error),
-    }
+    say(&said.text, said.code.into())
 }
 
 fn say(text: &str, code: ExitCode) -> Result<ExitCode> {
