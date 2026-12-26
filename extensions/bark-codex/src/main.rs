@@ -10,11 +10,11 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bark_client::{EXTENSION, NOT_INSTALLED, WAKE_OFF, shown};
+use bark_client::{EXTENSION, NOT_INSTALLED, WAKE_NOT_YET, WAKE_OFF, shown};
 use clap::{Parser, Subcommand};
 
 use setup::Said;
-use wake::Switch;
+use wake::{Switch, Woke};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -82,9 +82,14 @@ fn main() -> ExitCode {
             _ => run(bark, write, wake),
         },
         Command::Wake { ask, thread } => {
-            wake::wake(thread.as_deref(), ask).map(|woken| match woken {
-                true => ExitCode::SUCCESS,
-                false => WAKE_OFF.into(),
+            wake::wake(thread.as_deref(), ask).map(|woke| match woke {
+                Woke::Yes => ExitCode::SUCCESS,
+                Woke::Off => WAKE_OFF.into(),
+                Woke::Refused => {
+                    // Not what Codex wrote about it: that may have anything in it.
+                    fails("Codex did not take the line for the session");
+                    WAKE_NOT_YET.into()
+                }
             })
         }
         Command::State => {
@@ -97,7 +102,7 @@ fn main() -> ExitCode {
     match ended {
         Ok(code) => code,
         Err(error) => {
-            fails(error.as_ref());
+            fails(error);
             ExitCode::FAILURE
         }
     }
@@ -122,7 +127,7 @@ fn remove(bark: Option<&Path>) -> Result<ExitCode> {
         None => Ok(false),
     });
     if let Err(error) = &switched {
-        fails(error.as_ref());
+        fails(error);
     }
     let said = setup::remove(bark, place)?;
     let code = say(&said.text, said.code.into())?;
@@ -140,7 +145,7 @@ fn done(said: Said) -> Result<ExitCode> {
     said.failed.map_or(Ok(code), Err)
 }
 
-fn fails(error: &dyn std::error::Error) {
+fn fails(error: impl std::fmt::Display) {
     let _ = writeln!(io::stderr(), "bark: {error}");
 }
 

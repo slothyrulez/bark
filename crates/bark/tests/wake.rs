@@ -227,6 +227,40 @@ fn an_extension_that_can_wake_no_more_for_now_is_asked_again_too() {
     assert_eq!(asked(&extension, 4)[2..], [ask, wake]);
 }
 
+/// The real part for Codex, with a Codex that refuses the line, as it does for a subagent. Nobody shall wait for a
+/// session that no message wakes.
+#[test]
+fn a_session_that_codex_refuses_to_wake_is_not_said_to_wake() {
+    let place = Place::new();
+    let home = tempfile::tempdir().unwrap();
+    write_program(
+        &home.path().join("codex"),
+        "#!/bin/sh\necho \"$1\" >> \"$CODEX_HOME/calls\"\nexit 1\n",
+    );
+    std::fs::write(home.path().join("bark.toml"), "wake = true\n").unwrap();
+    let mut command = Command::new(place::only("with-codex", &["codex"]).join("bark"));
+    command.arg("mcp").envs(place.environment());
+    command.env("CODEX_HOME", home.path());
+    command.env("PATH", format!("{}:/usr/bin:/bin", home.path().display()));
+    let folder = home.path().join("here");
+    std::fs::create_dir(&folder).unwrap();
+    server::as_another(&mut command, &folder);
+    let mut here = Server::run(command);
+    here.initialize_as(json!({"name": CODEX, "version": "0.180.0"}), "2025-11-25");
+    calls(&mut here, "who", &json!({}), Some(THREAD));
+    let mut api = other(&place);
+    waits(&mut here, &mut api, Some(THREAD));
+    sends(&mut api, "here", "1");
+    poll_until("codex to be asked", || {
+        std::fs::read_to_string(home.path().join("calls")).is_ok_and(|calls| calls == "queue\n")
+    });
+    // For a moment that is so after any wake.
+    std::thread::sleep(NEVER_YET);
+    only_runs(&mut api, "here");
+    // It still has the message.
+    assert_eq!(here.inbox()["messages"][0]["text"], "1");
+}
+
 /// One that says that it wakes, and each time that it cannot yet, is not started in a loop: the pause is between
 /// two times that bark asks, whatever came in between.
 #[test]

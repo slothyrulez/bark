@@ -180,32 +180,41 @@ impl Switch {
     }
 }
 
-/// Whether a session was woken or, with `ask`, would be. `false` when its user has turned that off.
-pub fn wake(thread: Option<&str>, ask: bool) -> Result<bool> {
+/// What came of it, when nothing was wrong.
+pub enum Woke {
+    /// The session was woken or, with `ask`, would be.
+    Yes,
+    /// Its user has turned that off.
+    Off,
+    /// Codex does not take a line for this conversation. It may do so later.
+    Refused,
+}
+
+pub fn wake(thread: Option<&str>, ask: bool) -> Result<Woke> {
     // Codex takes another text for the name of a session, and one with a `-` for an option.
     let thread = thread.filter(|thread| is_uuid(thread));
     let thread = thread.ok_or("`wake` needs the conversation, as a UUID: `--thread UUID`")?;
     if Switch::at(setup::place()?.as_deref())?.stands() != Waking::On {
-        return Ok(false);
+        return Ok(Woke::Off);
     }
     let codex = setup::program().ok_or(setup::ABSENT)?;
-    if !ask {
-        queue(&codex, thread)?;
+    match ask {
+        true => Ok(Woke::Yes),
+        false => queue(&codex, thread),
     }
-    Ok(true)
 }
 
 /// Codex 0.180.0 ends with 0 when it keeps the line. That is all it says: a session that no window has open gets
-/// the line when somebody opens it again.
-fn queue(codex: &Path, thread: &str) -> Result<()> {
+/// the line when somebody opens it again. It was seen to refuse one for
+/// a subagent, which has a conversation of its own.
+fn queue(codex: &Path, thread: &str) -> Result<Woke> {
     let mut codex = setup::started(codex);
     codex.args(["queue", "--thread", thread, "--message", LINE]);
     // With `tell` it ends when bark ends this program: it must not put a line into a session that has ended
     // meanwhile.
     match tell(&mut codex, PATIENCE) {
-        Ok(ended) if ended.success() => Ok(()),
-        // What Codex wrote about it may have anything in it.
-        Ok(_) => Err("Codex did not take the line for the session".into()),
+        Ok(ended) if ended.success() => Ok(Woke::Yes),
+        Ok(_) => Ok(Woke::Refused),
         Err(Unanswered::Silent) => Err("Codex did not answer in time".into()),
         Err(Unanswered::Missing | Unanswered::Unstarted) => Err("`codex` does not start".into()),
     }

@@ -281,7 +281,8 @@ Nothing that Codex prints is in it but the number of its version. Every part of 
 ### `bark-codex wake`
 
 Tells a session of Codex that it has mail. bark starts it when mail comes; you do not need it. It ends with 3 when waking is
-turned off, and then does nothing.
+turned off, and then does nothing. With 5 Codex did not take the line, as for a subagent: `who` then says no longer that a
+message wakes that session, and bark asks again after a later tool call of it.
 
 - `--thread UUID` names the conversation, as Codex does in each call of a tool
 - `--ask` only says whether it would, and starts nothing
@@ -292,6 +293,12 @@ call `inbox`. No name and no text of a message is in it. In an idle session it s
 for the end of that. bark sends no second one before the session has listed its inbox, but in two cases a message that comes
 later brings another line: when Codex kept the first one and did not answer in time, and when the session ended and was opened
 again.
+
+**A message can start a turn that you do not see.** Codex keeps a session loaded for about a minute after its last turn, also
+when you have closed its window, and bark cannot tell the difference. Until then `who` says that a message wakes it, and one
+that comes starts a turn on your account, after which the minute begins again. What the agent did is there when you open the
+session again. That was seen with the server that Codex runs in the background; a Codex without it ends the session with the
+window. A session that you open again is woken only after it has called a tool of bark.
 
 ### `bark service`
 

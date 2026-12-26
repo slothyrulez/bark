@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use bark_client::{ASK_SLACK, WAKE_OFF, WAKE_PATIENCE};
+use bark_client::{ASK_SLACK, WAKE_NOT_YET, WAKE_OFF, WAKE_PATIENCE};
 use bark_testkit::process::{LIMIT, ended_within, run, write_program};
 use bark_testkit::wait::poll_until;
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process};
@@ -201,16 +201,21 @@ fn it_wakes_only_a_conversation_that_is_named_by_its_uuid() {
     assert_eq!(user.calls(), None);
 }
 
-/// "Not woken": bark asks again when the next mail comes.
+/// Codex refuses the line for some conversations, such as that of a subagent. A message does not wake such a session
+/// then, so bark shall not say so: "not yet" ends that, and bark asks again after a later call.
 #[test]
-fn it_says_that_the_session_was_not_woken_when_codex_fails() {
+fn it_says_not_yet_when_codex_refuses_the_line() {
     for does in ["exit 1", "exit 3", "kill -9 $$"] {
         let ran = User::new(does).wakes(&["--thread", THREAD]);
-        assert_eq!(code(&ran), 1, "{does}: {ran:?}");
+        assert_eq!(code(&ran), i32::from(WAKE_NOT_YET), "{does}: {ran:?}");
         let why = String::from_utf8(ran.stderr).unwrap();
         assert!(why.starts_with("bark: "), "{does}: {why}");
         assert!(!why.contains("zebra"), "{does}: {why}");
     }
+}
+
+#[test]
+fn it_says_that_nothing_wakes_the_session_without_a_codex() {
     // Without a Codex nothing would wake the session, and nobody shall be told that something does.
     let user = User::new("exit 0");
     fs::remove_file(user.path("bin/codex")).unwrap();
