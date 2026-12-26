@@ -276,6 +276,24 @@ sys.exit(push.wait())
 PY
 }
 log=.git/pre-push-failed.log
+full() { # a push whose pipe is full from the start, before the hook says anything
+  python3 -I - "$1" <<'PY'
+import fcntl, os, subprocess, sys
+r, w = os.pipe()
+fcntl.fcntl(w, fcntl.F_SETFL, fcntl.fcntl(w, fcntl.F_GETFL) | os.O_NONBLOCK)
+try:
+    while True:
+        os.write(w, b"x" * 4096)
+except BlockingIOError:
+    pass
+push = subprocess.Popen(["git", "push", "-q", "origin", sys.argv[1]], stdin=subprocess.DEVNULL, stdout=w, stderr=w)
+sys.exit(push.wait(60))
+PY
+}
+new; echo "# more" >> .githooks/pre-push; git commit -qam "a new one"
+says "a note that nobody can read stops nothing" full main
+new; git branch -q other; add a.txt two; echo "not committed" >> a.txt
+says "...and neither does the one about another branch" full other
 new; git branch -q other; add a.txt two
 says "gates that failed stop the push, also when what they say gets lost" not late 1 main
 says "...and the log has all of it" grep -q "the last line" "$log"
@@ -284,6 +302,9 @@ says "...and leave no log that looks like theirs" not test -e "$log" -o -e "$log
 says "...but that of the failure is still there" grep -q "the last line" "$log.before"
 add a.txt three; echo "not committed" >> a.txt
 says "...and so it is for another branch" late 0 other
+
+new; add a.txt two; : > "$log.ok"
+says "what an older run left does not let out what failed" not late 1 main
 
 new; add a.txt two; echo old > "$log"
 HOLD="$repo/runs" git push -q origin main >/dev/null 2>&1 & first=$!
