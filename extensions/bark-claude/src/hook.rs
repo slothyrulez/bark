@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bark_client::{
     Change, Client, ClientError, Folders, MachineName, Reply, Request, Unread, WENT_ON, started_by,
-    unexpected,
+    unexpected, went_to,
 };
 use tokio::time::sleep;
 
@@ -104,9 +104,7 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 println!("{WENT_ON}");
             }
             if let Some(name) = &unread.went_to {
-                println!(
-                    "bark: you are {name} now. The conversation that you go on with had this mailbox before."
-                );
+                println!("{}", went_to(name));
             }
             let mut parts = Vec::new();
             if !unread.from.is_empty() {

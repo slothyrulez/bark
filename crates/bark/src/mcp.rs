@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bark_node::{
@@ -27,6 +27,9 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// program that bark does not know. Empty before the handshake. A later handshake changes nothing.
 type Said = Arc<OnceLock<Option<AgentName>>>;
 
+/// The mailbox where the session is since its last call, if the agent does not know yet.
+type WentTo = Arc<std::sync::Mutex<Option<SessionName>>>;
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let folder = match std::env::var_os("CLAUDE_PROJECT_DIR") {
@@ -34,6 +37,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         None => std::env::current_dir()?,
     };
     let went_on = Arc::new(AtomicBool::new(false));
+    let went_to = WentTo::default();
     let said = Said::default();
     let session = Arc::new(Mutex::new(Session {
         folders: Folders::locate(|name| std::env::var_os(name))?,
@@ -41,7 +45,9 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         folder,
         name: None,
         moved: None,
+        conversation: Conversation::default(),
         went_on: Arc::clone(&went_on),
+        went_to: Arc::clone(&went_to),
         agent: Arc::clone(&said),
         used_after: None,
         client: None,
@@ -51,7 +57,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if is_interactive() {
         tokio::spawn(stay(Arc::clone(&session)));
     }
-    tools::serve(session, went_on, said).await
+    tools::serve(session, went_on, went_to, said).await
 }
 
 /// Keeps the session in its mailbox, before it calls a tool and after the node was started again.
@@ -133,6 +139,17 @@ enum Failure {
     Moved { to: SessionName, asked: bool },
 }
 
+/// Which conversation the session goes on with, for a program whose calls say that.
+#[derive(Default)]
+struct Conversation {
+    /// By its last call.
+    now: Option<String>,
+    /// What the node heard last. When it was started again it hears that first, to give the same mailbox back.
+    heard: Option<String>,
+    /// The node has to hear it over this connection.
+    is_new: bool,
+}
+
 struct Session {
     folders: Folders,
     program: PathBuf,
@@ -142,9 +159,11 @@ struct Session {
     name: Option<SessionName>,
     /// It came back to another mailbox, and the agent does not know yet.
     moved: Option<SessionName>,
+    conversation: Conversation,
     /// It moved to the background, and the agent does not know yet. Shared, because `Session` is locked while
     /// the node is asked, and an answer that is ready must not wait for the next one.
     went_on: Arc<AtomicBool>,
+    went_to: WentTo,
     /// Shared, because the handshake does not wait for `Session` either.
     agent: Said,
     /// The job to which its session had moved when it last got a mailbox. So somebody uses it again.
@@ -153,6 +172,15 @@ struct Session {
 }
 
 impl Session {
+    /// Its call says that it is from this conversation. It may change while the session runs.
+    fn is_in(&mut self, conversation: String) {
+        let conversation = Some(conversation);
+        if self.conversation.now != conversation {
+            self.conversation.now = conversation;
+            self.conversation.is_new = true;
+        }
+    }
+
     /// For the agent.
     async fn call(
         &mut self,
@@ -184,11 +212,23 @@ impl Session {
                 self.client = Some(client);
                 return Err(Failure::Cancelled);
             }
-            match self.ask_over(client, request).await {
-                Ok(reply) => return known(reply, asked),
+            let client = match self.names(client).await {
+                Ok(client) => Some(client),
+                Err(error @ ClientError::OtherVersion) => return Err(failed(error, false)),
+                Err(_) => None,
+            };
+            let reply = match client {
+                Some(client) => Some(self.ask_over(client, request).await),
+                None => None,
+            };
+            match reply {
+                None => {}
+                Some(Ok(reply)) => return known(reply, asked),
                 // It would say the same again.
-                Err(error @ ClientError::OtherVersion) => return Err(failed(error, !reads)),
-                Err(_) => asked = !reads,
+                Some(Err(error @ ClientError::OtherVersion)) => {
+                    return Err(failed(error, !reads));
+                }
+                Some(Err(_)) => asked = !reads,
             }
         }
         let before = self.name.clone();
@@ -209,10 +249,32 @@ impl Session {
             self.client = Some(client);
             return Err(Failure::Moved { to: name, asked });
         }
+        let named = self.names(client).await;
+        let client = named.map_err(|error| failed(error, asked))?;
         match self.ask_over(client, request).await {
             Ok(reply) => known(reply, asked),
             Err(error) => Err(failed(error, !reads)),
         }
+    }
+
+    /// Before a request the node hears from which conversation it comes, if it has not yet. That may have another
+    /// mailbox, and what is asked is meant for that one.
+    async fn names(&mut self, mut client: Client) -> Result<Client, ClientError> {
+        if !self.conversation.is_new {
+            return Ok(client);
+        }
+        let Some(conversation) = self.conversation.now.clone() else {
+            return Ok(client);
+        };
+        let asked = Request::Conversation(conversation.clone());
+        // An older node says that it does not know this, and the session stays where it is.
+        if let Reply::Entered(name) = client.ask(&asked).await? {
+            self.name = Some(name.clone());
+            *self.went_to.lock().unwrap_or_else(PoisonError::into_inner) = Some(name);
+        }
+        self.conversation.heard = Some(conversation);
+        self.conversation.is_new = false;
+        Ok(client)
     }
 
     /// Goes on with this connection, unless it is lost.
@@ -256,10 +318,13 @@ impl Session {
         let window = tokio::task::spawn_blocking(window).await.ok().flatten();
         // If the handshake comes later, `says` tells this node.
         let agent = self.agent.get().cloned().flatten();
+        let Conversation { now, heard, .. } = &self.conversation;
+        let first = heard.as_ref().or(now.as_ref()).cloned();
+        self.conversation.is_new = true;
         let enter = Request::Enter {
             folder: self.folder.clone().into(),
             before: self.name.clone(),
-            conversation: conversation(),
+            conversation: first.or_else(conversation),
             window,
             shares_parent: agent.as_ref().is_some_and(agents::shares_parent),
             agent,

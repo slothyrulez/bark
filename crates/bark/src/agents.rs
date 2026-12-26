@@ -12,6 +12,9 @@ pub struct Agent {
     pub program: &'static str,
     /// What it calls itself in the handshake of MCP.
     pub client: &'static str,
+    /// The name under which each of its tool calls says, in `_meta`, from which conversation it comes. `None`
+    /// for one whose calls do not say that.
+    pub conversation: Option<&'static str>,
     /// Whether one process of it serves several sessions, each with an MCP server of its own. Then the parent of
     /// that server is no session.
     pub shares_parent: bool,
@@ -25,6 +28,7 @@ pub const AGENTS: [Agent; 3] = [
         name: "Claude Code",
         program: "claude",
         client: "claude-code",
+        conversation: None,
         shares_parent: false,
     },
     Agent {
@@ -32,6 +36,7 @@ pub const AGENTS: [Agent; 3] = [
         name: "Codex",
         program: "codex",
         client: "codex-mcp-client",
+        conversation: Some("threadId"),
         shares_parent: true,
     },
     Agent {
@@ -39,6 +44,8 @@ pub const AGENTS: [Agent; 3] = [
         name: "Antigravity",
         program: "agy",
         client: "antigravity-client",
+        // The one that the user started. An agent may start others for a part of its work.
+        conversation: Some("antigravity.google/root_conversation_id"),
         shares_parent: false,
     },
 ];
@@ -53,6 +60,11 @@ pub fn of_client(client: &str) -> Option<AgentName> {
 
 fn known(agent: &AgentName) -> Option<&'static Agent> {
     AGENTS.iter().find(|known| known.word == agent.as_str())
+}
+
+/// The name under which its tool calls say from which conversation they come, if they do.
+pub fn conversation(agent: &AgentName) -> Option<&'static str> {
+    known(agent)?.conversation
 }
 
 /// Whether the parent of its MCP server serves other sessions too.

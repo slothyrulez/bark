@@ -6,9 +6,11 @@ bark, and never show what a message says.
 - **`running`** is `false` when bark is not running. That is no error. `node_version` is which bark runs then.
 - **`mailboxes`** have an `id`, a text that stays when the `name` changes. `state` is `listening` (a message wakes the
   session), `running` or `away`. `unread` are the messages that the agent has not listed, `waiting` all that it has not
-  acknowledged. `process` is the Claude Code session: its `pid`, and when it `started`, in clock ticks since the computer
-  did (field 22 of `/proc/<pid>/stat`), or on a Mac in seconds since 1970. `session` is the id that the last session in it
-  had in Claude Code, also when it is `away`. Bark did not verify it, and the same one may be in two folders. `agent` is
+  acknowledged. `process` is the session: its `pid`, and when it `started`, in clock ticks since the computer
+  did (field 22 of `/proc/<pid>/stat`), or on a Mac in seconds since 1970. For Codex, where one process
+  serves all sessions, it is the `bark mcp` of the session. `session` is the id of the conversation that the last session in it
+  had, also when it is `away`: from Claude Code, Codex and Antigravity. Bark did not verify it, and the same one may be in two
+  folders. `agent` is
   the agent program of the last session in it, also when it is `away`: today `claude`, `codex` or `agy`, the word in the name
   of the program `bark-<agent>` that knows it. A later bark may know more, so take any word of small letters, digits and `-`.
   It is left out for a session of another program, or of an older bark, and as long as the session has not said it: a

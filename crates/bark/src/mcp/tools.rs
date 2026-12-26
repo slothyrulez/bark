@@ -2,8 +2,8 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 
 use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
@@ -25,7 +25,7 @@ use tokio::sync::Mutex;
 
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
-use super::{Failure, RECONNECT, Said, Session, failed, only_reads};
+use super::{Failure, RECONNECT, Said, Session, WentTo, failed, only_reads};
 use crate::agents;
 use crate::words::{self, ago};
 
@@ -59,11 +59,13 @@ const NEWEST: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 pub async fn serve(
     session: Arc<Mutex<Session>>,
     went_on: Arc<AtomicBool>,
+    went_to: WentTo,
     agent: Said,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = Server {
         session,
         went_on,
+        went_to,
         agent,
     };
     let server = server.serve(rmcp::transport::stdio()).await?;
@@ -74,6 +76,7 @@ pub async fn serve(
 struct Server {
     session: Arc<Mutex<Session>>,
     went_on: Arc<AtomicBool>,
+    went_to: WentTo,
     /// Which agent program the first handshake was from.
     agent: Said,
 }
@@ -213,6 +216,9 @@ impl Server {
     /// already working on is finished, so the session keeps its connection and its mailbox.
     async fn ask(&self, request: &Request, context: &RequestContext<RoleServer>) -> Asked {
         let mut session = self.session.lock().await;
+        if let Some(conversation) = self.conversation(context) {
+            session.is_in(conversation);
+        }
         let asked = session.call(request, || context.ct.is_cancelled()).await;
         match asked {
             Ok(Reply::Rejected(reason)) => Err(format!("Nothing was done: {reason}.")),
@@ -235,6 +241,12 @@ impl Server {
         }
     }
 
+    /// Which conversation this call is from, if the agent program says it.
+    fn conversation(&self, context: &RequestContext<RoleServer>) -> Option<String> {
+        let name = agents::conversation(self.agent.get()?.as_ref()?)?;
+        context.meta.get(name)?.as_str().map(str::to_owned)
+    }
+
     fn result(&self, answer: Answer) -> CallToolResult {
         let mut result = match answer {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
@@ -243,6 +255,11 @@ impl Server {
         if self.went_on.swap(false, Ordering::Relaxed) {
             // The agent sees both parts in one line otherwise.
             let news = format!("\n{WENT_ON}");
+            result.content.push(ContentBlock::text(news));
+        }
+        let mut went_to = self.went_to.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(name) = went_to.take() {
+            let news = format!("\n{}", bark_node::went_to(&name));
             result.content.push(ContentBlock::text(news));
         }
         result

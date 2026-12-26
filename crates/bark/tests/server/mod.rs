@@ -155,7 +155,12 @@ impl Server {
 
     /// What a tool says, and whether it is an error.
     pub fn call(&mut self, tool: &str, arguments: Value) -> (String, bool) {
-        let reply = self.ask("tools/call", json!({"name": tool, "arguments": arguments}));
+        self.made(json!({"name": tool, "arguments": arguments}))
+    }
+
+    /// The same for a call with more in it.
+    pub fn made(&mut self, call: Value) -> (String, bool) {
+        let reply = self.ask("tools/call", call);
         let result = &reply["result"];
         let text = result["content"][0]["text"].as_str();
         let text = text.unwrap_or_else(|| panic!("{reply}"));

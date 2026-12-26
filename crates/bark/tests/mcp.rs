@@ -2516,3 +2516,167 @@ async fn a_node_that_starts_again_between_two_calls_of_codex_still_knows_what_it
     assert_eq!(other.name(), "here-2");
     assert_eq!(agent_of(&place, "here-2").await, None);
 }
+
+/// What a session calls when its program says more with it, in `_meta`.
+fn call_with(tool: &str, arguments: &Value, meta: &Value) -> Value {
+    json!({"name": tool, "arguments": arguments, "_meta": meta})
+}
+
+const ROOT: &str = "antigravity.google/root_conversation_id";
+
+/// As its calls look, with an agent that it started for a part of its work: that has an id of its own.
+fn of_antigravity(root: &str) -> Value {
+    json!({"antigravity.google/conversation_id": "part", ROOT: root, "progressToken": "7"})
+}
+
+/// Its name, asked with this in `_meta`, and all that the answer says.
+fn name_with(session: &mut Server, meta: &Value) -> (String, String) {
+    let asked = session.ask("tools/call", call_with("who", &json!({}), meta));
+    let parts = asked["result"]["content"].as_array().unwrap().iter();
+    let said: String = parts.map(|part| part["text"].as_str().unwrap()).collect();
+    let name = said.lines().next().unwrap().strip_prefix("You are ");
+    let name = name.unwrap_or_else(|| panic!("{said}"));
+    (name.trim_end_matches('.').into(), said)
+}
+
+fn another_as(place: &Place, client: &str) -> Server {
+    let mut session = Server::another(place);
+    session.initialize_as(json!({"name": client, "version": "1.0.0"}), "2025-11-25");
+    session
+}
+
+/// All threads of Codex have the same parent, and each its own server. The next one gets nothing of a thread that
+/// has ended, and a thread that somebody resumes gets its mail.
+#[test]
+fn each_thread_of_codex_has_its_own_mailbox() {
+    let place = Place::new();
+    let thread = |id: &str| json!({"threadId": id, "sessionId": "window"});
+    let mut api = Server::ready(&place, "/src/api");
+    api.name();
+    let mut one = another_as(&place, "codex-mcp-client");
+    assert_eq!(name_with(&mut one, &thread("one")).0, "here");
+    api.works("send", json!({"to": "here", "text": "for the first"}));
+    one.end();
+    let mut two = another_as(&place, "codex-mcp-client");
+    let (name, said) = name_with(&mut two, &thread("two"));
+    assert_eq!(name, "here-2");
+    assert!(!said.contains("bark:"), "{said}");
+    let mut one = another_as(&place, "codex-mcp-client");
+    assert_eq!(name_with(&mut one, &thread("one")).0, "here");
+    let (mail, _) = one.made(call_with("inbox", &json!({}), &thread("one")));
+    assert!(mail.contains("for the first"), "{mail}");
+}
+
+/// Somebody begins anew in the same window, and then goes back to a conversation from before.
+#[test]
+fn a_session_of_antigravity_is_in_the_mailbox_of_the_conversation_that_it_is_in() {
+    let place = Place::new();
+    let mut api = Server::ready(&place, "/src/api");
+    api.name();
+    let mut old = another_as(&place, "antigravity-client");
+    let mut web = another_as(&place, "antigravity-client");
+    assert_eq!(name_with(&mut old, &of_antigravity("old")).0, "here");
+    assert_eq!(name_with(&mut web, &of_antigravity("first")).0, "here-2");
+    old.end();
+    let (name, said) = name_with(&mut web, &of_antigravity("second"));
+    assert_eq!(name, "here-2", "as after a clear");
+    assert!(!said.contains("bark:"), "{said}");
+    api.works("send", json!({"to": "here-2", "text": "for the second"}));
+    let news =
+        "bark: you are here now. The conversation that you go on with had this mailbox before.";
+    let (name, said) = name_with(&mut web, &of_antigravity("old"));
+    assert_eq!(name, "here");
+    assert!(said.contains(news), "{said}");
+    let (name, said) = name_with(&mut web, &of_antigravity("old"));
+    assert_eq!(name, "here");
+    assert!(!said.contains(news), "it was said: {said}");
+    // The node starts again, and it comes back to where it was.
+    place.kill();
+    let (mail, _) = web.made(call_with("inbox", &json!({}), &of_antigravity("first")));
+    assert!(mail.contains("for the second"), "{mail}");
+    assert_eq!(name_with(&mut web, &of_antigravity("first")).0, "here-2");
+}
+
+/// The first call that `session` makes, up to the request itself: what the node hears before.
+fn before_it_asks(line: &mut Line, name: &str) -> Vec<Request> {
+    let mut heard = Vec::new();
+    loop {
+        match line.any() {
+            Request::Who => return heard,
+            Request::Enter { conversation, .. } => {
+                heard.extend(conversation.map(Request::Conversation));
+                line.say(&Reply::Entered(name.parse().unwrap()));
+            }
+            other => {
+                heard.push(other);
+                line.say_json(&json!({"failed": "not a request that this version of bark knows"}));
+            }
+        }
+    }
+}
+
+/// Another program may mean something else with the same word. OpenCode names its session, but one server of it
+/// serves several.
+#[test]
+fn only_a_conversation_that_bark_knows_to_read_goes_to_the_node() {
+    let opencode = json!({"ai.opencode/sessionID": "one"});
+    for (client, meta) in [
+        ("zebra-client", json!({"threadId": "one", ROOT: "one"})),
+        ("opencode", opencode),
+        ("codex-mcp-client", json!({"threadId": 7, ROOT: "one"})),
+        ("codex-mcp-client", json!({"sessionId": "one"})),
+        ("antigravity-client", json!({"threadId": "one"})),
+        ("claude-code", json!({"threadId": "one"})),
+    ] {
+        let place = Place::new();
+        let stub = Stub::new(&place);
+        let mut session = another_as(&place, client);
+        let call = call_with("who", &json!({}), &meta);
+        let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": call});
+        session.write(&call.to_string());
+        let mut line = Line(BufReader::new(stub.accept()));
+        assert_eq!(before_it_asks(&mut line, "here"), [], "{client}, {meta}");
+    }
+}
+
+/// A node of an older bark goes on without it. It hears each conversation once, and the next node both: the one
+/// that its predecessor knew, and the new one.
+#[test]
+fn an_older_node_hears_a_conversation_once_and_the_next_node_again() {
+    let place = Place::new();
+    let mut stub = Stub::new(&place);
+    let mut session = another_as(&place, "codex-mcp-client");
+    let asks = |session: &mut Server, thread: &str| {
+        let call = call_with("who", &json!({}), &json!({"threadId": thread}));
+        let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": call});
+        session.write(&call.to_string());
+    };
+    let is = |conversation: &str| Request::Conversation(conversation.into());
+    let said = Reply::Who {
+        name: "here".parse().unwrap(),
+        others: vec![],
+    };
+    asks(&mut session, "one");
+    let mut line = Line(BufReader::new(stub.accept()));
+    let mut heard = vec![before_it_asks(&mut line, "here")];
+    for thread in ["one", "two", "two"] {
+        line.say(&said);
+        assert_eq!(line.any(), Request::Elsewhere);
+        line.say(&Reply::Elsewhere(vec![]));
+        session.line();
+        asks(&mut session, thread);
+        heard.push(before_it_asks(&mut line, "here"));
+    }
+    let expected = [vec![is("one"), is("one")], vec![], vec![is("two")], vec![]];
+    assert_eq!(heard, expected);
+    line.say(&said);
+    assert_eq!(line.any(), Request::Elsewhere);
+    line.say(&Reply::Elsewhere(vec![]));
+    session.line();
+
+    drop((line, stub.watch.take()));
+    asks(&mut session, "three");
+    let mut line = Line(BufReader::new(stub.accept()));
+    let heard = before_it_asks(&mut line, "here");
+    assert_eq!(heard, [is("two"), is("three")]);
+}
