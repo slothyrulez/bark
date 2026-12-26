@@ -95,7 +95,8 @@ impl Seen {
     pub async fn end(&self) {
         self.ending.store(true, Ordering::Relaxed);
         if let Ok(asking) = timeout(Duration::from_secs(1), self.asking.lock()).await {
-            // Nothing is started any more: whoever wants to waits for this, until the process is gone.
+            // It is never given back. The process runs on for a moment, and an extension that was started in it
+            // would be left behind: whoever wants to start one waits for this, until the process is gone.
             std::mem::forget(asking);
         }
     }
@@ -166,7 +167,8 @@ async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
         };
         // Only a list from after this has that mail in it.
         waiter.listed.borrow_and_update();
-        // Until the node has heard it: one that ends in between would have the session woken twice.
+        // Held until the node has heard it: a server that ends waits for this, and one that ended in between
+        // would have the session woken twice.
         let _asking = seen.asking.lock().await;
         // Without `Heard`, the node tells the server that comes next about this mail.
         let Some(woke) = seen.asks(&agent, extension::wake).await else {

@@ -147,7 +147,8 @@ a session that runs. `bark-codex` does, with `codex queue`, when its user has tu
   of its agent program. With 0, `bark mcp` waits at the node for the mail of the session, and `who` tells other sessions that
   a message wakes it. With anything else it does not wait, and the extension is never asked to wake. 3 says that it would, but
   its user turned that off.
-- **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds.
+- **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds. When a
+  signal ends `bark mcp` meanwhile, bark does not end the extension: one that hangs then runs on.
 - **It is asked once for each `bark mcp`.** A session that runs does not notice that waking was turned on later. The next one
   does.
 - **Let the user turn it on, and off again.** A session that is woken makes a turn, which its user pays for. Off holds at once,
