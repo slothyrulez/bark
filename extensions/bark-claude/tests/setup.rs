@@ -549,6 +549,30 @@ fn another_path_to_the_same_bark_is_another_entry() {
     }
 }
 
+/// The same after `claude mcp add`: an entry with another path than the one that `claude` was given is not
+/// what was asked for, also where it leads to this bark. No hooks are written beside it.
+#[test]
+fn a_server_that_claude_added_by_another_path_is_not_bark_s() {
+    let user = User::new();
+    for folder in ["real", "link"] {
+        fs::create_dir(user.root.path().join(folder)).unwrap();
+    }
+    let [real, link] = ["real/bark", "link/bark"].map(|bark| user.root.path().join(bark));
+    write_program(&real, "#!/bin/sh\n");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let server = json!({"type": "stdio", "command": link, "args": ["mcp"], "env": {}});
+    let servers = json!({"mcpServers": {"bark": server}});
+    user.claude(&format!(
+        "[ \"$1 $2\" = 'mcp add' ] && echo '{servers}' > \"$HOME/.claude.json\""
+    ));
+    let ran = user.setup(real.to_str().unwrap(), &["--write"]);
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let why = String::from_utf8(ran.stderr).unwrap();
+    let there = format!("one that starts {} is there, not bark's", display(&link));
+    assert!(why.contains(&there), "{why}");
+    assert!(!user.settings().exists());
+}
+
 /// Two files in one long folder are told apart by the end of the path, so no path is cut.
 #[test]
 fn a_long_path_is_shown_whole() {

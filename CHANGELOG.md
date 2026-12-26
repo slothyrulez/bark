@@ -23,9 +23,12 @@ that, so there is no way back to 0.2.0.
   2.1.7` is now `bark-claude, agent program: 2.1.7`, and the part `Claude Code` is the part `bark-claude`. A program with such a
   name that is no part of bark gets only `--version`, and a file that everybody can write is not started. For `--version`,
   `bark-claude` and `bark-codex` print a second line, `bark extension 1`, by which bark knows them
-- **`bark report` takes a link to this bark for this bark**: a server or hooks that name it through a link, or by a second name of
-  the file, are said to be this bark's. `bark setup` still compares the path as it is written
-- **`bark report` reads at most 8 MiB of a file of Claude Code**, and says `not looked at, the file is too long` for a longer
+- **`bark report` takes a link to this bark for this bark**: of a server or hooks that name it through a link, it says that they
+  are this bark's, `by another path`. `bark setup` still compares the path as it is written, and would replace it
+- **`bark-codex setup` says why it cannot use `config.toml`** when it looks there before it replaces the entry of another bark: the
+  file `is not there`, `is not a file`, `is too long for a file of Codex`, or `is not TOML`, also when it is not UTF-8. It waited
+  for ever for a pipe under that name
+- **`bark report` reads at most 4 MiB of a file of Claude Code**, and says `not looked at, the file is too long` for a longer
   one: such a file could take longer than a report waits. `bark setup` reads up to 64 MiB, and leaves a longer file alone
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for

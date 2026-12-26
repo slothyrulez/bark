@@ -32,7 +32,7 @@ pub const STATE_WITHIN: Duration = STATE_PATIENCE.saturating_sub(Duration::from_
 /// goes by what it holds, not by its length: more than this was seen to take longer than bark waits. What
 /// `setup` reads may be longer, since nobody waits there with a limit, and a file of the user that is
 /// refused is worse than a run that takes a while.
-pub const STATE_READS: u64 = 8 * 1024 * 1024;
+pub const STATE_READS: u64 = 4 * 1024 * 1024;
 
 /// Whether the questions of `state` to the agent program, which have these limits of time, are over within
 /// [`STATE_WITHIN`], each with [`ASK_SLACK`]. What else `state` does, such as reading files, has what is left.

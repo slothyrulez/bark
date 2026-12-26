@@ -171,7 +171,8 @@ Codex keeps it in /home/you/.codex/config.toml.
 It leaves a server `bark` alone that is not bark's. An entry that starts another bark is replaced only if Codex's `config.toml`
 has nothing for it but `command`, `args` and a `CODEX_HOME` in its `env`. Comments in that entry go with it, and `--write` says
 what it replaced. Whatever else somebody set there, such as `env_vars`, `codex mcp add` would drop: `bark-codex setup` names it
-and leaves the entry alone, and `--remove` takes the entry out. It takes the first `codex` in a part of the `PATH` that is a
+and leaves the entry alone, and `--remove` takes the entry out. It also leaves it alone, and says why, when that file is not
+there, is no file but a folder or a pipe, holds more than 64 MiB, or is not TOML in UTF-8. It takes the first `codex` in a part of the `PATH` that is a
 full path, never one that lies in the folder where you stand.
 
 All of this is about your own settings of Codex. A server `bark` in the `.codex/config.toml` of a project is not seen and not

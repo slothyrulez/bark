@@ -384,11 +384,11 @@ fn it_says_what_is_wrong_in_claude_code() {
     let report = user.report();
     has(&report, "Server: starts another bark than this one");
     has(&report, "All hooks are turned off (`disableAllHooks`).");
-    // Files of nothing. 8 MiB are read, and are no settings. One byte more is too long for a report, and
+    // Files of nothing. 4 MiB are read, and are no settings. One byte more is too long for a report, and
     // that is said in words that are shown.
     for (length, stands) in [
-        (8 * 1024 * 1024, "not understood"),
-        (8 * 1024 * 1024 + 1, "not looked at, the file is too long"),
+        (4 * 1024 * 1024, "not understood"),
+        (4 * 1024 * 1024 + 1, "not looked at, the file is too long"),
     ] {
         for file in [".claude/settings.json", ".claude.json"] {
             let file = fs::File::create(home.join(file)).unwrap();
@@ -415,6 +415,25 @@ fn it_says_that_claude_code_is_set_up() {
     holds(
         &report,
         "== bark-claude\n\nServer: starts this bark\nHooks: as `bark setup` makes them\n\n== ",
+    );
+    // Set up by a link to this bark: every word of what is said then is shown too.
+    let link = user.path("link/bark");
+    fs::create_dir(user.path("link")).unwrap();
+    std::os::unix::fs::symlink(user.bark(), &link).unwrap();
+    for file in [".claude.json", ".claude/settings.json"] {
+        let file = user.path("zebra-home").join(file);
+        let text = fs::read_to_string(&file).unwrap();
+        let (bark, link) = (
+            user.bark().display().to_string(),
+            link.display().to_string(),
+        );
+        assert!(text.contains(&bark), "{text}");
+        fs::write(&file, text.replace(&bark, &link)).unwrap();
+    }
+    holds(
+        &user.report(),
+        "== bark-claude\n\nServer: starts this bark, by another path\n\
+        Hooks: as `bark setup` makes them, by another path\n\n== ",
     );
 }
 
@@ -885,7 +904,14 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
         ),
         (server(bark.to_str().unwrap(), true), "starts this bark"),
         // By a link to it too.
-        (server(link.to_str().unwrap(), true), "starts this bark"),
+        (
+            server(link.to_str().unwrap(), true),
+            "starts this bark, by another path",
+        ),
+        (
+            server(link.to_str().unwrap(), false),
+            "starts this bark, by another path, turned off",
+        ),
         (
             server(bark.to_str().unwrap(), false),
             "starts this bark, turned off",

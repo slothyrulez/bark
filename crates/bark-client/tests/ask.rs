@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use bark_client::{ASK_SLACK, STATE_WITHIN, Unanswered, ask, state_fits};
+use bark_client::{ASK_SLACK, STATE_PATIENCE, STATE_WITHIN, Unanswered, ask, state_fits};
 
 const SOON: Duration = Duration::from_secs(20);
 const MOST: usize = 16 * 1024;
@@ -207,6 +207,8 @@ fn an_answer_says_whether_what_it_wrote_about_errors_was_cut() {
 #[test]
 fn the_questions_of_state_fit_when_their_limits_and_the_slack_of_each_do() {
     let (second, milli) = (Duration::from_secs(1), Duration::from_millis(1));
+    // As the page for extensions says. The rest is for the start of the extension.
+    assert_eq!((STATE_WITHIN, STATE_PATIENCE), (9 * second, 10 * second));
     let longest = STATE_WITHIN - ASK_SLACK;
     assert!(state_fits(&[]));
     assert!(state_fits(&[longest]));

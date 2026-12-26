@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use bark_client::STATE_WITHIN;
-use bark_testkit::process::{other_names, run, write_program};
+use bark_testkit::process::{copy_program, other_names, run, write_program};
 use tempfile::TempDir;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-codex");
@@ -158,8 +158,9 @@ fn it_says_the_version_of_codex_and_how_the_server_of_bark_stands() {
 }
 
 /// The entry names bark by the path that `setup` was given. The bark that asks for a report may name itself by
-/// another one: through a link, or by a second name of the file. It is the same bark, so the report says so.
-/// Only what can be looked at counts, and only a full path.
+/// another one, through a link. It is the same bark, so the report says so, and that the path is another one:
+/// `setup` would replace it. Only what can be looked at counts, and only a full path. A second name of the file
+/// has no extension beside it, so it is another bark.
 #[test]
 fn an_entry_that_names_this_bark_by_another_path_starts_this_bark() {
     let user = User::new();
@@ -170,12 +171,13 @@ fn an_entry_that_names_this_bark_by_another_path_starts_this_bark() {
     let stands = |stands: &str| format!("agent: 0.180.0\nServer: {stands}\n");
     let path = |name: &str| user.path(name).into_os_string().into_string().unwrap();
 
-    for other in ["link/bark", "folder/bin/bark", "second/bark"] {
+    for other in ["link/bark", "folder/bin/bark"] {
         let other = path(other);
         user.serves(&other, true, "null");
-        assert_eq!(state(&real), stands("starts this bark"), "{other}");
+        let too = stands("starts this bark, by another path");
+        assert_eq!(state(&real), too, "{other}");
         user.serves(&other, false, "null");
-        let off = stands("starts this bark, turned off");
+        let off = stands("starts this bark, by another path, turned off");
         assert_eq!(state(&real), off, "{other}");
         // The place of Codex is compared as before.
         user.serves(&other, true, r#"{"CODEX_HOME":"/other"}"#);
@@ -183,7 +185,7 @@ fn an_entry_that_names_this_bark_by_another_path_starts_this_bark() {
         assert_eq!(state(&real), apart, "{other}");
         // And the other way round.
         user.serves(&real, true, "null");
-        assert_eq!(state(&other), stands("starts this bark"), "{other}");
+        assert_eq!(state(&other), too, "{other}");
     }
     // By the same text also where there is no file, or a link to nothing.
     for same in ["gone/bark", "nowhere/bark"] {
@@ -191,8 +193,8 @@ fn an_entry_that_names_this_bark_by_another_path_starts_this_bark() {
         user.serves(&same, true, "null");
         assert_eq!(state(&same), stands("starts this bark"), "{same}");
     }
-    // Another file, a link to nothing, a file that is gone.
-    for other in ["copy/bark", "gone/bark", "nowhere/bark"] {
+    // A second name, another file, a link to nothing, a file that is gone.
+    for other in ["second/bark", "copy/bark", "gone/bark", "nowhere/bark"] {
         let other = path(other);
         let apart = stands("starts another bark than this one");
         user.serves(&other, true, "null");
@@ -207,6 +209,28 @@ fn an_entry_that_names_this_bark_by_another_path_starts_this_bark() {
     user.serves(&real, true, "null");
     let inside = said(user.asked_by("bin/bark").current_dir(user.root.path()));
     assert_eq!(inside, stands("starts another bark than this one"));
+}
+
+/// Somebody may start it by hand where no bark lies beside it. Then no entry is this bark's, and it still says
+/// how things stand.
+#[test]
+fn without_a_bark_every_entry_is_another_bark_s() {
+    let user = User::new();
+    fs::create_dir(user.path("alone")).unwrap();
+    let alone = user.path("alone/bark-codex");
+    copy_program(PROGRAM.as_ref(), &alone);
+    let state = || {
+        let mut asks = Command::new(&alone);
+        let path = format!("{}:/usr/bin:/bin", user.path("bin").display());
+        asks.arg("state").env("PATH", path);
+        asks.env("HOME", user.root.path()).env_remove("CODEX_HOME");
+        said(&mut asks)
+    };
+    let stands = |stands: &str| format!("agent: 0.180.0\nServer: {stands}\n");
+    user.serves(&user.bark(), true, "null");
+    assert_eq!(state(), stands("starts another bark than this one"));
+    user.codex(VERSION, MISSING);
+    assert_eq!(state(), stands("missing"));
 }
 
 /// Codex says in the last line of its errors that it has no server `bark`. Where it wrote more than is kept,

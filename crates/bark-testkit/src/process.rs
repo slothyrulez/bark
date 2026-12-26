@@ -39,8 +39,8 @@ pub fn make_pipe(at: &Path) {
 }
 
 /// Gives the file `real`, which lies in a folder of `root`, more names there. With `bin/bark`: `link/bark` is
-/// a link to it, `folder/bin/bark` goes through a link to its folder, and `second/bark` is a second name of
-/// the file. `copy/bark` is another file with the same content, and `gone/bark` a link to `nowhere/bark`,
+/// a link to it, and `folder/bin/bark` goes through a link to its folder. `second/bark` is a second name of the
+/// file, with nothing of what lies next to the first. `copy/bark` is another file with the same content, and `gone/bark` a link to `nowhere/bark`,
 /// which is not there.
 #[track_caller]
 pub fn other_names(real: &Path, root: &Path) {

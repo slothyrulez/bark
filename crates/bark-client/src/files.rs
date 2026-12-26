@@ -3,8 +3,10 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read as _};
-use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
+
+use rustix::fs::{Mode, OFlags, open};
+use rustix::io::Errno;
 
 /// Why a file was not read.
 #[derive(Debug)]
@@ -16,21 +18,21 @@ pub enum NotRead {
     Failed(io::Error),
 }
 
-/// Whether the two are names of one file: the same path, a link to it, or a second name for it. Only full
-/// paths say that: another one would be looked for from the folder of this program, and an agent program
-/// starts bark from its own. Where one of them cannot be looked at, they are not known to be the same.
+/// Whether the two lead to one file: the same path, or a link to it, or a path through a link to a folder.
+/// Only full paths say that: another one would be looked for from the folder of this program, and an agent
+/// program starts bark from its own. Where one of them cannot be looked at, they are not known to be the same.
+///
+/// A second name of the file is not the same: what lies next to it is not what lies next to the first, and
+/// a program may need what lies beside it, as bark needs its extensions.
 ///
 /// For saying how things stand. What a program takes for its own entry, writes or removes is the text.
 pub fn same_file(one: &Path, other: &Path) -> bool {
-    let file = |path: &Path| {
-        let file = fs::metadata(path).ok().filter(|_| path.is_absolute())?;
-        Some((file.dev(), file.ino()))
-    };
-    file(one).is_some_and(|one| Some(one) == file(other))
+    let real = |path: &Path| fs::canonicalize(path).ok().filter(|_| path.is_absolute());
+    real(one).is_some_and(|one| Some(one) == real(other))
 }
 
 /// Whether a path in a file of an agent program names the program that asks about it: by the same text, or
-/// because both are names of one file. The text counts also where there is no file to look at.
+/// because both lead to one file. The text counts also where there is no file to look at.
 ///
 /// For saying how things stand, as `same_file` is.
 pub fn same_program(named: &str, asks: &str) -> bool {
@@ -44,29 +46,35 @@ pub fn same_program(named: &str, asks: &str) -> bool {
 /// link to one. Nothing that asks for a report may wait. And never the start of a longer one: whoever
 /// writes the file back would write less than was there.
 pub fn read_file(file: &Path, most: u64) -> Result<Option<Vec<u8>>, NotRead> {
-    // Looked at before it is opened: who opens a pipe waits for somebody to write to it.
-    let length = match fs::metadata(file) {
+    // Without waiting: who opens a pipe otherwise waits for somebody to write to it.
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let opened = match open(file, flags, Mode::empty()) {
+        Ok(opened) => File::from(opened),
+        Err(Errno::NOENT) if !file.is_symlink() => return Ok(None),
+        // Some things that are no file cannot be opened at all, as a socket.
+        Err(_) if fs::metadata(file).is_ok_and(|it| !it.is_file()) => {
+            return Err(NotRead::NotAFile);
+        }
+        Err(error) => return Err(NotRead::Failed(error.into())),
+    };
+    // Looked at when it is open, and not before: what is under the name may change between the two.
+    let length = match opened.metadata() {
         Ok(it) if !it.is_file() => return Err(NotRead::NotAFile),
         Ok(it) if it.len() > most => return Err(NotRead::TooLong),
         Ok(it) => it.len(),
-        // Opening it says why.
-        Err(_) => 0,
+        Err(error) => return Err(NotRead::Failed(error)),
     };
-    let text = File::open(file).and_then(|file| {
-        // One byte more shows a file that has grown since.
-        let room = usize::try_from(length)
-            .unwrap_or_default()
-            .saturating_add(1);
-        let mut text = Vec::with_capacity(room);
-        file.take(most.saturating_add(1)).read_to_end(&mut text)?;
-        Ok(text)
-    });
-    match text {
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !file.is_symlink() => Ok(None),
+    // One byte more shows a file that has grown since.
+    let room = usize::try_from(length)
+        .unwrap_or_default()
+        .saturating_add(1);
+    let mut text = Vec::with_capacity(room);
+    let read = opened.take(most.saturating_add(1)).read_to_end(&mut text);
+    match read {
         Err(error) => Err(NotRead::Failed(error)),
-        Ok(text) if u64::try_from(text.len()).is_ok_and(|length| length > most) => {
+        Ok(_) if u64::try_from(text.len()).is_ok_and(|length| length > most) => {
             Err(NotRead::TooLong)
         }
-        Ok(text) => Ok(Some(text)),
+        Ok(_) => Ok(Some(text)),
     }
 }

@@ -78,7 +78,7 @@ fn stands(change: Change, program: &Path) -> Result<Stands<'_>> {
         return Err(format!("{program} must have the name `bark`, so nothing changed").into());
     }
     // By the text: `setup` writes the path that it was given, and says so when another one is there.
-    let server = server(&servers, |command| command == program)?;
+    let server = server(&servers, program)?;
     let hooks = match change {
         Change::Remove => Vec::new(),
         _ => hooks(program),
@@ -186,7 +186,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
                 })?;
                 let ran = run(&claude, &REMOVE);
                 // Whether the server is out is read from the file, whatever `claude` said.
-                let still = match self::server(&servers, |command| command == program) {
+                let still = match self::server(&servers, program) {
                     Ok(Server::Missing) => None,
                     Ok(_) => Some(format!("{half}, but its server is still in {file}")),
                     Err(why) => Some(format!(
@@ -224,14 +224,14 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
                 let mut asked = REMOVE.to_vec();
                 if replaced.is_some() {
                     ran = run(&claude, &asked);
-                    now = self::server(&servers, |command| command == program);
+                    now = self::server(&servers, program);
                 }
                 // Not added over a server that is still there.
                 let out = replaced.is_some() && matches!(now, Ok(Server::Missing));
                 if matches!(now, Ok(Server::Missing)) {
                     asked = add(program);
                     ran = run(&claude, &asked);
-                    now = self::server(&servers, |command| command == program);
+                    now = self::server(&servers, program);
                 }
                 if !matches!(now, Ok(Server::Current)) {
                     let left = left(now, &servers, replaced.as_deref(), out);
@@ -291,14 +291,14 @@ pub fn state(program: &Path) -> Vec<String> {
     let program = program.to_string_lossy();
     // Each file is read once, and less of it than `setup` reads: a report has little time.
     let read = |file: &Path| read_at_most(file, STATE_READS).map(Option::unwrap_or_default);
-    // Not by the text alone, as `setup` does: a report says how things are, and a link to this bark starts it.
-    let server = read(&servers).and_then(|all| {
-        Ok(server_in(&all, &servers, |command| {
-            same_program(command, &program)
-        })?)
-    });
+    let server = read(&servers).and_then(|all| Ok(server_in(&all, &servers, &program)?));
     let server = match server {
         Ok(Server::Missing) => "missing",
+        // For `setup` it is another one, by its text. But a report says how things are, and a link to this
+        // bark starts it.
+        Ok(Server::Old { command, .. }) if same_program(&command, &program) => {
+            "starts this bark, by another path"
+        }
         Ok(Server::Old { .. }) => "starts another bark than this one",
         Ok(Server::Current) => "starts this bark",
         Err(Unread::TooLong) => TOO_LONG,
@@ -311,12 +311,14 @@ pub fn state(program: &Path) -> Vec<String> {
         // `bark setup` makes them for that one.
         let named = all_hooks(&all).find_map(bark_of);
         let named = named.filter(|named| same_program(named, &program));
-        let wanted = hooks(named.as_deref().unwrap_or(&program));
-        Ok(with_hooks(all, &settings, &wanted)?)
+        let named = named.as_deref().unwrap_or(&program);
+        let changed = with_hooks(all, &settings, &hooks(named))?;
+        Ok((changed.is_none(), named == program))
     });
     let hooks = match hooks {
-        Ok(None) => "as `bark setup` makes them",
-        Ok(Some(_)) => "not as `bark setup` makes them",
+        Ok((true, true)) => "as `bark setup` makes them",
+        Ok((true, false)) => "as `bark setup` makes them, by another path",
+        Ok((false, _)) => "not as `bark setup` makes them",
         Err(Unread::TooLong) => TOO_LONG,
         Err(Unread::Other(_)) => "not understood",
     };
@@ -482,13 +484,13 @@ fn similar(settings: &Path) -> Result<String> {
         .collect())
 }
 
-/// `is_this` says whether a path of bark names the one that asks.
-fn server(file: &Path, is_this: impl Fn(&str) -> bool) -> Result<Server> {
-    server_in(&read(file)?.unwrap_or_default(), file, is_this)
+/// `program` is the path of the bark that asks. By the text: `setup` writes the path that it was given.
+fn server(file: &Path, program: &str) -> Result<Server> {
+    server_in(&read(file)?.unwrap_or_default(), file, program)
 }
 
 /// The same, for what the file was read to hold.
-fn server_in(all: &Object, file: &Path, is_this: impl Fn(&str) -> bool) -> Result<Server> {
+fn server_in(all: &Object, file: &Path, program: &str) -> Result<Server> {
     let odd = || format!("{} is not as expected, so nothing changed", path(file));
     let servers = match all.get("mcpServers") {
         None => return Ok(Server::Missing),
@@ -499,7 +501,7 @@ fn server_in(all: &Object, file: &Path, is_this: impl Fn(&str) -> bool) -> Resul
     };
     match server["command"].as_str() {
         Some(command) if is_bark(command) && server["args"] == json!(["mcp"]) => {
-            Ok(if is_this(command) {
+            Ok(if command == program {
                 Server::Current
             } else {
                 Server::Old {

@@ -11,8 +11,11 @@ use bark_client::{NotRead, read_file, same_file, same_program};
 
 /// The settings of an agent program may name bark through a link, and bark knows itself by the real file, or
 /// the other way round. Only full paths say which file is meant.
+///
+/// A second name of the file is another place: what lies next to it is not what lies next to the first, and
+/// bark needs its extensions beside it.
 #[test]
-fn two_paths_are_one_file_through_a_link_or_a_second_name() {
+fn two_paths_are_one_file_through_a_link_and_not_by_a_second_name() {
     let folder = tempfile::tempdir().unwrap();
     let folder = folder.path();
     let bark = folder.join("bark");
@@ -25,15 +28,18 @@ fn two_paths_are_one_file_through_a_link_or_a_second_name() {
     let second = folder.join("second-name");
     fs::hard_link(&bark, &second).unwrap();
     let through = folder.join("bin/../bark");
+    symlink(folder, folder.join("bin/home")).unwrap();
+    let by_folder = folder.join("bin/home/bark");
     for (one, other) in [
         (&bark, &bark),
         (&bark, &link),
         (&link, &bark),
         (&again, &bark),
         (&again, &link),
-        (&second, &bark),
-        (&second, &again),
         (&through, &bark),
+        (&by_folder, &bark),
+        (&by_folder, &again),
+        (&second, &second),
     ] {
         assert!(same_file(one, other), "{one:?} {other:?}");
     }
@@ -48,6 +54,9 @@ fn two_paths_are_one_file_through_a_link_or_a_second_name() {
     let other_dangling = folder.join("other-dangling");
     symlink(&nowhere, &other_dangling).unwrap();
     for (one, other) in [
+        (&second, &bark),
+        (&bark, &second),
+        (&second, &again),
         (&bark, &copy),
         (&link, &copy),
         (&bark, &nowhere),
@@ -62,8 +71,8 @@ fn two_paths_are_one_file_through_a_link_or_a_second_name() {
     }
 }
 
-/// For a report: an entry names the bark that asks if it has the same text, or if both are names of one
-/// file. The text also counts where there is no file to look at, and for a path that is not full.
+/// For a report: an entry names the bark that asks if it has the same text, or if both lead to one file
+/// through links. The text also counts where there is no file to look at, and for a path that is not full.
 #[test]
 fn an_entry_names_the_program_that_asks_by_its_text_or_by_its_file() {
     let folder = tempfile::tempdir().unwrap();
@@ -76,9 +85,10 @@ fn an_entry_names_the_program_that_asks_by_its_text_or_by_its_file() {
             .unwrap()
     };
     let (bark, link, copy) = (path("bark"), path("link"), path("copy"));
-    let (nowhere, dangling) = (path("nowhere"), path("dangling"));
+    let (nowhere, dangling, second) = (path("nowhere"), path("dangling"), path("second"));
     fs::write(&bark, "one").unwrap();
     symlink(&bark, &link).unwrap();
+    fs::hard_link(&bark, &second).unwrap();
     fs::copy(&bark, &copy).unwrap();
     symlink(&nowhere, &dangling).unwrap();
     for (named, asks) in [
@@ -93,6 +103,8 @@ fn an_entry_names_the_program_that_asks_by_its_text_or_by_its_file() {
     }
     for (named, asks) in [
         (&copy, &bark),
+        (&second, &bark),
+        (&bark, &second),
         (&nowhere, &bark),
         (&bark, &nowhere),
         (&dangling, &nowhere),
@@ -212,4 +224,54 @@ fn what_is_no_file_is_not_read_and_nothing_waits() {
             "{path:?}: {answer:?}"
         );
     }
+}
+
+/// What is under a name may change between a look at it and its opening: an agent program writes its files
+/// anew, and somebody may put a pipe there. So the file is looked at when it is open, and it is opened
+/// without waiting: nothing here hangs, whatever is under the name at that moment.
+#[test]
+fn a_pipe_that_takes_the_place_of_a_file_meanwhile_holds_up_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().to_path_buf();
+    let (name, file, pipe) = (
+        folder.join("name"),
+        folder.join("file"),
+        folder.join("pipe"),
+    );
+    fs::write(&file, "0123456789").unwrap();
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    symlink(&file, &name).unwrap();
+    let (stop, stopped) = channel::<()>();
+    let swaps = {
+        let (folder, name) = (folder.clone(), name.clone());
+        std::thread::spawn(move || {
+            // A link that is put in place whole: the name always leads to one of the two.
+            let next = folder.join("next");
+            for to in [&pipe, &file].into_iter().cycle() {
+                if stopped.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty) {
+                    break;
+                }
+                let _ = fs::remove_file(&next);
+                symlink(to, &next).unwrap();
+                fs::rename(&next, &name).unwrap();
+            }
+        })
+    };
+    let (done, waits) = channel();
+    let reads = std::thread::spawn(move || {
+        for _ in 0..20_000 {
+            match read_file(&name, 1 << 20) {
+                Ok(Some(text)) => assert_eq!(text, b"0123456789"),
+                Err(NotRead::NotAFile) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        let _ = done.send(());
+    });
+    let read = waits.recv_timeout(Duration::from_secs(60));
+    drop(stop);
+    swaps.join().unwrap();
+    assert!(read.is_ok(), "it waits for a pipe");
+    reads.join().unwrap();
 }

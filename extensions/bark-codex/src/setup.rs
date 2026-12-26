@@ -397,13 +397,25 @@ fn stands(answer: std::result::Result<Answer, Unanswered>, program: Option<&str>
             false => "Codex fails",
         };
     }
-    // Not by the text alone, as `setup` does: a report says how things are, and a link to this bark starts it.
-    let is_this = |command: &str| program.is_some_and(|program| same_program(command, program));
-    match understood(&answer.said, place, is_this) {
+    let stands = |program: Option<&str>| understood(&answer.said, place, program);
+    match stands(program) {
         Ok(Server::Missing) => "missing",
         Ok(Server::Current { enabled: true }) => "starts this bark",
         Ok(Server::Current { enabled: false }) => "starts this bark, turned off",
-        Ok(Server::Old { .. }) => "starts another bark than this one",
+        // For `setup` it is another one, by its text. But a report says how things are, and a link to this
+        // bark starts it, unless the entry is another one for its place too.
+        Ok(Server::Old { command }) => {
+            let is_this = program.is_some_and(|program| same_program(&command, program));
+            match stands(Some(&command)) {
+                Ok(Server::Current { enabled: true }) if is_this => {
+                    "starts this bark, by another path"
+                }
+                Ok(Server::Current { enabled: false }) if is_this => {
+                    "starts this bark, by another path, turned off"
+                }
+                _ => "starts another bark than this one",
+            }
+        }
         Err(error) if error.to_string() == OTHER => "another server has the name",
         Err(_) => "not understood",
     }
@@ -416,15 +428,12 @@ fn server(agent: &Path, program: Option<&str>, place: Option<&str>) -> Result<Se
     if !ran.status.success() && wrote.lines().next_back() == Some(NO_SERVER) {
         return Ok(Server::Missing);
     }
-    // By the text: `setup` writes the path that it was given, and says so when another one is there.
-    understood(&printed(&GET, &ran)?, place, |command| {
-        Some(command) == program
-    })
+    understood(&printed(&GET, &ran)?, place, program)
 }
 
-/// What Codex printed about its server `bark`, read. `is_this` says whether the path of an entry names the
-/// bark that asks.
-fn understood(answer: &str, place: Option<&str>, is_this: impl Fn(&str) -> bool) -> Result<Server> {
+/// What Codex printed about its server `bark`, read. `program` is the path of the bark that asks. By the text:
+/// `setup` writes the path that it was given, and says so when another one is there.
+fn understood(answer: &str, place: Option<&str>, program: Option<&str>) -> Result<Server> {
     let odd = |why: &str| {
         let asked = shown::command(&GET);
         format!("`codex {asked}` said something else than expected ({why}), so nothing changed")
@@ -462,7 +471,7 @@ fn understood(answer: &str, place: Option<&str>, is_this: impl Fn(&str) -> bool)
     if !is_bark(command) || args[..] != ["mcp"] {
         return Err(OTHER.into());
     }
-    Ok(if is_this(command) && names == place {
+    Ok(if Some(command) == program && names == place {
         Server::Current { enabled }
     } else {
         Server::Old {

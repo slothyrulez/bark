@@ -65,9 +65,15 @@ fn lines(state: &mut Command) -> Vec<String> {
     said.lines().map(str::to_owned).collect()
 }
 
-/// The hooks as `bark setup` makes them for a bark with this path, which has only plain letters.
+/// The hooks as `bark setup` makes them for a bark with this path.
 fn hooks(bark: &Path) -> Value {
     let bark = bark.to_str().unwrap();
+    // The paths of these tests have only plain letters, or a space and a `'`.
+    let quotes = bark.contains(' ');
+    let bark = match quotes {
+        true => format!("'{}'", bark.replace('\'', r"'\''")),
+        false => bark.to_owned(),
+    };
     let wait = json!({
         "type": "command",
         "command": format!("{bark} hook wait"),
@@ -90,13 +96,15 @@ fn stands(server: &str, hooks: &str) -> [String; 2] {
 }
 
 const THIS: &str = "starts this bark";
+const THIS_TOO: &str = "starts this bark, by another path";
 const OTHER: &str = "starts another bark than this one";
 const MADE: &str = "as `bark setup` makes them";
+const MADE_TOO: &str = "as `bark setup` makes them, by another path";
 const NOT_MADE: &str = "not as `bark setup` makes them";
 const TOO_LONG: &str = "not looked at, the file is too long";
 
-/// A user with a Claude Code, and a bark that has more names than one: through a link, through a link to
-/// its folder, and as a second name of the file. A copy is another file.
+/// A user with a Claude Code, and a bark that has more names than one: through a link, and through a link to
+/// its folder. A second name of the file and a copy are other barks.
 fn with_names() -> User {
     let user = User::new();
     user.claude("echo '2.1.7 (Claude Code)'");
@@ -130,9 +138,9 @@ impl User {
 }
 
 /// Claude Code's files name bark by the path that `setup` was given. The bark that asks for a report may
-/// name itself by another one: through a link, or by a second name of the file. It is the same bark, so the
-/// report says so, for the server and for the hooks alike. Only what can be looked at counts, and only a
-/// full path.
+/// name itself by another one, through a link. It is the same bark, so the report says so, for the server and
+/// for the hooks alike, and that the path is another one: `setup` would replace it. Only what can be looked at
+/// counts, and only a full path. A second name of the file has no extension beside it, so it is another bark.
 #[test]
 fn files_that_name_this_bark_by_another_path_are_of_this_bark() {
     let user = with_names();
@@ -147,32 +155,39 @@ fn files_that_name_this_bark_by_another_path_are_of_this_bark() {
             "{bark:?}"
         );
     }
-    // The files name another path of the same file than the bark that asks, in both directions.
-    for other in ["link/bark", "folder/real/bark", "second/bark"] {
+    // The files name another path of the same file than the bark that asks, in both directions. In the last
+    // one, the path in a hook is quoted.
+    fs::create_dir(user.path("it's a link")).unwrap();
+    symlink(&real, user.path("it's a link/bark")).unwrap();
+    for other in ["link/bark", "folder/real/bark", "it's a link/bark"] {
         let other = user.path(other);
         user.has(&other, &other);
         assert_eq!(
             user.after_the_version(&real),
-            stands(THIS, MADE),
+            stands(THIS_TOO, MADE_TOO),
             "{other:?}"
         );
         user.has(&real, &real);
         assert_eq!(
             user.after_the_version(&other),
-            stands(THIS, MADE),
+            stands(THIS_TOO, MADE_TOO),
             "{other:?}"
         );
     }
     // Each file by itself.
-    user.has(&user.path("link/bark"), &user.path("second/bark"));
-    assert_eq!(user.after_the_version(&real), stands(THIS, MADE));
+    user.has(&user.path("link/bark"), &user.path("folder/real/bark"));
+    assert_eq!(user.after_the_version(&real), stands(THIS_TOO, MADE_TOO));
+    user.has(&user.path("link/bark"), &real);
+    assert_eq!(user.after_the_version(&real), stands(THIS_TOO, MADE));
+    user.has(&real, &user.path("link/bark"));
+    assert_eq!(user.after_the_version(&real), stands(THIS, MADE_TOO));
     user.has(&user.path("link/bark"), &user.path("copy/bark"));
-    assert_eq!(user.after_the_version(&real), stands(THIS, NOT_MADE));
+    assert_eq!(user.after_the_version(&real), stands(THIS_TOO, NOT_MADE));
     user.has(&user.path("copy/bark"), &user.path("link/bark"));
-    assert_eq!(user.after_the_version(&real), stands(OTHER, MADE));
+    assert_eq!(user.after_the_version(&real), stands(OTHER, MADE_TOO));
 
-    // Another file, a link to nothing, and a file that is gone.
-    for other in ["copy/bark", "gone/bark", "nowhere/bark"] {
+    // A second name, another file, a link to nothing, and a file that is gone.
+    for other in ["second/bark", "copy/bark", "gone/bark", "nowhere/bark"] {
         let other = user.path(other);
         user.has(&other, &other);
         let apart = stands(OTHER, NOT_MADE);
