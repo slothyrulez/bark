@@ -231,6 +231,89 @@ Tells a Claude Code session about its mail. Claude Code runs it.
 bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
 ```
 
+### `bark-agy setup`
+
+The part for Antigravity is a program of its own, next to `bark`. It shows what bark needs in Antigravity: one server and one
+hook. It changes nothing without an option.
+
+- `bark-agy setup --write` adds them
+- `bark-agy setup --remove` takes them out again
+- `--bark PATH` names the bark that Antigravity shall start, with its full path, if it is not the one next to `bark-agy`
+
+```
+$ bark-agy setup
+bark needs a server and a hook in Antigravity. Nothing has changed yet.
+
+The server:
+
+agy mcp add bark -- /home/you/.local/bin/bark mcp
+
+Antigravity keeps it in /home/you/.gemini/config/mcp_config.json.
+
+The hook, in /home/you/.gemini/config/hooks.json:
+
+{
+  "bark": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "exec /home/you/.local/bin/bark-agy hook",
+        "timeout": 5
+      }
+    ]
+  }
+}
+
+`setup --write` adds what is missing, and `setup --remove` takes it out again.
+```
+
+`agy mcp` itself adds and removes the server, so the rest of that file stays as Antigravity keeps it. The hook goes into
+`hooks.json` under the name `bark`, and the file from before bark is kept once beside it, as `hooks.json.before-bark`.
+
+Without an option it shows only what is still to do. When something stops it, it says what, and what you can do about it. That
+is no failure without an option: there it fails only when it could not read the files, or could not make its plan, as without a
+bark to name. `--write` fails over what stops it, and changes nothing then. What stops it:
+
+- a server `bark` that starts no bark
+- anything under the name `bark` among the hooks that bark did not write
+- a server that starts another bark and has more than `agy mcp add` writes, such as an `env`, or that is turned off. `--remove`
+  takes it out and says what it had
+- an `mcp_config.json` that is a link: `agy mcp` would put a file of its own in its place. That stops `--remove` too, when a
+  server of bark is behind the link
+
+`--remove` takes out only what is bark's. A server `bark` that starts no bark stays, and so does anything else under that name
+among the hooks: it says so, and you take them out by hand if they shall go.
+A window that is open keeps bark's tools until it ends, and is no longer told of mail.
+
+A server starts a bark when its command has the name `bark` and `mcp` is its only argument, with its keys spelled as Antigravity
+writes them. Antigravity reads `Command` as `command`, and goes to a `url` or a `serverUrl` in place of the command, so an entry
+with one of those is not taken for a bark. Nor is one whose `disabled` is not true or false, or whose `env` holds something
+that is no text: Antigravity leaves such an entry out. An entry of this bark with keys that setup does not check, such as
+`cwd`, stays as it is, but setup promises nothing about it: `agy mcp list` shows whether Antigravity takes it.
+
+`--write` replaces a server that starts another bark and has nothing more. It also replaces a hook of bark that is not as bark
+writes it now, such as one with another `timeout`. It says what it replaced. A server or a hook of bark that you turned off
+stays off. If the hook cannot be written after the server went in, it says so, and `setup --write` again finishes it.
+
+It writes `hooks.json` whole. Of a key that is there twice it keeps the last, and a number that is too long for a program comes
+back rounded. The bark that it names must be a file that you can run. It takes `agy` from the PATH, and not from the folder that
+it is started in. `bark-agy --version` says which one this is.
+
+### `bark-agy hook`
+
+Tells an Antigravity window how much mail is unread. Antigravity runs it before each model call, and it speaks before the first
+one after your prompt:
+
+```
+bark: 2 unread, 1 listed before, not acknowledged. The tool `inbox` lists them.
+```
+
+A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. The hook speaks only
+for the window right above it: its command starts with `exec`, so that no shell stays between them. It wakes no window and
+starts no node. Antigravity takes one JSON object from a hook and nothing else, so it always answers with one and never
+fails: with the empty one when there is nothing to say, and whatever goes wrong. It finds the node as `bark mcp` does, from the
+same variables: one that only the server's entry in `mcp_config.json` names does not reach the hook.
+
 ## Tools
 
 Agents call these on their own. You say *"ask api …"*, and the agent calls `send`.
@@ -362,7 +445,8 @@ apj: refused, no session has this name (`who` lists them)
 Do not send it to the others again.
 ```
 
-**To everybody.** For each session that runs now, here and on the paired machines. It wakes nobody and ends after 24 hours.
+**To everybody.** For each session that runs now, here and on the paired machines. It wakes nobody and ends after 24 hours,
+or after `message_ttl` if that is shorter.
 Just after bark has started it is refused for some seconds, because the sessions are still coming back.
 
 ```

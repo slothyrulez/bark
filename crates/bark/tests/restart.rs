@@ -6,11 +6,10 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
 
 use bark_node::{Request, VERSION};
 use bark_testkit::process::run;
-use bark_testkit::wait::poll_until;
+use bark_testkit::wait::{DEADLINE, poll_until};
 use place::{BARK, Place, ask};
 use rustix::process::{Signal, kill_process};
 
@@ -38,9 +37,7 @@ async fn it_replaces_the_node_and_says_which_one_runs() {
     assert!(said.contains("Link: off"), "{said}");
     assert_ne!(place.the_node(), before);
     // Its sessions notice, and come back.
-    tokio::time::timeout(Duration::from_secs(5), web.closed())
-        .await
-        .unwrap();
+    tokio::time::timeout(DEADLINE, web.closed()).await.unwrap();
     let mut web = place.session("/src/web").await;
     ask(&mut web, &Request::Status).await;
 }
