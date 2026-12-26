@@ -158,10 +158,14 @@ fn a_claude_that_hangs_or_says_something_else_holds_up_nothing() {
         assert_eq!(state[0], format!("agent: {agent}"), "{does}");
         assert_eq!(state.len(), 3, "{state:?}");
     }
-    // Not an empty file: a Mac takes one for a script of the shell, and starts it.
+    // It is there, and what is missing is the program that it is written for. Not an empty file: a Mac takes
+    // one for a script of the shell, and starts it.
+    write_program(&user.path("bin/claude"), "#!/nowhere/none\n");
+    assert_eq!(user.state()[0], "agent: does not start");
+    // One that this user may not run is passed over, as the system does it.
     let nobody = fs::Permissions::from_mode(0o600);
     fs::set_permissions(user.path("bin/claude"), nobody).unwrap();
-    assert_eq!(user.state()[0], "agent: does not start");
+    assert_eq!(user.state()[0], "agent: not found");
     fs::remove_file(user.path("bin/claude")).unwrap();
     assert_eq!(user.state()[0], "agent: not found");
 }

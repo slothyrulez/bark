@@ -347,8 +347,10 @@ pub fn state(program: Option<&Path>) -> String {
     };
     let said = match asked(&["--version"]) {
         Ok(answer) => answer,
-        Err(Unanswered::Missing) => return "agent: not found\n".into(),
-        Err(Unanswered::Unstarted) => return "agent: does not start\n".into(),
+        // It was found, so what is missing is the program that it is written for.
+        Err(Unanswered::Missing | Unanswered::Unstarted) => {
+            return "agent: does not start\n".into();
+        }
         // It is not asked a second time.
         Err(Unanswered::Silent) => return "agent: does not answer\n".into(),
     };
