@@ -133,6 +133,7 @@ fn requests() -> Vec<Request> {
             says_heard: true,
         },
         Request::Heard,
+        Request::WaitForMail,
         Request::Agent("codex".parse().unwrap()),
         Request::Unread { session: 42 },
         Request::Titled {
@@ -172,6 +173,7 @@ fn requests() -> Vec<Request> {
             | Request::Rename(_)
             | Request::Wait { .. }
             | Request::Heard
+            | Request::WaitForMail
             | Request::Agent(_)
             | Request::Unread { .. }
             | Request::Titled { .. }
@@ -557,6 +559,21 @@ fn a_request_with_a_field_that_is_not_known_is_refused() {
         tried += 1;
     }
     assert!(tried > 10, "{tried}");
+}
+
+/// It names nothing: the node knows by the socket who asks.
+#[test]
+fn a_server_that_waits_for_mail_says_only_that() {
+    let asked = serde_json::to_string(&Request::WaitForMail).unwrap();
+    assert_eq!(asked, r#""wait_for_mail""#);
+    let read: Request = serde_json::from_str(&asked).unwrap();
+    assert_eq!(read, Request::WaitForMail);
+    for more in [
+        r#"{"wait_for_mail":"web"}"#,
+        r#"{"wait_for_mail":{"session":1}}"#,
+    ] {
+        assert!(serde_json::from_str::<Request>(more).is_err(), "{more}");
+    }
 }
 
 /// What a node always says, but an older one did not know. The rest that it may leave out is in the lines

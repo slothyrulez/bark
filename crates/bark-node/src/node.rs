@@ -78,6 +78,8 @@ const WAKE_GAP: Duration = Duration::from_secs(3);
 const ITSELF: &str = "that machine has the signing key of this one, so they cannot be told apart";
 
 const NOT_ITS_SESSION: &str = "the session that it names did not start it";
+const NO_SESSION_OF_ITS_OWN: &str = "no session of this process has a mailbox";
+const SEVERAL_MAILBOXES: &str = "the sessions of this process have more than one mailbox";
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
@@ -124,10 +126,14 @@ pub struct Node {
     ended: HashSet<u64>,
     /// The hook that waits, for each session process that has one.
     waiting: HashMap<Process, Waiting>,
-    /// When each session process was woken last.
-    woken: HashMap<Process, Instant>,
+    /// The second connection of a session's server that waits for mail, for each connection that has a
+    /// mailbox and such a server. By the connection and not by the process above it: an agent program may
+    /// run the servers of all its sessions from one process.
+    listening: HashMap<u64, Waiting>,
+    /// When each session was woken last.
+    woken: HashMap<Woken, Instant>,
     /// Whom each connection that is still open was told to wake, and for which mailbox.
-    told: HashMap<u64, (Process, SessionName)>,
+    told: HashMap<u64, (Woken, SessionName)>,
     /// The news of pairings in the answer to each hook that has not said yet that it heard them.
     naming: HashMap<u64, (Process, Vec<PairingNews>)>,
     /// Who tests each connection of a hook, and waits until that has heard it.
@@ -153,6 +159,8 @@ pub struct Node {
 struct Session {
     mailbox: SessionName,
     process: Option<Process>,
+    /// The process on the other side of the connection, which is the session's server.
+    server: Option<Process>,
     /// Whether it had this mailbox before it entered.
     is_back: bool,
     /// It has the mailbox of its window, and has not heard so.
@@ -173,6 +181,14 @@ fn is_conversation(text: &str) -> bool {
 struct Waiting {
     number: u64,
     reply: oneshot::Sender<Reply>,
+}
+
+/// A session that is woken: by the hook of its process, or by its server, which is known by the connection
+/// that has its mailbox.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Woken {
+    Hook(Process),
+    Server(u64),
 }
 
 /// Who is on the other side of a connection.
@@ -252,6 +268,7 @@ impl Node {
             sessions: HashMap::new(),
             ended: HashSet::new(),
             waiting: HashMap::new(),
+            listening: HashMap::new(),
             woken: HashMap::new(),
             told: HashMap::new(),
             naming: HashMap::new(),
@@ -402,6 +419,7 @@ impl Node {
                         conversation,
                         ..
                     } => return self.wait(peer, session, conversation, reply).await,
+                    Request::WaitForMail => return self.wait_for_mail(peer, reply).await,
                     Request::Test(name) => return self.test(name, reply).await,
                     Request::Invite(label) => return self.invite(peer, label, reply),
                     Request::Invited => {
@@ -447,12 +465,16 @@ impl Node {
                     self.end_invite().await;
                 }
                 self.waiting.retain(|_, waiting| waiting.number != number);
+                self.listening.retain(|_, waiting| waiting.number != number);
+                // With its session, nothing is left to wake: the connection that waits for it ends.
+                self.listening.remove(&number);
+                self.woken.remove(&Woken::Server(number));
                 // Whoever tests it hears that from the end of the reply.
                 self.tests.remove(&number);
-                if let Some((process, mailbox)) = self.told.remove(&number)
+                if let Some((woken, mailbox)) = self.told.remove(&number)
                     && is_unheard
                 {
-                    self.woken.remove(&process);
+                    self.woken.remove(&woken);
                     if let Err(error) = self.store.unheard(&mailbox).await {
                         log(&error.to_string());
                     }
@@ -498,6 +520,39 @@ impl Node {
         self.wake().await;
     }
 
+    /// For the session of the process that asks, which nothing in the request names: the system says who is
+    /// on the other side of the socket. So no process waits for a mailbox of another one.
+    async fn wait_for_mail(&mut self, peer: Peer, reply: oneshot::Sender<Reply>) {
+        let number = peer.number;
+        if self.sessions.contains_key(&number) {
+            let _ = reply.send(Reply::Failed("it has a mailbox already".into()));
+            return;
+        }
+        let server = peer.pid.and_then(Process::with);
+        let its = self.sessions.iter();
+        let its = its.filter(|(_, session)| server.is_some() && session.server == server);
+        let mut its: Vec<_> = its
+            .map(|(number, session)| (*number, &session.mailbox))
+            .collect();
+        its.sort_unstable_by_key(|(number, _)| *number);
+        // The newest connection, if it came back after a break. But one mailbox: with two, which one it
+        // means would be a guess.
+        let Some((session, mailbox)) = its.last().copied() else {
+            let _ = reply.send(Reply::Failed(NO_SESSION_OF_ITS_OWN.into()));
+            return;
+        };
+        if its.iter().any(|(_, other)| *other != mailbox) {
+            let _ = reply.send(Reply::Failed(SEVERAL_MAILBOXES.into()));
+            return;
+        }
+        // Who asks again has heard the last answer.
+        self.told.remove(&number);
+        if let Some(old) = self.listening.insert(session, Waiting { number, reply }) {
+            let _ = old.reply.send(Reply::Replaced);
+        }
+        self.wake().await;
+    }
+
     /// Through the same hook as a message, but nothing is stored.
     async fn test(&mut self, name: SessionName, reply: oneshot::Sender<Reply>) {
         self.waiting.retain(|_, waiting| !waiting.reply.is_closed());
@@ -506,7 +561,7 @@ impl Node {
         if let Some(process) = process
             && let Some(waiting) = self.waiting.remove(&process)
         {
-            self.woken.insert(process, Instant::now());
+            self.woken.insert(Woken::Hook(process), Instant::now());
             self.tests.insert(waiting.number, reply);
             let _ = waiting.reply.send(Reply::Test);
             return;
@@ -636,19 +691,27 @@ impl Node {
         its.map(|(number, _)| *number).max()
     }
 
-    /// Tells the hooks about mail that their sessions have not been told about.
+    /// Tells the hooks, and the servers that wait, about mail that their sessions have not been told about.
     async fn wake(&mut self) {
         // What nobody hears must not count as told.
         self.waiting.retain(|_, waiting| !waiting.reply.is_closed());
-        let processes: Vec<_> = self.waiting.keys().copied().collect();
-        for process in processes {
-            let Some(mailbox) = self.mailbox(process).cloned() else {
+        self.listening
+            .retain(|_, waiting| !waiting.reply.is_closed());
+        let hooks = self.waiting.keys().copied().map(Woken::Hook);
+        let servers = self.listening.keys().copied().map(Woken::Server);
+        let all: Vec<_> = hooks.chain(servers).collect();
+        for woken in all {
+            let mailbox = match woken {
+                Woken::Hook(process) => self.mailbox(process),
+                Woken::Server(session) => self.sessions.get(&session).map(|its| &its.mailbox),
+            };
+            let Some(mailbox) = mailbox.cloned() else {
                 continue;
             };
-            if let Some(woken) = self.woken.get(&process)
-                && woken.elapsed() < WAKE_GAP
+            if let Some(last) = self.woken.get(&woken)
+                && last.elapsed() < WAKE_GAP
             {
-                let at = *woken + WAKE_GAP;
+                let at = *last + WAKE_GAP;
                 self.wake_at = Some(self.wake_at.map_or(at, |other| other.min(at)));
                 continue;
             }
@@ -660,11 +723,16 @@ impl Node {
                     continue;
                 }
             };
-            if !from.is_empty()
-                && let Some(waiting) = self.waiting.remove(&process)
-            {
-                self.woken.insert(process, Instant::now());
-                self.told.insert(waiting.number, (process, mailbox));
+            if from.is_empty() {
+                continue;
+            }
+            let waiting = match woken {
+                Woken::Hook(process) => self.waiting.remove(&process),
+                Woken::Server(session) => self.listening.remove(&session),
+            };
+            if let Some(waiting) = waiting {
+                self.woken.insert(woken, Instant::now());
+                self.told.insert(waiting.number, (woken, mailbox));
                 let _ = waiting.reply.send(Reply::Unread(Unread {
                     from,
                     ..Unread::default()
@@ -698,7 +766,11 @@ impl Node {
     fn presence(&self, mailbox: &SessionName) -> Presence {
         let mut sessions = self.sessions.values();
         let mut processes = self.waiting.keys();
-        if processes.any(|process| self.mailbox(*process) == Some(mailbox)) {
+        let its = |session: &u64| self.sessions.get(session).map(|its| &its.mailbox);
+        let mut servers = self.listening.keys();
+        if processes.any(|process| self.mailbox(*process) == Some(mailbox))
+            || servers.any(|session| its(session) == Some(mailbox))
+        {
             Presence::Listening
         } else if sessions.any(|session| session.mailbox == *mailbox) {
             Presence::Running
@@ -874,7 +946,12 @@ impl Node {
                 let ended = self
                     .sessions
                     .extract_if(|_, session| session.mailbox == *left);
-                self.ended.extend(ended.map(|(number, _)| number));
+                let ended: Vec<_> = ended.map(|(number, _)| number).collect();
+                // Its server waits for nothing any more: the mail there is the new owner's.
+                for waiting in ended.iter().filter_map(|it| self.listening.remove(it)) {
+                    let _ = waiting.reply.send(Reply::Replaced);
+                }
+                self.ended.extend(ended);
                 held.retain(|name| name != left);
             }
             let known: Vec<_> = had.iter().chain(&its).chain(left).collect();
@@ -892,6 +969,7 @@ impl Node {
             let session = Session {
                 mailbox: name.clone(),
                 process,
+                server: peer.pid.and_then(Process::with),
                 is_back,
                 went_on,
                 named: Vec::new(),
@@ -907,6 +985,7 @@ impl Node {
         match request {
             Request::Enter { .. }
             | Request::Wait { .. }
+            | Request::WaitForMail
             | Request::Unread { .. }
             | Request::Titled { .. }
             | Request::IsBack
@@ -1522,7 +1601,10 @@ impl Node {
     async fn tidy(&mut self) {
         // A session that was killed may leave its hook behind.
         self.waiting.retain(|process, _| process.runs());
-        self.woken.retain(|process, _| process.runs());
+        self.woken.retain(|woken, _| match woken {
+            Woken::Hook(process) => process.runs(),
+            Woken::Server(session) => self.sessions.contains_key(session),
+        });
         if let Err(error) = self.store.sweep().await {
             log(&error.to_string());
         }
@@ -2139,7 +2221,8 @@ async fn serve(stream: UnixStream, number: u64, node: mpsc::Sender<Event>) {
             _ if too_long => Reply::Rejected("the request is too long".into()),
             Ok(request) => {
                 let (reply, answer) = oneshot::channel();
-                let waits = matches!(request, Request::Wait { .. }) || request.pairs();
+                let waits = matches!(request, Request::Wait { .. } | Request::WaitForMail)
+                    || request.pairs();
                 // A broadcast is not sent for whoever has left.
                 let may_leave = waits || matches!(request, Request::ToAll { .. });
                 is_unheard = waits;

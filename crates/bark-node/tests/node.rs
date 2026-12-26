@@ -2211,3 +2211,269 @@ async fn an_older_node_still_hears_which_conversation_a_hook_is_from() {
     drop(client);
     assert_eq!(older.await.unwrap(), [wait(true), wait(false)]);
 }
+
+/// The server of a session asks on a second connection, and the node has heard it. Not on the first one:
+/// that is for the session's tools, and a wait there would hold them up.
+type Asked = tokio::task::JoinHandle<(Client, Reply)>;
+
+async fn asks(node: &Running, mailbox: &str, mut server: Client) -> Asked {
+    let asked = tokio::spawn(async move {
+        let reply = server.ask(&Request::WaitForMail).await.unwrap();
+        (server, reply)
+    });
+    stands(node, mailbox, Presence::Listening).await;
+    asked
+}
+
+/// What the user sees of a mailbox, asked by a connection that has none: every session here is one of
+/// this process, and a server may wait only while its process has one mailbox.
+async fn stands(node: &Running, mailbox: &str, expected: Presence) {
+    let mut user = node.client().await;
+    let end = std::time::Instant::now() + DEADLINE;
+    loop {
+        let Reply::Status(status) = user.ask(&Request::Status).await.unwrap() else {
+            panic!("no status");
+        };
+        let mut all = status.mailboxes.iter();
+        let its = all.find(|(load, _)| load.name.as_str() == mailbox);
+        if its.is_some_and(|(_, presence)| *presence == expected) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "{mailbox} never {expected:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Whether it hears nothing, also after the pause between two times that a session is woken.
+async fn hears_nothing(asked: &mut Asked) -> bool {
+    timeout(Duration::from_millis(3500), asked).await.is_err()
+}
+
+/// A session whose agent program has no hook that waits is woken by its server: that asks for the mail
+/// of its own mailbox, and hears what a hook would hear.
+#[tokio::test]
+async fn a_server_hears_of_the_mail_of_its_mailbox_on_a_second_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut web, _) = node.session("/src/web").await;
+    let asked = asks(&node, "web", node.client().await).await;
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut db, _) = node.session("/src/db").await;
+    send(&mut api, "db", "not for web", None).await;
+    let mut asked = asked;
+    assert!(
+        timeout(Duration::from_millis(100), &mut asked)
+            .await
+            .is_err()
+    );
+    send(&mut api, "web", "1", None).await;
+    let (server, heard) = in_time(asked).await.unwrap();
+    assert_eq!(heard, mail(&[("api", 1)]));
+    assert_eq!(presence(&mut api, "web").await, Presence::Running);
+    // While it does not wait, several may come.
+    for text in ["2", "3"] {
+        send(&mut api, "web", text, None).await;
+    }
+    send(&mut db, "web", "4", None).await;
+    drop((api, db));
+    for gone in ["api", "db"] {
+        stands(&node, gone, Presence::Away).await;
+    }
+    // The same connection asks again, and hears of what waits at once.
+    let asked = asks_at_once(server);
+    let (server, heard) = in_time(asked).await.unwrap();
+    assert_eq!(heard, mail(&[("api", 2), ("db", 1)]));
+    let mut asked = asks_at_once(server);
+    assert!(hears_nothing(&mut asked).await, "again");
+    assert_eq!(inbox(&mut web).await.len(), 4);
+}
+
+fn asks_at_once(mut server: Client) -> Asked {
+    tokio::spawn(async move {
+        let reply = server.ask(&Request::WaitForMail).await.unwrap();
+        (server, reply)
+    })
+}
+
+fn refused(reply: Reply) -> String {
+    match reply {
+        Reply::Failed(why) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Nothing in the request says for which mailbox it waits: the node takes the one of the process on the
+/// other side of the socket. So a process waits only for its own, and only when that is one.
+#[tokio::test]
+async fn a_process_waits_only_for_the_one_mailbox_that_it_has() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let wait = Request::WaitForMail;
+    // It has none.
+    let why = refused(node.client().await.ask(&wait).await.unwrap());
+    assert_eq!(why, "no session of this process has a mailbox");
+    // On the connection that has the mailbox, a wait would hold up the session's tools.
+    let (mut web, _) = node.session("/src/web").await;
+    let why = refused(web.ask(&wait).await.unwrap());
+    assert_eq!(why, "it has a mailbox already");
+    // It has two.
+    let (mut api, _) = node.session("/src/api").await;
+    let why = refused(node.client().await.ask(&wait).await.unwrap());
+    assert_eq!(
+        why,
+        "the sessions of this process have more than one mailbox"
+    );
+    assert_eq!(presence(&mut api, "web").await, Presence::Running);
+    // Both go on.
+    send(&mut api, "web", "hello", None).await;
+    assert_eq!(inbox(&mut web).await.len(), 1);
+}
+
+/// What wakes no hook wakes no server: a message to all, and one that is in no hurry.
+#[tokio::test]
+async fn what_wakes_no_hook_reaches_no_server_that_waits() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut web, _) = node.session("/src/web").await;
+    let mut asked = asks(&node, "web", node.client().await).await;
+    let (mut api, _) = node.session("/src/api").await;
+    broadcast(&mut api, &to_all(MessageId::random(), "to all")).await;
+    let calm = Request::Send {
+        to: vec![("web".parse().unwrap(), MessageId::random())],
+        text: Text::from("when you have time"),
+        content_type: None,
+        in_reply_to: None,
+        forward: None,
+        no_hurry: true,
+    };
+    assert!(matches!(api.ask(&calm).await.unwrap(), Reply::Sent { .. }));
+    assert!(hears_nothing(&mut asked).await);
+    assert_eq!(presence(&mut api, "web").await, Presence::Listening);
+    // One that wakes comes, and the inbox has all three.
+    send(&mut api, "web", "now", None).await;
+    let (_, heard) = in_time(asked).await.unwrap();
+    assert!(matches!(heard, Reply::Unread(_)), "{heard:?}");
+    assert_eq!(inbox(&mut web).await.len(), 3);
+}
+
+/// A session is not woken twice within a few seconds, by its server as little as by its hook.
+#[tokio::test]
+async fn a_server_that_was_told_is_told_again_only_after_a_pause() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let _web = node.session("/src/web").await;
+    let asked = asks(&node, "web", node.client().await).await;
+    let (mut api, _) = node.session("/src/api").await;
+    send(&mut api, "web", "1", None).await;
+    let (server, _) = in_time(asked).await.unwrap();
+    let first = Instant::now();
+    drop(api);
+    stands(&node, "api", Presence::Away).await;
+    let asked = asks(&node, "web", server).await;
+    let (mut api, _) = node.session("/src/api").await;
+    send(&mut api, "web", "2", None).await;
+    let (_, heard) = in_time(asked).await.unwrap();
+    assert_eq!(heard, mail(&[("api", 1)]));
+    assert!(
+        first.elapsed() >= Duration::from_millis(2900),
+        "{:?}",
+        first.elapsed()
+    );
+}
+
+/// The connection that waits may close before the mail comes, or before it has read the answer. Then
+/// nobody was told, and the next one hears it.
+#[tokio::test]
+async fn what_a_server_did_not_hear_goes_to_the_next_one() {
+    for ends_before in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let node = start(&folders(&root));
+        let _web = node.session("/src/web").await;
+        let mut server = UnixStream::connect(node.folders.socket()).await.unwrap();
+        let mut request = serde_json::to_vec(&Request::WaitForMail).unwrap();
+        request.push(b'\n');
+        server.write_all(&request).await.unwrap();
+        stands(&node, "web", Presence::Listening).await;
+        let (mut api, _) = node.session("/src/api").await;
+        let _open = if ends_before {
+            let server = server.into_std().unwrap();
+            // To the node it still seems to wait.
+            server.shutdown(Shutdown::Read).unwrap();
+            send(&mut api, "web", "hello", None).await;
+            Some(server)
+        } else {
+            drop(server);
+            until(&mut api, "web", Presence::Running).await;
+            send(&mut api, "web", "hello", None).await;
+            None
+        };
+        drop(api);
+        stands(&node, "api", Presence::Away).await;
+        let (_, heard) = in_time(asks_at_once(node.client().await)).await.unwrap();
+        assert_eq!(heard, mail(&[("api", 1)]), "{ends_before}");
+        let mut again = asks_at_once(node.client().await);
+        assert!(hears_nothing(&mut again).await, "again, {ends_before}");
+    }
+}
+
+/// A newer connection of the same server takes over, as a newer hook does.
+#[tokio::test]
+async fn a_newer_connection_of_the_server_takes_over() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let _web = node.session("/src/web").await;
+    let old = asks(&node, "web", node.client().await).await;
+    let new = asks_at_once(node.client().await);
+    let (_, heard) = in_time(old).await.unwrap();
+    assert_eq!(heard, Reply::Replaced);
+    stands(&node, "web", Presence::Listening).await;
+    let (mut api, _) = node.session("/src/api").await;
+    send(&mut api, "web", "hello", None).await;
+    let (_, heard) = in_time(new).await.unwrap();
+    assert_eq!(heard, mail(&[("api", 1)]));
+}
+
+/// The one that waits is tied to the session, not to a name: when the mailbox gets another name, it hears
+/// of the mail under that.
+#[tokio::test]
+async fn a_server_that_waits_goes_on_with_the_new_name_of_its_mailbox() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut web, _) = node.session("/src/web").await;
+    let asked = asks(&node, "web", node.client().await).await;
+    let front: SessionName = "front".parse().unwrap();
+    let renamed = web.ask(&Request::Rename(front)).await.unwrap();
+    assert_eq!(renamed, Reply::Renamed(Renamed::Done));
+    stands(&node, "front", Presence::Listening).await;
+    let (mut api, _) = node.session("/src/api").await;
+    send(&mut api, "front", "hello", None).await;
+    let (_, heard) = in_time(asked).await.unwrap();
+    assert_eq!(heard, mail(&[("api", 1)]));
+}
+
+/// When the session is gone, nothing is left to wake: the connection that waited for it ends, and the
+/// mailbox is nobody's.
+#[tokio::test]
+async fn a_server_does_not_wait_longer_than_its_session_has_its_mailbox() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (web, _) = node.session("/src/web").await;
+    let mut server = node.client().await;
+    let waits = tokio::spawn(async move { server.ask(&Request::WaitForMail).await });
+    stands(&node, "web", Presence::Listening).await;
+    drop(web);
+    stands(&node, "web", Presence::Away).await;
+    let ended = in_time(waits).await.unwrap();
+    assert!(ended.is_err(), "{ended:?}");
+    // Mail for it waits, and whoever enters there next and waits hears of it.
+    let (mut api, _) = node.session("/src/api").await;
+    send(&mut api, "web", "hello", None).await;
+    drop(api);
+    stands(&node, "api", Presence::Away).await;
+    let _web = node.session("/src/web").await;
+    let (_, heard) = in_time(asks_at_once(node.client().await)).await.unwrap();
+    assert_eq!(heard, mail(&[("api", 1)]));
+}
