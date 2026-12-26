@@ -2477,3 +2477,53 @@ async fn a_server_does_not_wait_longer_than_its_session_has_its_mailbox() {
     let (_, heard) = in_time(asks_at_once(node.client().await)).await.unwrap();
     assert_eq!(heard, mail(&[("api", 1)]));
 }
+
+/// What the session has listed, it has seen: its server is not told about that when it waits again. So a
+/// session that was woken, lists, and waits again is not woken a second time for the same mail.
+#[tokio::test]
+async fn what_the_session_has_listed_wakes_its_server_no_more() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut web, _) = node.session("/src/web").await;
+    let (mut api, _) = node.session("/src/api").await;
+    // Nobody waits, and it comes: as while a session that was woken has not listed yet.
+    send(&mut api, "web", "1", None).await;
+    drop(api);
+    stands(&node, "api", Presence::Away).await;
+    assert_eq!(inbox(&mut web).await.len(), 1);
+    let mut asked = asks(&node, "web", node.client().await).await;
+    assert!(hears_nothing(&mut asked).await, "what was listed");
+    asked.abort();
+    stands(&node, "web", Presence::Running).await;
+    // What comes after the list, while its server does not wait yet, is not lost.
+    let (mut api, _) = node.session("/src/api").await;
+    send(&mut api, "web", "2", None).await;
+    drop(api);
+    stands(&node, "api", Presence::Away).await;
+    let (_, heard) = in_time(asks_at_once(node.client().await)).await.unwrap();
+    assert_eq!(heard, mail(&[("api", 1)]));
+}
+
+/// The node keeps what it told: one that starts again does not tell the server about the same mail again.
+#[tokio::test]
+async fn a_node_that_starts_again_tells_a_server_nothing_twice() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let (web, name) = node.session("/src/web").await;
+    let asked = asks(&node, "web", node.client().await).await;
+    let (mut api, _) = node.session("/src/api").await;
+    send(&mut api, "web", "1", None).await;
+    // It has heard it, and asks no more: the session was woken, and has not listed yet.
+    let (server, heard) = in_time(asked).await.unwrap();
+    assert_eq!(heard, mail(&[("api", 1)]));
+    drop((web, api, server));
+    node.stop();
+
+    let node = start(&folders);
+    let mut web = node.client().await;
+    assert_eq!(enter(&mut web, "/src/web", Some(&name)).await, name);
+    let mut asked = asks(&node, "web", node.client().await).await;
+    assert!(hears_nothing(&mut asked).await, "a second time");
+    assert_eq!(inbox(&mut web).await.len(), 1, "it still waits there");
+}

@@ -530,21 +530,20 @@ impl Node {
         }
         let server = peer.pid.and_then(Process::with);
         let its = self.sessions.iter();
-        let its = its.filter(|(_, session)| server.is_some() && session.server == server);
-        let mut its: Vec<_> = its
-            .map(|(number, session)| (*number, &session.mailbox))
-            .collect();
-        its.sort_unstable_by_key(|(number, _)| *number);
-        // The newest connection, if it came back after a break. But one mailbox: with two, which one it
-        // means would be a guess.
-        let Some((session, mailbox)) = its.last().copied() else {
-            let _ = reply.send(Reply::Failed(NO_SESSION_OF_ITS_OWN.into()));
-            return;
+        let mut its = its.filter(|(_, session)| server.is_some() && session.server == server);
+        // Of one mailbox, the node lets in one connection of a process. With two, which one it means would
+        // be a guess.
+        let session = match (its.next(), its.next()) {
+            (Some((session, _)), None) => *session,
+            (None, _) => {
+                let _ = reply.send(Reply::Failed(NO_SESSION_OF_ITS_OWN.into()));
+                return;
+            }
+            (Some(_), Some(_)) => {
+                let _ = reply.send(Reply::Failed(SEVERAL_MAILBOXES.into()));
+                return;
+            }
         };
-        if its.iter().any(|(_, other)| *other != mailbox) {
-            let _ = reply.send(Reply::Failed(SEVERAL_MAILBOXES.into()));
-            return;
-        }
         // Who asks again has heard the last answer.
         self.told.remove(&number);
         if let Some(old) = self.listening.insert(session, Waiting { number, reply }) {
