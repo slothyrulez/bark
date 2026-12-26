@@ -25,6 +25,10 @@ const CODEX: &str = "codex-mcp-client";
 /// then does not come.
 const NEVER: Duration = Duration::from_secs(4);
 
+/// How long a server may take to end: Claude Code waits for that when somebody closes its window. It is a
+/// matter of milliseconds, and the rest is for a busy computer.
+const AT_ONCE: Duration = Duration::from_secs(2);
+
 /// A session of Codex next to the stand-in, which has called a tool: before that it has no mailbox, and
 /// has not said which conversation it is. Its mailbox is `here`.
 fn woken_by(place: &Place, extension: &StandIn) -> Server {
@@ -237,8 +241,42 @@ fn a_wake_ends_when_the_server_of_its_session_ends() {
         end(&mut here);
         ended_within(&mut here.child, LIMIT);
         let took = ending.elapsed();
-        assert!(took < Duration::from_secs(5), "{case}: {took:?}");
+        assert!(took < AT_ONCE, "{case}: {took:?}");
         poll_until("the extension to be ended", || !extension.still_hangs());
+    }
+}
+
+/// A signal ends the server at once, as if it did not ask for signals: also while a call waits for a node that
+/// hangs, and whether or not the agent program still holds its input open. How it ended says which one it was.
+#[test]
+fn a_signal_ends_the_server_at_once_also_while_the_node_hangs() {
+    for (signal, code) in [(Signal::TERM, 143), (Signal::INT, 130), (Signal::HUP, 129)] {
+        let place = Place::new();
+        let extension = StandIn::new("codex");
+        let mut here = woken_by(&place, &extension);
+        let mut api = other(&place);
+        listens(&mut api, "here");
+        let node = place.the_node();
+        kill_process(node, Signal::STOP).unwrap();
+        let call = standin::call("inbox", &json!({}), Some(THREAD));
+        let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": call});
+        here.write(&call.to_string());
+        // Until the call waits for the node.
+        std::thread::sleep(Duration::from_millis(300));
+        let ending = Instant::now();
+        kill_process(Pid::from_child(&here.child), signal).unwrap();
+        let status = loop {
+            // Not `ended`: that closes the input.
+            if let Some(status) = here.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(ending.elapsed() < LIMIT, "{signal:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let took = ending.elapsed();
+        kill_process(node, Signal::CONT).unwrap();
+        assert!(took < AT_ONCE, "{signal:?}: {took:?}");
+        assert_eq!(status.code(), Some(code), "{signal:?}");
     }
 }
 

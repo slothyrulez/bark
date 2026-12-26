@@ -81,18 +81,34 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 /// wake the session or write to it, and a message to everybody passes it by.
 async fn stay(session: Arc<Mutex<Session>>) {
     loop {
-        // Nobody works here any more, and other sessions would write to nobody.
-        let moved_to = moved_to().await;
-        if moved_to.is_some() && moved_to != session.lock().await.used_after {
-            sleep(Duration::from_secs(30)).await;
-            continue;
-        }
-        let node = session.lock().await.watch().await;
-        match node {
-            Some(node) => node.closed().await,
+        match watch(&session).await {
+            Some(mut node) => node.closed().await,
             None => sleep(Duration::from_secs(30)).await,
         }
         sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Makes sure that the session is in its mailbox, and gives a connection to the node that is not the one of the
+/// session: that one is in use during calls. `None` if it has no mailbox now, or if it moved away.
+async fn watch(session: &Mutex<Session>) -> Option<Client> {
+    // Nobody works here any more then, and other sessions would write to nobody.
+    let moved_to = moved_to().await;
+    let mut session = session.lock().await;
+    if moved_to.is_some() && moved_to != session.used_after {
+        return None;
+    }
+    let entered = match session.ask(&Request::Who, || false).await {
+        Ok(_) => true,
+        Err(Failure::Moved { to, .. }) => {
+            session.moved = Some(to);
+            true
+        }
+        Err(_) => false,
+    };
+    match entered {
+        true => Client::connect(&session.folders).await.ok(),
+        false => None,
     }
 }
 
@@ -242,23 +258,6 @@ impl Session {
             self.name = Some(name.clone());
         }
         Ok(reply)
-    }
-
-    /// Makes sure that the session is in its mailbox, and gives a connection to the node that is not the one
-    /// of the session: that one is in use during calls. `None` if it has no mailbox now.
-    async fn watch(&mut self) -> Option<Client> {
-        let entered = match self.ask(&Request::Who, || false).await {
-            Ok(_) => true,
-            Err(Failure::Moved { to, .. }) => {
-                self.moved = Some(to);
-                true
-            }
-            Err(_) => false,
-        };
-        match entered {
-            true => Client::connect(&self.folders).await.ok(),
-            false => None,
-        }
     }
 
     /// The first handshake has come. A session that entered before it has a mailbox that does not say

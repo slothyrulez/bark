@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use bark_node::{AgentName, NOT_KNOWN, Reply, Request};
 use serde_json::{Map, Value};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::Mutex;
+use tokio::sync::watch::Sender;
 use tokio::time::{sleep, timeout};
 
-use super::{Said, Session};
+use super::{Said, Session, watch};
 use crate::agents;
 use crate::extension::{self, Woke};
 
@@ -37,9 +38,9 @@ pub struct Seen {
     started: AtomicBool,
     thread: Lock<Thread>,
     /// Goes up when the session has listed its inbox.
-    listed: watch::Sender<u64>,
+    listed: Sender<u64>,
     /// Goes up when the session has got a mailbox, again or another one.
-    entered: watch::Sender<u64>,
+    entered: Sender<u64>,
     /// The server ends: what the extension is doing for it ends too.
     ending: Arc<AtomicBool>,
     /// Held while the extension is asked.
@@ -75,10 +76,11 @@ impl Seen {
         self.entered.send_modify(|times| *times += 1);
     }
 
-    /// The server ends. Ready when nothing that the extension was started for runs any more.
+    /// The server ends. Ready when nothing that the extension was started for runs any more. It is killed, so
+    /// that is a matter of milliseconds, and what does not end by that is not waited for.
     pub async fn end(&self) {
         self.ending.store(true, Ordering::Relaxed);
-        drop(self.asking.lock().await);
+        let _ = timeout(Duration::from_secs(1), self.asking.lock()).await;
     }
 
     /// After a tool call, and only the first time: before it, the session has no mailbox, and an agent
@@ -137,8 +139,7 @@ async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
     let (mut listed, mut entered) = (seen.listed.subscribe(), seen.entered.subscribe());
     loop {
         // Nothing but this keeps such a session in its mailbox after the node was started again.
-        let node = session.lock().await.watch().await;
-        let Some(mut node) = node else {
+        let Some(mut node) = watch(&session).await else {
             sleep(PAUSE).await;
             continue;
         };
@@ -165,9 +166,11 @@ async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
                     break;
                 }
                 // Another session has the mailbox, or this one has none for the node: until it has one again.
-                Ok(Reply::Replaced | Reply::Failed(_)) => {
-                    let _ = timeout(PAUSE, entered.changed()).await;
-                }
+                Ok(Reply::Replaced | Reply::Failed(_)) => tokio::select! {
+                    _ = entered.changed() => {}
+                    () = sleep(PAUSE) => {}
+                    () = node.closed() => break,
+                },
                 Ok(_) | Err(_) => break,
             }
         }

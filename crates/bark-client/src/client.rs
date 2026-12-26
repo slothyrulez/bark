@@ -146,8 +146,8 @@ impl Client {
         Process::with(peer.pid()?)
     }
 
-    /// Ready when the node is gone.
-    pub async fn closed(mut self) {
+    /// Ready when the node is gone. Only while no reply is to come.
+    pub async fn closed(&mut self) {
         let mut rest = Vec::new();
         let _ = self.stream.read_to_end(&mut rest).await;
     }

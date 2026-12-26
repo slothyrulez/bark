@@ -3,6 +3,7 @@
 
 mod place;
 mod server;
+mod standin;
 
 use std::fs;
 use std::io::Write as _;
@@ -14,6 +15,7 @@ use bark_testkit::process;
 use place::{BARK, Place, ask};
 use serde_json::{Value, json};
 use server::{Server, as_claude};
+use standin::StandIn;
 use tempfile::TempDir;
 
 const JOB: &str = "4f6147ba";
@@ -435,4 +437,71 @@ async fn whatever_does_not_fit_moves_nothing() {
     let mut child = background_as(&place, &claude, "/src/web", another);
     assert_ne!(child.name(), "front");
     assert_eq!(next().name(), "front", "and this fits");
+}
+
+/// Waits until `api` sees this about the others.
+async fn sees(api: &mut Server, what: &str) {
+    let until = std::time::Instant::now() + process::LIMIT;
+    loop {
+        let who = api.works("who", json!({}));
+        if who.contains(what) {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "not {what:?}: {who}");
+        tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
+    }
+}
+
+/// Where an extension wakes the session, the server of the window waited for the mail. That went along to
+/// the background, and the window waits for it no more, also not after a start of the node: it gets no
+/// mailbox then, as nobody works there.
+#[tokio::test]
+async fn the_window_waits_no_more_for_the_mail_that_went_along() {
+    let (place, claude) = (Place::new(), Claude::new());
+    let extension = StandIn::new("claude");
+    let sh = || {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "\"$0\" mcp; exit"])
+            .arg(extension.bark());
+        command
+    };
+    let mut window = session(sh(), &place, &claude, "/src/web", |command| command);
+    assert_eq!(window.name(), "web");
+    let mut api = Server::ready(&place, "/src/api");
+    assert_eq!(api.name(), "api");
+    sees(&mut api, "A message wakes: web.").await;
+
+    claude.write(process_of(&place, "web").await, json!({}));
+    let mut moved = session(sh(), &place, &claude, "/src/web", |command| {
+        command
+            .env(
+                "CLAUDE_CODE_SESSION_ID",
+                "4f6147ba-6f13-414e-a419-1c06737b3e29",
+            )
+            .env("CLAUDE_JOB_DIR", claude.job())
+    });
+    // It has the mailbox before it calls a tool, and waits for mail only after that.
+    sees(&mut api, "Running, sees a message later: web.").await;
+    api.works("send", json!({"to": "web", "text": "1"}));
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let ask = extension.got("wake --ask", None);
+    assert_eq!(extension.asked(), [ask.as_str()], "the window was woken");
+    let who = moved.works("who", json!({}));
+    assert!(who.starts_with("You are web."), "{who}");
+    let wake = extension.got("wake", None);
+    let woken = [ask.as_str(), &ask, &wake];
+    bark_testkit::wait::poll_until("it to be woken", || extension.asked().len() == 3);
+    assert_eq!(extension.asked(), woken);
+    assert_eq!(moved.inbox()["messages"][0]["text"], "1");
+    sees(&mut api, "A message wakes: web.").await;
+
+    place.kill();
+    sees(&mut api, "A message wakes: web.").await;
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let who = api.works("who", json!({}));
+    assert!(!who.contains("web-2"), "{who}");
+    api.works("send", json!({"to": "web", "text": "2"}));
+    bark_testkit::wait::poll_until("it to be woken again", || extension.asked().len() == 4);
+    assert_eq!(moved.inbox()["messages"][1]["text"], "2");
 }
