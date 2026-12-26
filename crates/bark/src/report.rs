@@ -118,8 +118,9 @@ pub fn test(name: &SessionName) -> Done {
         Some(Reply::Failed(why)) if why.starts_with(NOT_KNOWN) => Err(TOO_OLD.into()),
         Some(other) => Err(unexpected(other).into()),
         None => Err(format!(
-            "what waits to wake {name} did not say in time that it heard the test. If {name} says \
-            nothing about a test either, it may be from an older bark: start {name} again"
+            "nobody said in time that {name} heard the test. This computer or its disk may be busy: try \
+            again. If you see this each time, and {name} says nothing about a test either, {name} may be \
+            from an older bark: start it again"
         )
         .into()),
     }
@@ -128,7 +129,7 @@ pub fn test(name: &SessionName) -> Done {
 const TOO_OLD: &str = "the node is an older bark, which knows no test. `bark restart` starts the \
     new one";
 
-/// `None` if its hook has not said in time that it has heard it, or is gone.
+/// `None` if its hook has not said in time that it has heard it, or is gone, or if the node is slow.
 #[tokio::main(flavor = "current_thread")]
 async fn wake(name: &SessionName) -> Result<Option<Reply>, Box<dyn std::error::Error>> {
     let folders = Folders::locate(|name| std::env::var_os(name))?;

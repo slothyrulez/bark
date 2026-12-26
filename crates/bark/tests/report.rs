@@ -158,6 +158,37 @@ fn a_node_that_is_slow_to_answer_is_not_called_broken() {
     });
 }
 
+/// Its first answer may come in time and the next one not. Then nobody knows yet whether there is such a session.
+#[test]
+fn a_node_that_becomes_slow_during_a_test_does_not_put_it_down_to_the_session() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let listener = UnixListener::bind(place.folders.socket()).unwrap();
+    let node = std::thread::spawn(move || {
+        let hears = || {
+            let (client, _) = listener.accept().unwrap();
+            let mut client = BufReader::new(client);
+            let mut request = String::new();
+            client.read_line(&mut request).unwrap();
+            (client, request)
+        };
+        let (mut client, request) = hears();
+        assert_eq!(request, "\"version\"\n");
+        writeln!(client.get_mut(), "{}", json!({"version": "0.2.0"})).unwrap();
+        let (mut client, request) = hears();
+        assert_eq!(request, "{\"test\":\"web\"}\n");
+        // Until whoever asked has gone.
+        assert_eq!(client.read_line(&mut String::new()).unwrap(), 0);
+    });
+    let ran = bark(&place, &["test", "web"]);
+    assert_eq!(ran.status.code(), Some(1));
+    let expected = "bark: nobody said in time that web heard the test. This computer or its disk may be busy: try \
+        again. If you see this each time, and web says nothing about a test either, web may be from an older bark: \
+        start it again\n";
+    assert_eq!(String::from_utf8(ran.stderr).unwrap(), expected);
+    node.join().unwrap();
+}
+
 #[test]
 fn they_show_where_each_message_is_and_why() {
     let place = Place::new();
