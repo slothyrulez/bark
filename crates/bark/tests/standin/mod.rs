@@ -18,23 +18,38 @@ pub const THREAD: &str = "01a2a98a-1401-72b2-8781-e1867bc7a7ec";
 
 /// It says which one it is as an extension does. Every other run is a line in `asked`. How it ends is in a
 /// file with the name of the question: `ask` for `wake --ask`, `wake` for `wake`. While `hangs` is there, a
-/// `wake` does not end: it starts a child that does not end either, and waits for it.
+/// `wake` does not end: it starts a child that does not end either, and waits for it. `slow-version` and
+/// `slow-ask` make it miss that question once, by being slower than bark waits. Those two questions are noted
+/// last, so one that bark gave up on is not among them, also when the computer was too busy for it.
 const PROGRAM: &str = r#"#!/bin/sh
-here=$(dirname "$0")
+here=${0%/*}
+slow() {
+    if [ -e "$here/slow-$1" ]; then
+        rm "$here/slow-$1"
+        sleep 60
+    fi
+}
 if [ "$1" = --version ]; then
-    echo version >> "$here/versions"
+    slow version
     cat "$here/version"
+    echo version >> "$here/versions"
     exit 0
 fi
+if [ "$3 $4" = "wake --ask" ]; then
+    slow ask
+    read -r code < "$here/ask"
+    echo "$*" >> "$here/asked"
+    exit "$code"
+fi
 echo "$*" >> "$here/asked"
-case "$3 $4" in
-    "wake --ask") exit "$(cat "$here/ask")" ;;
-    wake*)
+case "$3" in
+    wake)
         if [ -e "$here/hangs" ]; then
             echo "$$" > "$here/pid"
             sleep 120
         fi
-        exit "$(cat "$here/wake")" ;;
+        read -r code < "$here/wake"
+        exit "$code" ;;
 esac
 exit 2
 "#;
@@ -74,7 +89,17 @@ impl StandIn {
 
     /// With what `ask` or `wake` ends from now on.
     pub fn ends(&self, question: &str, code: u8) {
-        fs::write(self.file(question), code.to_string()).unwrap();
+        fs::write(self.file(question), format!("{code}\n")).unwrap();
+    }
+
+    /// The next `version` or `ask` takes longer than bark waits for it, and the ones after it do not.
+    pub fn is_slow_once(&self, question: &str) {
+        fs::write(self.file(&format!("slow-{question}")), "").unwrap();
+    }
+
+    /// Whether it still has to be.
+    pub fn will_be_slow(&self, question: &str) -> bool {
+        self.file(&format!("slow-{question}")).exists()
     }
 
     /// Whether a `wake` ends at all.
