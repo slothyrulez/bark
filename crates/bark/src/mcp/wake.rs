@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bark_node::{AgentName, Client, NOT_KNOWN, Reply, Request};
+use bark_node::{AgentName, Client, NOT_KNOWN, Reply, Request, is_uuid};
 use rmcp::model::RequestId;
 use serde_json::{Map, Value};
 use tokio::signal::unix::{SignalKind, signal};
@@ -304,14 +304,4 @@ impl Waiter {
             }
         }
     }
-}
-
-/// Whether it has the form of a UUID: 32 hexadecimal digits in five groups.
-fn is_uuid(text: &str) -> bool {
-    let groups: Vec<_> = text.split('-').collect();
-    let lengths = groups.iter().map(|group| group.len());
-    lengths.eq([8, 4, 4, 4, 12])
-        && groups
-            .iter()
-            .all(|group| group.bytes().all(|it| it.is_ascii_hexdigit()))
 }
