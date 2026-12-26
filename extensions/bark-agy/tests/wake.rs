@@ -3,7 +3,7 @@
 
 mod window;
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::os::unix::net::UnixListener;
@@ -59,11 +59,16 @@ impl Woken {
         fs::create_dir(it.home("bin")).unwrap();
         fs::create_dir_all(it.home(".gemini/config")).unwrap();
         write_program(&it.home("bin/agy"), AGY);
-        it.switch(&format!(
-            "wake = true\nwindows = \"{}\"\n",
-            it.windows().display()
-        ));
+        it.on();
         it
+    }
+
+    fn on(&self) {
+        let windows = self.windows();
+        self.switch(&format!(
+            "wake = true\nwindows = \"{}\"\n",
+            windows.display()
+        ));
     }
 
     fn home(&self, name: &str) -> PathBuf {
@@ -485,7 +490,7 @@ fn it_looks_at_the_switch_right_before_it_starts_agy() {
     it.ready();
     let left = |number: usize| it.windows().join(format!("999999999-{number}"));
     for number in 0..LEFT {
-        fs::write(left(number), "").unwrap();
+        private(&left(number), b"");
     }
     let wake = it.below(1, "wake").spawn().unwrap();
     let count = || fs::read_dir(it.windows()).unwrap().count();
@@ -498,6 +503,30 @@ fn it_looks_at_the_switch_right_before_it_starts_agy() {
     says_no_secret(&ran);
     assert_eq!(ran.status.code(), Some(3), "{ran:?}");
     assert_eq!(it.calls(), "");
+}
+
+/// As bark writes one.
+fn private(file: &Path, text: &[u8]) {
+    fs::write(file, text).unwrap();
+    fs::set_permissions(file, Permissions::from_mode(0o600)).unwrap();
+}
+
+/// Turning it off has failed, or was done by hand. Others can open the folder: all the more reason.
+#[test]
+fn the_token_of_a_window_goes_when_waking_is_off_also_where_others_can_open_the_folder() {
+    let it = Woken::new();
+    for by_hook in [true, false] {
+        it.ready();
+        fs::remove_file(it.home(".gemini/config/bark.toml")).unwrap();
+        fs::set_permissions(it.windows(), Permissions::from_mode(0o750)).unwrap();
+        match by_hook {
+            true => assert_eq!(it.hook(&turn()), NOTHING),
+            false => assert_eq!(it.wake("--ask"), 3),
+        }
+        assert!(!it.file().exists());
+        fs::set_permissions(it.windows(), Permissions::from_mode(0o700)).unwrap();
+        it.on();
+    }
 }
 
 /// Of windows that have ended, and of runs that were ended while they wrote. Only what bark wrote goes.
@@ -515,8 +544,12 @@ fn what_is_kept_of_a_window_goes_when_the_window_has_ended() {
     ];
     let foreign = ["notes", "12", "-", "+12-3", "12-3.txt", "12-3.bark-new.x"];
     for name in gone.iter().map(String::as_str).chain(foreign) {
-        fs::write(it.windows().join(name), "zebra").unwrap();
+        private(&it.windows().join(name), b"zebra");
     }
+    // Others can read it, so it is not from bark.
+    let shared = it.windows().join("999999997-1");
+    fs::write(&shared, "mine").unwrap();
+    fs::set_permissions(&shared, Permissions::from_mode(0o644)).unwrap();
     fs::create_dir(it.windows().join("999999998-1")).unwrap();
     assert_eq!(it.wake("--ask"), 0);
     let mut left: Vec<_> = fs::read_dir(it.windows())
@@ -525,7 +558,7 @@ fn what_is_kept_of_a_window_goes_when_the_window_has_ended() {
         .collect();
     left.sort();
     let mut expected: Vec<_> = foreign.map(str::to_owned).into();
-    expected.extend([own.to_owned(), "999999998-1".into()]);
+    expected.extend([own.to_owned(), "999999998-1".into(), "999999997-1".into()]);
     expected.sort();
     assert_eq!(left, expected);
 }
@@ -547,7 +580,7 @@ fn with_a_switch_that_bark_did_not_write_so_nobody_is_woken() {
             fs::create_dir(file).unwrap();
         }),
         ("the windows are open to others", |it| {
-            let open = fs::Permissions::from_mode(0o750);
+            let open = Permissions::from_mode(0o750);
             fs::set_permissions(it.windows(), open).unwrap();
         }),
         ("the windows are a link", |it| {
@@ -647,7 +680,7 @@ fn no_token_is_left_when_here_runs_while_waking_is_turned_off() {
     let asked = fs::read(it.file()).unwrap();
     for round in 0..400 {
         it.switch(&on);
-        fs::write(it.file(), &asked).unwrap();
+        private(&it.file(), &asked);
         let mut here = it.with(it.place.program(Path::new(PROGRAM)));
         here.arg("here").envs(gives(ADDRESS, TOKEN, ROOT));
         let here = here.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
@@ -671,7 +704,7 @@ fn no_token_comes_back_when_the_hook_runs_while_waking_is_turned_off() {
     later["rootConversationId"] = json!(LATER);
     for round in 0..400 {
         it.switch(&on);
-        fs::write(it.file(), &ready).unwrap();
+        private(&it.file(), &ready);
         let mut hook = it.with(it.place.alone()).spawn().unwrap();
         let mut stdin = hook.stdin.take().unwrap();
         stdin.write_all(later.to_string().as_bytes()).unwrap();

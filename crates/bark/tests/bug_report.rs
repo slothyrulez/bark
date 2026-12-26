@@ -952,10 +952,10 @@ fn how_waking_stands_in_antigravity_is_shown_in_full() {
     process::write_program(&user.path("bin/agy"), "#!/bin/sh\necho 1.6.4\n");
     let folder = user.path("zebra-home/.gemini/config");
     fs::create_dir_all(&folder).unwrap();
-    let windows = user.path("zebra-windows");
+    let windows = user.path("zebra-windows/agy");
     let mut makes = fs::DirBuilder::new();
     std::os::unix::fs::DirBuilderExt::mode(&mut makes, 0o700);
-    makes.create(&windows).unwrap();
+    makes.recursive(true).create(&windows).unwrap();
     let shows = |waking: &str| {
         let line = format!("Hook: missing\nWaking: {waking}\n\n== ");
         holds(&user.report(), &line);

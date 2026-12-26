@@ -6,9 +6,11 @@
 //! token in a file of this user, until the window ends. The token opens all of that server, and nobody can take it
 //! back. So there is none before the user has turned waking on, and none is left when it is turned off.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, Permissions};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,6 +20,7 @@ use bark_client::{
     ASK_SLACK, Folders, NotRead, Process, WAKE_NOT_YET, WAKE_OFF, WAKE_PATIENCE, is_uuid,
     read_file, shown, tell,
 };
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, open, statat, unlinkat};
 use rustix::process::{Resource, Rlimit, getuid, setrlimit};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -133,16 +136,16 @@ impl Switch {
     pub fn can_turn_on(&self) -> Result<Windows, String> {
         self.stays()?;
         let its = match self.holds() {
-            Holds::Barks(all) => named(&all).filter(|folder| folder.is_absolute()),
+            Holds::Barks(all) => named(&all).filter(|folder| is_barks(folder)),
             _ => None,
         };
-        if let Some(its) = its.map(|folder| Folder::of(&folder)) {
-            if let Folder::Usable(windows) = &its
-                && self.can_name(windows).is_ok()
+        if let Some(its) = its {
+            if let Ok(windows) = Windows::at(&its)
+                && self.can_name(&windows).is_ok()
             {
-                return Ok(Windows(windows.0.clone()));
+                return Ok(windows);
             }
-            its.clear().map_err(|why| {
+            clear(&its).map_err(|why| {
                 let why = why.join(". ");
                 format!("{why}. Waking is not turned on before that is gone")
             })?;
@@ -152,11 +155,15 @@ impl Switch {
         Ok(own)
     }
 
-    /// Tries both that may fail. Nothing stays of that: this may still not come to turning it on.
+    /// Tries both that may fail. This may still not come to turning it on, so the folder goes again if it was not
+    /// there. Those above it stay: bark makes them for its socket too.
     fn can_name(&self, windows: &Windows) -> Result<(), String> {
         self.text(true, &windows.0)?;
+        let was_there = windows.0.exists();
         windows.make()?;
-        let _ = fs::remove_dir(&windows.0);
+        if !was_there {
+            let _ = fs::remove_dir(&windows.0);
+        }
         Ok(())
     }
 
@@ -227,8 +234,10 @@ impl Switch {
             Holds::Barks(all) | Holds::Other(_, Some(all)) => named(all),
             _ => None,
         };
-        // A path that is not a full one can hold nothing of bark.
-        let its = its.filter(|folder| folder.is_absolute());
+        let (its, not_barks) = match its {
+            Some(folder) if is_barks(&folder) => (Some(folder), None),
+            folder => (None, folder),
+        };
         let mut is_deleted = false;
         if let Holds::Barks(_) = holds {
             match fs::remove_file(&self.0) {
@@ -240,13 +249,19 @@ impl Switch {
             }
         }
         // Also where this program itself would keep them now: an earlier switch may have named that.
-        let own = Windows::own_path()
-            .ok()
-            .filter(|own| its.as_ref() != Some(own));
+        let own = Windows::own_path();
+        if its.is_none()
+            && let Err(why) = &own
+        {
+            failed.push(format!(
+                "bark cannot tell whether the token of a window is left: {why}"
+            ));
+        }
+        let own = own.ok().filter(|own| its.as_ref() != Some(own));
         let mut tokens = 0;
         let mut left = None;
         for folder in its.iter().chain(&own) {
-            match Folder::of(folder).clear() {
+            match clear(folder) {
                 Ok(deleted) => tokens += deleted,
                 Err(mut why) => {
                     left.get_or_insert(folder);
@@ -271,11 +286,19 @@ impl Switch {
             (Holds::Barks(_), _) => {}
         }
         if is_there && its.is_none() {
-            said.push(
-                "It names no folder of the windows that bark can use, so for one that is open there may still be a \
-                token on this computer."
-                    .into(),
-            );
+            let why = match holds {
+                Holds::Other(_, None) => "bark cannot tell which folder of the windows it names",
+                _ => "It names no folder of the windows that bark can use",
+            };
+            said.push(format!(
+                "{why}, so for one that is open there may still be a token on this computer."
+            ));
+        }
+        if let Some(folder) = not_barks {
+            said.push(format!(
+                "{} is not a folder of bark, so bark does not touch it.",
+                shown::path(&folder)
+            ));
         }
         if tokens > 0 {
             said.push("What bark kept to reach the windows is deleted.".into());
@@ -329,6 +352,15 @@ fn named(switch: &Table) -> Option<PathBuf> {
     Some(folder.components().collect())
 }
 
+/// The folder of the windows has this name wherever it is.
+const FOLDER: &str = "agy";
+
+/// Whether bark may have made this folder. A switch may name any other, with files of its user in it whose names
+/// only look like those of windows.
+fn is_barks(folder: &Path) -> bool {
+    folder.is_absolute() && folder.file_name() == Some(OsStr::new(FOLDER))
+}
+
 /// What came of turning it off.
 pub struct Off {
     /// Whether there was more to say than that it was off.
@@ -369,7 +401,7 @@ impl Windows {
     fn own_path() -> Result<PathBuf, String> {
         let folders = Folders::locate(|name| std::env::var_os(name));
         let folder = folders.map_err(|error| error.to_string())?.runtime;
-        Ok(folder.join("agy").components().collect())
+        Ok(folder.join(FOLDER).components().collect())
     }
 
     fn own() -> Result<Self, String> {
@@ -382,10 +414,16 @@ impl Windows {
         if !folder.is_absolute() {
             return Err("is no full path".into());
         }
+        if !is_barks(folder) {
+            return Err("is not one of bark".into());
+        }
         match Folder::of(folder) {
-            Folder::Usable(windows) => Ok(windows),
-            Folder::Open(_) => Err("others can open".into()),
-            Folder::Closed(_, why) => Err(why),
+            Folder::Missing
+            | Folder::Own {
+                is_closed: true, ..
+            } => Ok(Self(folder.into())),
+            Folder::Own { .. } => Err("others can open".into()),
+            Folder::Foreign(why) => Err(why),
         }
     }
 
@@ -398,9 +436,8 @@ impl Windows {
         Ok(())
     }
 
-    /// The system uses the number of a process again, but not with the same start.
     fn file(&self, window: Process) -> PathBuf {
-        self.0.join(format!("{}-{}", window.pid, window.started))
+        self.0.join(name(window))
     }
 
     fn load(&self, window: Process) -> Option<Window> {
@@ -419,109 +456,154 @@ impl Windows {
         put(&self.file(window), &text, &private())
     }
 
-    /// The files here that bark wrote.
-    fn files(&self) -> std::io::Result<Vec<(PathBuf, Named)>> {
-        let all = match fs::read_dir(&self.0) {
-            Err(error) if is_missing(&error) => return Ok(Vec::new()),
-            all => all?,
-        };
-        let mut files = Vec::new();
-        for file in all {
-            let file = file?;
-            if let Some(named) = Named::of(&file.file_name())
-                && file.file_type()?.is_file()
-            {
-                files.push((file.path(), named));
-            }
-        }
-        Ok(files)
-    }
-
     /// Whether one that is open refused so many tokens that its agent is not asked for another.
     pub fn have_given_up(&self) -> bool {
-        let files = self.files().unwrap_or_default();
-        let open = files.into_iter().filter(|(_, named)| named.is_needed());
-        let mut kept = open.filter_map(|(_, named)| self.load(named.window));
+        let files = Folder::of(&self.0).files().unwrap_or_default();
+        let open = files.into_iter().filter(|file| file.named.is_needed());
+        let mut kept = open.filter_map(|file| self.load(file.named.window));
         kept.any(|its| its.server.is_none() && its.refused >= REFUSALS)
     }
 
     /// Deletes what is kept of windows that have ended.
     fn clean(&self) {
-        for (file, named) in self.files().unwrap_or_default() {
-            if !named.is_needed() {
-                let _ = fs::remove_file(file);
+        let folder = Folder::of(&self.0);
+        for file in folder.files().unwrap_or_default() {
+            if file.is_barks && !file.named.is_needed() {
+                let _ = folder.delete(&file.name);
             }
-        }
-    }
-
-    /// Deletes all of them, and says how many, or which ones are still there.
-    fn clear(&self) -> Result<usize, Vec<String>> {
-        let folder = shown::path(&self.0);
-        let files = self.files();
-        let files = files.map_err(|error| vec![format!("cannot look into {folder}: {error}")])?;
-        let mut failed = Vec::new();
-        let mut deleted = 0;
-        for (file, _) in files {
-            match fs::remove_file(&file) {
-                Err(error) if error.kind() != ErrorKind::NotFound => failed.push(format!(
-                    "cannot delete {}: {error}. {MAY_HOLD}",
-                    shown::path(&file)
-                )),
-                _ => deleted += 1,
-            }
-        }
-        match failed.is_empty() {
-            true => Ok(deleted),
-            false => Err(failed),
         }
     }
 }
 
-const MAY_HOLD: &str = "It may hold the token of a window, which is good until that window ends";
+/// Deletes what bark keeps in this folder, and says how many, or what may still be there.
+fn clear(path: &Path) -> Result<usize, Vec<String>> {
+    const MAY_HOLD: &str =
+        "It may hold the token of a window, which is good until that window ends";
+    let shown = shown::path(path);
+    let folder = Folder::of(path);
+    if let Folder::Foreign(why) = &folder {
+        return Err(vec![format!(
+            "{shown} {why}, so bark does not look into it. {MAY_HOLD}"
+        )]);
+    }
+    let files = folder.files();
+    let files = files.map_err(|error| vec![format!("cannot look into {shown}: {error}")])?;
+    let mut failed = Vec::new();
+    let mut deleted = 0;
+    for file in files {
+        let shown = shown::path(&path.join(&file.name));
+        if !file.is_barks {
+            failed.push(format!(
+                "{shown} is not as bark writes one, so it stays. {MAY_HOLD}"
+            ));
+            continue;
+        }
+        match folder.delete(&file.name) {
+            Err(error) => failed.push(format!("cannot delete {shown}: {error}. {MAY_HOLD}")),
+            Ok(()) => deleted += 1,
+        }
+    }
+    match failed.is_empty() {
+        true => Ok(deleted),
+        false => Err(failed),
+    }
+}
 
-/// What bark may do with the folder of the windows at a path.
+/// The folder of the windows, opened once. All that bark reads of it or deletes in it goes through that: under its
+/// path there may be a link to another one a moment later.
 enum Folder {
-    /// Keep tokens there. It is this user's alone, or not there: then it is made when it is needed.
-    Usable(Windows),
-    /// Only delete them there: it is this user's, but others can open it.
-    Open(Windows),
-    /// Nothing, for this reason, which is for after the path. What is behind it may be anybody's.
-    Closed(PathBuf, String),
+    /// It is made when it is needed.
+    Missing,
+    /// This user's own.
+    Own {
+        folder: OwnedFd,
+        /// Whether nobody else can open it. In any other one bark only deletes.
+        is_closed: bool,
+    },
+    /// bark does not look into it, for this reason, which is for after the path. It may be anybody's.
+    Foreign(String),
+}
+
+/// A file of this user there with a name that bark gives.
+struct Kept {
+    name: OsString,
+    named: Named,
+    /// Whether it is closed to others, as bark writes one. If not, somebody else wrote it, or opened it.
+    is_barks: bool,
 }
 
 impl Folder {
     fn of(path: &Path) -> Self {
-        let its = match fs::symlink_metadata(path) {
-            Err(error) if is_missing(&error) => return Self::Usable(Windows(path.into())),
-            its => its,
-        };
-        let why = match its {
-            Err(error) => format!("cannot be looked at: {error}"),
-            Ok(its) if its.is_symlink() => "is a link".into(),
-            Ok(its) if !its.is_dir() => "is no folder".into(),
-            // No test: that needs a second user.
-            Ok(its) if its.uid() != getuid().as_raw() => "is somebody else's".into(),
-            Ok(its) if its.mode() & 0o077 != 0 => return Self::Open(Windows(path.into())),
-            Ok(_) => return Self::Usable(Windows(path.into())),
-        };
-        Self::Closed(path.into(), why)
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let looked = open(path, flags, Mode::empty())
+            .and_then(|folder| fstat(&folder).map(|its| (folder, its)));
+        // No test for somebody else's: that needs a second user.
+        let is_own = |owner| owner == getuid().as_raw();
+        Self::Foreign(match looked {
+            Ok((folder, its)) if is_own(its.st_uid) => {
+                let others = Mode::RWXG | Mode::RWXO;
+                let is_closed = !Mode::from_raw_mode(its.st_mode).intersects(others);
+                return Self::Own { folder, is_closed };
+            }
+            Ok(_) => "is somebody else's".into(),
+            // The system says the same of a link as of a file.
+            Err(error) => match fs::symlink_metadata(path) {
+                Err(error) if is_missing(&error) => return Self::Missing,
+                Ok(its) if its.is_symlink() => "is a link".into(),
+                Ok(its) if !its.is_dir() => "is no folder".into(),
+                Ok(its) if !is_own(its.uid()) => "is somebody else's".into(),
+                _ => format!("cannot be looked at: {}", io::Error::from(error)),
+            },
+        })
     }
 
-    /// Deletes what bark kept there, and says how many, or what may still be there.
-    fn clear(&self) -> Result<usize, Vec<String>> {
-        match self {
-            Self::Usable(windows) | Self::Open(windows) => windows.clear(),
-            Self::Closed(path, why) => Err(vec![format!(
-                "{} {why}, so bark does not look into it. {MAY_HOLD}",
-                shown::path(path)
-            )]),
+    fn files(&self) -> io::Result<Vec<Kept>> {
+        let Self::Own { folder, .. } = self else {
+            return Ok(Vec::new());
+        };
+        let mut files = Vec::new();
+        for file in Dir::read_from(folder)? {
+            let file = file?;
+            let name = OsStr::from_bytes(file.file_name().to_bytes());
+            let Some(named) = Named::of(name) else {
+                continue;
+            };
+            let its = match statat(folder, file.file_name(), AtFlags::SYMLINK_NOFOLLOW) {
+                // Whoever wrote it has given it its name, or deleted it.
+                Err(rustix::io::Errno::NOENT) => continue,
+                its => its?,
+            };
+            let is_file = FileType::from_raw_mode(its.st_mode) == FileType::RegularFile;
+            if is_file && its.st_uid == getuid().as_raw() {
+                files.push(Kept {
+                    name: name.into(),
+                    named,
+                    is_barks: Mode::from_raw_mode(its.st_mode) == Mode::RUSR | Mode::WUSR,
+                });
+            }
+        }
+        Ok(files)
+    }
+
+    fn delete(&self, name: &OsStr) -> io::Result<()> {
+        let Self::Own { folder, .. } = self else {
+            return Ok(());
+        };
+        match unlinkat(folder, name, AtFlags::empty()) {
+            Err(rustix::io::Errno::NOENT) => Ok(()),
+            ended => Ok(ended?),
         }
     }
 }
 
 /// Also when something on the way to it is no folder: then nothing can be there.
-fn is_missing(error: &std::io::Error) -> bool {
+fn is_missing(error: &io::Error) -> bool {
     matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// The name of the file of a window. The system uses the number of a process again, but not with the same start.
+fn name(window: Process) -> String {
+    format!("{}-{}", window.pid, window.started)
 }
 
 /// What the name of a file there says.
@@ -715,7 +797,7 @@ pub fn wake(ask: bool) -> Result<u8, String> {
             Ok(true) => {}
             Ok(false) => return Ok(WAKE_OFF),
             Err(why) => {
-                // At least it is not used again.
+                // It is not to be used again. Where nothing can be written this may fail too.
                 let _ = fs::remove_file(windows.file(window));
                 return Err(why);
             }
@@ -742,10 +824,8 @@ impl Server {
 /// Deletes what is kept of this window where this program keeps it. For when waking is off: whoever turned it off
 /// has done so already, unless that failed.
 fn forget(window: Process) {
-    if let Ok(Folder::Usable(windows) | Folder::Open(windows)) =
-        Windows::own_path().map(|path| Folder::of(&path))
-    {
-        let _ = fs::remove_file(windows.file(window));
+    if let Ok(folder) = Windows::own_path() {
+        let _ = Folder::of(&folder).delete(OsStr::new(&name(window)));
     }
 }
 

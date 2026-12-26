@@ -8,7 +8,7 @@
 use std::fmt;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -1505,7 +1505,10 @@ pub fn put(file: &Path, text: &[u8], mode: &Permissions) -> Result<(), String> {
     // One of an earlier run that had this number and did not get to its end.
     let _ = fs::remove_file(&new);
     let write = || {
-        let mut written = File::options().write(true).create_new(true).open(&new)?;
+        let mut options = File::options();
+        // Never open to more than it shall be, also before the next line. That one is for what `umask` took away.
+        options.write(true).create_new(true).mode(mode.mode());
+        let mut written = options.open(&new)?;
         written.set_permissions(mode.clone())?;
         written.write_all(text)?;
         written.sync_all()

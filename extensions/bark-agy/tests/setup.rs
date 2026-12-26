@@ -2752,6 +2752,10 @@ const KEPT: &str = "What bark kept to reach the windows is deleted.\n";
 const ELSEWHERE: &str = "It names no folder of the windows that bark can use, so for one that is open there may still \
     be a token on this computer.\n";
 
+/// Of a file that it cannot read.
+const UNKNOWN: &str = "bark cannot tell which folder of the windows it names, so for one that is open there may still be \
+    a token on this computer.\n";
+
 impl Home {
     fn switch(&self) -> String {
         self.file("bark.toml").display().to_string()
@@ -2785,11 +2789,17 @@ impl Home {
         let folder = self.path(name);
         fs::create_dir_all(&folder).unwrap();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(folder.join("12-34"), "token").unwrap();
-        fs::write(folder.join("12-34.bark-new.56"), "token").unwrap();
-        fs::write(folder.join("notes"), "mine").unwrap();
+        for name in ["12-34", "12-34.bark-new.56", "notes"] {
+            private(&folder.join(name));
+        }
         folder
     }
+}
+
+/// A file as bark writes one, that only its user can read.
+fn private(file: &Path) {
+    fs::write(file, "token").unwrap();
+    fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 fn names(folder: &Path) -> Vec<String> {
@@ -2867,10 +2877,10 @@ fn a_switch_that_is_somebody_elses_stays_and_nothing_is_turned_on() {
         ("is a link", ELSEWHERE, &|| {
             home.link("bark.toml", "wake = true\n");
         }),
-        ("is not a file", ELSEWHERE, &|| {
+        ("is not a file", UNKNOWN, &|| {
             fs::create_dir_all(home.file("bark.toml")).unwrap();
         }),
-        ("is not TOML", ELSEWHERE, &|| {
+        ("is not TOML", UNKNOWN, &|| {
             home.write("bark.toml", "wake: yes");
         }),
         ("holds more than bark writes", "", &|| {
@@ -2913,7 +2923,14 @@ fn a_switch_that_is_somebody_elses_stays_and_nothing_is_turned_on() {
         home.clear();
         home.write("bark.toml", text);
         let deleted = home.deleted();
-        assert_eq!(home.works(&["--write", "--no-wake"]), deleted + ELSEWHERE);
+        let not_barks = match text.starts_with("windows") {
+            true => "run is not a folder of bark, so bark does not touch it.\n",
+            false => "",
+        };
+        assert_eq!(
+            home.works(&["--write", "--no-wake"]),
+            deleted + ELSEWHERE + not_barks
+        );
         home.write("bark.toml", text);
         home.works(&["--write", "--wake"]);
         assert!(home.read("bark.toml").unwrap().ends_with(&on));
@@ -3171,7 +3188,7 @@ fn a_folder_that_the_switch_names_is_kept_or_cleared_when_waking_is_turned_on_ag
 #[test]
 fn off_clears_a_folder_that_others_can_open_and_names_one_that_it_does_not_look_into() {
     let home = Home::new();
-    let there = home.windows("there");
+    let there = home.windows("there/agy");
     let on = format!("wake = true\nwindows = \"{}\"\n", there.display());
     home.write("bark.toml", &on);
     fs::set_permissions(&there, fs::Permissions::from_mode(0o750)).unwrap();
@@ -3183,10 +3200,7 @@ fn off_clears_a_folder_that_others_can_open_and_names_one_that_it_does_not_look_
     fs::remove_dir_all(&there).unwrap();
     symlink(&moved, &there).unwrap();
     for end in ["", "/", "/.", "//./"] {
-        home.write(
-            "bark.toml",
-            &on.replace("there\"", &format!("there{end}\"")),
-        );
+        home.write("bark.toml", &on.replace("agy\"", &format!("agy{end}\"")));
         // The second one is no more silent than the first.
         for _ in 0..2 {
             let ran = run(&mut home.command(&["--write", "--no-wake"]));
@@ -3283,4 +3297,155 @@ fn without_an_agy_the_sentence_about_waking_begins_after_one_sign() {
     let why = home.fails(&["--write", "--wake"]);
     let end = "Is Antigravity installed? Waking is as it was before\n";
     assert!(why.ends_with(end), "{why}");
+}
+
+/// `windows` may name anything, and people have files with such names. bark keeps the windows only in a folder that
+/// is named `agy`.
+#[test]
+fn a_folder_that_is_not_barks_is_not_touched() {
+    let home = Home::new();
+    let docs = home.windows("docs");
+    let all = names(&docs);
+    let own = home.path("run/agy");
+    for mode in [0o755, 0o700] {
+        fs::set_permissions(&docs, fs::Permissions::from_mode(mode)).unwrap();
+        for more in ["", "mine = 1\n"] {
+            for on in [true, false] {
+                let text = format!("wake = {on}\nwindows = \"{}\"\n{more}", docs.display());
+                home.write("bark.toml", &text);
+                let is_off = match more {
+                    "" => home.deleted(),
+                    _ => format!(
+                        "{} holds more than bark writes, so it stays. bark wakes nobody with it.\n",
+                        home.switch()
+                    ),
+                };
+                let not_barks = format!(
+                    "{} is not a folder of bark, so bark does not touch it.\n",
+                    docs.display()
+                );
+                let off = home.works(&["--write", "--no-wake"]);
+                assert_eq!(off, is_off + ELSEWHERE + &not_barks);
+                assert_eq!(names(&docs), all);
+                if more.is_empty() {
+                    home.write("bark.toml", &text);
+                    home.works(&["--write", "--wake"]);
+                    let now = home.read("bark.toml").unwrap();
+                    assert!(now.contains(&format!("\"{}\"", own.display())), "{now}");
+                    assert_eq!(names(&docs), all);
+                }
+            }
+        }
+    }
+}
+
+/// Also in a folder that is named so. What only looks like the file of a window may be one that somebody opened to
+/// others, so it is named.
+#[test]
+fn only_a_file_as_bark_writes_it_is_deleted() {
+    let home = Home::new();
+    let there = home.windows("run/agy");
+    let shared = there.join("2025-12");
+    fs::write(&shared, "mine").unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(there.join("notes"), there.join("56-78")).unwrap();
+    fs::create_dir(there.join("78-90")).unwrap();
+    let ran = run(&mut home.command(&["--write", "--no-wake"]));
+    assert_eq!(ran.status.code(), Some(1));
+    let why = format!(
+        "bark: {} is not as bark writes one, so it stays. It may hold the token of a window, which is good until that \
+        window ends\n",
+        shared.display()
+    );
+    assert_eq!(String::from_utf8(ran.stderr).unwrap(), why);
+    assert_eq!(names(&there), ["2025-12", "56-78", "78-90", "notes"]);
+}
+
+/// Somebody puts a link in the place of the folder while bark deletes what is in it.
+#[test]
+fn what_is_behind_a_link_that_comes_meanwhile_stays() {
+    const FILES: usize = 20_000;
+    let home = Home::new();
+    let there = home.windows("run/agy");
+    let victim = home.path("victim");
+    fs::create_dir(&victim).unwrap();
+    for number in 0..FILES {
+        private(&there.join(format!("{number}-5")));
+        private(&victim.join(format!("{number}-5")));
+    }
+    let count = |folder: &Path| fs::read_dir(folder).unwrap().count();
+    let before = count(&there);
+    let off = home.command(&["--write", "--no-wake"]).spawn().unwrap();
+    while count(&there) == before {
+        std::thread::yield_now();
+    }
+    let moved = home.path("moved");
+    fs::rename(&there, &moved).unwrap();
+    symlink(&victim, &there).unwrap();
+    assert!(count(&moved) > 1, "it was too fast for this test");
+    assert!(off.wait_with_output().unwrap().status.success());
+    assert_eq!(count(&victim), FILES);
+    assert_eq!(names(&moved), ["notes"]);
+}
+
+/// An earlier run may have put a token where bark cannot look now.
+#[test]
+fn off_says_so_when_bark_does_not_know_its_own_folder() {
+    let home = Home::new();
+    for change in ["--no-wake", "--remove"] {
+        let args: &[&str] = match change {
+            "--remove" => &["--remove"],
+            _ => &["--write", "--no-wake"],
+        };
+        let mut off = home.command(args);
+        off.env("BARK_RUNTIME_DIR", "run");
+        let ran = run(&mut off);
+        assert_eq!(ran.status.code(), Some(1));
+        let why = String::from_utf8(ran.stderr).unwrap();
+        let says =
+            "bark: bark cannot tell whether the token of a window is left: BARK_RUNTIME_DIR ";
+        assert!(why.starts_with(says), "{why}");
+    }
+    // The file names the folder, so bark knows.
+    home.works(&["--write", "--wake"]);
+    home.windows("run/agy");
+    let mut off = home.command(&["--write", "--no-wake"]);
+    off.env("BARK_RUNTIME_DIR", "run");
+    assert_eq!(said(&run(&mut off)), home.deleted() + KEPT);
+}
+
+#[test]
+fn waking_that_is_not_turned_on_leaves_no_folder_and_takes_none() {
+    let home = Home::new();
+    fs::remove_file(home.path("bin/agy")).unwrap();
+    home.fails(&["--write", "--wake"]);
+    assert!(!home.path("run/agy").exists());
+    let there = home.windows("run/agy");
+    for name in names(&there) {
+        fs::remove_file(there.join(name)).unwrap();
+    }
+    home.fails(&["--write", "--wake"]);
+    assert!(there.exists());
+}
+
+/// The file has room for one folder. The other one is where bark looks anyway.
+#[test]
+fn of_two_folders_with_tokens_left_the_one_that_the_file_named_is_written_down() {
+    let home = Home::new();
+    home.works(&["--write", "--wake"]);
+    let folders = [home.windows("run/agy"), home.windows("run2/agy")];
+    let mode = |mode| {
+        for folder in &folders {
+            fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    mode(0o500);
+    let mut off = home.command(&["--write", "--no-wake"]);
+    off.env("BARK_RUNTIME_DIR", home.path("run2"));
+    let ran = run(&mut off);
+    mode(0o700);
+    assert_eq!(ran.status.code(), Some(1));
+    let left = home.read("bark.toml").unwrap();
+    let names_it = format!("wake = false\nwindows = \"{}\"\n", folders[0].display());
+    assert!(left.ends_with(&names_it), "{left}");
 }
