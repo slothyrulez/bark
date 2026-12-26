@@ -11,7 +11,7 @@ use tempfile::TempDir;
 
 /// What pi 1.11.0 has for an extension, as far as this file uses it. A test goes on with what its session does.
 const PI: &str = r#"
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import load from "./bark.mjs";
 const does = {}, registered = [], sent = [];
 let idle = true, breaks = false;
@@ -26,7 +26,12 @@ load({
   },
 });
 if (registered.length) throw new Error("too early");
-const session = (id, mode) => ({ mode, isIdle: () => idle, sessionManager: { getSessionId: () => id ?? undefined } });
+// Who looks at the keys. pi gives them each one before it does anything with it itself.
+const looks = new Set();
+const onTerminalInput = (it) => { looks.add(it); return () => looks.delete(it); };
+const session = (id, mode) =>
+  ({ mode, ui: { onTerminalInput }, isIdle: () => idle, sessionManager: { getSessionId: () => id ?? undefined } });
+const press = (key) => looks.forEach((it) => same(it(key) ?? "as it was", "as it was"));
 const is = (event, ctx) => does[event]({ type: event }, ctx);
 const pause = (time) => new Promise((ready) => setTimeout(ready, time));
 // What `bark-pi` wrote down: how it was started, each word that it got, and its end.
@@ -54,12 +59,23 @@ for (const [id, mode] of JSON.parse(process.argv[2])) {
 console.log(JSON.stringify(registered));
 "#;
 
-/// The stand-in for `bark-pi`. It says what the file `says` holds, if it is there, and ends when its input does, or
+/// The stand-in for `bark-pi`. It complains, which nobody may see. It says what the file `says` holds, if it is there, and ends when its input does, or
 /// at once with the number in the file `code`.
 const WAITS: &str = r#"#!/bin/sh
 echo "start $*" >> "$LOG"
+echo "bark: a complaint" >&2
 [ -e "$LOG.code" ] && exit "$(cat "$LOG.code")"
 [ -e "$LOG.says" ] && cat "$LOG.says"
+while read -r word; do echo "word:$word" >> "$LOG"; done
+echo end >> "$LOG"
+"#;
+
+/// The same, but it says its line only when the test puts that there.
+const WAITS_FOR_LINE: &str = r#"#!/bin/sh
+echo "start $*" >> "$LOG"
+until [ -e "$LOG.says" ]; do sleep 0.01; done
+cat "$LOG.says"
+echo said >> "$LOG"
 while read -r word; do echo "word:$word" >> "$LOG"; done
 echo end >> "$LOG"
 "#;
@@ -97,6 +113,13 @@ impl Pi {
             .into_os_string()
             .into_string()
             .unwrap()
+    }
+
+    /// With this in the place of `bark-pi`.
+    fn with(program: &str) -> Self {
+        let pi = Self::new();
+        write_program(&pi.path("bin/bark-pi"), program);
+        pi
     }
 
     /// The next one that waits says this.
@@ -233,8 +256,10 @@ same(sent.length, 2);
 await is("agent_start", ctx);
 is("session_shutdown", ctx);
 await logged("start", "word:taken", "end", "start", "word:taken", "end");
+// Whatever pi still says of a session that is over.
+await is("agent_settled", ctx);
 await pause(500);
-same(log().length, 6);
+same([log().length, looks.size], [6, 0]);
 "#;
     pi.runs(does, &pi.bark());
 }
@@ -299,12 +324,14 @@ fn a_prompt_that_is_on_its_way_goes_first() {
     let does = r#"
 const ctx = session("an-id", "tui");
 is("session_start", ctx);
-await until("the line", () => log().length === 1);
+await logged("start");
 await is("input", ctx);
+writeFileSync(`${process.env.LOG}.says`, "bark: a line\n");
+await logged("start", "said");
 await pause(300);
 same(sent, []);
 await is("agent_start", ctx);
-await logged("start", "end");
+await logged("start", "said", "end");
 idle = true;
 // The next line does not wait for it any more.
 const begun = Date.now();
@@ -313,7 +340,7 @@ await until("a turn", () => sent.length === 1);
 if (Date.now() - begun > 5_000) throw new Error("late");
 is("session_shutdown", ctx);
 "#;
-    let pi = Pi::new().says("bark: a line\n");
+    let pi = Pi::with(WAITS_FOR_LINE);
     pi.runs_with(does, "", &pi.bark(), 10_000);
     // One of which no turn came, because another extension dealt with it: bark's line waits only so long.
     let does = r#"
@@ -327,6 +354,133 @@ is("session_shutdown", ctx);
 "#;
     let pi = Pi::new().says("bark: a line\n");
     pi.runs_with(does, "", &pi.bark(), 1_000);
+}
+
+/// Another extension may take its time over a prompt, or ask the user something first, before bark hears of it. So an
+/// Enter counts too.
+#[test]
+fn an_enter_holds_the_line_back() {
+    if !has_node() {
+        return;
+    }
+    // As terminals send it: also with the lock of the numbers on, the one next to those, and when it is let go.
+    let does = r#"
+const ctx = session("an-id", "tui");
+const says = `${process.env.LOG}.says`;
+is("session_start", ctx);
+let turns = 0, expected = 0;
+const mail = async (does) => {
+  await until("one that waits", () => log().filter((it) => it.startsWith("start")).length === turns + 1);
+  await does();
+  writeFileSync(says, "bark: a line\n");
+  await until("the line", () => log().filter((it) => it === "said").length === turns + 1);
+};
+const next = async () => {
+  turns += 1;
+  idle = false;
+  await is("agent_start", ctx);
+  await until("the end", () => log().filter((it) => it === "end").length === turns);
+  rmSync(says);
+  press("\r");
+  idle = true;
+  await is("agent_settled", ctx);
+};
+for (const enter of ["\r", "\n", "\x1b[13u", "\x1b[13;129u", "\x1b[57414u", "\x1b[13;1:3u"]) {
+  await mail(() => press(enter));
+  await pause(200);
+  same([enter, sent.length], [enter, expected]);
+  await next();
+}
+// Nothing else does, and an Enter in a turn does not either.
+for (const key of ["", "a", "13u", "\x1b", "\x1b[A", "\x1b[113u", "\x1b[200~a\rb\x1b[201~", undefined]) {
+  const begun = Date.now();
+  await mail(() => key === undefined || press(key));
+  expected += 1;
+  await until(`a turn after ${JSON.stringify(key)}`, () => sent.length === expected);
+  if (Date.now() - begun > 10_000) throw new Error("late");
+  await next();
+}
+await until("the last one", () => log().filter((it) => it.startsWith("start")).length === turns + 1);
+writeFileSync(says, "");
+is("session_shutdown", ctx);
+press("\r");
+"#;
+    let pi = Pi::with(WAITS_FOR_LINE);
+    pi.runs_with(does, "", &pi.bark(), 20_000);
+    // A pi that shows nobody its keys.
+    let does = r#"
+for (const ui of [undefined, {}]) {
+  const ctx = { ...session("an-id", "tui"), ui };
+  const before = sent.length;
+  is("session_start", ctx);
+  await until("a turn", () => sent.length === before + 1);
+  is("session_shutdown", ctx);
+  idle = true;
+}
+"#;
+    Pi::new().says("bark: a line\n").runs(does, "");
+}
+
+/// Waking may be turned off, or another one may take its place, while the window is busy.
+#[test]
+fn a_line_that_is_held_goes_with_the_one_that_said_it() {
+    if !has_node() {
+        return;
+    }
+    let ends = |code: u8| {
+        format!(
+            r#"#!/bin/sh
+echo start >> "$LOG"
+echo 'bark: a line'
+echo said >> "$LOG"
+until [ -e "$LOG.off" ]; do sleep 0.01; done
+echo end >> "$LOG"
+exit {code}
+"#
+        )
+    };
+    let does = r#"
+const ctx = session("an-id", "tui");
+idle = false;
+is("session_start", ctx);
+await logged("start", "said");
+await pause(100);
+writeFileSync(`${process.env.LOG}.off`, "");
+await logged("start", "said", "end");
+await pause(100);
+idle = true;
+await pause(200);
+same([log().length, sent], [3, []]);
+is("session_shutdown", ctx);
+"#;
+    for code in [0, 3] {
+        Pi::with(&ends(code)).runs(does, "");
+    }
+}
+
+/// Then pi has the line, and nothing in the window tells that bark did not hear so.
+#[test]
+fn one_that_does_not_hear_the_word_is_no_fault_in_the_window() {
+    if !has_node() {
+        return;
+    }
+    let deaf = r#"#!/bin/sh
+echo start >> "$LOG"
+exec 0<&-
+echo 'bark: a line'
+until [ -e "$LOG.off" ]; do sleep 0.01; done
+echo end >> "$LOG"
+"#;
+    let does = r#"
+const ctx = session("an-id", "tui");
+is("session_start", ctx);
+await until("a turn", () => sent.length === 1);
+await pause(100);
+writeFileSync(`${process.env.LOG}.off`, "");
+await logged("start", "end");
+is("session_shutdown", ctx);
+"#;
+    Pi::with(deaf).runs(does, "");
 }
 
 /// pi may need a moment between the start of the session and the prompt that it was started with. So nobody waits
@@ -379,9 +533,8 @@ fn a_line_of_one_that_was_ended_starts_no_turn() {
     if !has_node() {
         return;
     }
-    let pi = Pi::new();
     let late = "#!/bin/sh\necho start >> \"$LOG\"\nread -r word\necho 'bark: late'\necho end >> \"$LOG\"\n";
-    write_program(&pi.path("bin/bark-pi"), late);
+    let pi = Pi::with(late);
     let does = r#"
 const ctx = session("an-id", "tui");
 is("session_start", ctx);

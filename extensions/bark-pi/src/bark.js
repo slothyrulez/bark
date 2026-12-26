@@ -19,14 +19,18 @@ const TYPED = 10_000;
 const LOOK = 1_000;
 // Before it waits again when no turn came of the last time, so that nothing that is wrong becomes a loop.
 const PAUSE = 60_000;
+// An Enter, as terminals send it.
+const ENTER = /^(\r|\n|\x1b\[(13|57414)[;:\d]*u)$/;
 
 export default function (pi) {
   // The session, and its id if that is a plain one.
   let ctx, id;
   // `bark-pi wait`, while the window is idle. It ends when its input does, so also with pi, however pi ends.
   let waiter, timer;
-  // When somebody sent a prompt of which no turn has come yet.
+  // When somebody sent a prompt of which no turn has come yet, or may have.
   let typed = 0;
+  // Ends the look at the keys.
+  let unlook;
 
   const end = () => {
     clearTimeout(timer);
@@ -82,6 +86,16 @@ export default function (pi) {
     }
   };
 
+  // Another extension may ask the user something about a prompt, or take its time over it, before bark hears of that. So
+  // an Enter counts too. bark only looks: it changes no key and keeps none.
+  const look = (key) => {
+    try {
+      if (ENTER.test(key) && ctx.isIdle()) typed = Date.now();
+    } catch {
+      // The session is over.
+    }
+  };
+
   pi.on("session_start", (_event, now) => {
     ctx = now;
     // pi runs a value of `env` that starts with `!`, and puts variables into one with `$`. The id can come from the
@@ -98,6 +112,7 @@ export default function (pi) {
       },
       exposure: "direct",
     });
+    if (ctx.mode === "tui") unlook = ctx.ui?.onTerminalInput?.(look);
     end();
     timer = setTimeout(wait, FIRST);
   });
@@ -112,6 +127,7 @@ export default function (pi) {
   pi.on("agent_settled", wait);
   pi.on("session_shutdown", () => {
     ctx = undefined;
+    unlook?.();
     end();
   });
 }

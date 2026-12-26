@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use bark_client::switch::Waking;
+use bark_client::switch::{Switch, Waking};
 use bark_client::{CALL_INBOX, Folders, News, WAKE_OFF, Waited, wait_for_news};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -14,6 +14,8 @@ use crate::setup;
 
 /// How long the node may take to start.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// How often it looks whether waking is still on while pi holds the line back.
+const LOOK: Duration = Duration::from_millis(500);
 /// What pi's file writes when pi has the line.
 const TAKEN: &str = "taken";
 
@@ -50,7 +52,12 @@ pub async fn wait(
     writeln!(out, "{}", line(&told.news))?;
     out.flush()?;
     // Without the word nobody was told, and the next one that waits hears of it again.
-    if has_taken(&mut pi).await {
+    let has_taken = tokio::select! {
+        has_taken = has_taken(&mut pi) => has_taken,
+        // pi holds it while the window is busy, and drops it when this ends.
+        () = turned_off(&switch) => return Ok(WAKE_OFF.into()),
+    };
+    if has_taken {
         told.heard().await;
     }
     Ok(ExitCode::SUCCESS)
@@ -85,6 +92,12 @@ fn pi() -> UnboundedReceiver<String> {
 
 async fn gone(pi: &mut UnboundedReceiver<String>) {
     while pi.recv().await.is_some() {}
+}
+
+async fn turned_off(switch: &Switch) {
+    while switch.stands() == Waking::On {
+        tokio::time::sleep(LOOK).await;
+    }
 }
 
 async fn has_taken(pi: &mut UnboundedReceiver<String>) -> bool {

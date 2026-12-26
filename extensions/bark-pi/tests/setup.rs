@@ -1185,6 +1185,12 @@ fn without_pi_it_adds_nothing_and_takes_out_what_it_can() {
         home.fails(&["--remove"]),
         format!("{left}. Nothing changed\n")
     );
+    // Only the switch goes.
+    home.says_yes();
+    assert_eq!(
+        home.fails(&["--remove"]),
+        format!("{left}. {}", home.is_off())
+    );
 
     fs::remove_file(home.servers()).unwrap();
     home.write(&home.own());

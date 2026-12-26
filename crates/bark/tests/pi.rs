@@ -340,4 +340,25 @@ fn a_no_that_comes_while_it_waits_holds() {
     window.switch("wake = true\n");
     let waiter = window.waits();
     assert_eq!(waiter.line(), ONE);
+    // And while pi holds the line back, because the window is busy.
+    window.switch("wake = false\n");
+    assert_eq!(waiter.ends(), OFF);
+    window.switch("wake = true\n");
+    let waiter = window.waits();
+    assert_eq!(waiter.line(), ONE);
+    waiter.taken();
+}
+
+/// The node may end while pi holds the line back. Then nobody has heard it.
+#[test]
+fn a_line_that_pi_holds_when_the_node_ends_is_told_again() {
+    let mut window = Window::new();
+    let waiter = window.listens();
+    window.api.send("SECRET");
+    assert_eq!(waiter.line(), ONE);
+    window.place.kill();
+    waiter.closes();
+    let waiter = window.waits();
+    assert_eq!(waiter.line(), ONE);
+    waiter.taken();
 }
