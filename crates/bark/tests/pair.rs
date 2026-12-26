@@ -125,11 +125,9 @@ fn keys_stay_apart(place: &Place) {
 fn two_machines_pair_show_it_and_part() {
     let (one, other) = (machine(), machine());
     let mut inviting = invite(&one, "laptop");
-    let joined = joins(
-        &other,
-        &["join", "desk"],
-        format!("{}\n", inviting.code).as_bytes(),
-    );
+    // As it may come from another system, or from somebody who copied more than the code.
+    let line = format!("  {}\t\r\n", inviting.code);
+    let joined = joins(&other, &["join", "desk"], line.as_bytes());
     assert!(joined.status.success(), "{joined:?}");
     // Nobody is asked where nobody can answer.
     assert_eq!(String::from_utf8(joined.stderr).unwrap(), "");
@@ -266,6 +264,10 @@ fn no_error_of_join_says_the_code() {
         (&["join", "desk", "more", &code], ""),
         (&["join", &code, "Desk"], ""),
         (&["join", &code, "desk"], ""),
+        (&["join", "--", &code, "desk"], ""),
+        (&["invite", &code], ""),
+        (&["setup", &code], ""),
+        (&["test", &code], ""),
         (&["join", "desk"], &line),
         (&["join", "Desk"], &line),
         // Neither is one line with a code.
@@ -284,6 +286,26 @@ fn no_error_of_join_says_the_code() {
     assert!(!log.contains("ebra"), "{log}");
     let said = String::from_utf8(joins(&other, &["join", &code], b"").stderr).unwrap();
     assert!(said.contains("`bark join NAME`"), "{said}");
+    // That is no error.
+    let help = works(&other, &["join", &code, "--help"]);
+    assert!(help.contains("Usage: bark join [CODE] <LABEL>"), "{help}");
+}
+
+/// The two forms, also after the sign that no option follows.
+#[test]
+fn join_takes_the_code_before_the_name_or_from_its_input() {
+    let other = machine();
+    for args in [
+        ["join", "bark-code", "desk"].as_slice(),
+        &["join", "--", "bark-code", "desk"],
+        &["join", "desk"],
+        &["join", "--", "desk"],
+    ] {
+        // The node says that of the code. So it was one, and the name was a name.
+        let said = joins(&other, args, b"bark-code\n");
+        let said = String::from_utf8(said.stderr).unwrap();
+        assert!(said.contains("not a whole code"), "{args:?}: {said}");
+    }
 }
 
 #[test]
@@ -304,6 +326,11 @@ fn join_reads_one_line_and_not_without_end() {
         assert_eq!(ran.status.code(), Some(1), "{ran:?}");
         assert!(ran.stderr.len() < 300, "{ran:?}");
     }
+    let mut endless = self::command(&other, &["join", "desk"]);
+    endless.stdin(fs::File::open("/dev/zero").unwrap());
+    endless.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let ran = process::output(endless.spawn().unwrap());
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
 }
 
 #[test]
@@ -315,6 +342,23 @@ fn at_a_terminal_join_asks_for_the_code() {
     let seen = terminal.run(&mut command, &[("The code: ", "bark-code\n")]);
     assert_eq!(seen.status.code(), Some(1), "{seen:?}");
     assert!(seen.terminal.contains("not a whole code"), "{seen:?}");
+    // Nobody answers: what it says then has a line of its own.
+    let terminal = Terminal::new();
+    let mut command = self::command(&other, &["join", "desk"]);
+    terminal.gives(&mut command);
+    let seen = terminal.run(&mut command, &[("The code: ", "\u{4}")]);
+    assert!(
+        seen.terminal.contains("\nbark: there was no code"),
+        "{seen:?}"
+    );
+    // Its input is not the terminal: whoever sits there hears what it waits for.
+    let terminal = Terminal::new();
+    let mut command = self::command(&other, &["join", "desk"]);
+    command.stdin(fs::File::open("/dev/null").unwrap());
+    command.stdout(Stdio::piped()).stderr(terminal.end());
+    let seen = terminal.run(&mut command, &[]);
+    let says = "Reading the code from the input.\nbark: there was no code";
+    assert!(seen.terminal.starts_with(says), "{seen:?}");
     // What cannot be is said before it asks.
     let terminal = Terminal::new();
     let mut command = self::command(&other, &["join", "a b"]);

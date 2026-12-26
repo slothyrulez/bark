@@ -1,7 +1,6 @@
 //! `bark invite`, `bark join` and `bark unpair`. Only the user pairs machines, so no session has a tool
 //! for it.
 
-use std::ffi::OsStr;
 use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write as _};
 use std::time::Duration;
 
@@ -29,8 +28,13 @@ pub const MISPLACED: &str = "this command does not take a code there. `bark join
      what the other machine is called here";
 
 /// Whoever has it can pair, so nothing says it again.
-pub fn holds_code(argument: &OsStr) -> bool {
-    argument.to_string_lossy().contains(START)
+pub fn holds_code(text: &str) -> bool {
+    text.contains(START)
+}
+
+/// Whether the command line has one in it, wherever that is.
+pub fn was_given_a_code() -> bool {
+    std::env::args_os().any(|argument| holds_code(&argument.to_string_lossy()))
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -65,9 +69,18 @@ pub async fn invite(label: MachineName) -> Done {
     }
 }
 
-/// Without a code it is read from the input.
-pub fn join(code: Option<String>, label: &str) -> Done {
-    if holds_code(label.as_ref()) {
+/// With one word, that is the label, and the code is read from the input.
+pub fn join(first: Option<String>, second: Option<String>) -> Done {
+    let (code, label) = match (first, second) {
+        (Some(code), Some(label)) => (Some(code), label),
+        (Some(label), None) => (None, label),
+        (None, _) => {
+            return Err("the name is missing. `bark join NAME` asks for the code, where NAME is what the other \
+                machine is called here"
+                .into());
+        }
+    };
+    if holds_code(&label) {
         return Err(MISPLACED.into());
     }
     let label = label.parse()?;
@@ -78,14 +91,21 @@ pub fn join(code: Option<String>, label: &str) -> Done {
     join_with(PairingCode::new(code), label)
 }
 
-/// One line. Somebody at a terminal is asked for it.
+/// One line. Somebody at a terminal is asked for it, or hears that it is waited for.
 fn read_code() -> Result<String, Box<dyn std::error::Error>> {
     let input = io::stdin().lock();
-    if input.is_terminal() {
+    let asks = input.is_terminal();
+    if asks {
         write!(io::stderr(), "The code: ")?;
+    } else if io::stderr().is_terminal() {
+        writeln!(io::stderr(), "Reading the code from the input.")?;
     }
     let mut line = Vec::new();
     input.take(LINE_MAX).read_until(b'\n', &mut line)?;
+    if asks && !line.ends_with(b"\n") {
+        // The input ended there, so what comes next would stand behind the question.
+        writeln!(io::stderr())?;
+    }
     // What is no text is no code either, and the node says so.
     let code = String::from_utf8_lossy(&line).trim().to_owned();
     match code.is_empty() {

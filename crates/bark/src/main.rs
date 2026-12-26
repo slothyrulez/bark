@@ -71,14 +71,15 @@ enum Command {
         label: MachineName,
     },
     /// Pair with the machine that showed the code.
-    #[command(allow_missing_positional = true)]
+    #[command(override_usage = "bark join [CODE] <LABEL>")]
     Join {
         /// What `bark invite` shows on the other machine. Without it, it is asked for, or read from the input: so it
         /// does not stay in the history of the shell.
+        // For clap both may be missing: it has no rule for a first word that may, which also holds after a `--`.
         code: Option<String>,
         /// What the other machine is called here.
-        // Not a `MachineName`: clap would repeat what is none, and that may be the code.
-        label: String,
+        // As text: clap would repeat what is no `MachineName`, and that may be the code.
+        label: Option<String>,
     },
     /// Show the paired machines.
     Peers,
@@ -149,7 +150,7 @@ fn main() -> ExitCode {
         Ok(Cli { command }) => command,
         Err(error) => {
             // clap repeats what it does not understand.
-            if error.use_stderr() && std::env::args_os().any(|it| pair::holds_code(&it)) {
+            if error.use_stderr() && pair::was_given_a_code() {
                 let _ = writeln!(io::stderr(), "bark: {}", pair::MISPLACED);
             } else {
                 let _ = error.print();
@@ -168,7 +169,7 @@ fn main() -> ExitCode {
         Command::Status { json: false } => report::status(),
         Command::Peers => report::peers(),
         Command::Invite { label } => pair::invite(label),
-        Command::Join { code, label } => pair::join(code, &label),
+        Command::Join { code, label } => pair::join(code, label),
         Command::Unpair { label } => pair::unpair(label),
         Command::Log { check: true, .. } => report::check(),
         Command::Log {
@@ -202,7 +203,13 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code,
         Err(error) => {
-            let _ = writeln!(io::stderr(), "bark: {error}");
+            let said = error.to_string();
+            // Such as one that repeats the name that it does not find.
+            let said = match pair::was_given_a_code() && pair::holds_code(&said) {
+                true => pair::MISPLACED,
+                false => &said,
+            };
+            let _ = writeln!(io::stderr(), "bark: {said}");
             match error.downcast_ref() {
                 Some(NodeError::Running(_)) => ExitCode::from(ALREADY_RUNNING),
                 _ => ExitCode::FAILURE,
