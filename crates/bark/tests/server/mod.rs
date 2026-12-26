@@ -7,6 +7,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
 use bark_testkit::process::{LIMIT, ended};
+use bark_testkit::wait::poll_until;
 use serde_json::{Value, json};
 
 use crate::place::{BARK, Place};
@@ -18,6 +19,8 @@ pub fn as_claude<'a>(command: &'a mut Command, entry: &str, folder: &str) -> &'a
         .env("CLAUDE_PROJECT_DIR", folder)
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDE_JOB_DIR")
+        .env_remove("BARK_CONVERSATION")
+        .env_remove("BARK_WINDOW")
 }
 
 /// As an agent program that is not Claude Code starts it: in the folder where it works, with nothing of
@@ -28,6 +31,8 @@ pub fn as_another<'a>(command: &'a mut Command, folder: &Path) -> &'a mut Comman
         .env_remove("CLAUDE_PROJECT_DIR")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDE_JOB_DIR")
+        .env_remove("BARK_CONVERSATION")
+        .env_remove("BARK_WINDOW")
         .current_dir(folder)
 }
 
@@ -53,9 +58,14 @@ impl Server {
 
     /// As another agent program than Claude Code starts it, in a folder `here`, before the handshake.
     pub fn another(place: &Place) -> Self {
+        Self::another_of(Path::new(BARK), place)
+    }
+
+    /// The same with the bark at another path.
+    pub fn another_of(bark: &Path, place: &Place) -> Self {
         let folder = place.folders.data.with_file_name("here");
         std::fs::create_dir_all(&folder).unwrap();
-        let mut command = Command::new(BARK);
+        let mut command = Command::new(bark);
         command.arg("mcp").envs(place.environment());
         as_another(&mut command, &folder);
         Self::run(command)
@@ -216,6 +226,25 @@ impl Server {
         let name = name.and_then(|name| name.strip_suffix('.'));
         name.unwrap_or_else(|| panic!("{text}")).into()
     }
+}
+
+/// Whether the session sees this about the others.
+pub fn sees(session: &mut Server, what: &str) -> bool {
+    session.works("who", json!({})).contains(what)
+}
+
+/// Waits until the session sees that a message would wake `names`, and no other.
+pub fn listens(session: &mut Server, names: &str) {
+    let wakes = format!("A message wakes: {names}.");
+    poll_until("the session to wait for mail", || sees(session, &wakes));
+}
+
+/// Waits until the session sees that `names` run, and a message would not wake them.
+pub fn only_runs(session: &mut Server, names: &str) {
+    let runs = format!("Running, sees a message later: {names}.");
+    poll_until("the session to stop waiting for mail", || {
+        sees(session, &runs)
+    });
 }
 
 impl Drop for Server {

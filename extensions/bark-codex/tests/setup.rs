@@ -1,10 +1,11 @@
 //! `bark-codex setup`, against a folder and a `codex` of its own. Never against the real ones.
 
 use std::ffi::OsStr;
-use std::fs;
-use std::os::unix::fs::symlink;
+use std::fs::{self, Permissions};
+use std::io::{BufRead as _, BufReader, Read as _};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use bark_testkit::process::{copy_program, make_pipe, run, write_program};
 use tempfile::TempDir;
@@ -193,7 +194,10 @@ fn said(ran: &Output) -> String {
 
 fn why(ran: &Output) -> String {
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
-    assert!(ran.stdout.is_empty(), "{ran:?}");
+    // `--remove` says first that it turned waking off.
+    let said = String::from_utf8_lossy(&ran.stdout);
+    let is_off = said.starts_with("Waking is off: ") && said.lines().count() == 1;
+    assert!(said.is_empty() || is_off, "{ran:?}");
     String::from_utf8(ran.stderr.clone()).unwrap()
 }
 
@@ -226,6 +230,66 @@ fn entry(command: &str, lines: &str) -> String {
     )
 }
 
+impl Home {
+    /// Where bark keeps whether it may wake a session.
+    fn switch(&self) -> PathBuf {
+        self.path(".codex/bark.toml")
+    }
+
+    /// What it says about waking, last of all, where somebody turned it off.
+    fn sleeps(&self) -> String {
+        format!(
+            "bark does not wake a Codex session: it sees its mail when it calls `inbox`. `bark-codex setup \
+            --write --wake` turns that on, in {}.\n",
+            self.switch().display()
+        )
+    }
+
+    /// What a plan says about waking, last of all, before anybody has said yes.
+    fn will_wake(&self) -> String {
+        format!(
+            "bark will then wake an idle Codex session when mail comes for it. Each time is a turn on your \
+            account. `bark-codex setup --write --no-wake` turns that off, now or later, in {}.\n",
+            self.switch().display()
+        )
+    }
+
+    /// What it says once that is so.
+    fn wakes(&self) -> String {
+        format!(
+            "bark wakes an idle Codex session when mail comes for it. Each time is a turn on your account. \
+            `bark-codex setup --write --no-wake` turns that off, in {}.\n",
+            self.switch().display()
+        )
+    }
+
+    /// What it says when all is there.
+    fn already(&self) -> String {
+        format!("bark is already in Codex.\n{}", self.wakes())
+    }
+
+    /// What `--remove` says when somebody has turned waking off.
+    fn no_stays(&self) -> String {
+        format!(
+            "Your no to waking stays in {}, for when bark comes back. Delete the file to forget it.\n",
+            self.switch().display()
+        )
+    }
+
+    /// The last line of the switch, which says how it stands. `None` without a file.
+    fn turned(&self) -> Option<String> {
+        let text = fs::read_to_string(self.switch()).ok()?;
+        Some(text.lines().last().unwrap_or_default().to_owned())
+    }
+
+    /// Showing: the number and the words.
+    fn shows(&self) -> (Option<i32>, String) {
+        let ran = run(&mut self.command(&[]));
+        assert!(ran.stderr.is_empty(), "{ran:?}");
+        (ran.status.code(), String::from_utf8(ran.stdout).unwrap())
+    }
+}
+
 const ALL: [&[&str]; 3] = [&[], &["--write"], &["--remove"]];
 
 #[test]
@@ -240,15 +304,18 @@ fn it_shows_what_it_would_add_and_changes_nothing() {
         assert!(shown.contains(part), "{part}: {shown}");
     }
     // How to have it done is bark's to say, which knows by which command somebody came here.
+    // That bark will wake a session costs its user something, so it is said before anybody says yes.
     let last = format!(
-        "\nCodex keeps it in {}.\n",
-        home.path(".codex/config.toml").display()
+        "\nCodex keeps it in {}.\n\n{}",
+        home.path(".codex/config.toml").display(),
+        home.will_wake()
     );
     assert!(shown.ends_with(&last), "{shown}");
     assert!(
-        !shown.contains("--write") && !shown.contains("--remove"),
+        !shown.contains("`bark setup") && !shown.contains("--remove"),
         "{shown}"
     );
+    assert_eq!(home.turned(), None);
     assert_eq!(home.calls(), GET);
     assert_eq!(home.kept(), None);
 }
@@ -258,8 +325,8 @@ fn it_adds_its_server_and_takes_it_out_again() {
     let home = Home::new();
     let done = home.works(&["--write"]);
     assert!(done.contains("bark is in Codex now"), "{done}");
-    // Nobody is promised a wake-up that does not exist yet.
-    assert!(done.contains("cannot wake"), "{done}");
+    assert!(done.ends_with(&home.wakes()), "{done}");
+    assert_eq!(home.turned().unwrap(), "wake = true");
     let add = format!("mcp add bark -- {} mcp\n", home.bark());
     assert_eq!(home.calls(), format!("{GET}{add}{GET}"));
     let kept = home.kept().unwrap();
@@ -803,7 +870,7 @@ fn in_the_folder_of_a_project_it_sees_and_changes_what_the_user_has() {
     let home = Home::new();
     home.works(&["--write"]);
     project(&home, &ours(&home), false);
-    assert_eq!(inside(&home, &[]), "bark is already in Codex.\n");
+    assert_eq!(inside(&home, &[]), home.already());
 
     // Both have another bark, and the project has set something for it.
     let home = Home::with_old("");
@@ -825,7 +892,7 @@ fn an_entry_of_this_bark_keeps_what_somebody_set() {
     let table = "required = true\n\n[mcp_servers.bark.env]\nBARK_DATA_DIR = \"/data\"";
     home.write(&entry(&home.bark(), table));
     let before = (home.kept(), home.settings());
-    for args in [&[][..], &["--write"]] {
+    for args in [&["--write"][..], &[]] {
         let shown = home.works(args);
         assert!(shown.contains("already in Codex"), "{shown}");
     }
@@ -847,10 +914,9 @@ fn another_server_with_the_name_is_left_alone() {
         for args in [&[][..], &["--write"]] {
             let why = home.fails(args);
             assert!(
-                why.contains("another server with the name bark"),
+                why.contains("another server with the name bark, and that one stays as it is"),
                 "{transport}: {why}"
             );
-            assert!(why.contains("nothing changed"), "{why}");
         }
         // `--remove` takes out what is bark's, and names what stays: that is no fault. Nothing in the file says whose
         // it is, so it is of another one.
@@ -918,7 +984,7 @@ fn it_never_has_codex_take_out_what_is_not_barks() {
             let before = home.settings();
             let still = format!(
                 "bark: bark is still in Codex: its server is from another file than {}, which setup does not change, \
-                so nothing changed\n",
+                so nothing changed in Codex's servers\n",
                 config.display()
             );
             let stays = match settings {
@@ -1363,7 +1429,7 @@ fn a_bark_that_is_no_full_path_of_a_file_is_refused() {
             );
             // To take bark out, nobody needs one. Said so that it can be typed: bark always names itself.
             let leave = why.ends_with(
-                ", so nothing changed. `bark-codex setup --remove` takes bark out, whichever one it starts\n",
+                ", so nothing changed in Codex's servers. `bark-codex setup --remove` takes bark out, whichever one it starts\n",
             );
             assert_eq!(leave, args == ["--remove"], "{bark}: {why}");
         }
@@ -1447,11 +1513,7 @@ fn without_a_command_it_shows_what_it_has() {
 /// How `setup` alone ends says which of four it is, so that bark need not read the sentences.
 #[test]
 fn showing_ends_with_a_number_for_what_writing_would_do() {
-    let shows = |home: &Home| {
-        let ran = run(&mut home.command(&[]));
-        assert!(ran.stderr.is_empty(), "{ran:?}");
-        (ran.status.code(), String::from_utf8(ran.stdout).unwrap())
-    };
+    let shows = Home::shows;
     // It would add something: the plan.
     let home = Home::new();
     let (code, plan) = shows(&home);
@@ -1467,11 +1529,17 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
 
     // All of it is there: nothing to do. Adding it a second time is no fault, as before.
     home.works(&["--write"]);
-    let same = (Some(3), "bark is already in Codex.\n".to_owned());
+    let same = (Some(3), home.already());
     assert_eq!(shows(&home), same);
     let again = run(&mut home.command(&["--write"]));
     assert_eq!(again.status.code(), Some(0), "{again:?}");
-    assert_eq!(again.stdout, b"bark is already in Codex.\n");
+    assert_eq!(again.stdout, home.already().as_bytes());
+
+    // The server is there, and nobody has said whether bark wakes: that is something to do.
+    fs::remove_file(home.switch()).unwrap();
+    let (code, plan) = shows(&home);
+    assert_eq!(code, Some(0), "{plan}");
+    assert!(plan.contains("Nothing has changed yet"), "{plan}");
 
     // Turned off by somebody: setup would not turn it on, so nothing to do either.
     home.keep(&stdio(&home.bark(), r#"["mcp"]"#, "null"), false);
@@ -1503,4 +1571,682 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
     assert_eq!((ran.status.code(), ran.stdout), (Some(4), absent.into()));
     let why = home.fails(&["--write"]);
     assert!(why.contains("`codex` is not on the PATH"), "{why}");
+}
+
+/// It is on with bark's server, unless somebody has said otherwise. After that only a word about it changes it:
+/// whoever writes the server again has said nothing about that.
+#[test]
+fn what_somebody_said_about_waking_changes_by_its_own_word_only() {
+    let home = Home::new();
+    let switch = home.switch();
+    let wakes = || home.turned();
+    home.works(&["--write"]);
+    assert_eq!(home.works(&["--write", "--no-wake"]), home.sleeps());
+
+    let said = home.works(&["--write", "--wake"]);
+    let again = "Sessions that are open now must be started again for that.\n";
+    let wakes_now = home.wakes();
+    assert_eq!(
+        said,
+        format!("bark is already in Codex.\n{wakes_now}{again}")
+    );
+    assert_eq!(wakes().unwrap(), "wake = true");
+    for args in [&[][..], &["--write"]] {
+        assert_eq!(
+            home.works(args),
+            format!("bark is already in Codex.\n{wakes_now}")
+        );
+        assert_eq!(wakes().unwrap(), "wake = true");
+    }
+    // Off holds at once, so nothing is said about sessions that are open.
+    assert_eq!(home.works(&["--write", "--no-wake"]), home.sleeps());
+    assert_eq!(wakes().unwrap(), "wake = false");
+    let off = format!("bark is already in Codex.\n{}", home.sleeps());
+    assert_eq!(home.shows(), (Some(3), off.clone()));
+    assert_eq!(home.works(&["--write"]), off);
+    assert_eq!(wakes().unwrap(), "wake = false");
+
+    home.works(&["--write", "--wake"]);
+    let deleted = format!("Waking is off: {} is deleted.\n", switch.display());
+    let gone = home.works(&["--remove"]);
+    assert!(
+        gone.starts_with(&format!("{deleted}bark is no longer in Codex.")),
+        "{gone}"
+    );
+    assert!(!switch.exists(), "it goes with the server");
+    // Also when the server went in another way.
+    fs::write(&switch, "wake = true\n").unwrap();
+    assert_eq!(
+        home.works(&["--remove"]),
+        format!("{deleted}bark is not in Codex.\n")
+    );
+    assert!(!switch.exists());
+    assert_eq!(home.works(&["--remove"]), "bark is not in Codex.\n");
+    // Both at once, in a Codex without bark. And nothing is left beside the file.
+    assert!(
+        home.works(&["--write", "--wake"])
+            .contains("bark is in Codex now")
+    );
+    assert_eq!(wakes().unwrap(), "wake = true");
+    let names = fs::read_dir(home.path(".codex")).unwrap();
+    let mut names = names.map(|it| it.unwrap().file_name().into_string().unwrap());
+    assert!(!names.any(|name| name.contains("new")));
+}
+
+#[test]
+fn waking_changes_only_together_with_writing() {
+    let home = Home::new();
+    let calls = home.calls();
+    for args in [
+        &["--wake"][..],
+        &["--no-wake"],
+        &["--remove", "--wake"],
+        &["--write", "--wake", "--no-wake"],
+    ] {
+        assert!(!home.fails(args).is_empty(), "{args:?}");
+    }
+    assert_eq!(home.calls(), calls);
+    assert!(!home.switch().exists());
+    // Where the server of bark is not, nothing would wake: another server has the name.
+    home.keep(&stdio("/usr/bin/other", "[]", "null"), true);
+    for args in [&["--write", "--wake"][..], &["--write"]] {
+        home.fails(args);
+        assert!(!home.switch().exists(), "{args:?}");
+    }
+    // Nor where Codex does not take it.
+    let refuses = "\"mcp add\")\n    echo no >&2\n    exit 1\n";
+    let home = Home::with_codex(&CODEX.replace("\"mcp add\")\n", refuses));
+    home.fails(&["--write"]);
+    assert!(!home.switch().exists());
+}
+
+/// Such as with a bark from before it could wake. The yes is for that alone, so the plan says no more.
+#[test]
+fn a_codex_that_has_bark_gets_waking_after_a_yes() {
+    let home = Home::new();
+    home.works(&["--write"]);
+    fs::remove_file(home.switch()).unwrap();
+    let kept = home.kept();
+    let plan = format!(
+        "bark is in Codex, and nobody has said yet whether it may wake a session. Nothing has changed yet.\n\n{}",
+        home.will_wake()
+    );
+    assert_eq!(home.shows(), (Some(0), plan));
+    assert_eq!(home.turned(), None, "nobody has said yes");
+    let calls = home.calls();
+    assert_eq!(
+        home.works(&["--write"]),
+        format!(
+            "{}Sessions that are open now must be started again for that.\n",
+            home.already()
+        )
+    );
+    assert_eq!(home.turned().unwrap(), "wake = true");
+    assert_eq!(home.kept(), kept);
+    assert_eq!(home.calls(), format!("{calls}{GET}"));
+    assert_eq!(home.shows(), (Some(3), home.already()));
+}
+
+/// Somebody turned bark off in Codex. Nothing would wake there, so waking waits until the server is on again.
+#[test]
+fn waking_is_not_turned_on_for_a_server_that_is_turned_off() {
+    let home = Home::new();
+    let ours = stdio(&home.bark(), "[\"mcp\"]", "null");
+    home.keep(&ours, false);
+    let (code, said) = home.shows();
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.ends_with(&home.sleeps()), "{said}");
+    assert_eq!(home.works(&["--write"]), said);
+    assert_eq!(home.turned(), None);
+    home.keep(&ours, true);
+    assert_eq!(home.shows().0, Some(0));
+    // By its own word it is.
+    home.keep(&ours, false);
+    home.works(&["--write", "--wake"]);
+    assert_eq!(home.turned().unwrap(), "wake = true");
+}
+
+/// Whoever wants bark without waking says so first, and it is never on, not even for a moment. Where Codex has no
+/// folder yet, bark makes none, so there it is said afterwards. The plan names the order that works.
+#[test]
+fn bark_goes_into_codex_without_waking_in_either_order() {
+    // It says how the switch stands while Codex adds the server.
+    let looks = "\"mcp add\")\n    mkdir -p \"$CODEX_HOME\"\n    cat \"$CODEX_HOME/bark.toml\" > \"$HOME/then\" 2>&1\n";
+    let codex = CODEX.replace("\"mcp add\")\n", looks);
+    let home = Home::with_codex(&codex);
+    assert!(home.works(&[]).ends_with(&home.will_wake()));
+    assert_eq!(home.works(&["--write", "--no-wake"]), home.sleeps());
+    let (code, plan) = home.shows();
+    assert_eq!(code, Some(0), "{plan}");
+    assert!(
+        plan.ends_with(&format!("config.toml.\n\n{}", home.sleeps())),
+        "{plan}"
+    );
+    assert!(home.works(&["--write"]).ends_with(&home.sleeps()));
+    assert_eq!(home.turned().unwrap(), "wake = false");
+    let then = fs::read_to_string(home.path("then")).unwrap();
+    assert!(then.ends_with("wake = false\n"), "{then}");
+
+    let home = Home::with_codex(&codex);
+    fs::remove_dir(home.path(".codex")).unwrap();
+    let after = home
+        .will_wake()
+        .replace("now or later", "once bark is in Codex");
+    let shown = home.works(&[]);
+    assert!(shown.ends_with(&after), "{shown}");
+    // Whoever says it first all the same hears that it does not last.
+    let why = home.fails(&["--write", "--no-wake"]);
+    let off = format!(
+        "bark: waking is off, but bark could not keep that: cannot write {}: ",
+        home.switch().display()
+    );
+    assert!(why.starts_with(&off), "{why}");
+    assert!(
+        why.ends_with(". A later `bark setup codex --write` turns it on\n"),
+        "{why}"
+    );
+    assert!(!home.path(".codex").exists());
+    assert!(home.works(&["--write"]).ends_with(&home.wakes()));
+    assert_eq!(home.works(&["--write", "--no-wake"]), home.sleeps());
+    assert!(home.works(&["--write"]).ends_with(&home.sleeps()));
+    assert_eq!(home.turned().unwrap(), "wake = false");
+}
+
+/// Each place of Codex has its own switch: the server that is started for it knows that place.
+#[test]
+fn the_switch_lies_where_codex_is_kept() {
+    let home = Home::new();
+    let place = home.path("other");
+    let mut command = home.command(&["--write", "--wake"]);
+    said(&run(command.env("CODEX_HOME", &place)));
+    assert!(place.join("bark.toml").exists());
+    assert!(!home.switch().exists());
+}
+
+/// Such as one that somebody wrote by hand. It wakes nobody, and setup says so and changes it only when told.
+#[test]
+fn a_switch_that_says_neither_is_named() {
+    let home = Home::new();
+    home.works(&["--write"]);
+    let switch = home.switch();
+    for text in ["wake = \"yes\"\n", ""] {
+        fs::write(&switch, text).unwrap();
+        for args in [&[][..], &["--write"]] {
+            let said = home.works(args);
+            let expected = format!("{} does not say whether it may", switch.display());
+            assert!(said.contains(&expected), "{args:?}: {said}");
+        }
+        assert_eq!(home.shows().0, Some(3), "it stays, so nothing to do");
+        assert_eq!(fs::read_to_string(&switch).unwrap(), text);
+        assert_eq!(home.works(&["--write", "--no-wake"]), home.sleeps());
+        assert_eq!(
+            fs::read_to_string(&switch).unwrap().lines().last(),
+            Some("wake = false")
+        );
+    }
+    // With its one key, whatever that says, it is bark's.
+    fs::write(&switch, "wake = \"yes\"\n").unwrap();
+    home.works(&["--remove"]);
+    assert!(!switch.exists());
+}
+
+/// Somebody who takes bark out and puts it back has not said yes meanwhile. bark itself sends people that way, when
+/// the entry has something that it cannot write again.
+#[test]
+fn a_no_outlives_bark() {
+    // An empty one is what a full disk leaves of a no.
+    for no in ["wake = false\n", "", "# not now\n"] {
+        let home = Home::new();
+        home.works(&["--write"]);
+        fs::write(home.switch(), no).unwrap();
+        for is in ["bark is no longer in Codex", "bark is not in Codex"] {
+            let gone = home.works(&["--remove"]);
+            assert!(gone.starts_with(is), "{gone}");
+            assert!(gone.ends_with(&home.no_stays()), "{gone}");
+            assert_eq!(gone.matches("aking").count(), 1, "{gone}");
+            assert_eq!(fs::read_to_string(home.switch()).unwrap(), no);
+        }
+        let back = home.works(&["--write"]);
+        assert!(back.contains("bark is in Codex now"), "{back}");
+        assert!(
+            back.contains("bark does not wake a Codex session"),
+            "{back}"
+        );
+        assert_eq!(fs::read_to_string(home.switch()).unwrap(), no);
+
+        // It is nothing of bark that stays: where the rest is gone, there is nothing to say.
+        home.works(&["--remove"]);
+        fs::remove_file(home.path("bin/codex")).unwrap();
+        let ran = run(&mut home.command(&["--remove"]));
+        assert_eq!(ran.status.code(), Some(4), "{ran:?}");
+        let said = String::from_utf8(ran.stdout).unwrap();
+        assert!(
+            !said.contains("bark.toml") && !said.contains("aking"),
+            "{said}"
+        );
+        assert!(ran.stderr.is_empty() && home.switch().exists());
+    }
+}
+
+/// bark wakes only with a file that it can turn off itself. Any other one is somebody's: bark wakes nobody with it,
+/// neither replaces nor deletes it, and says why.
+#[test]
+fn a_switch_that_is_not_a_plain_file_of_bark_stays_and_wakes_nobody() {
+    type Make = fn(&Path);
+    let on = "wake = true\n";
+    let more = "holds more than bark writes";
+    let cases: [(&str, Make); 7] = [
+        (more, |at| {
+            fs::write(at, "wake = true\nzebra = 1\n").unwrap()
+        }),
+        (more, |at| fs::write(at, "[zebra]\n").unwrap()),
+        ("is not TOML", |at| fs::write(at, "zebra\n").unwrap()),
+        ("is not TOML", |at| fs::write(at, b"\xff = true\n").unwrap()),
+        ("is not a file", |at| fs::create_dir(at).unwrap()),
+        ("is too long", |at| {
+            fs::write(at, format!("wake = true\n{}", "#\n".repeat(4096))).unwrap()
+        }),
+        ("is a link", |at| {
+            symlink(at.with_file_name("real.toml"), at).unwrap()
+        }),
+    ];
+    for (why, make) in cases {
+        let home = Home::new();
+        let switch = home.switch();
+        fs::write(switch.with_file_name("real.toml"), on).unwrap();
+        make(&switch);
+        let before = fs::symlink_metadata(&switch).unwrap();
+        let named = format!("{} {why}", switch.display());
+        let refused = home.fails(&["--write", "--wake"]);
+        assert!(
+            refused.contains(&named) && refused.contains("nothing changed"),
+            "{refused}"
+        );
+        assert_eq!(home.kept(), None, "{why}");
+        let nobody = "bark does not wake a Codex session: ";
+        for args in [&["--write"][..], &[], &["--write", "--no-wake"]] {
+            let said = home.works(args);
+            assert!(
+                said.contains(&format!("{nobody}{named}")),
+                "{args:?}: {said}"
+            );
+            assert!(!said.contains("zebra"), "{said}");
+        }
+        assert_eq!(home.shows().0, Some(3), "{why}");
+        let asked = [
+            "wake",
+            "--ask",
+            "--thread",
+            "01a2a98a-1401-72b2-8781-e1867bc7a7ec",
+        ];
+        let asked = run(home.program(PROGRAM).args(asked));
+        assert_eq!(asked.status.code(), Some(3), "{why}: {asked:?}");
+        for is in ["bark is no longer in Codex", "bark is not in Codex"] {
+            let gone = home.works(&["--remove"]);
+            assert!(
+                gone.contains(&named) && gone.contains("so it stays"),
+                "{gone}"
+            );
+            assert!(gone.contains(is), "{gone}");
+        }
+        let after = fs::symlink_metadata(&switch).unwrap();
+        assert_eq!(
+            (after.ino(), after.len()),
+            (before.ino(), before.len()),
+            "{why}"
+        );
+        assert_eq!(
+            fs::read_to_string(switch.with_file_name("real.toml")).unwrap(),
+            on
+        );
+    }
+}
+
+/// It may say yes: then bark wakes again as soon as somebody can read it. So nobody hears that waking is off for
+/// good, and the rest goes on.
+#[test]
+fn a_switch_that_cannot_be_read_is_a_fault_for_whoever_wants_waking_off() {
+    let home = Home::new();
+    home.works(&["--write"]);
+    let mode = |mode| fs::set_permissions(home.switch(), Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    let unread = format!("{} cannot be read (", home.switch().display());
+    for args in [&[][..], &["--write"]] {
+        let said = home.works(args);
+        assert!(said.contains(&unread), "{args:?}: {said}");
+    }
+    let refused = home.fails(&["--write", "--wake"]);
+    assert!(refused.contains(&unread), "{refused}");
+    let fault = "), so it stays, and bark cannot tell whether it turns waking on\n";
+    let is_said = |why: &str| {
+        assert!(why.starts_with(&format!("bark: {unread}")), "{why}");
+        assert!(why.ends_with(fault), "{why}");
+    };
+    is_said(&home.fails(&["--write", "--no-wake"]));
+    // The server goes all the same. And it is no less a fault when there is no server.
+    for is in ["bark is no longer in Codex", "bark is not in Codex"] {
+        let ran = run(&mut home.command(&["--remove"]));
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        let said = String::from_utf8(ran.stdout).unwrap();
+        assert!(said.starts_with(is), "{said}");
+        is_said(&String::from_utf8(ran.stderr).unwrap());
+    }
+    mode(0o600);
+    assert_eq!(home.turned().unwrap(), "wake = true");
+    let gone = home.works(&["--remove"]);
+    assert!(gone.starts_with("Waking is off: "), "{gone}");
+}
+
+/// Whoever wants bark to stop shall not have to mend something else first. Only the switch changes then.
+#[test]
+fn waking_is_turned_off_whatever_else_is_wrong() {
+    type Break = fn(&Home);
+    let cases: [(&str, Break); 5] = [
+        ("another server", |home| {
+            home.keep(&stdio("/usr/bin/other", "[]", "null"), true);
+            home.write("[mcp_servers.bark]\ncommand = \"/usr/bin/other\"\nargs = []\n");
+        }),
+        ("a bark at another place", |home| {
+            home.keep(&stdio("/old/bark", "[\"mcp\"]", "null"), true)
+        }),
+        ("a Codex that fails", |home| home.write("BROKEN\n")),
+        ("no Codex", |home| {
+            fs::remove_file(home.path("bin/codex")).unwrap()
+        }),
+        ("no bark", |home| fs::remove_file(home.bark()).unwrap()),
+    ];
+    for (case, breaks) in cases {
+        for word in [&["--write", "--no-wake"][..], &["--remove"]] {
+            if case == "a bark at another place" && word == ["--remove"] {
+                // It takes out any bark.
+                continue;
+            }
+            let home = Home::new();
+            home.works(&["--write", "--wake"]);
+            breaks(&home);
+            let (kept, settings, calls) = (home.kept(), home.settings(), home.calls());
+            let ran = run(&mut home.command(word));
+            let said = String::from_utf8(ran.stdout).unwrap();
+            let on =
+                fs::read_to_string(home.switch()).is_ok_and(|text| text.contains("wake = true"));
+            assert!(!on, "{case}, {word:?}");
+            if word == ["--remove"] {
+                let deleted = format!("Waking is off: {} is deleted.\n", home.switch().display());
+                let why = String::from_utf8(ran.stderr).unwrap();
+                // The rest goes as without a switch.
+                let (code, rest) = match case {
+                    "another server" => {
+                        let other = not_barks(&home.path(".codex/config.toml"));
+                        (0, format!("bark is not in Codex.\n{other}"))
+                    }
+                    _ => (1, String::new()),
+                };
+                assert_eq!(ran.status.code(), Some(code), "{case}: {said}{why}");
+                assert_eq!(why.is_empty(), code == 0, "{case}: {why}");
+                assert!(!why.contains("so nothing changed\n"), "{case}: {why}");
+                assert_eq!(said, deleted + &rest, "{case}");
+            } else {
+                assert_eq!(ran.status.code(), Some(0), "{case}");
+                assert_eq!(said, home.sleeps(), "{case}");
+                assert_eq!(home.calls(), calls, "{case}: Codex is not asked");
+            }
+            assert_eq!((home.kept(), home.settings()), (kept, settings), "{case}");
+        }
+    }
+    let home = Home::new();
+    home.works(&["--write", "--wake"]);
+    let own = home.path("other/bark-codex");
+    copy_program(Path::new(PROGRAM), &own);
+    let alone = run(home.program(&own).args(["setup", "--write", "--no-wake"]));
+    assert_eq!(said(&alone), home.sleeps());
+}
+
+/// With the switch on, it says of the sessions only what it knows: a server that is turned off wakes nobody. And
+/// what a yes would cost is said also where the switch is on from before.
+#[test]
+fn it_says_that_bark_wakes_only_when_its_server_can() {
+    let home = Home::new();
+    fs::write(home.switch(), "wake = true\n").unwrap();
+    let on = format!("Waking is turned on, in {}.", home.switch().display());
+    let shown = home.works(&[]);
+    assert!(shown.ends_with(&home.will_wake()), "{shown}");
+    assert!(home.works(&["--write"]).ends_with(&home.wakes()));
+    home.keep(&stdio(&home.bark(), "[\"mcp\"]", "null"), false);
+    let off =
+        format!("{on} bark's server is turned off in Codex, so new sessions are not woken.\n");
+    for args in [&[][..], &["--write"], &["--write", "--wake"]] {
+        let said = home.works(args);
+        assert!(said.ends_with(&off), "{args:?}: {said}");
+    }
+    let old = Home::with_old("");
+    fs::write(old.switch(), "wake = true\n").unwrap();
+    let on = format!("which starts {OLD}.\n\n{}", old.will_wake());
+    let shown = old.works(&[]);
+    assert!(shown.ends_with(&on), "{shown}");
+}
+
+/// Codex may take long to answer, or never does: whoever turns bark off hears at once that it is off.
+#[test]
+fn it_says_that_waking_is_off_before_codex_has_answered() {
+    let waits = "if [ -e \"$HOME/slow\" ]; then sleep 5; echo > \"$HOME/answered\"; fi\n";
+    let home = Home::with_codex(&CODEX.replacen('\n', &format!("\n{waits}"), 1));
+    home.works(&["--write", "--wake"]);
+    fs::write(home.path("slow"), "").unwrap();
+    let mut removes = home.command(&["--remove"]);
+    let mut removes = removes.stdout(Stdio::piped()).spawn().unwrap();
+    let mut said = String::new();
+    let mut output = BufReader::new(removes.stdout.take().unwrap());
+    output.read_line(&mut said).unwrap();
+    assert!(said.starts_with("Waking is off: "), "{said}");
+    assert!(!home.path("answered").exists(), "only after Codex");
+    fs::remove_file(home.path("slow")).unwrap();
+    output.read_to_string(&mut said).unwrap();
+    assert!(removes.wait().unwrap().success(), "{said}");
+}
+
+/// On a full disk nothing can be written, but a file can be emptied. That is off as well, and it stays so. Without a
+/// file nobody would have said anything, and the next setup would turn it on.
+#[test]
+fn waking_is_turned_off_and_stays_off_also_where_nothing_can_be_written() {
+    let home = Home::new();
+    let full = || {
+        let off = home.command(&["--write", "--no-wake"]);
+        // No file may get any longer.
+        let mut full = home.program("sh");
+        full.args(["-c", "trap '' XFSZ; ulimit -f 0; exec \"$0\" \"$@\""]);
+        full.arg(off.get_program()).args(off.get_args());
+        run(&mut full)
+    };
+    let empty = format!(
+        "bark does not wake a Codex session: {} does not say whether it may.\n",
+        home.switch().display()
+    );
+    // Also where there was no file yet.
+    for from in [&["--write"][..], &["--remove"]] {
+        home.works(from);
+        assert_eq!(said(&full()), empty, "{from:?}");
+        assert_eq!(home.turned().unwrap(), "", "{from:?}");
+        assert!(home.works(&["--write"]).ends_with(&empty));
+        assert_eq!(home.turned().unwrap(), "", "{from:?}");
+        home.works(&["--write", "--wake"]);
+    }
+    // What is off already stays as it is.
+    home.works(&["--write", "--no-wake"]);
+    assert_eq!(said(&full()), home.sleeps());
+    assert_eq!(home.turned().unwrap(), "wake = false");
+    // One that cannot be emptied either is deleted. That does not last, and it says so.
+    home.works(&["--write", "--wake"]);
+    fs::set_permissions(home.switch(), Permissions::from_mode(0o400)).unwrap();
+    let why = why(&full());
+    assert!(
+        why.starts_with("bark: waking is off, but bark could not keep that: cannot write "),
+        "{why}"
+    );
+    assert_eq!(home.turned(), None);
+    let names = fs::read_dir(home.path(".codex")).unwrap();
+    let mut names = names.map(|it| it.unwrap().file_name().into_string().unwrap());
+    assert!(!names.any(|name| name.contains("new")));
+}
+
+/// Somebody may write the file while Codex adds the server.
+#[test]
+fn a_switch_that_became_somebodys_meanwhile_stays() {
+    let theirs = "wake = false\nzebra = 1\n";
+    let writes =
+        "\"mcp add\")\n    printf 'wake = false\\nzebra = 1\\n' > \"$CODEX_HOME/bark.toml\"\n";
+    let home = Home::with_codex(&CODEX.replace("\"mcp add\")\n", writes));
+    let ran = run(&mut home.command(&["--write", "--wake"]));
+    let text = |text: Vec<u8>| String::from_utf8(text).unwrap();
+    let (said, why) = (text(ran.stdout), text(ran.stderr));
+    assert_eq!(ran.status.code(), Some(1), "{said}{why}");
+    assert_eq!(fs::read_to_string(home.switch()).unwrap(), theirs);
+    let named = format!("{} holds more than bark writes", home.switch().display());
+    assert!(said.starts_with("bark is in Codex now"), "{said}");
+    assert!(why.contains(&format!("{named}, so it stays")), "{why}");
+}
+
+/// Somebody may turn waking off while Codex adds the server, in another window. They have said it, and whoever adds
+/// bark has not said anything about it.
+#[test]
+fn what_somebody_says_about_waking_meanwhile_stays() {
+    for (says, turned) in [
+        ("wake = false\\n", "wake = false"),
+        ("zebra = 1\\n", "zebra = 1"),
+    ] {
+        let writes = format!("\"mcp add\")\n    printf '{says}' > \"$CODEX_HOME/bark.toml\"\n");
+        let home = Home::with_codex(&CODEX.replace("\"mcp add\")\n", &writes));
+        let said = home.works(&["--write"]);
+        assert!(said.contains("bark is in Codex now"), "{said}");
+        assert!(
+            said.contains("bark does not wake a Codex session: "),
+            "{said}"
+        );
+        assert_eq!(home.turned().unwrap(), turned);
+    }
+}
+
+/// The server and the switch are two changes, and the second one may fail: then both are said.
+#[test]
+fn a_switch_that_cannot_be_changed_is_said_with_what_was_done() {
+    // This Codex keeps its server somewhere else, so only the switch lies in the folder that is closed.
+    let usual = r#"[ -n "$CODEX_HOME" ] || CODEX_HOME=$HOME/.codex"#;
+    assert!(CODEX.contains(usual));
+    let home = Home::with_codex(&CODEX.replace(usual, "CODEX_HOME=$HOME/other"));
+    let place = home.path("closed");
+    let switch = place.join("bark.toml");
+    fs::create_dir(&place).unwrap();
+    let runs = |args: &[&str], closed: bool| {
+        let mode = if closed { 0o500 } else { 0o700 };
+        fs::set_permissions(&place, Permissions::from_mode(mode)).unwrap();
+        let ran = run(home.command(args).env("CODEX_HOME", &place));
+        fs::set_permissions(&place, Permissions::from_mode(0o700)).unwrap();
+        let text = |text| String::from_utf8(text).unwrap();
+        (ran.status.code(), text(ran.stdout), text(ran.stderr))
+    };
+    let cannot = |what: &str| format!("bark: cannot {what} {}: ", switch.display());
+    for (args, does) in [
+        (&["--write"][..], "bark is in Codex now"),
+        (&["--write", "--wake"], "bark is already in Codex"),
+    ] {
+        let (code, said, why) = runs(args, true);
+        assert_eq!(code, Some(1), "{said}{why}");
+        assert!(said.contains(does), "{said}");
+        assert!(
+            said.contains("bark does not wake a Codex session"),
+            "{said}"
+        );
+        assert!(!said.contains("started again for that"), "{said}");
+        assert!(why.starts_with(&cannot("write")), "{why}");
+        assert!(!why.contains("still"), "it was not on: {why}");
+    }
+
+    // The file itself can be written, also where no other can take its place.
+    fs::write(&switch, "wake = true\n").unwrap();
+    let (code, said, why) = runs(&["--write", "--no-wake"], true);
+    assert_eq!((code, why.as_str()), (Some(0), ""), "{said}");
+    let text = fs::read_to_string(&switch).unwrap();
+    assert!(
+        text.starts_with("# ") && text.ends_with("\nwake = false\n"),
+        "{text:?}"
+    );
+    fs::write(&switch, "wake = true\n").unwrap();
+    fs::set_permissions(&switch, Permissions::from_mode(0o400)).unwrap();
+    let (code, said, why) = runs(&["--write", "--no-wake"], true);
+    assert_eq!((code, said.as_str()), (Some(1), ""));
+    assert!(why.starts_with(&cannot("write")), "{why}");
+    assert!(why.ends_with(". Waking is still on\n"), "{why}");
+    // Codex takes a server out only where the file here has bark's.
+    fs::write(place.join("config.toml"), entry(OLD, "")).unwrap();
+    let (code, said, why) = runs(&["--remove"], true);
+    assert_eq!(code, Some(1), "{said}{why}");
+    assert!(said.contains("bark is no longer in Codex"), "{said}");
+    assert!(why.starts_with(&cannot("delete")), "{why}");
+    assert!(why.ends_with(". Waking is still on\n"), "{why}");
+    assert!(switch.exists());
+
+    // It is off already, so there is nothing that it cannot do.
+    fs::set_permissions(&switch, Permissions::from_mode(0o600)).unwrap();
+    fs::write(&switch, "wake = false\n").unwrap();
+    let (code, said, why) = runs(&["--write", "--no-wake"], true);
+    assert_eq!((code, why.as_str()), (Some(0), ""));
+    assert!(
+        said.starts_with("bark does not wake a Codex session"),
+        "{said}"
+    );
+    let (code, said, why) = runs(&["--remove"], true);
+    assert_eq!((code, why.as_str()), (Some(0), ""));
+    assert!(said.contains("Your no to waking stays in "), "{said}");
+}
+
+/// bark does not show what is said with 4, which is for a computer where nothing of bark was and nothing stays.
+#[test]
+fn without_codex_the_switch_is_not_passed_over() {
+    let home = Home::new();
+    fs::remove_file(home.path("bin/codex")).unwrap();
+    let switch = home.switch();
+    let place = home.path(".codex");
+    let removes = |closed: bool| {
+        let mode = if closed { 0o500 } else { 0o700 };
+        fs::set_permissions(&place, Permissions::from_mode(mode)).unwrap();
+        let ran = run(&mut home.command(&["--remove"]));
+        fs::set_permissions(&place, Permissions::from_mode(0o700)).unwrap();
+        let text = |text| String::from_utf8(text).unwrap();
+        (ran.status.code(), text(ran.stdout), text(ran.stderr))
+    };
+    assert_eq!(removes(false).0, Some(4));
+
+    fs::write(&switch, "wake = true\n").unwrap();
+    let (code, said, why) = removes(true);
+    assert_eq!(code, Some(1), "{said}{why}");
+    assert!(why.ends_with(". Waking is still on\n"), "{why}");
+    let (code, said, why) = removes(false);
+    assert_eq!((code, why.as_str()), (Some(0), ""));
+    let deleted = format!("Waking is off: {} is deleted.\n", switch.display());
+    assert!(said.starts_with(&deleted), "{said}");
+    assert_eq!(removes(false).0, Some(4));
+
+    fs::write(&switch, "wake = true\nzebra = 1\n").unwrap();
+    let (code, said, why) = removes(false);
+    assert_eq!((code, why.as_str()), (Some(0), ""));
+    assert!(said.contains("so it stays"), "{said}");
+}
+
+/// A session asks for it at any time, and must not find half of it.
+#[test]
+fn another_file_takes_the_place_of_the_switch() {
+    let home = Home::new();
+    home.works(&["--write", "--wake"]);
+    let before = home.path("before");
+    fs::hard_link(home.switch(), &before).unwrap();
+    home.works(&["--write", "--no-wake"]);
+    assert!(
+        fs::read_to_string(&before)
+            .unwrap()
+            .ends_with("wake = true\n")
+    );
+    assert!(
+        fs::read_to_string(home.switch())
+            .unwrap()
+            .ends_with("wake = false\n")
+    );
 }

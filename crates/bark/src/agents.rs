@@ -21,8 +21,8 @@ pub struct Agent {
 }
 
 /// Only those whose handshake somebody measured, and that have a program that knows them: Claude Code
-/// 2.1.358, Codex 0.180.0 and Antigravity.
-pub const AGENTS: [Agent; 3] = [
+/// 2.1.358, Codex 0.180.0, Antigravity and pi 1.11.0.
+pub const AGENTS: [Agent; 4] = [
     Agent {
         word: "claude",
         name: "Claude Code",
@@ -46,6 +46,15 @@ pub const AGENTS: [Agent; 3] = [
         client: "antigravity-client",
         // The one that the user started. An agent may start others for a part of its work.
         conversation: Some("antigravity.google/root_conversation_id"),
+        shares_parent: false,
+    },
+    Agent {
+        word: "pi",
+        name: "pi",
+        program: "pi",
+        client: "pi",
+        // Its extension starts a server for each session, and tells it.
+        conversation: None,
         shares_parent: false,
     },
 ];

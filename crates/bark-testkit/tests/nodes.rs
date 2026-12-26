@@ -44,8 +44,12 @@ fn each_node_has_its_own_folders_and_listens_where_the_other_reaches_it() {
     two.start();
     for node in [&two.one, &two.other] {
         let started = node.data.join("started");
-        bark_testkit::wait::poll_until("it started", || started.exists());
-        let said = fs::read_to_string(started).unwrap();
+        // The shell makes the file, and writes into it a moment later.
+        let mut said = String::new();
+        bark_testkit::wait::poll_until("it started", || {
+            said = fs::read_to_string(&started).unwrap_or_default();
+            said.ends_with('\n')
+        });
         let folders =
             [&node.config, &node.data, &node.runtime].map(|path| path.display().to_string());
         assert_eq!(said, folders.join(" ") + "\n");

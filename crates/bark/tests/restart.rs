@@ -28,7 +28,7 @@ fn restart_with(place: &Place, environment: &[(&str, &Path)]) -> (bool, String) 
 #[tokio::test]
 async fn it_replaces_the_node_and_says_which_one_runs() {
     let place = Place::new();
-    let web = place.session("/src/web").await;
+    let mut web = place.session("/src/web").await;
     let before = place.the_node();
     let (worked, said) = restart(&place);
     assert!(worked, "{said}");

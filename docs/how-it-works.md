@@ -55,8 +55,8 @@ that mail. If the old session does not come back, a new one gets its mailbox by 
   first ends, until its agent takes the name with `rename` or you resume the conversation again.
 - Some agent programs never say which conversation it is. There the next session of the same program in that folder gets the
   mailbox and its mail, unless its name was chosen. A chosen name that looks like one of bark's own, such as `web-9` in the
-  folder `web`, does not count as chosen. All programs that bark does not know count as one: the next session gets the mailbox
-  also if it is of another such program.
+  folder `web`, does not count as chosen. All programs that bark does not know, such as Hermes and OpenCode, count as one: the
+  next session gets the mailbox also if it is of another such program.
 
 If you move a session to the background with the left arrow, its mailbox goes along, and bark tells the agent. The old terminal
 only shows it from then on. If an agent uses bark from there again, it counts as another session of that folder.

@@ -15,7 +15,8 @@ mod version;
 mod words;
 
 pub use ask::{
-    ASK_SLACK, Answer, STATE_PATIENCE, STATE_READS, STATE_WITHIN, Unanswered, ask, state_fits,
+    ASK_SLACK, Answer, STATE_PATIENCE, STATE_READS, STATE_WITHIN, Unanswered, WAKE_PATIENCE,
+    WOULD_WAKE_PATIENCE, ask, ask_while, state_fits, tell,
 };
 pub use client::{Client, ClientError, launch};
 pub use files::{NotRead, read_file, same_file, same_program};
@@ -26,7 +27,10 @@ pub use local::{
 };
 pub use process::{Holder, Process, started_by};
 pub use program::on_path;
-pub use version::{CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, is_version};
+pub use version::{
+    CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, WAKE_NOT_YET, WAKE_OFF, is_uuid,
+    is_version,
+};
 pub use words::{WENT_ON, named_now, unexpected, went_to};
 
 // Parts of requests and replies.

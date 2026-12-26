@@ -2,17 +2,19 @@
 
 mod place;
 mod server;
+mod standin;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use bark_node::{
     Broadcast, Change, Client, Elsewhere, End, Machine, Missed, NOT_KNOWN, Notice, Notices,
     Outcome, Page, PairingNews, Presence, Reason, Refusal, Renamed, Reply, Request, Sent, Status,
-    Step, Track, Waiting,
+    Step, Track, Unread, Waiting,
 };
 use bark_proto::{Draft, Message, MessageId, SigningKey, Text};
 use bark_testkit::process::{LIMIT, ended};
@@ -21,7 +23,8 @@ use jiff::Timestamp;
 use place::{BARK, Place, ask};
 use rustix::process::{Signal, kill_process};
 use serde_json::{Value, json};
-use server::{Server, as_claude};
+use server::{Server, as_another, as_claude};
+use standin::{StandIn, THREAD};
 
 /// What Claude Code 2.1.353 sent, recorded. It asks for the newest revision first. When that is
 /// refused it starts again in the old way, although no specification promises that.
@@ -405,12 +408,13 @@ impl Line {
         serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
     }
 
-    /// The next request as it was written. Not the one by which a session says which agent program it is:
-    /// that comes at some moment after the handshake, and is answered here.
+    /// The next request as it was written. Not those by which a session says which agent program it is, or which
+    /// conversation: they come at some moment before what a test is about, and are answered here.
     fn line(&mut self) -> String {
         loop {
             let line = self.raw();
-            if !matches!(serde_json::from_str(&line), Ok(Request::Agent(_))) {
+            let asked = serde_json::from_str(&line);
+            if !matches!(asked, Ok(Request::Agent(_) | Request::Conversation(_))) {
                 return line;
             }
             self.say(&Reply::Noted);
@@ -1534,6 +1538,158 @@ fn claude_p_gets_a_mailbox_only_when_it_uses_bark() {
     assert_eq!(print.name(), "web");
 }
 
+/// The id of a session of pi, as pi makes them.
+const OF_PI: &str = "019b5a3c-7d1e-7c42-9f0a-3b6d5e8f1a27";
+
+/// As an extension of another agent program has it started: with these variables of bark's own, in the folder
+/// `here`. The program itself was started in a terminal of a Claude Code session that has moved to the background,
+/// so it has handed on all that Claude Code says about that one.
+fn by_an_extension(place: &Place, claude: &Path, own: &[(&str, &str)]) -> Server {
+    let job = claude.join("jobs/4f6147ba");
+    let sessions = claude.join("sessions");
+    fs::create_dir_all(&job).unwrap();
+    fs::create_dir_all(&sessions).unwrap();
+    // This test is the process that starts the server, as a window of Claude Code would be.
+    let pid = std::process::id();
+    let window =
+        json!({"pid": pid, "procStart": "70", "kind": "interactive", "parkedJobId": "4f6147ba"});
+    fs::write(sessions.join(format!("{pid}.json")), window.to_string()).unwrap();
+    let here = place.folders.data.with_file_name("here");
+    fs::create_dir_all(&here).unwrap();
+    let mut command = Command::new(BARK);
+    command.arg("mcp").envs(place.environment());
+    as_another(&mut command, &here)
+        .env("CLAUDE_CODE_ENTRYPOINT", "cli")
+        .env("CLAUDE_CODE_SESSION_ID", "4f6147ba-6f13")
+        .env("CLAUDE_PROJECT_DIR", "/src/web")
+        .env("CLAUDE_JOB_DIR", &job)
+        .env("CLAUDE_CONFIG_DIR", claude)
+        .envs(own.iter().copied());
+    Server::run(command)
+}
+
+/// What such a session says when it enters. Nothing in it is from Claude Code.
+fn entered_as(stub: &Stub, place: &Place, id: Option<&str>) {
+    let mut line = Line(BufReader::new(stub.accept()));
+    let asked = line.hear();
+    let Request::Enter {
+        folder,
+        conversation,
+        window,
+        ..
+    } = &asked
+    else {
+        panic!("it did not enter: {asked:?}");
+    };
+    let here = place.folders.data.with_file_name("here");
+    let here = here.canonicalize().unwrap();
+    assert_eq!(*folder, here, "{asked:?}");
+    assert_eq!(conversation.as_deref(), id, "{asked:?}");
+    assert_eq!(*window, None, "{asked:?}");
+}
+
+/// Somebody can write to it and wake it from its start on, as in Claude Code.
+#[test]
+fn a_window_that_an_extension_names_enters_at_once_and_nothing_of_claude_code_counts() {
+    for (id, said) in [(OF_PI, Some(OF_PI)), ("", None)] {
+        let (place, claude) = (Place::new(), tempfile::tempdir().unwrap());
+        let stub = Stub::new(&place);
+        let own = [("BARK_CONVERSATION", id), ("BARK_WINDOW", "true")];
+        let _session = by_an_extension(&place, claude.path(), &own);
+        entered_as(&stub, &place, said);
+    }
+}
+
+/// As `claude -p`: otherwise a script would take the mailbox of a session that is closed now.
+#[test]
+fn a_session_that_an_extension_names_no_window_enters_with_its_first_call() {
+    for word in [None, Some("false"), Some(""), Some("1")] {
+        let (place, claude) = (Place::new(), tempfile::tempdir().unwrap());
+        let stub = Stub::new(&place);
+        let mut own = vec![("BARK_CONVERSATION", OF_PI)];
+        own.extend(word.map(|word| ("BARK_WINDOW", word)));
+        let mut session = by_an_extension(&place, claude.path(), &own);
+        session.initialize_as(json!({"name": "pi", "version": "1.11.0"}), "2025-11-25");
+        // Time to do it by mistake.
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(stub.listener.accept().is_err(), "{word:?}");
+        session.write(INBOX);
+        entered_as(&stub, &place, Some(OF_PI));
+    }
+}
+
+/// Only with the id: whoever sets the word alone has not said which session it is, and Claude Code's own stays.
+#[test]
+fn the_word_for_a_window_alone_says_nothing() {
+    let place = Place::new();
+    let stub = Stub::new(&place);
+    let mut command = Command::new(BARK);
+    command.arg("mcp").envs(place.environment());
+    as_claude(&mut command, "sdk-cli", "/src/web")
+        .env("CLAUDE_CODE_SESSION_ID", "4f6147ba-6f13")
+        .env("BARK_WINDOW", "true");
+    let mut session = Server::session(command);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(stub.listener.accept().is_err());
+    session.write(INBOX);
+    let asked = Line(BufReader::new(stub.accept())).hear();
+    assert!(
+        matches!(&asked, Request::Enter { conversation: Some(id), .. } if id == "4f6147ba-6f13"),
+        "{asked:?}"
+    );
+}
+
+/// A session of pi with this id, in this window or in one of its own. Each session has a server of its own, and pi
+/// ends the old one before it starts another in the same window.
+fn of_pi(place: &Place, id: &str, is_this_window: bool) -> Server {
+    let here = place.folders.data.with_file_name("here");
+    fs::create_dir_all(&here).unwrap();
+    let mut command = Command::new(if is_this_window { BARK } else { "sh" });
+    match is_this_window {
+        true => command.arg("mcp"),
+        false => command.args(["-c", "\"$0\" mcp; exit", BARK]),
+    };
+    command.envs(place.environment());
+    as_another(&mut command, &here).env("BARK_CONVERSATION", id);
+    let mut session = Server::run(command);
+    session.initialize_as(json!({"name": "pi", "version": "1.11.0"}), "2025-11-25");
+    session
+}
+
+/// The next session with the id gets the mailbox and its name back, and one with another id does not.
+#[test]
+fn a_session_that_an_extension_names_goes_on_in_its_mailbox() {
+    let place = Place::new();
+    let mut first = of_pi(&place, OF_PI, false);
+    first.works("rename", json!({"name": "front"}));
+    first.end();
+    assert_eq!(of_pi(&place, "another", false).name(), "here-2");
+    assert_eq!(of_pi(&place, OF_PI, false).name(), "front");
+}
+
+/// A new conversation in the window of pi stays in its mailbox, as after a `/clear`. Whoever goes on with an older
+/// one in there leaves the mailbox to the conversation from before: somebody may open that in another window.
+#[test]
+fn a_window_of_pi_that_goes_on_with_an_older_session_lets_go_of_its_mailbox() {
+    let place = Place::new();
+    let mut older = of_pi(&place, "older", false);
+    assert_eq!(older.name(), "here");
+    older.end();
+    let mut window = of_pi(&place, "first", true);
+    assert_eq!(window.name(), "here-2");
+    window.end();
+    let mut window = of_pi(&place, "second", true);
+    assert_eq!(window.name(), "here-2");
+    window.end();
+    let mut new = of_pi(&place, "new", false);
+    assert_eq!(new.name(), "here-3", "the window is still open");
+    let mut window = of_pi(&place, "older", true);
+    assert_eq!(window.name(), "here");
+    let mut elsewhere = of_pi(&place, "second", false);
+    assert_eq!(elsewhere.name(), "here-2");
+    assert_eq!(window.name(), "here");
+}
+
 fn signed(by: u8, text: &str) -> Message {
     signed_as(by, text, None)
 }
@@ -2253,14 +2409,17 @@ fn agent_at(stub: &Stub) -> (Line, Option<String>, String) {
 }
 
 /// Each agent program names itself in the handshake of MCP. These names were measured, with Claude Code
-/// 2.1.358, Codex 0.180.0 and Antigravity. The node hears bark's own word for the program, and nothing for
-/// a name that is not exactly one of them.
+/// 2.1.358, Codex 0.180.0, Antigravity and pi 1.11.0. The node hears bark's own word for the program, and nothing
+/// for a name that is not exactly one of them.
 #[test]
 fn a_session_says_which_agent_program_it_is_in_the_word_of_bark() {
     for (client, agent) in [
         ("claude-code", Some("claude")),
         ("codex-mcp-client", Some("codex")),
         ("antigravity-client", Some("agy")),
+        ("pi", Some("pi")),
+        ("Pi", None),
+        ("pi ", None),
         ("zebra-client", None),
         ("claude", None),
         ("codex", None),
@@ -2688,4 +2847,153 @@ fn a_session_of_codex_enters_a_node_that_does_not_know_whose_its_parent_is() {
         assert_eq!((agent.unwrap().as_str(), shares_parent), ("codex", shares));
         line.say_json(&json!({"failed": "not a request that this version of bark knows"}));
     }
+}
+
+/// A session of Codex whose extension wakes, in the mailbox `here` of a stand-in node, after its first call.
+/// With it the connection of the session, and the second one, on which it has asked for its mail.
+fn waits_for_mail(stub: &Stub, extension: &StandIn, place: &Place) -> (Server, Line, Line) {
+    let mut here = extension.session(place, "codex-mcp-client");
+    standin::begins(&mut here, "rename", &json!({"name": "here"}));
+    let (mut line, before) = stub.enter("here");
+    assert_eq!(before, None);
+    assert_eq!(line.hear(), Request::Rename("here".parse().unwrap()));
+    line.say(&Reply::Renamed(Renamed::Done));
+    assert_eq!(answer(&mut here), "You are here.");
+    let second = asks_for_mail(stub, &mut line);
+    (here, line, second)
+}
+
+/// The session makes sure that it is in its mailbox, and asks for its mail on a connection of its own.
+fn asks_for_mail(stub: &Stub, line: &mut Line) -> Line {
+    assert_eq!(line.hear(), Request::Who);
+    line.say(&Reply::Who {
+        name: "here".parse().unwrap(),
+        others: vec![],
+    });
+    let mut second = Line(BufReader::new(stub.accept()));
+    assert_eq!(second.hear(), Request::WaitForMail);
+    second
+}
+
+/// Whether it stays open, and nothing comes over it for a while.
+fn is_quiet(line: &mut Line) -> bool {
+    let a_while = Duration::from_millis(1500);
+    line.0.get_ref().set_read_timeout(Some(a_while)).unwrap();
+    let quiet = line.0.read_line(&mut String::new()).is_err();
+    line.0.get_ref().set_read_timeout(Some(LIMIT)).unwrap();
+    quiet
+}
+
+/// It says that it has heard of the mail: only when the extension has ended, so that nothing is lost when both
+/// are ended before.
+fn has_heard(second: &mut Line) {
+    assert_eq!(second.hear(), Request::Heard);
+    second.say(&Reply::Noted);
+}
+
+fn mail() -> Reply {
+    Reply::Unread(Unread {
+        from: vec![("api".into(), 1)],
+        ..Unread::default()
+    })
+}
+
+/// After an update an older node may run on, which does not know the request. It is asked once and then no
+/// more. But the node that comes after it is asked: that is often the new one.
+#[test]
+fn an_older_node_is_asked_for_the_mail_once_and_the_node_after_it_again() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let stub = Stub::new(&place);
+    let (_here, line, mut second) = waits_for_mail(&stub, &extension, &place);
+    second.say(&Reply::Failed(format!("{NOT_KNOWN} (column 15)")));
+    assert!(is_quiet(&mut second));
+    drop((line, second));
+    let (mut line, before) = stub.enter("here");
+    assert_eq!(before.as_deref(), Some("here"));
+    let mut second = asks_for_mail(&stub, &mut line);
+    second.say(&mail());
+    has_heard(&mut second);
+    assert_eq!(extension.asked()[1], extension.got("wake", Some(THREAD)));
+    assert_eq!(extension.versions(), 1);
+}
+
+/// A node that refuses for another reason: the session has no mailbox for it, say. It is not asked again and
+/// again.
+#[test]
+fn a_node_that_refuses_to_tell_of_mail_is_not_asked_at_once_again() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let stub = Stub::new(&place);
+    let (_here, _line, mut second) = waits_for_mail(&stub, &extension, &place);
+    second.say(&Reply::Failed(
+        "no session of this process has a mailbox".into(),
+    ));
+    assert!(is_quiet(&mut second));
+    second.say(&Reply::Replaced);
+    assert!(is_quiet(&mut second));
+}
+
+/// Until the session has a mailbox again: then the same connection asks at once, and does not wait for its
+/// next turn, which comes after half a minute.
+#[test]
+fn a_session_that_has_a_mailbox_again_asks_for_its_mail_at_once() {
+    const TURN: Duration = Duration::from_secs(15);
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let stub = Stub::new(&place);
+    let (mut here, line, mut second) = waits_for_mail(&stub, &extension, &place);
+    let refused = || Reply::Failed("no session of this process has a mailbox".into());
+    second.say(&refused());
+    // Only the connection of the session was lost, and its next call enters again.
+    drop(line);
+    standin::begins(&mut here, "rename", &json!({"name": "here"}));
+    let (mut line, _) = stub.enter("here");
+    assert_eq!(line.hear(), Request::Rename("here".parse().unwrap()));
+    line.say(&Reply::Renamed(Renamed::Done));
+    answer(&mut here);
+    let entered = Instant::now();
+    assert_eq!(second.hear(), Request::WaitForMail);
+    assert!(entered.elapsed() < TURN, "{:?}", entered.elapsed());
+
+    // The node is gone meanwhile: the session comes back by itself, as soon as from any other wait.
+    second.say(&refused());
+    let gone = Instant::now();
+    drop((line, second));
+    let (mut line, _) = stub.enter("here");
+    let mut second = asks_for_mail(&stub, &mut line);
+    assert!(gone.elapsed() < TURN, "{:?}", gone.elapsed());
+    // That it came back then is no reason to ask this node again at once.
+    second.say(&refused());
+    assert!(is_quiet(&mut second));
+}
+
+/// The session that was woken asks again when it has listed, and not before the list is there: what it lists
+/// must not wake it. What the node tells it then, of mail that came right after the list, wakes it again.
+#[test]
+fn what_the_node_tells_after_a_list_wakes_the_session_again() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let stub = Stub::new(&place);
+    let (mut here, mut line, mut second) = waits_for_mail(&stub, &extension, &place);
+    second.say(&mail());
+    has_heard(&mut second);
+    assert_eq!(extension.asked().len(), 2);
+    assert!(is_quiet(&mut second), "before it has listed");
+    standin::begins(&mut here, "inbox", &json!({}));
+    assert_eq!(line.hear(), Request::Inbox { after: 0 });
+    assert!(is_quiet(&mut second), "before the list is there");
+    line.say(&Reply::Inbox {
+        machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
+        page: Page::default(),
+        notices: Notices::default(),
+        pairings: vec![],
+        labels: vec![],
+        newer: vec![],
+    });
+    answer(&mut here);
+    assert_eq!(second.hear(), Request::WaitForMail);
+    second.say(&mail());
+    has_heard(&mut second);
+    assert_eq!(extension.asked().len(), 3);
 }
