@@ -398,6 +398,7 @@ stream
 string
 subtract
 such
+switch
 symbolic
 system
 table

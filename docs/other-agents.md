@@ -15,7 +15,7 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 
 ## What is different
 
-- **bark does not wake them**, except for [Codex](#wake-codex). A message waits until the agent looks. Tell it:
+- **bark does not wake them**, except for [Codex](#wake-codex) and [pi](#wake-pi). A message waits until the agent looks. Tell it:
   *"Read your bark inbox."*
   With `bark-agy`, an Antigravity window is told at each prompt how much mail is unread.
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
@@ -65,7 +65,7 @@ bark setup pi --write
 
 It writes one small file, `~/.pi/agent/extensions/bark.js`, which pi loads by itself. [`bark setup pi`](reference.md#bark-pi-setup)
 alone shows the file and changes nothing. In a window that is open, `/reload` brings bark in, and `/mcp` shows it.
-`pi mcp list` does not.
+`pi mcp list` does not. bark then also [wakes an idle window](#wake-pi).
 
 With the file, a session that you go on with gets its mailbox back. If you wrote bark into pi's `mcp.json` before, as this page
 said, bark's setup has pi take that out.
@@ -99,6 +99,20 @@ bark-codex setup --write --no-wake
 That turns it off at once, whatever else is wrong, and it stays off when you run setup again, also if you took bark out in
 between. `--wake` in its place turns it on again. To have bark in Codex and never be woken, run this first, and then
 `bark setup codex --write`.
+
+## Wake pi
+
+Once `bark setup pi --write` has added bark, a message starts a turn in an idle window of pi. **Each one is a turn on the account
+that this window uses.** The window shows bark's line under `[bark]`, and what you have typed stays. While pi works, nothing comes:
+one line tells of all the mail when the turn has ended. Only windows are woken, not `pi -p` and not an editor that runs pi.
+
+```
+bark-pi setup --write --no-wake
+```
+
+That turns it off at once, also in open windows, and it stays off when you run setup again. `--wake` in its place turns it on
+again: an open window is woken once its next turn has ended, or after `/reload`. To have bark in pi and never be woken, run this
+first, and then `bark setup pi --write`.
 
 ## Take it out
 

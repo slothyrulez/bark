@@ -207,6 +207,10 @@ A session of Claude Code is woken by a hook, which waits at the node while the s
 a hook does not hear from bark that mail has come. Its extension can tell it, if the agent program has a way to put a line into
 a session that runs. `bark-codex` does, with `codex queue`, unless its user has turned that off.
 
+An agent program that can run something of the extension while its session is idle needs none of this: `bark-pi wait` waits at
+the node as the hook of Claude Code does, and `bark-pi` does not know `wake`, which is a no. In Rust, `wait_for_news` of
+`bark-client` waits, and `Switch` there keeps whether the user wants it.
+
 - **bark asks once whether it does: `wake --ask`.** After the first tool call of a session, its `bark mcp` asks the extension
   of its agent program. With 0, `bark mcp` waits at the node for the mail of the session, and `who` tells other sessions that
   a message wakes it. With anything else it does not wait, and the extension is never asked to wake. 3 says that it would, but

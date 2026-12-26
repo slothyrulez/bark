@@ -1120,7 +1120,7 @@ fn what_the_extension_for_pi_says_is_shown_in_full() {
         holds(
             &report,
             &format!(
-                "== bark-pi\n\nFile: {file_stands}\nServer in the settings: {server_stands}\n\n== "
+                "== bark-pi\n\nFile: {file_stands}\nServer in the settings: {server_stands}\nWaking: off\n\n== "
             ),
         );
     }
@@ -1161,6 +1161,14 @@ fn what_the_extension_for_pi_says_is_shown_in_full() {
             holds(&report, &format!("== bark-pi\n\nFile: {stands}, {how}\n"));
         }
         fs::remove_file(path).unwrap();
+    }
+    for (switch, stands) in [
+        ("wake = true\n", "on"),
+        ("wake = false\n", "off"),
+        ("zebra", "not understood"),
+    ] {
+        fs::write(folder.join("bark.toml"), switch).unwrap();
+        has(&user.report(), &format!("Waking: {stands}"));
     }
     let report = user.report();
     holds(&report, "== bark-pi\n\nFile: missing\n");

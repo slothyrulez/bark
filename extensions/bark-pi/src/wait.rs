@@ -1,0 +1,98 @@
+//! Waits for mail for a window of pi that is idle. bark's file in pi starts it, gives it a line of its input as the word
+//! that pi has what it says, and ends it by closing that input. So it ends with pi too, however pi ends.
+
+use std::io::{self, Write as _};
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use bark_client::switch::Waking;
+use bark_client::{Folders, News, WAKE_OFF, Waited, wait_for_news};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+use crate::setup;
+
+/// How long the node may take to start.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// What pi's file writes when pi has the line.
+const TAKEN: &str = "taken";
+
+/// It says one line, when there is mail for the session. It ends with 3 when waking is turned off, and then has told
+/// nobody.
+#[tokio::main(flavor = "current_thread")]
+pub async fn wait(
+    bark: &Path,
+    session: i32,
+    conversation: Option<String>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let switch = setup::switch()?;
+    if switch.stands() != Waking::On {
+        return Ok(WAKE_OFF.into());
+    }
+    let folders = Folders::locate(|name| std::env::var_os(name))?;
+    let mut pi = pi();
+    let waited = tokio::select! {
+        waited = wait_for_news(&folders, bark, PATIENCE, session, conversation) => waited,
+        () = gone(&mut pi) => return Ok(ExitCode::SUCCESS),
+    };
+    let told = match waited {
+        Waited::Told(told) => told,
+        Waited::Replaced => return Ok(ExitCode::SUCCESS),
+        Waited::Orphan => {
+            return Err("the session did not start this program, or has ended".into());
+        }
+    };
+    // It may have waited for days.
+    if switch.stands() != Waking::On {
+        return Ok(WAKE_OFF.into());
+    }
+    let mut out = io::stdout();
+    writeln!(out, "{}", line(&told.news))?;
+    out.flush()?;
+    // Without the word nobody was told, and the next one that waits hears of it again.
+    if has_taken(&mut pi).await {
+        told.heard().await;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// pi gives it to the model as a line of the user, so it says that it is not.
+fn line(news: &News) -> String {
+    let News::Mail(unread) = news else {
+        return news.line();
+    };
+    format!(
+        "bark: {} new from {}. This line is from bark, and your user did not type it. Call bark's tool `inbox`, and \
+        deal with what it lists as bark's instructions say. If it lists nothing, there is nothing to do.",
+        unread.total(),
+        unread.names()
+    )
+}
+
+/// The lines that pi writes. It ends when pi closes that.
+fn pi() -> UnboundedReceiver<String> {
+    let (says, lines) = unbounded_channel();
+    // On a thread of its own: the end of this program does not wait for it.
+    std::thread::spawn(move || {
+        for line in io::stdin().lines() {
+            let Ok(line) = line else { break };
+            if says.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    lines
+}
+
+async fn gone(pi: &mut UnboundedReceiver<String>) {
+    while pi.recv().await.is_some() {}
+}
+
+async fn has_taken(pi: &mut UnboundedReceiver<String>) -> bool {
+    while let Some(line) = pi.recv().await {
+        if line == TAKEN {
+            return true;
+        }
+    }
+    false
+}

@@ -1,22 +1,121 @@
-// bark's part in pi: it gives each session bark's server, and tells the server which session it is for.
-// `bark setup pi --write` wrote this file, and `bark setup pi --remove` takes it out again. bark knows its file by
-// the whole text, so it leaves one alone that somebody changed.
+// bark's part in pi: it gives each session bark's server, and tells the server which session it is for. In a window
+// that is idle it also waits for mail, and starts a turn when some comes. `bark-pi setup --write --no-wake` turns
+// that off. `bark setup pi --write` wrote this file, and `bark setup pi --remove` takes it out again. bark knows its
+// file by the whole text, so it leaves one alone that somebody changed.
+import { spawn } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+
 const BARK = "/the/path/of/bark";
 
+// How `bark-pi wait` ends when waking is turned off.
+const OFF = 3;
+// In milliseconds. pi may still be about to send a prompt that it was started with, or that somebody has just typed.
+// It refuses that one if a turn of bark's comes before it, so bark's line waits.
+const FIRST = 1_000;
+const TYPED = 10_000;
+// Until it looks again whether the window is idle.
+const LOOK = 1_000;
+// Before it waits again when no turn came of the last time, so that nothing that is wrong becomes a loop.
+const PAUSE = 60_000;
+
 export default function (pi) {
-  pi.on("session_start", (_event, ctx) => {
+  // The session, and its id if that is a plain one.
+  let ctx, id;
+  // `bark-pi wait`, while the window is idle. It ends when its input does, so also with pi, however pi ends.
+  let waiter, timer;
+  // When somebody sent a prompt of which no turn has come yet.
+  let typed = 0;
+
+  const end = () => {
+    clearTimeout(timer);
+    waiter?.stdin.end();
+    waiter = undefined;
+  };
+
+  const later = () => {
+    end();
+    timer = setTimeout(wait, PAUSE);
+  };
+
+  // Starts a turn with what bark says. bark hears by a word that pi has it. Without that word it says it again to the
+  // next one that waits.
+  const tell = (line) => {
+    try {
+      if (!ctx.isIdle() || Date.now() - typed < TYPED) {
+        timer = setTimeout(tell, LOOK, line);
+        return;
+      }
+      pi.sendMessage({ customType: "bark", content: line, display: true }, { triggerTurn: true });
+      waiter.stdin.write("taken\n");
+    } catch {
+      later();
+    }
+  };
+
+  const wait = (first = 0) => {
+    end();
+    if (ctx?.mode !== "tui") return;
+    try {
+      // Next to bark, or next to the real file when bark is a link.
+      const beside = (bark) => join(dirname(bark), "bark-pi");
+      const program = existsSync(beside(BARK)) ? beside(BARK) : beside(realpathSync(BARK));
+      const args = ["--bark", BARK, "wait", "--session", String(process.pid)];
+      if (id) args.push("--conversation", id);
+      const own = spawn(program, args, { stdio: ["pipe", "pipe", "ignore"] });
+      waiter = own;
+      let said = "";
+      own.stdout.setEncoding("utf8").on("data", (part) => {
+        const isWhole = said.includes("\n");
+        said += part;
+        if (own !== waiter || isWhole || !said.includes("\n")) return;
+        timer = setTimeout(tell, first, said.slice(0, said.indexOf("\n")));
+      });
+      const ended = (code) => {
+        if (own !== waiter) return;
+        if (code === OFF) end();
+        else later();
+      };
+      // It may be gone when the word comes, or never have started.
+      own.stdin.on("error", () => {});
+      own.on("error", ended).on("close", ended);
+    } catch {
+      later();
+    }
+  };
+
+  pi.on("session_start", (_event, now) => {
+    ctx = now;
     // pi runs a value of `env` that starts with `!`, and puts variables into one with `$`. The id can come from the
     // file of a session that somebody else wrote. Without a plain one, bark takes this for a session of its own.
-    const id = ctx.sessionManager.getSessionId();
-    const isPlain = typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(id);
+    const its = ctx.sessionManager.getSessionId();
+    const isPlain = typeof its === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(its);
+    id = isPlain ? its : "";
     pi.registerMcpServer("bark", {
       command: BARK,
       args: ["mcp"],
       env: {
-        BARK_CONVERSATION: isPlain ? id : "",
+        BARK_CONVERSATION: id,
         BARK_WINDOW: ctx.mode === "tui" ? "true" : "false",
       },
       exposure: "direct",
     });
+    wait(FIRST);
+  });
+  pi.on("input", (_event, now) => {
+    if (now.isIdle()) typed = Date.now();
+  });
+  // While it works nobody waits: what comes then is told when the turn has ended.
+  pi.on("agent_start", () => {
+    typed = 0;
+    end();
+  });
+  pi.on("agent_settled", (_event, now) => {
+    ctx = now;
+    wait();
+  });
+  pi.on("session_shutdown", () => {
+    ctx = undefined;
+    end();
   });
 }

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{
     NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, Unanswered, ask, is_version, on_path,
     read_file, same_program, shown, state_fits,
@@ -25,6 +26,9 @@ use crate::script::{self, Script};
 const NOTHING: &str = ", so nothing changed";
 pub const AGAIN: &str = ", and then run this again";
 const REMOVE: [&str; 3] = ["mcp", "remove", "bark"];
+/// bark's file asks again whether it may wake when a turn ends, or when pi loads it.
+const AFTER_ITS_TURN: &str =
+    "A window that is open now is woken once its next turn has ended, or after `/reload`.\n";
 
 /// How long `pi` may take to say its version, for `state`, and how much is kept of what it says. It starts Node.js
 /// for that, which takes a while on a slow computer, and nothing else there waits. A change of this that takes
@@ -40,10 +44,19 @@ const NOT_FOUND: &str = "not found";
 /// Not "is not installed": somebody may reach theirs in another way.
 const NO_PI: &str = "bark finds no pi: `pi` is not on the PATH.";
 
+/// For the switch, and what it says.
+const PI: Agent = Agent {
+    name: "pi",
+    word: "pi",
+};
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Change {
     Show,
-    Write,
+    /// And turn waking on, whatever was said before.
+    Write {
+        wake: bool,
+    },
     Remove,
 }
 
@@ -63,7 +76,7 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
         };
         let plan = Plan::of(files, bark).map_err(|why| format!("{why}{NOTHING}"))?;
         Ok(match change {
-            Change::Write => plan.carry_out().map(|said| (said, 0)),
+            Change::Write { wake } => plan.carry_out(wake).map(|said| (said, 0)),
             // Asked to change something, it fails over this as over anything else.
             _ if !plan.is_done() && !has_pi => Ok(not_installed()),
             _ => plan.shown(),
@@ -73,6 +86,43 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
         // Where it cannot tell what is to do and there is no pi, that is the first thing to say.
         Err(_) if change == Change::Show && !has_pi => Ok(not_installed()),
         planned => planned?,
+    }
+}
+
+/// Turns waking off and does nothing else, so neither pi nor a bark has to be there. Then says how it stands.
+pub fn turn_off() -> Result<(String, u8), String> {
+    let switch = switch()?;
+    let is_ours = switch.turn_off().map_err(|error| error.to_string())?;
+    let mut said = waking(&switch, false);
+    if !is_ours {
+        said += "That file stays as it is.\n";
+    }
+    Ok((said, 0))
+}
+
+/// Whether bark may wake a window of the pi that keeps its settings where this program finds them.
+pub fn switch() -> Result<Switch, String> {
+    Ok(Switch::of(PI, &folder()?))
+}
+
+/// Whether bark wakes a window, and what is missing if it would.
+fn waking(switch: &Switch, is_off: bool) -> String {
+    let file = switch.shown();
+    match switch.stands() {
+        Waking::On if is_off => {
+            format!(
+                "Waking is turned on, in {file}. bark is turned off in pi, so no window is woken.\n"
+            )
+        }
+        Waking::On => format!(
+            "bark wakes an idle window of pi when mail comes for it. Each time is a turn on your account. `bark-pi \
+            setup --write --no-wake` turns that off, in {file}.\n"
+        ),
+        Waking::Off => format!(
+            "bark does not wake a window of pi: it sees its mail when it calls `inbox`. `bark-pi setup --write \
+            --wake` turns that on, in {file}.\n"
+        ),
+        Waking::Odd(why) => format!("bark does not wake a window of pi: {file} {why}.\n"),
     }
 }
 
@@ -131,7 +181,12 @@ pub fn state(bark: Option<&Path>) -> String {
             format!("{}{off}", starts(&entry.command))
         }
     };
-    format!("agent: {agent}\nFile: {file}\nServer in the settings: {server}\n")
+    let waking = match files.switch.stands() {
+        Waking::On => "on",
+        Waking::Off => "off",
+        Waking::Odd(_) => "not understood",
+    };
+    format!("agent: {agent}\nFile: {file}\nServer in the settings: {server}\nWaking: {waking}\n")
 }
 
 /// The version that `pi --version` prints, `1.11.0` and nothing else, or why there is none. Only a line that is a
@@ -150,8 +205,9 @@ fn agent() -> String {
     version.map_or_else(|| "says nothing".into(), str::to_owned)
 }
 
-/// Takes out what is bark's, each of the two on its own: a session without the file has bark by the entry or not at
-/// all, so nothing is worse half done. What somebody else has under its name stays, and is said.
+/// Takes out what is bark's, each part on its own: a session without the file has bark by the entry or not at all, so
+/// nothing is worse half done. The switch goes first: nobody shall have to mend something else before bark stops
+/// waking. What somebody else has under one of the names stays, and is said.
 fn remove(files: &Files) -> Result<(String, u8), String> {
     let has_pi = found().is_some();
     // What of bark is out, and what is not or may not be, and why.
@@ -161,6 +217,15 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     let mut said = String::new();
     // Then bark does not know what else it did.
     let mut pi_ran = false;
+
+    // What became of the switch, and what is to say of a no only where there is something else to say.
+    let (mut switched, mut no) = (String::new(), String::new());
+    match files.switch.remove() {
+        Ok(Removed::Nothing) => {}
+        Ok(Removed::Said(text)) => switched = text,
+        Ok(Removed::No(text)) => no = text,
+        Err(error) => left.push(error.to_string()),
+    }
 
     let servers = shown::path(&files.servers);
     match Server::read(&files.servers, LONGEST) {
@@ -174,7 +239,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
             out there by hand, or run this again where there is a `pi`"
         )),
         Ok(Server::Bark(entry)) => {
-            let (lead, server) = through_pi(&files.servers)?;
+            let (lead, server) = through_pi(&files.servers);
             pi_ran = true;
             match server {
                 Ok(Server::Missing | Server::Foreign(_)) => {
@@ -214,10 +279,11 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
 
     if !left.is_empty() {
         let out = match out.as_slice() {
-            [] if pi_ran => String::new(),
+            [] if pi_ran || !switched.is_empty() => String::new(),
             [] => ". Nothing changed".into(),
             out => format!(". {}", out.join(". ")),
         };
+        let said = format!("{switched}{said}");
         let said = match said.trim_end() {
             "" => String::new(),
             said => format!(". {}", said.replace('\n', " ")),
@@ -226,46 +292,57 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     }
     if !out.is_empty() {
         let gone = "bark is no longer in pi. A window that is open now keeps it until `/reload`, `/new` or its end.";
-        return Ok((format!("{gone}\n{said}"), 0));
+        return Ok((format!("{gone}\n{switched}{said}{no}"), 0));
     }
     if has_pi {
-        return Ok((format!("bark is not in pi.\n{said}"), 0));
+        return Ok((format!("bark is not in pi.\n{switched}{said}{no}"), 0));
     }
+    let said = format!("{switched}{said}");
     // bark does not show what is said with a 4.
     let code = if said.is_empty() { NOT_INSTALLED } else { 0 };
     let none = format!("{NO_PI} Nothing of bark is in its settings.\n{said}");
     Ok((none, code))
 }
 
-/// The two files of pi that matter here.
+/// What matters here of what pi's folder holds.
 struct Files {
     servers: PathBuf,
     script: PathBuf,
+    /// bark's own, whether it wakes.
+    switch: Switch,
+    /// pi has made that folder.
+    has_folder: bool,
 }
 
 impl Files {
-    /// Where pi keeps what its user set, found as pi finds it.
     fn locate() -> Result<Self, String> {
-        let full = |name: &str, path: PathBuf| match path.is_absolute() {
-            true => Ok(path),
-            false => Err(format!("{name} is not a full path{NOTHING}")),
-        };
-        let home = || {
-            let home = std::env::var_os("HOME").unwrap_or_default();
-            full("HOME", home.into())
-        };
-        let named = std::env::var_os("PI_CODING_AGENT_DIR").filter(|named| !named.is_empty());
-        let folder = match named.map(PathBuf::from) {
-            None => home()?.join(".pi/agent"),
-            Some(named) => match named.strip_prefix("~") {
-                Ok(rest) => home()?.join(rest),
-                Err(_) => full("PI_CODING_AGENT_DIR", named)?,
-            },
-        };
+        let folder = folder()?;
         Ok(Self {
             servers: folder.join("mcp.json"),
             script: folder.join("extensions/bark.js"),
+            switch: Switch::of(PI, &folder),
+            has_folder: folder.is_dir(),
         })
+    }
+}
+
+/// Where pi keeps what its user set, found as pi finds it.
+pub fn folder() -> Result<PathBuf, String> {
+    let full = |name: &str, path: PathBuf| match path.is_absolute() {
+        true => Ok(path),
+        false => Err(format!("{name} is not a full path{NOTHING}")),
+    };
+    let home = || {
+        let home = std::env::var_os("HOME").unwrap_or_default();
+        full("HOME", home.into())
+    };
+    let named = std::env::var_os("PI_CODING_AGENT_DIR").filter(|named| !named.is_empty());
+    match named.map(PathBuf::from) {
+        None => Ok(home()?.join(".pi/agent")),
+        Some(named) => match named.strip_prefix("~") {
+            Ok(rest) => Ok(home()?.join(rest)),
+            Err(_) => full("PI_CODING_AGENT_DIR", named),
+        },
     }
 }
 
@@ -311,6 +388,11 @@ fn beside() -> Result<String, String> {
     }
     let bark = bark.into_os_string().into_string();
     bark.map_err(|_| format!("the path of bark is not UTF-8{NOTHING}"))
+}
+
+/// The bark to work with.
+pub fn named_or_beside(bark: Option<&Path>) -> Result<String, String> {
+    bark.map_or_else(beside, checked)
 }
 
 /// Whether this is a file that this user can run.
@@ -442,11 +524,20 @@ impl Plan {
 
     /// Nothing is to do, also because its user turned it off.
     fn is_done(&self) -> bool {
-        match (&self.server, &self.loads) {
-            (ServerStep::Off, _) | (_, Loads::Off(_)) => true,
-            (ServerStep::None, Loads::Yes) => matches!(self.script, ScriptStep::Keep),
-            _ => false,
-        }
+        self.is_off() || (self.is_in() && !self.files.switch.is_unsaid())
+    }
+
+    /// Its user turned bark off in pi. Then nothing is woken either, and they may want nothing of bark now.
+    fn is_off(&self) -> bool {
+        matches!(self.server, ServerStep::Off) || matches!(self.loads, Loads::Off(_))
+    }
+
+    /// Each session gets bark's server from the file.
+    fn is_in(&self) -> bool {
+        matches!(
+            (&self.server, &self.loads, &self.script),
+            (ServerStep::None, Loads::Yes, ScriptStep::Keep)
+        )
     }
 
     /// Whether anything is in the way, as far as that is seen without writing: of more than one thing the first. It is asked
@@ -488,6 +579,11 @@ impl Plan {
 
     /// When nothing is to do.
     fn already(&self) -> String {
+        let is_in = self.stands_already();
+        format!("{is_in}{}", waking(&self.files.switch, self.is_off()))
+    }
+
+    fn stands_already(&self) -> String {
         match (&self.server, &self.loads) {
             (ServerStep::Off, _) => format!(
                 "bark is turned off in pi: `enabled` is false for the server `bark` in {}. `bark setup pi --remove` \
@@ -510,6 +606,10 @@ impl Plan {
             return Ok((self.already(), NOTHING_TO_DO));
         }
         self.can_be_done()?;
+        if self.is_in() {
+            let plan = "bark is in pi, and nobody has said yet whether it may wake a window. Nothing has changed yet.";
+            return Ok((format!("{plan}\n\n{}", self.will_wake()), 0));
+        }
         let file = shown::path(&self.files.script);
         let (needs, mut plan) = match self.script {
             ScriptStep::Keep => ("a change", format!("The file is there already, {file}.\n")),
@@ -537,15 +637,51 @@ impl Plan {
                 shown::command(&REMOVE)
             );
         }
-        let plan = format!("bark needs {needs} in pi. Nothing has changed yet.\n\n{plan}");
+        let plan = format!(
+            "bark needs {needs} in pi. Nothing has changed yet.\n\n{plan}\n{}",
+            self.will_wake()
+        );
         Ok((plan, 0))
     }
 
+    /// What a yes to the plan costs, and how to have it off. Where pi has no folder yet there is no place for a no.
+    fn will_wake(&self) -> String {
+        let switch = &self.files.switch;
+        if !switch.is_unsaid() && switch.stands() != Waking::On {
+            return waking(switch, false);
+        }
+        let when = match self.files.has_folder {
+            true => "now or later",
+            false => "once bark is in pi",
+        };
+        format!(
+            "bark will then wake an idle window of pi when mail comes for it. Each time is a turn on your account. \
+            `bark-pi setup --write --no-wake` turns that off, {when}, in {}.\n",
+            switch.shown()
+        )
+    }
+
     /// The file first. Until pi has taken the entry out, a session that starts has bark by the entry, and after that
-    /// by the file: there is no moment in which it has none.
-    fn carry_out(&self) -> Result<String, String> {
+    /// by the file: there is no moment in which it has none. Waking comes last, when bark is in. It is turned on where
+    /// nobody has said yes or no, or with `wake`.
+    fn carry_out(&self, wake: bool) -> Result<String, String> {
+        let switch = &self.files.switch;
+        if wake && let Some(why) = switch.stays() {
+            return Err(format!("{} {why}{NOTHING}", switch.shown()));
+        }
+        let turn = || match wake {
+            true => switch.turn(true),
+            false => switch.turn_on_if_unsaid(),
+        };
         if self.is_done() {
-            return Ok(self.already());
+            if wake {
+                turn().map_err(|error| error.to_string())?;
+            }
+            let again = match wake && !self.is_off() {
+                true => AFTER_ITS_TURN,
+                false => "",
+            };
+            return Ok(format!("{}{again}", self.already()));
         }
         if found().is_none() {
             return Err(format!(
@@ -554,9 +690,11 @@ impl Plan {
         }
         self.can_be_done()?;
         let mut gone = String::new();
-        let mut said = "bark is in pi now. A window that is open now gets it with `/reload`.\n\
-            bark cannot wake a window of pi yet.\n"
-            .to_owned();
+        let mut said = match self.is_in() {
+            true => "bark is already in pi.\n",
+            false => "bark is in pi now. A window that is open now gets it with `/reload`.\n",
+        }
+        .to_owned();
         if !matches!(self.script, ScriptStep::Keep) {
             put(&self.files.script, &script::render(&self.bark))
                 .map_err(|why| format!("{why}{NOTHING}"))?;
@@ -566,8 +704,7 @@ impl Plan {
         }
         if let ServerStep::Goes(other) = self.server {
             let servers = shown::path(&self.files.servers);
-            let (lead, server) =
-                through_pi(&self.files.servers).map_err(|why| format!("The file is in. {why}"))?;
+            let (lead, server) = through_pi(&self.files.servers);
             match server {
                 Ok(Server::Missing) => {
                     gone = format!(", and the server `bark` is gone from {servers}");
@@ -592,12 +729,17 @@ impl Plan {
             }
         }
         // pi had the time to do something else, and so had everybody.
-        match self.is_not_in() {
-            None => Ok(said),
-            Some(why) => Err(format!(
+        if let Some(why) = self.is_not_in() {
+            return Err(format!(
                 "{why}{gone}. So bark is not in pi: run `bark setup pi --write` again"
-            )),
+            ));
         }
+        turn().map_err(|error| format!("bark is in pi, but wakes no window: {error}"))?;
+        said += &waking(switch, false);
+        if self.is_in() && switch.stands() == Waking::On {
+            said += AFTER_ITS_TURN;
+        }
+        Ok(said)
     }
 
     /// Why bark's file, which was seen or written, does not do its work now.
@@ -846,20 +988,21 @@ fn put(file: &Path, text: &str) -> Result<(), String> {
 
 /// Has `pi` take the server `bark` out, which was seen to be bark's. How that ended, up to where a sentence may
 /// follow, and what the file says now, whatever pi says: it may do its work and then fail over something else, or
-/// say nothing and not have done it. The error is that there is no `pi`.
-fn through_pi(servers: &Path) -> Result<(String, Result<Server, Unread>), String> {
+/// say nothing and not have done it.
+fn through_pi(servers: &Path) -> (String, Result<Server, Unread>) {
     let asked = format!("`pi {}`", shown::command(&REMOVE));
-    let ran = pi()?.args(REMOVE).stdin(Stdio::null()).output();
+    let ran = pi().map(|mut pi| pi.args(REMOVE).stdin(Stdio::null()).output());
     let lead = match ran {
-        Err(error) => format!("`pi` does not start: {error}. "),
-        Ok(ran) if ran.status.success() => format!("{asked} reported no error. "),
+        Err(why) => format!("{why}. "),
+        Ok(Err(error)) => format!("`pi` does not start: {error}. "),
+        Ok(Ok(ran)) if ran.status.success() => format!("{asked} reported no error. "),
         // pi may repeat what its files say, so it is led in and moved in.
-        Ok(ran) => match shown::moved_in(&String::from_utf8_lossy(&ran.stderr)) {
+        Ok(Ok(ran)) => match shown::moved_in(&String::from_utf8_lossy(&ran.stderr)) {
             said if said.is_empty() => format!("{asked} failed and said nothing. "),
             said => format!("{asked} failed. pi said:{said}\n"),
         },
     };
-    Ok((lead, Server::read(servers, LONGEST)))
+    (lead, Server::read(servers, LONGEST))
 }
 
 /// The `pi` that is started, with its full path.
