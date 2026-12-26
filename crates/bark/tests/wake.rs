@@ -202,14 +202,15 @@ fn a_wake_that_does_not_end_is_ended_with_what_it_started() {
     let mut api = other(&place);
     listens(&mut api, "here");
     extension.hangs(true);
+    // From before it starts: this test may notice late that it did.
+    let started = Instant::now();
     sends(&mut api, "here", "1");
     poll_until("the extension to hang", || extension.hanging().is_some());
-    let started = Instant::now();
     only_runs(&mut api, "here");
     listens(&mut api, "here");
     let took = started.elapsed();
     assert!(!extension.still_hangs());
-    let limits = Duration::from_secs(9)..Duration::from_secs(20);
+    let limits = Duration::from_secs(10)..Duration::from_secs(25);
     assert!(limits.contains(&took), "{took:?}");
     // And it goes on: mail that comes later wakes it.
     extension.hangs(false);
