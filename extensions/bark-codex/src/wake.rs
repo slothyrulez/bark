@@ -307,8 +307,8 @@ pub enum Woke {
     Yes,
     /// Its user has turned that off.
     Off,
-    /// Codex does not take a line for this conversation. It may do so later.
-    Refused,
+    /// Not now, and perhaps later. With the reason.
+    NotYet(&'static str),
 }
 
 pub fn wake(thread: Option<&str>, ask: bool) -> Result<Woke> {
@@ -335,8 +335,10 @@ fn queue(codex: &Path, thread: &str) -> Result<Woke> {
     // meanwhile.
     match tell(&mut codex, PATIENCE) {
         Ok(ended) if ended.success() => Ok(Woke::Yes),
-        Ok(_) => Ok(Woke::Refused),
-        Err(Unanswered::Silent) => Err("Codex did not answer in time".into()),
+        // Not what Codex wrote about it: that may have anything in it.
+        Ok(_) => Ok(Woke::NotYet("Codex did not take the line for the session")),
+        // On a busy computer it may only have been slow, and it may have kept the line or not.
+        Err(Unanswered::Silent) => Ok(Woke::NotYet("Codex did not answer in time")),
         Err(Unanswered::Missing | Unanswered::Unstarted) => Err("`codex` does not start".into()),
     }
 }

@@ -86,9 +86,8 @@ fn main() -> ExitCode {
             wake::wake(thread.as_deref(), ask).map(|woke| match woke {
                 Woke::Yes => ExitCode::SUCCESS,
                 Woke::Off => WAKE_OFF.into(),
-                Woke::Refused => {
-                    // Not what Codex wrote about it: that may have anything in it.
-                    fails("Codex did not take the line for the session");
+                Woke::NotYet(why) => {
+                    fails(why);
                     WAKE_NOT_YET.into()
                 }
             })

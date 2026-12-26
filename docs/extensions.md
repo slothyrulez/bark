@@ -207,23 +207,28 @@ A session of Claude Code is woken by a hook, which waits at the node while the s
 a hook does not hear from bark that mail has come. Its extension can tell it, if the agent program has a way to put a line into
 a session that runs. `bark-codex` does, with `codex queue`, unless its user has turned that off.
 
-- **bark asks once whether it does: `wake --ask`.** After the first tool call of a session, its `bark mcp` asks the extension
-  of its agent program. With 0, `bark mcp` waits at the node for the mail of the session, and `who` tells other sessions that
-  a message wakes it. With anything else it does not wait, and the extension is never asked to wake. 3 says that it would, but
-  its user turned that off.
-- **5 is "not yet: ask again".** For an extension that needs something from the session before it can wake it. bark asks again
-  after a later tool call, at most once a minute. `wake` may end with it too, when what it needs is gone. Then `who` says no
-  longer that a message wakes the session, and bark asks `--ask` again when a minute is over. For that it needs a tool call
-  since it asked the last time, and one from before the `wake` counts too. When `--ask` then ends with 0, the mail that came
-  wakes the session. Do not end so if you never wake: bark would start you again for as long as the session works.
-- **A `wake` that does not start counts as 5.** An update may have taken the file away for a moment. Nobody was told, so bark
-  asks again in the same way. If the file still does not start then, bark asks no more in this `bark mcp`.
+After the first tool call of a session, its `bark mcp` asks the extension of its agent program whether it wakes sessions, with
+`wake --ask`. When mail comes, it has the extension wake the session, with `wake`. What bark does depends on how they end:
+
+| Ends with | `wake --ask` | `wake` |
+|---|---|---|
+| 0 | It wakes sessions. `bark mcp` waits at the node for mail, and `who` tells other sessions that a message wakes this one | The session was told. bark does not wake it again before it has listed its inbox: until then it knows that there is mail |
+| 3 | It would, but its user turned that off. bark asks no more | The same |
+| 5 | Not yet. bark asks again after a later tool call, at most once a minute | Not now. bark waits a minute for a tool call, and if none comes, it starts `wake` once more |
+| nothing in time | bark ends it, and asks again a minute later, also without a tool call. After ten times in a row it needs a later one | bark ends it. It may have told the session or not. As with 5, it starts `wake` once more if no tool call comes |
+| anything else | It does not wake sessions. bark asks no more | It could not, and that will not change by itself. The mail stays in the inbox, and only mail that comes later makes bark start `wake` again |
+
+- **5 is for what may pass:** the extension needs something from the session first, or the agent program did not answer it in
+  time. On a busy computer that says nothing about the next time. Do not end so if you never wake: bark would start you again
+  for as long as the session works.
+- **After a `wake` with 5, `who` says no longer that a message wakes the session.** If the second one ends with 5 too, or the
+  session called a tool meanwhile, bark goes back to `wake --ask`, as after a 5 from that. The mail that came does not count as
+  told: if the session has not listed it when `--ask` ends with 0, it wakes the session.
+- **A `wake` that does not start counts as 5.** An update may have taken the file away for a moment. For `wake --ask` it is a
+  no: if the file does not start then either, bark asks no more in this `bark mcp`.
 - **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds, as for
-  `--version` before it. If there is no answer by then, the computer may only have been busy: bark asks again a minute later, also
-  without a tool call. After ten times in a row without an answer it needs a later tool call, as with 5. When a signal ends
-  `bark mcp` meanwhile, bark does not end the extension: one that hangs then runs on.
-- **Any other answer is asked for once in each `bark mcp`.** A session that runs does not notice that waking was turned on later.
-  The next one does.
+  `--version` before it. When a signal ends `bark mcp` meanwhile, bark does not end the extension: one that hangs then runs on.
+- **A session that runs does not notice that waking was turned on later.** The next one does.
 - **Wake nobody before the user has said yes, and let them turn it off.** A session that is woken makes a turn, which its user
   pays for. The yes to a plan that says so is enough. A no stays when `setup --write` runs again. Off holds at once,
   also for sessions that are open: look at the switch each time that bark asks, and answer 3.
@@ -236,18 +241,15 @@ a session that runs. `bark-codex` does, with `codex queue`, unless its user has 
   as those of Codex do with `threadId`. It has the form of a UUID, and comes with `wake --ask` and with `wake`. When a call
   named none, or two calls named different ones, bark does not know which conversation to wake: it does not ask the extension,
   and wakes nobody. `who` then says no longer that a message wakes the session.
-- **0 means that the session was told.** Then bark does not ask again before the session has listed its inbox: until then it
-  knows that there is mail. After any other end but 3 and 5, the mail that came stays in the inbox, and only mail that comes
-  later makes bark ask again. After 3, bark does not ask any more.
 - **What it starts ends with it.** When `wake` ends, with 0 too, bark ends what it left running, as far as that has not left the
   extension's group of processes. So tell the session before you end, and leave that to no helper.
-- **Within 10 seconds.** Then bark ends the extension, and with it what the extension started, as for `state`. It may have told
-  the session already, or not. So bark waits a minute for a tool call of the session, and if none comes, it starts `wake` **once
-  more** for the same mail: telling a session twice must do no harm. For that minute `who` does not say that a message wakes the
-  session. If the second one says nothing either, only mail that comes later makes bark ask again.
+- **Within 10 seconds.** Then bark ends the extension, and with it what the extension started, as for `state`. The second
+  `wake` is for the same mail: **telling a session twice must do no harm.** For the minute before it `who` does not say that a
+  message wakes the session. If the session calls a tool in it, bark takes the mail for told. If the second one says nothing in
+  time either, only mail that comes later makes bark start `wake` again.
 - **When `bark mcp` ends, bark ends the extension too,** because the agent program closed it or ended it with a signal. The mail
   then wakes the session when it comes back, so here too it may be told twice.
-- **Give the agent program a limit of your own.** bark cannot end the extension when `bark mcp` is killed. And start it in the
+- **Give the agent program a limit of your own, and end with 5 when it is over.** bark cannot end the extension when `bark mcp` is killed. And start it in the
   group of the extension: bark ends that group, and what runs in another one goes on. In Rust, `tell` of `bark-client` does
   both. But when your own limit is over, it ends only the program that it started. If that is a launcher, which starts the real
   one, the real one goes on: then end that too.

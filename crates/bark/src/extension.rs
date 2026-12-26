@@ -356,7 +356,7 @@ fn clean(line: &str) -> String {
 pub enum Woke {
     Yes,
     No,
-    /// Not now, and perhaps later.
+    /// Not now, and perhaps later: it needs something first, or its agent program did not answer it in time.
     NotYet,
     /// Nothing in time. The computer may be busy just now, which says nothing about whether it wakes.
     Silent,

@@ -216,7 +216,7 @@ async fn wakes_while_it_can(seen: &Arc<Seen>, session: &Arc<Mutex<Session>>, age
                     return;
                 }
                 minds_signals = true;
-                wakes(seen, session, agent).await
+                wakes(seen, session, agent, &mut called).await
             }
             Some(woke) => woke,
             None => return,
@@ -231,16 +231,20 @@ async fn wakes_while_it_can(seen: &Arc<Seen>, session: &Arc<Mutex<Session>>, age
             continue;
         }
         // What the extension needs comes from the session, and one that calls nothing does nothing. Any call since
-        // it was asked counts, so after a `wake` there mostly was one.
+        // it was asked the last time counts.
         // The sender is in `seen`, so this does not fail.
         let _ = called.changed().await;
     }
 }
 
 /// Has the extension wake the session each time that mail has come. It ends with why that is over: it cannot for
-/// now, or not any more.
-async fn wakes(seen: &Seen, session: &Arc<Mutex<Session>>, agent: &AgentName) -> Woke {
-    let mut called = seen.called.subscribe();
+/// now, or not any more. `called` then tells of a call since it was asked the last time.
+async fn wakes(
+    seen: &Seen,
+    session: &Arc<Mutex<Session>>,
+    agent: &AgentName,
+    called: &mut Receiver<Option<RequestId>>,
+) -> Woke {
     let mut waiter = Waiter {
         session: Arc::clone(session),
         node: None,
@@ -262,14 +266,16 @@ async fn wakes(seen: &Seen, session: &Arc<Mutex<Session>>, agent: &AgentName) ->
         // would have the session woken twice.
         let mut _asking = seen.asking.lock().await;
         let mut woke = seen.asks(agent, extension::wake).await;
-        if woke == Some(Woke::Silent) {
+        if let Some(Woke::Silent | Woke::NotYet) = woke {
             // A server that ends does not wait for this.
             drop(_asking);
             // A session that was told calls a tool soon, to list its inbox. The sender is in `seen`, so only the
             // time makes this fail.
             let has_called = timeout(NOT_YET, called.changed()).await.is_ok();
             _asking = seen.asking.lock().await;
-            if !has_called {
+            if has_called {
+                called.mark_changed();
+            } else {
                 woke = seen.asks(agent, extension::wake).await;
             }
         }

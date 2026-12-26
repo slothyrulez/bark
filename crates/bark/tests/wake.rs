@@ -266,9 +266,8 @@ fn a_session_that_codex_refuses_to_wake_is_not_said_to_wake() {
 }
 
 /// After it said that it wakes, an update may take its file away for a moment, or leave one that cannot be started.
-/// What did not start has told nobody: others see that a message does not wake the session, and the mail that came
-/// wakes it once bark has asked again. For that the session need not call anything after the mail: it did after
-/// bark had asked the last time.
+/// What did not start has told nobody: others see that a message does not wake the session, and a minute later bark
+/// has it woken for the mail that came. For that the session need not call anything.
 #[test]
 fn a_wake_that_did_not_start_has_told_nobody_and_is_made_up_for() {
     let sessions = ["gone", "not to be run"].map(|case| {
@@ -277,7 +276,6 @@ fn a_wake_that_did_not_start_has_told_nobody_and_is_made_up_for() {
         let mut here = woken_by(&place, &extension);
         let mut api = other(&place);
         waits(&mut here, &mut api, Some(THREAD));
-        calls(&mut here, "who", &json!({}), Some(THREAD));
         let lies = extension.bark().with_file_name("bark-codex");
         let away = lies.with_file_name("away");
         std::fs::rename(&lies, &away).unwrap();
@@ -294,12 +292,52 @@ fn a_wake_that_did_not_start_has_told_nobody_and_is_made_up_for() {
     });
     for (case, _place, extension, _here, sent) in sessions {
         poll_until_for("the session to be woken", ASKED_AGAIN, || {
-            extension.asked().len() > 2
+            extension.asked().len() > 1
         });
         assert!(sent.elapsed() >= NOT_YET, "{case}: {:?}", sent.elapsed());
         let ask = extension.got("wake --ask", Some(THREAD));
         let wake = extension.got("wake", Some(THREAD));
-        assert_eq!(extension.asked(), [ask.clone(), ask, wake], "{case}");
+        assert_eq!(extension.asked(), [ask, wake], "{case}");
+    }
+}
+
+/// An idle session calls nothing, and its agent program may only have been slow just then. So bark has it woken once
+/// more by itself. When that cannot either, the mail is not taken for told, and nobody is promised that a message wakes
+/// the session.
+#[test]
+fn a_wake_that_cannot_for_now_is_repeated_once_when_the_session_calls_nothing() {
+    let sessions = [0, 5].map(|then| {
+        let place = Place::new();
+        let extension = StandIn::new("codex");
+        let mut here = woken_by(&place, &extension);
+        let mut api = other(&place);
+        waits(&mut here, &mut api, Some(THREAD));
+        extension.ends("wake", 5);
+        let sent = Instant::now();
+        sends(&mut api, "here", "1");
+        poll_until("the extension to end", || extension.woke() == ["5"]);
+        only_runs(&mut api, "here");
+        extension.ends("wake", then);
+        (then, place, extension, here, api, sent)
+    });
+    for (then, _place, extension, mut here, mut api, sent) in sessions {
+        poll_until_for("the session to be woken again", ASKED_AGAIN, || {
+            extension.woke().len() == 2
+        });
+        assert!(sent.elapsed() >= NOT_YET, "{then}: {:?}", sent.elapsed());
+        let ask = extension.got("wake --ask", Some(THREAD));
+        let wake = extension.got("wake", Some(THREAD));
+        assert_eq!(extension.asked(), [ask, wake.clone(), wake], "{then}");
+        assert_eq!(extension.woke(), ["5".to_owned(), then.to_string()]);
+        // One that was woken waits for mail again once it has listed, and the other one does not.
+        calls(&mut here, "inbox", &json!({}), Some(THREAD));
+        match then {
+            0 => listens(&mut api, "here"),
+            _ => {
+                std::thread::sleep(NEVER);
+                only_runs(&mut api, "here");
+            }
+        }
     }
 }
 
