@@ -2527,3 +2527,23 @@ async fn a_node_that_starts_again_tells_a_server_nothing_twice() {
     assert!(hears_nothing(&mut asked).await, "a second time");
     assert_eq!(inbox(&mut web).await.len(), 1, "it still waits there");
 }
+
+/// Who asks again has heard the last answer. When it then goes while it waits, that answer is not told again.
+#[tokio::test]
+async fn what_a_server_has_heard_stays_heard_when_it_goes_later() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let _web = node.session("/src/web").await;
+    let asked = asks(&node, "web", node.client().await).await;
+    let (mut api, _) = node.session("/src/api").await;
+    send(&mut api, "web", "hello", None).await;
+    let (server, heard) = in_time(asked).await.unwrap();
+    assert_eq!(heard, mail(&[("api", 1)]));
+    drop(api);
+    stands(&node, "api", Presence::Away).await;
+    let asked = asks(&node, "web", server).await;
+    asked.abort();
+    stands(&node, "web", Presence::Running).await;
+    let mut again = asks_at_once(node.client().await);
+    assert!(hears_nothing(&mut again).await, "a second time");
+}

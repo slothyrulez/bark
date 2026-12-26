@@ -468,7 +468,6 @@ impl Node {
                 self.listening.retain(|_, waiting| waiting.number != number);
                 // With its session, nothing is left to wake: the connection that waits for it ends.
                 self.listening.remove(&number);
-                self.woken.remove(&Woken::Server(number));
                 // Whoever tests it hears that from the end of the reply.
                 self.tests.remove(&number);
                 if let Some((woken, mailbox)) = self.told.remove(&number)
