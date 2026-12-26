@@ -23,9 +23,13 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 - **Use one OpenCode session in each folder.** OpenCode starts bark once for each folder, so its sessions in one folder share a
   mailbox.
 - In Codex, Antigravity and pi, each session has its own.
+- **In Codex, a new conversation in the same window is a new session,** with a mailbox of its own, for example after `/new`. This
+  is only so in Codex. Go back to the old conversation, and the agent has the old mailbox again. An agent that wants the old
+  name takes it with `rename`.
 - **When you go on with an old conversation, Codex and Antigravity get its mailbox back,** with the mail that waits there. pi,
-  Hermes and OpenCode do not tell bark which conversation it is: the next session of that program in the same folder gets the
-  mailbox, unless its name was chosen. Another window of pi keeps its own one while it is open.
+  Hermes and OpenCode do not tell bark which conversation it is, and bark cannot tell these three apart: the next session of any
+  of them in the same folder gets the mailbox, unless its name was chosen. A name that looks like one of bark's own, such as
+  `web-9` in the folder `web`, does not count as chosen. Another window of pi keeps its own one while it is open.
 
 ## Add bark
 

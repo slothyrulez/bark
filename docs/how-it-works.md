@@ -46,11 +46,17 @@ conversation, with `claude --resume` for example. A new session in the same fold
 that mail. If the old session does not come back, a new one gets its mailbox by taking its name with `rename`.
 
 - After `/clear`, or a new conversation in the same window, it is still the same session. Whoever goes on with any of its
-  conversations gets the mailbox.
-- If you go back to an older conversation in an open window, the session is in the mailbox of that one from then on, unless
-  another session has it. bark tells the agent its new name.
+  conversations gets the mailbox. Only in Codex, a new conversation in the same window is a new session, with a mailbox of its
+  own. Go back to the old conversation, and the agent has the old one again. An agent that wants the old name takes it with
+  `rename`.
+- If you go back to an older conversation in an open window, the session is in the mailbox of that one from then on. bark
+  tells the agent its new name.
+- If the same conversation is open twice, the first session has its mailbox. The second one stays in another, also when the
+  first ends, until its agent takes the name with `rename` or you resume the conversation again.
 - Some agent programs never say which conversation it is. There the next session of the same program in that folder gets the
-  mailbox and its mail, unless its name was chosen.
+  mailbox and its mail, unless its name was chosen. A chosen name that looks like one of bark's own, such as `web-9` in the
+  folder `web`, does not count as chosen. All programs that bark does not know count as one: the next session gets the mailbox
+  also if it is of another such program.
 
 If you move a session to the background with the left arrow, its mailbox goes along, and bark tells the agent. The old terminal
 only shows it from then on. If an agent uses bark from there again, it counts as another session of that folder.
