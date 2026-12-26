@@ -13,6 +13,7 @@ mod report;
 mod restart;
 mod service;
 mod setup;
+mod starter;
 mod words;
 
 use std::io::{self, Write as _};
