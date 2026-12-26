@@ -36,8 +36,8 @@ Queued:
   for tests@laptop: 1 message, since 5 min ago
 ```
 
-A pairing is `NEW` for a day. In brackets is the agent program of the last session in that mailbox: Claude Code, Codex or
-Antigravity. A program that this bark has no name for is shown by its word, as `--json` has it. Nothing is shown for a
+A pairing is `NEW` for a day. In brackets is the agent program of the last session in that mailbox: Claude Code, Codex,
+Antigravity or pi. A program that this bark has no name for is shown by its word, as `--json` has it. Nothing is shown for a
 session of another program or of an older bark, and nothing as long as the session has not said which program it is: it has
 its mailbox first, and says that a moment later. `--json` is [for other programs](other-programs.md).
 
@@ -122,7 +122,7 @@ laptop is not paired any more. Run `bark unpair` there too.
 ### `bark setup`
 
 Shows what bark needs in the agent programs on this computer: in Claude Code one server and some hooks, in Codex one
-server, in Antigravity one server and one hook. It changes nothing without an option.
+server, in Antigravity one server and one hook, in pi one file. It changes nothing without an option.
 
 - `bark setup --write` adds it
 - `bark setup --remove` takes it out again
@@ -131,7 +131,7 @@ server, in Antigravity one server and one hook. It changes nothing without an op
   it is, and leaves a program alone that only has such a name. A name that no part has gets the list of the programs with
   such a name that lie next to bark
 
-Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity. bark asks
+Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity, pi. bark asks
 each part what it would do, and gives it ten seconds and 16 KiB for the answer. Where bark is in already, that is one line,
 and one more for Codex: whether bark wakes its sessions. For each other one it shows the plan of its part, under the name of
 the agent program if there is more than one. An agent program that is not on this computer is not spoken of, unless none is:
@@ -342,6 +342,7 @@ Runs the node, which keeps and delivers the messages. You do not need it: a sess
 ### `bark mcp`
 
 Gives one session its tools. Claude Code starts it. For [other agents](other-agents.md) you name it in their configuration.
+An extension can say [which session it is for](extensions.md#which-session-a-server-is-for).
 
 ### `bark hook`
 
@@ -483,6 +484,97 @@ It asks `agy` for its version and nothing else, and reads the two files that `se
 in it, and nothing that `agy` prints but the number of its version. It never fails and waits for no file. One that is longer
 than 4 MiB it does not look at, and says so. Where a server or a hook leads to this bark through a link it says so, `by another
 path`: `setup` compares the paths as they are written, and would replace it.
+
+### `bark-pi setup`
+
+The part for pi is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup pi` starts it
+alone, with the same options. It shows what bark needs in pi: one file, `extensions/bark.js` in pi's folder. pi loads it by itself, in
+every project, unless something [keeps it from that](#what-keeps-pi-from-the-file). The file gives each session bark's server, and tells the server which session it is for. It changes nothing
+without an option.
+
+- `bark-pi setup --write` writes the file
+- `bark-pi setup --remove` takes it out again, and a server `bark` in pi's `mcp.json`, if that is one of a bark
+- `--bark PATH` names the bark that pi shall start, with its full path, if it is not the one next to `bark-pi`.
+  `--remove` needs no bark
+
+```
+$ bark-pi setup
+bark needs a file in pi. Nothing has changed yet.
+
+The file, /home/you/.pi/agent/extensions/bark.js:
+
+// bark's part in pi: it gives each session bark's server, and tells the server which session it is for.
+…
+pi loads it by itself, and it gives each session bark's server.
+```
+
+It shows the whole file, which is left out here.
+
+**A server `bark` in `mcp.json` goes when the file comes.** Earlier versions of these pages told you to write one. It comes before the
+file, and with it bark does not hear which session it is for: a session that you go on with then may not get its mailbox back. The
+plan names it. `--write` writes the file first and then has `pi mcp remove bark` take the entry out, so there is no moment without
+bark. A project whose `.pi/mcp.json` turns `bark` off with `enabled` alone needs that entry: pi drops such a line when there is
+nothing for it to turn off, and bark runs there too. Give the line a `command` and `args` of its own, then it holds. bark does not
+know your projects, so the plan says it each time. pi keeps the rest of `mcp.json`, but writes some numbers and short lists in another way. Afterwards setup looks into the file
+and goes by that, not by what pi says about its work, and it looks at its own file once more. If the entry is still there, or the file
+is not, it says so and ends with 1.
+
+It does so with an entry of any bark: its program has the name `bark`, whichever path it has, and `mcp` is its only argument. If that
+is another bark than the one for the file, the plan says so. In these cases it changes nothing, says why and ends with 1:
+
+- The server `bark` in `mcp.json` is not bark's: its program has another name, or gets something else than `mcp`. Give it another
+  name there. `--remove` leaves it alone, names it and ends with 0
+- It is a bark's, but has something that would be lost, such as `env` or another `exposure`. `bark setup pi --remove` takes such
+  an entry out
+- `mcp.json` is not what pi keeps there: not JSON, no file but a folder or a pipe, or longer than 64 MiB. pi does not take
+  comments in it either
+- There is a `bark.js` that bark did not write. bark knows its own by the whole text, so one that you have changed is yours, and
+  `--remove` leaves it alone too. Move it out of that folder: under another name there, pi loads both, and only one can give it a
+  server `bark`. A file of bark for a bark in another place is replaced, and setup says so
+- `bark.js` is a link, and what it leads to would have to change. `--remove` takes the link away and leaves the other file
+- Something [keeps pi from the file](#what-keeps-pi-from-the-file), or may do so
+
+If you turned the server off in `mcp.json`, with `enabled`, it stays off: setup says so and ends with 3.
+
+It goes to the folder that `PI_CODING_AGENT_DIR` names, or to `~/.pi/agent`. It does not look into the `.pi/mcp.json` of a project.
+
+Without a `pi`, `setup` ends with 4, unless all is there. `--write` then ends with 1. `--remove` takes the file out. Only pi itself
+takes a server out of `mcp.json`, so if that has one of bark, `--remove` names the file and ends with 1. The numbers mean the
+same as for [`bark-codex setup`](#bark-codex-setup). It takes the first `pi` in a part of the `PATH` that is a full path, never
+one that lies in the folder where you stand, and starts it from `/`. `bark-pi --version` says which one this is.
+
+**`pi mcp list` does not show bark**: it does not load files such as this one. In a window, `/mcp` shows it, and `bark.js` is among the
+extensions when pi starts. With `pi --no-mcp`, pi says at each start that the file has a fault. `-builtin:mcp` in `extensions` of pi's
+`settings.json` turns off all of MCP in pi, and so bark too: setup does not look for that.
+
+#### What keeps pi from the file
+
+For some reasons pi passes over files in that folder. Then a server that works must not go, and setup does not say that bark is in
+pi. It knows the reasons that pi 1.11.0 has, and names the file that is in the way. Where it cannot say for sure that pi loads
+`bark.js`, it counts as not loaded:
+
+- An `index.ts` or `index.js` right in `extensions/`: pi loads only that one. Move it into a folder of its own in there
+- A `package.json` there with files in `pi.extensions`: pi loads only those. Add `./bark.js` to them
+- A `.gitignore`, `.ignore` or `.fdignore` there with a line that fits `bark.js`. Add the line `!bark.js` at its end
+- An entry in `extensions` of pi's `settings.json` that turns files off by a pattern, or one with `*` or `?` and no sign before it:
+  pi then leaves out what it does not fit. bark does not work out what such signs fit. Add `+extensions/bark.js` to that list
+- One of the two JSON files is not JSON
+
+If `settings.json` turns off `bark.js` by its name, as `pi config` does it, that is your word: setup says so, changes nothing and
+ends with 3.
+
+### `bark-pi state`
+
+Says which pi is installed, how bark's file stands in it and whether something keeps pi from it, and whether `mcp.json` has a server `bark` besides. `bark report` asks
+for it, with `--bark PATH` naming itself; you do not need it. Without pi it says `agent: not found` and nothing more.
+`bark-pi --version` says which one this is.
+
+```
+$ bark-pi state
+agent: 1.11.0
+File: starts this bark
+Server in the settings: none
+```
 
 ## Tools
 

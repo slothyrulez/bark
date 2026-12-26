@@ -1,7 +1,7 @@
 # Extensions
 
 bark passes messages. What it has to know about one agent program, such as Claude Code or Codex, is in a program of its own: an
-extension. `bark-claude`, `bark-codex` and `bark-agy` come with bark. This page says what bark expects of one, for whoever
+extension. `bark-claude`, `bark-codex`, `bark-agy` and `bark-pi` come with bark. This page says what bark expects of one, for whoever
 writes another.
 
 ## Where it lies and what it is called
@@ -183,6 +183,23 @@ agent: 0.180.0
 Server: missing
 Waking: off
 ```
+
+## Which session a server is for
+
+`bark mcp` gives one session its tools and its mailbox. A session that goes on later is to find its mailbox again, so bark has to
+know which one it is. Claude Code says that by itself. For another agent program its extension can have two variables set, only for
+the server and not for the agent program itself:
+
+| Variable | What it says |
+|---|---|
+| `BARK_CONVERSATION` | The id of the session, at most 100 bytes, the same when somebody goes on with that session. Empty, if you cannot tell |
+| `BARK_WINDOW` | `true`, if somebody sits in a window of this session. Then it has its mailbox at once. With anything else, or without it, it gets one with the first call of a tool, so that a script does not take the mailbox of a session that is closed for now |
+
+- **With `BARK_CONVERSATION`, also an empty one, nothing counts that Claude Code says.** An agent program that somebody starts in
+  a terminal of Claude Code has the variables of that session, and hands them on to its servers. `BARK_WINDOW` alone does nothing.
+- **It is a hint and proves nothing.** Every program can set it. A session gets only a mailbox that no other one uses.
+- **Look at the id before you hand it on.** Some agent programs read it from a file that somebody else may have written, or run
+  what a variable of a server starts with.
 
 ## `wake`
 

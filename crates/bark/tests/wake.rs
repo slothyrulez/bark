@@ -674,7 +674,7 @@ fn another_process_cannot_wait_for_the_mail_of_a_session() {
 /// they say so at once, those that know the question with 3, and do nothing for it.
 #[test]
 fn the_extensions_of_this_bark_say_at_once_that_they_do_not_wake() {
-    for agent in ["claude", "codex", "agy"] {
+    for agent in ["claude", "codex", "agy", "pi"] {
         let home = tempfile::tempdir().unwrap();
         let mut asks = Command::new(extension(agent));
         asks.args(["--bark", BARK, "wake", "--ask", "--thread", THREAD]);
