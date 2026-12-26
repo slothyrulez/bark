@@ -1190,3 +1190,97 @@ async fn a_clock_that_was_ahead_breaks_nothing() {
         }
     }
 }
+
+/// Nothing says so but the row: an end has a time, and an end that nobody noted is none.
+#[tokio::test]
+async fn an_open_message_with_the_state_of_an_ended_one_breaks_the_history() {
+    for (table, id) in [("outbox", 0), ("inbox", 1)] {
+        let mut here = Here::new().await;
+        let sent = message((1, "web"), (2, "db"));
+        let came = message((2, "db"), (1, "api"));
+        let ids = [
+            here.queue(START, &sent, EXPIRY_MAX).await,
+            here.handed(START, &came, EXPIRY_MAX).await,
+        ];
+        let sql = format!("UPDATE {table} SET state = 'acked'");
+        let here = here.edited(&sql).await;
+        here.differs(ids[id], Why::Changed, &sql).await;
+    }
+}
+
+/// It never came into the mailbox, so its end is the outbox's own.
+#[tokio::test]
+async fn the_end_of_a_message_here_that_was_refused_is_compared() {
+    for change in ["ended_at = ended_at + 1", "reason = 'unpaired'"] {
+        let mut here = Here::new().await;
+        let id = here
+            .queue(START, &message((1, "web"), (1, "api")), EXPIRY_MAX)
+            .await;
+        let store = here.at(START + 1);
+        store.refused(&key(1), id, Refusal::TooLarge).await.unwrap();
+        here.is_whole().await;
+        let sql = format!("UPDATE outbox SET {change}");
+        let here = here.edited(&sql).await;
+        here.differs(id, Why::Changed, &sql).await;
+    }
+}
+
+/// A day less than 30, for a clock that was ahead by less than that.
+#[tokio::test]
+async fn a_message_that_was_taken_out_is_missed_for_29_days() {
+    let mut here = Here::new().await;
+    let id = here
+        .queue(START, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+        .await;
+    let store = here.at(START);
+    store.refused(&key(2), id, Refusal::TooLarge).await.unwrap();
+    let mut here = here.edited("DELETE FROM outbox").await;
+    for at in [START, START + 29 * DAY - 1] {
+        here.at(at);
+        here.differs(id, Why::Missing, &at.to_string()).await;
+    }
+    here.at(START + 29 * DAY);
+    here.is_whole().await;
+}
+
+/// And nothing happened since then that would show it.
+#[tokio::test]
+async fn a_message_from_a_clock_that_was_ahead_is_forgotten_quietly() {
+    for ahead in [DAY / 2, 400 * DAY] {
+        let mut here = Here::new().await;
+        let id = here
+            .queue(START + ahead, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+            .await;
+        let store = here.at(START + ahead);
+        store.refused(&key(2), id, Refusal::TooLarge).await.unwrap();
+        here.at(START).sweep().await.unwrap();
+        here.is_whole().await;
+        here.at(START + 30 * DAY).sweep().await.unwrap();
+        assert_eq!(here.store.tracks(&key(1), None, 9).await.unwrap(), []);
+        assert_eq!(here.entries().await.len(), 2, "the history still has it");
+        here.is_whole().await;
+    }
+}
+
+/// bark had no history at first. A message from then has no steps, and that is no fault.
+#[tokio::test]
+async fn a_message_from_before_the_history_needs_no_steps() {
+    let first = 1_798_070_400_000_u64;
+    for (at, is_whole) in [(first - 1, true), (first, false)] {
+        let mut here = Here::new().await;
+        let id = here
+            .queue(at, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+            .await;
+        let sql = "DELETE FROM history;
+            UPDATE history_ends SET last = 0, last_hash = zeroblob(32)";
+        let mut here = here.edited(sql).await;
+        here.at(at);
+        match is_whole {
+            true => here.is_whole().await,
+            false => {
+                here.differs(id, Why::Extra, "the first with a history")
+                    .await
+            }
+        }
+    }
+}
