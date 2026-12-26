@@ -14,10 +14,19 @@
 **What it does not do**
 
 - It does not protect you from programs that run **as your own user**. They can read the keys, as they can read your files.
-- It proves which **machine** a message is from. The name of the **session** is what that machine says.
+- It proves which **machine** a message is from. The name of the **session** is what that machine says. Through bark's tools a
+  session writes only in its own name. But one that can run commands runs them as you, so it can also write in the name of
+  another session on that machine.
 - It cannot stop an agent from believing what it reads. It says where a text is from, not whether it is true.
 - Anybody who can reach the port for invites can spoil an open invite. They cannot pair. You invite again.
 
-`bark log` shows what happened to each message in the last 30 days, never what it said. `bark log --check` finds
-damage in that history, or a careless change. It does not find a change by a program that runs as your user and makes the whole
-history fit again.
+`bark log` shows what happened to each message in the last 30 days, never what it said. bark also keeps a history of these
+steps, in which each one is tied to the one before it. `bark log --check` looks whether that history is whole, and whether
+`bark log` shows the same messages, with the same names and steps. So it finds damage, and a careless change of either
+one. It does not find
+
+- a change by a program that runs as your user and makes everything fit again, or that empties all of it
+- another size of a message, another message that it answers, or another reason why one ran out: the history does not have these
+- a time in `bark log` that is too early. bark itself sets times back that your clock wrote while it was ahead
+- a message that somebody put in or took out, where the history has no step left that would show it. It drops its steps after
+  30 days, and a clock that was wrong can hide more
