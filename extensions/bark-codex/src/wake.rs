@@ -37,12 +37,13 @@ const _: () = assert!(
 pub struct Switch(PathBuf);
 
 /// How it stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Waking {
     On,
     Off,
-    /// The file is there, and says neither. Then bark wakes nobody.
-    Odd,
+    /// Something is there, and bark does not know what somebody meant by it. Then it wakes nobody. With the
+    /// reason, for after the path.
+    Odd(String),
 }
 
 impl Switch {
@@ -51,33 +52,50 @@ impl Switch {
         Ok(Self(setup::folder(place)?.join("bark.toml")))
     }
 
-    /// What the file holds, if it is there. `Err` for one that cannot be read or understood.
+    /// What the file holds, if it is there. Only one that bark may replace: it must not wake with a file that it
+    /// cannot turn off. `Err` with the reason for any other, which is somebody's.
     fn holds(&self) -> std::result::Result<Option<toml::Table>, String> {
         /// bark writes a few lines.
         const LONGEST: u64 = 4096;
-        setup::table(&self.0, LONGEST)
+        if self.0.is_symlink() {
+            return Err("is a link".into());
+        }
+        let all = setup::table(&self.0, LONGEST)?;
+        match all.iter().flat_map(toml::Table::keys).all(|key| key == KEY) {
+            true => Ok(all),
+            false => Err("holds more than bark writes".into()),
+        }
     }
 
     pub fn stands(&self) -> Waking {
         let says = match self.holds() {
             Ok(None) => Some(BY_ITSELF),
             Ok(Some(all)) => all.get(KEY).and_then(toml::Value::as_bool),
-            Err(_) => None,
+            Err(why) => return Waking::Odd(why),
         };
         match says {
             Some(true) => Waking::On,
             Some(false) => Waking::Off,
-            None => Waking::Odd,
+            None => Waking::Odd("does not say whether it may".into()),
         }
     }
 
-    /// Why the file is left alone, if it must be: what bark did not write is somebody's.
+    /// Why the file is left alone, if it must be, for after its path.
     pub fn stays(&self) -> Option<String> {
-        let ours = |all: &toml::Table| all.keys().all(|key| key == KEY);
-        match self.holds() {
-            Ok(all) if all.as_ref().is_none_or(ours) => None,
-            _ => Some(format!("{} holds more than bark writes", self.shown())),
+        self.holds().err()
+    }
+
+    /// Turns it off, whatever else is wrong with Codex or with bark. `false` when the file is somebody's: it
+    /// stays, and wakes nobody either.
+    pub fn turn_off(&self) -> Result<bool> {
+        let is_ours = self.stays().is_none();
+        // Without the folder there is no Codex, and bark makes none.
+        let nothing_to_do =
+            self.stands() == Waking::Off && self.0.parent().is_some_and(|it| !it.exists());
+        if is_ours && !nothing_to_do {
+            self.turn(false)?;
         }
+        Ok(is_ours)
     }
 
     /// Another file takes its place, so that a session that asks meanwhile finds one or the other.
@@ -97,16 +115,18 @@ impl Switch {
         })?)
     }
 
-    /// Deletes it, and says so if it stays.
+    /// Deletes it, and says so, or why it stays. Nothing when there is none.
     pub fn remove(&self) -> Result<String> {
         if let Some(why) = self.stays() {
-            return Ok(format!("{why}, so it stays.\n"));
+            let file = self.shown();
+            return Ok(format!(
+                "{file} {why}, so it stays. bark wakes nobody with it.\n"
+            ));
         }
         match fs::remove_file(&self.0) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                Err(self.failed("delete", &error).into())
-            }
-            _ => Ok(String::new()),
+            Ok(()) => Ok(format!("Waking is off: {} is deleted.\n", self.shown())),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+            Err(error) => Err(self.failed("delete", &error).into()),
         }
     }
 
@@ -116,10 +136,7 @@ impl Switch {
     }
 
     fn failed(&self, what: &str, error: &std::io::Error) -> String {
-        format!(
-            "cannot {what} {}: {error}",
-            bark_client::shown::path(&self.0)
-        )
+        format!("cannot {what} {}: {error}", self.shown())
     }
 }
 

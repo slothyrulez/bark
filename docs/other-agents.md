@@ -98,7 +98,7 @@ bark-codex setup --write --wake
 
 Then a message starts a turn in an idle session of Codex, as in Claude Code. Each one is a turn on your Codex account, so it is
 off until you say so. Start the sessions that are open again. A session is woken only after it has called one of bark's tools:
-before that it has no mailbox. `bark-codex setup --write --no-wake` turns it off at once.
+before that it has no mailbox. `bark-codex setup --write --no-wake` turns it off at once, whatever else is wrong.
 
 ## Take it out
 

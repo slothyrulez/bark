@@ -4,7 +4,7 @@
 use std::fs;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use bark_client::{ASK_SLACK, WAKE_OFF, WAKE_PATIENCE};
@@ -87,6 +87,22 @@ fn it_has_codex_keep_one_constant_line_for_the_conversation() {
     assert_eq!(user.calls(), Some(queued("no place")));
     // What Codex prints goes nowhere.
     assert!(ran.stdout.is_empty() && ran.stderr.is_empty(), "{ran:?}");
+}
+
+/// Its own input may be the one of bark's server, which never ends while the session is open.
+#[test]
+fn codex_gets_no_input() {
+    let user = User::new("cat");
+    let mut wakes = user.command(&["--thread", THREAD]);
+    let mut wakes = wakes.stdin(Stdio::piped()).spawn().unwrap();
+    let _open = wakes.stdin.take();
+    let started = Instant::now();
+    assert_eq!(ended_within(&mut wakes, LIMIT).code(), Some(0));
+    assert!(
+        started.elapsed() < WAKE_PATIENCE / 2,
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 /// The entry of bark's server names the place of a Codex that is kept somewhere else, so it is in the

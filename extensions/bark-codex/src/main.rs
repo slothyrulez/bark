@@ -11,6 +11,8 @@ use std::process::ExitCode;
 use bark_client::{EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, WAKE_OFF, shown};
 use clap::{Parser, Subcommand};
 
+use setup::Said;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// The part of bark that belongs to Codex.
@@ -38,7 +40,7 @@ enum Command {
         /// Have bark start a turn in an idle session when mail comes for it, on your account. Off without it.
         #[arg(long, requires = "write")]
         wake: bool,
-        /// Turn that off again.
+        /// Turn that off again. This changes nothing else, and needs no Codex.
         #[arg(long, requires = "write", conflicts_with = "wake")]
         no_wake: bool,
     },
@@ -64,13 +66,19 @@ fn main() -> ExitCode {
             return ExitCode::from(u8::from(error.use_stderr()));
         }
     };
-    let done = match command {
+    let ended = match command {
         Command::Setup {
             write,
             remove,
             wake,
             no_wake,
-        } => run(bark, write, remove, (wake || no_wake).then_some(wake)),
+        } => match (remove, no_wake) {
+            // Also without a bark: whoever deleted the program first still gets its entry out of Codex.
+            (true, _) => setup::remove(bark.as_deref()).and_then(done),
+            // Neither does it need one for this.
+            (_, true) => setup::turn_off().and_then(done),
+            _ => run(bark, write, wake),
+        },
         Command::Wake { ask, thread } => {
             wake::wake(thread.as_deref(), ask).map(|woken| match woken {
                 true => ExitCode::SUCCESS,
@@ -84,21 +92,16 @@ fn main() -> ExitCode {
             say(&said, ExitCode::SUCCESS)
         }
     };
-    match done {
+    match ended {
         Ok(code) => code,
         Err(error) => {
-            let _ = writeln!(io::stderr(), "bark: {error}");
+            fails(error.as_ref());
             ExitCode::FAILURE
         }
     }
 }
 
-/// `wake` is what somebody said about waking, if anything.
-fn run(bark: Option<PathBuf>, write: bool, remove: bool, wake: Option<bool>) -> Result<ExitCode> {
-    if remove {
-        // Also without a bark: whoever deleted the program first still gets its entry out of Codex.
-        return say(&setup::remove(bark.as_deref())?, ExitCode::SUCCESS);
-    }
+fn run(bark: Option<PathBuf>, write: bool, wake: bool) -> Result<ExitCode> {
     let bark = match bark {
         Some(bark) => bark,
         None => beside()?,
@@ -106,7 +109,7 @@ fn run(bark: Option<PathBuf>, write: bool, remove: bool, wake: Option<bool>) -> 
     // How it ends when it only shows tells bark what writing would do.
     match setup::setup(write, &bark, wake) {
         Ok(said) if said.same && !write => say(&said.text, NOTHING_TO_DO.into()),
-        Ok(said) => say(&said.text, ExitCode::SUCCESS),
+        Ok(said) => done(said),
         // Not "is not installed": somebody may reach theirs in another way, and then `--write` fails as well.
         Err(error) if !write && error.is::<setup::NotInstalled>() => say(
             "bark finds no Codex: `codex` is not on the PATH.\n",
@@ -114,6 +117,22 @@ fn run(bark: Option<PathBuf>, write: bool, remove: bool, wake: Option<bool>) -> 
         ),
         Err(error) => Err(error),
     }
+}
+
+/// What was done is said also when something beside it failed.
+fn done(said: Said) -> Result<ExitCode> {
+    let code = say(&said.text, ExitCode::SUCCESS)?;
+    for error in &said.failed {
+        fails(error.as_ref());
+    }
+    Ok(match said.failed[..] {
+        [] => code,
+        _ => ExitCode::FAILURE,
+    })
+}
+
+fn fails(error: &dyn std::error::Error) {
+    let _ = writeln!(io::stderr(), "bark: {error}");
 }
 
 fn say(text: &str, code: ExitCode) -> Result<ExitCode> {

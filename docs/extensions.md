@@ -168,7 +168,8 @@ a session that runs. `bark-codex` does, with `codex queue`, when its user has tu
   when `bark mcp` ends meanwhile, because the agent program closed it or ended it with a signal. The mail then wakes the
   session when it comes back, so a session may be told twice. bark cannot end the extension when `bark mcp` is killed. So give
   the agent program a limit of your own. And start it in the group of the extension: bark ends that group, and what runs in
-  another one goes on. In Rust, `tell` of `bark-client` does both.
+  another one goes on. In Rust, `tell` of `bark-client` does both. But when your own limit is over, it ends only the program
+  that it started. If that is a launcher, which starts the real one, the real one goes on: then end that too.
 - **A `bark mcp` whose extension wakes ends on `HUP`, `INT` and `TERM`,** also when it was started with one of them ignored, as
   `nohup` does. Every other one leaves the signals as they were.
 

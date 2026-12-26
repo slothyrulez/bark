@@ -54,15 +54,35 @@ enum Server {
 pub struct Said {
     pub text: String,
     pub same: bool,
+    /// What went wrong beside that. The server and the switch are two changes, and one may fail alone.
+    pub failed: Vec<Box<dyn std::error::Error>>,
+}
+
+/// Whether Codex starts the server, without which nobody is woken.
+#[derive(Clone, Copy)]
+enum Serves {
+    Yes,
+    /// It is turned off in Codex.
+    Off,
+    /// Setup has only shown it.
+    NotYet,
 }
 
 impl Said {
     fn change(text: String) -> Self {
-        Self { text, same: false }
+        Self {
+            text,
+            same: false,
+            failed: vec![],
+        }
     }
 
     fn same(text: String) -> Self {
-        Self { text, same: true }
+        Self {
+            text,
+            same: true,
+            failed: vec![],
+        }
     }
 }
 
@@ -78,9 +98,23 @@ impl std::fmt::Display for NotInstalled {
 
 impl std::error::Error for NotInstalled {}
 
-/// Takes bark out of Codex, and says what came of it. With a bark only if somebody named one: the entry goes
-/// whichever bark it starts.
-pub fn remove(program: Option<&Path>) -> Result<String> {
+/// Takes bark out of Codex, and says what came of it. The switch goes first, and whatever becomes of the rest:
+/// nobody shall have to mend something before bark stops waking.
+pub fn remove(program: Option<&Path>) -> Result<Said> {
+    let place = place()?;
+    let mut said = Said::change(String::new());
+    let mut note = |done: Result<String>| match done {
+        Ok(text) => said.text.push_str(&text),
+        Err(error) => said.failed.push(error),
+    };
+    note(Switch::at(place.as_deref())?.remove());
+    note(takes_out(program, place.as_deref()));
+    Ok(said)
+}
+
+/// The part of `remove` about the server. With a bark only if somebody named one: the entry goes whichever bark
+/// it starts.
+fn takes_out(program: Option<&Path>, place: Option<&str>) -> Result<String> {
     if let Some(program) = program {
         // bark always names itself, so the way without a bark is said as it can be typed.
         let why = |error| {
@@ -88,17 +122,15 @@ pub fn remove(program: Option<&Path>) -> Result<String> {
         };
         checked(program).map_err(why)?;
     }
-    let place = place()?;
     let agent = self::program()?;
-    let found = || server(&agent, None, place.as_deref());
-    let switch = Switch::at(place.as_deref())?;
+    let found = || server(&agent, None, place);
     if found()? == Server::Missing {
-        return Ok(format!("bark is not in Codex.\n{}", switch.remove()?));
+        return Ok("bark is not in Codex.\n".into());
     }
     codex(&agent, &REMOVE)?;
     if found()? != Server::Missing {
         // Another file is named for it only when the user's is seen to have none.
-        let settings = settings(place.as_deref())?;
+        let settings = settings(place)?;
         let gone = matches!(settings.try_exists(), Ok(false)) || entry(&settings) == Ok(None);
         if !gone {
             return Err(still("in", &REMOVE));
@@ -110,53 +142,76 @@ pub fn remove(program: Option<&Path>) -> Result<String> {
         )
         .into());
     }
-    Ok(format!(
-        "bark is no longer in Codex. Sessions that are open now keep it until they end.\n{}",
-        switch.remove()?
-    ))
+    Ok("bark is no longer in Codex. Sessions that are open now keep it until they end.\n".into())
+}
+
+/// Turns waking off and does nothing else, so neither Codex nor a bark has to be there. Then says how it stands.
+pub fn turn_off() -> Result<Said> {
+    let switch = Switch::at(place()?.as_deref())?;
+    let is_ours = switch.turn_off()?;
+    let mut said = Said::change(waking(&switch, Serves::NotYet));
+    if !is_ours {
+        said.text.push_str("That file stays as it is.\n");
+    }
+    Ok(said)
 }
 
 /// Shows what bark needs in Codex, or adds it, and says what came of it. Then whether bark wakes a session, after
-/// `wake` has turned that on or off: only when the server is there, which does it.
-pub fn setup(write: bool, program: &Path, wake: Option<bool>) -> Result<Said> {
+/// it has turned that on if it was asked to: only when the server is there, which does it.
+pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
     // Before all else: only Codex keeps its servers, so without it there is nothing to say or to do, whatever
     // else is wrong. Looked for once, and then started by this path.
     let agent = self::program()?;
     let place = place()?;
     let place = place.as_deref();
     let switch = Switch::at(place)?;
-    if wake.is_some()
-        && let Some(why) = switch.stays()
-    {
-        return Err(format!("{why}, so nothing changed").into());
+    if wake && let Some(why) = switch.stays() {
+        return Err(format!("{} {why}, so nothing changed", switch.shown()).into());
     }
-    let mut said = serves(&agent, place, write, program)?;
-    if let Some(on) = wake {
-        switch.turn(on)?;
-    }
-    said.text.push_str(&match switch.stands() {
-        Waking::On => "bark wakes an idle Codex session when mail comes for it. Each time is a turn on your \
-            account. `bark-codex setup --write --no-wake` turns that off.\n"
-            .into(),
-        Waking::Off => format!(
-            "bark does not wake a Codex session: it sees its mail when it calls `inbox`. `bark-codex setup \
-            --write --wake` turns that on, in {}.\n",
-            switch.shown()
-        ),
-        Waking::Odd => format!(
-            "bark does not wake a Codex session: {} does not say whether it may.\n",
-            switch.shown()
-        ),
-    });
-    if wake == Some(true) {
-        said.text
-            .push_str("Sessions that are open now must be started again for that.\n");
+    let (mut said, serves) = serves(&agent, place, write, program)?;
+    let turned = if wake { switch.turn(true) } else { Ok(()) };
+    said.text.push_str(&waking(&switch, serves));
+    match turned {
+        Err(error) => said.failed.push(error),
+        Ok(()) if wake && matches!(serves, Serves::Yes) => said
+            .text
+            .push_str("Sessions that are open now must be started again for that.\n"),
+        Ok(()) => {}
     }
     Ok(said)
 }
 
+/// Whether bark wakes a session, and what is missing if it would.
+fn waking(switch: &Switch, serves: Serves) -> String {
+    let file = switch.shown();
+    match (switch.stands(), serves) {
+        (Waking::On, Serves::Yes) => {
+            "bark wakes an idle Codex session when mail comes for it. Each time is a turn on your account. \
+            `bark-codex setup --write --no-wake` turns that off.\n"
+                .into()
+        }
+        (Waking::On, Serves::Off) => {
+            "Waking is turned on, but bark's server is turned off in Codex, so bark wakes no session.\n"
+                .into()
+        }
+        (Waking::On, Serves::NotYet) => {
+            "Waking is turned on, for when bark's server is in Codex as shown above.\n".into()
+        }
+        (Waking::Off, _) => format!(
+            "bark does not wake a Codex session: it sees its mail when it calls `inbox`. `bark-codex setup \
+            --write --wake` turns that on, in {file}.\n"
+        ),
+        (Waking::Odd(why), _) => format!("bark does not wake a Codex session: {file} {why}.\n"),
+    }
+}
+
 /// The part of `setup` about the server.
-fn serves(agent: &Path, place: Option<&str>, write: bool, program: &Path) -> Result<Said> {
+fn serves(
+    agent: &Path,
+    place: Option<&str>,
+    write: bool,
+    program: &Path,
+) -> Result<(Said, Serves)> {
     let program = checked(program)?;
     let found = || server(agent, Some(program), place);
     let settings = settings(place)?;
@@ -164,14 +219,17 @@ fn serves(agent: &Path, place: Option<&str>, write: bool, program: &Path) -> Res
     let replaced = match found()? {
         Server::Missing => None,
         Server::Current { enabled: true } => {
-            return Ok(Said::same("bark is already in Codex.\n".into()));
+            return Ok((
+                Said::same("bark is already in Codex.\n".into()),
+                Serves::Yes,
+            ));
         }
         Server::Current { enabled: false } => {
             // Codex reads more files than the user's, and any of them may say it.
             let off = toml::Value::Boolean(false);
             let off = |entry: &toml::Table| entry.get("enabled") == Some(&off);
             // Setup does not turn it on: somebody turned it off.
-            return Ok(Said::same(match entry(&settings) {
+            let said = match entry(&settings) {
                 Ok(Some(entry)) if off(&entry) => format!(
                     "bark is already in Codex, but turned off there: its server has `enabled = false` in \
                     {file}.\n"
@@ -184,7 +242,8 @@ fn serves(agent: &Path, place: Option<&str>, write: bool, program: &Path) -> Res
                     "bark is already in Codex, but turned off. bark cannot tell whether {file} says so, \
                     which {why}.\n"
                 ),
-            }));
+            };
+            return Ok((Said::same(said), Serves::Off));
         }
         Server::Old { command } => {
             if let Some(why) = stays(&settings, &command) {
@@ -200,7 +259,8 @@ fn serves(agent: &Path, place: Option<&str>, write: bool, program: &Path) -> Res
     };
     let add = add(program, place);
     if !write {
-        return Ok(Said::change(plan(&add, replaced.as_deref(), &file)));
+        let plan = plan(&add, replaced.as_deref(), &file);
+        return Ok((Said::change(plan), Serves::NotYet));
     }
     codex(agent, &add)?;
     let now = found()?;
@@ -225,11 +285,12 @@ fn serves(agent: &Path, place: Option<&str>, write: bool, program: &Path) -> Res
         let command = said(&command, true);
         format!(", in place of the one that started {command}")
     });
-    Ok(Said::change(format!(
+    let said = format!(
         "bark is in Codex now{}. New sessions have its tools, and sessions that were open before \
         must be started again.\n",
         replaced.unwrap_or_default()
-    )))
+    );
+    Ok((Said::change(said), Serves::Yes))
 }
 
 /// What the user's file has for the server `bark`, if anything, or why that cannot be said. No file has
@@ -432,7 +493,7 @@ pub fn state(program: Option<&Path>) -> String {
     let waking = match switch.map(|switch| switch.stands()) {
         Ok(Waking::On) => "on",
         Ok(Waking::Off) => "off",
-        Ok(Waking::Odd) | Err(_) => "not understood",
+        Ok(Waking::Odd(_)) | Err(_) => "not understood",
     };
     format!("agent: {agent}\nServer: {stands}\nWaking: {waking}\n")
 }
