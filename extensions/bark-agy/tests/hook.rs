@@ -588,8 +588,9 @@ fn it_answers_also_when_it_can_open_nothing() {
     let place = Place::new();
     let _node = mail(&place);
     let mut hook = place.program(Path::new("sh"));
-    // Its input, its two outputs, and one more.
-    hook.args(["-c", "ulimit -n 4; exec \"$0\" hook", PROGRAM]);
+    // Its input, its two outputs, and one more. That one is needed to load it, so nothing that this test got from
+    // whoever started it may lie there.
+    hook.args(["-c", "exec 3<&-; ulimit -n 4; exec \"$0\" hook", PROGRAM]);
     hook.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

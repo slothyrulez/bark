@@ -11,7 +11,6 @@ cd "$(dirname "$0")/.."
 [ -z "$(git status --porcelain)" ] || { echo "package.sh: commit your changes first" >&2; exit 1; }
 BARK_COMMIT=$(git describe --always --abbrev=7 --exclude '*')
 export BARK_COMMIT
-out=${CARGO_TARGET_DIR:-target}
 # Error texts name source files. They must not name the folders of whoever builds this.
 # The last one that fits counts.
 RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/bark"
@@ -19,8 +18,18 @@ export RUSTFLAGS
 
 mkdir -p dist
 rm -f dist/bark-*.tar.gz dist/SHA256SUMS dist/install.sh
+# Two steps: where mktemp fails, this has to stop, and not go on with the folder that it is in. A full path, because
+# this script ends in another folder than it starts in.
 work=$(mktemp -d)
+work=$(cd "$work" && pwd)
 trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+# And only that, so everything is compiled anew, in a folder of its own: 1.5 GB for each target. The caches of kache
+# and zig are shared with other projects of whoever builds this, and do not check what they give back.
+RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' CARGO_TARGET_DIR=$work/target CARGO_BUILD_BUILD_DIR=$work/target
+ZIG_GLOBAL_CACHE_DIR=$work/zig ZIG_LOCAL_CACHE_DIR=$work/zig CARGO_ZIGBUILD_CACHE_DIR=$work/zigbuild
+export RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR
+export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR CARGO_ZIGBUILD_CACHE_DIR
 cp LICENSE "$work/"
 # cargo-about knows only packages. Rust's standard library is in every program, and musl in those for Linux.
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/RUST-NOTICES.html"
@@ -70,7 +79,7 @@ for target in "$@"; do
         ;;
     esac
     for program in $programs; do
-        cp "$out/$target/release/$program" "$work/$program"
+        cp "$CARGO_TARGET_DIR/$target/release/$program" "$work/$program"
         if LC_ALL=C grep -aqF "$HOME/" "$work/$program"; then
             echo "package.sh: $program for $target names $HOME" >&2
             exit 1

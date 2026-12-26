@@ -1,4 +1,5 @@
 # cargo-audit's settings (`make audit`).
 [advisories]
-# Nothing ignored: every advisory fails the gates.
+# Nothing ignored. A known hole fails the gates, and so does a library that is unsound or was withdrawn: `make audit`
+# asks for that. One that nobody maintains any more is only shown.
 ignore = []

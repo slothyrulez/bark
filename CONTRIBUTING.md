@@ -2,13 +2,15 @@
 
 ```
 make doctor   # check the tools
-make hooks    # look for secrets and run the gates on every push (once per clone)
+make hooks    # look for secrets and run the gates on every push (once per clone, and when the hook changes)
 make watch    # tests on every save
 make gates    # formatting, advisories, licenses, clippy, tests
 make mutants  # break the changed code and see whether a test notices
 make fuzz     # feed damaged input to what reads another machine's bytes (needs nightly Rust)
 make boxes    # machines in Docker send messages while some are killed and cut off (BOXES=5 BOXES_SECONDS=60)
 ```
+
+**Read somebody's branch before you build it, test it or push it.** Each of these runs its code. A checkout does not.
 
 To run `cargo` itself, install `kache`, which keeps what was built, or set `RUSTC_WRAPPER=` to go without it. `make` finds out.
 

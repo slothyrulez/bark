@@ -39,10 +39,13 @@ test-ci: ## Run all tests strictly (no fail-fast, no retries), for chasing flake
 
 gates: fmt-check audit licenses clippy test ## The gates: formatting, advisories, licenses, clippy, tests (run by the pre-push hook)
 
+# Without --no-fetch it also asks crates.io which versions were withdrawn: the copy on disk may be months old. It asks
+# without an end where crates.io does not answer, so curl tries that first.
 audit: ## Check Cargo.lock against the RustSec advisories (ignores: .cargo/audit.toml)
-	@cargo audit update-db >/dev/null \
-		|| echo "(couldn't fetch the advisory DB: checking against the copy on disk)"
-	cargo audit --no-fetch
+	@if cargo audit update-db >/dev/null \
+		&& curl -fsS --max-time 10 -o /dev/null https://index.crates.io/config.json; then set --; \
+	else echo "(no answer: checking against what is on disk, and maybe not for withdrawn versions)"; set -- --no-fetch; fi; \
+	cargo audit "$$@" --deny unsound --deny yanked
 
 # Before anything is compiled. `make install` needs only Rust and a C compiler, so without cargo-audit it goes on.
 audit-first:
@@ -58,9 +61,8 @@ licenses: ## Check the licenses of all libraries, and that they come from crates
 unused: ## Look for libraries that bark does not use any more; run it before a release
 	cargo machete
 
-hooks: ## Enforce the gates on every push (.githooks/pre-push); once per clone
-	git config core.hooksPath .githooks
-	@echo "pre-push hook installed: every push looks for secrets and runs 'make gates'"
+hooks: ## Enforce the gates on every push (.githooks/pre-push); once per clone, and when that file changes
+	@scripts/hooks.sh
 
 watch: ## TDD watch loop (bacon; default job = test)
 	bacon
