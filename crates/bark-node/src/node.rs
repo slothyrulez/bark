@@ -1061,6 +1061,11 @@ impl Node {
             };
             let name = self.store.enter_as(folder, &comer).await?;
             let went_on = left == Some(&name);
+            // If it said an older one, a hook that names that one later moves it.
+            let conversation = match conversation {
+                Some(its) if self.store.is_now(&name, &its).await? => Some(its),
+                _ => None,
+            };
             let mailbox = self.store.leads_to(&name).await?;
             let is_back = match is_lost {
                 true => own.contains(&name),

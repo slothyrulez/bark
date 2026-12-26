@@ -604,6 +604,62 @@ fn has_now(place: &Place, name: &str, conversation: &str) {
     waits.wait().unwrap();
 }
 
+/// Its server says what it was started with, and in the middle of a turn no hook waits that knows better. Whoever
+/// opens that conversation in another window must not get its mailbox.
+#[test]
+fn a_server_that_starts_again_stays_where_the_last_hook_of_its_window_said() {
+    let place = Place::new();
+    let mut other = Server::of_another_window(&place, "/src/web", "cli", "older");
+    assert_eq!(other.name(), "web");
+    other.end();
+    let mut web = resumed(&place, "first");
+    assert_eq!(web.name(), "web-2");
+    has_now(&place, "web-2", "first");
+    has_now(&place, "web", "older");
+    for _ in 0..2 {
+        web.end();
+        web = resumed(&place, "first");
+        assert_eq!(web.name(), "web");
+        let mut other = Server::of_another_window(&place, "/src/web", "cli", "older");
+        assert_ne!(other.name(), "web", "the first window is still there");
+        other.end();
+    }
+    // That it was started with this one does not mean that it is there.
+    has_now(&place, "web-2", "first");
+}
+
+/// Somebody changes between two conversations in one window, and its server always says the first. Each mailbox keeps
+/// its mail, and the session is in the one whose conversation it has.
+#[test]
+fn a_window_that_changes_between_two_conversations_leaves_no_mail_behind() {
+    let place = Place::new();
+    let mut other = Server::of_another_window(&place, "/src/web", "cli", "older");
+    assert_eq!(other.name(), "web");
+    other.end();
+    let mut web = resumed(&place, "first");
+    assert_eq!(web.name(), "web-2");
+    has_now(&place, "web-2", "first");
+    let mut api = Other::new(&place);
+    for to in ["web", "web-2"] {
+        api.0
+            .works("send", json!({"to": to, "text": format!("for {to}")}));
+    }
+    for (name, conversation) in [("web", "older"), ("web-2", "first")].repeat(2) {
+        has_now(&place, name, conversation);
+        for _ in 0..2 {
+            assert_eq!(web.name(), name);
+            let inbox = web.inbox();
+            let messages = inbox["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 1, "{inbox}");
+            assert_eq!(messages[0]["text"], format!("for {name}"));
+            web.end();
+            web = resumed(&place, "first");
+        }
+    }
+    let who = api.0.works("who", json!({}));
+    assert!(!who.contains("web-3"), "{who}");
+}
+
 /// Its hook would have said it at the next prompt, but the node forgot that when it was started again. Without a
 /// word the agent goes on under a name that it does not know.
 #[test]

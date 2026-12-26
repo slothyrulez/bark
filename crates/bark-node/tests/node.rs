@@ -2269,6 +2269,33 @@ async fn a_session_that_comes_back_by_name_keeps_the_newer_conversation() {
     assert_eq!(back.as_str(), "web-2");
 }
 
+/// It is back in the mailbox of the conversation that its hook named last, and its server still says the first one.
+/// When the hook names that one again, it goes there.
+#[tokio::test]
+async fn a_session_that_is_back_goes_to_its_first_conversation_when_its_hook_names_that() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let mut old = node.client().await;
+    assert_eq!(resume(&mut old, "/src/web", "1").await.as_str(), "web");
+    let mut web = node.client().await;
+    assert_eq!(resume(&mut web, "/src/web", "2").await.as_str(), "web-2");
+    drop(old);
+    until(&mut web, "web", Presence::Away).await;
+    has_now(&node, "2").await;
+    has_now(&node, "1").await;
+    drop(web);
+    node.stop();
+
+    let node = start(&folders);
+    let mut web = node.client().await;
+    let back = comes_back(&mut web, "/src/web", Some("web"), "2").await;
+    assert_eq!(back.as_str(), "web");
+    assert_eq!(others(&mut web).await, ["web-2"]);
+    has_now(&node, "2").await;
+    assert_eq!(others(&mut web).await, ["web"]);
+}
+
 /// It refuses a request with a field that it does not know, and it may run on after an update.
 #[tokio::test]
 async fn an_older_node_is_asked_again_without_the_conversation() {
