@@ -289,7 +289,7 @@ impl Store {
         Ok(went)
     }
 
-    /// The session is gone. Its mailbox keeps its messages, and waits for the next one.
+    /// The session is gone. Its mailbox keeps its messages, and waits for it.
     pub async fn leave(&mut self, name: &SessionName) -> Result<(), StoreError> {
         self.live.remove(name);
         touch(&self.connection, name, self.now()).await
