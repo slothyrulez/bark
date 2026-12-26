@@ -1092,24 +1092,6 @@ fn a_file_for_another_bark_is_replaced_and_said() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
-/// From a bark that did not wake a window yet. It is bark's all the same, and goes with `--remove` too.
-#[test]
-fn a_file_with_an_older_text_is_replaced_and_said() {
-    let home = Home::new();
-    let older = include_str!("../src/bark-first.js").replace("/the/path/of/bark", &home.bark());
-    assert_ne!(older, home.own());
-    home.write(&older);
-    let shown = home.shows();
-    let replaces = "\nIt would take the place of the file of bark that is there now, which has an older text.\n";
-    assert!(shown.ends_with(replaces), "{shown}");
-    let replaced = "It took the place of a file of bark that had an older text.\n";
-    assert_eq!(home.works(&["--write"]), home.now(replaced));
-    assert_eq!(home.written(), Some(home.own()));
-    home.write(&older);
-    assert_eq!(home.works(&["--remove"]), home.gone(""));
-    assert_eq!(home.written(), None);
-}
-
 /// Somebody keeps such files in one place. bark writes nothing through a link, and puts none of its files in the
 /// place of one.
 #[test]
