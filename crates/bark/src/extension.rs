@@ -17,8 +17,8 @@ use bark_node::{
 
 use crate::private::{Names, own_version, shown};
 
-/// How long an extension may take to say which one it is. For how its agent program is set up it has
-/// `STATE_PATIENCE`, which the extensions know too.
+/// How long an extension may take to say which one it is. For how its agent program is set up bark waits
+/// `STATE_PATIENCE`, and the extensions know how much of that is theirs.
 const VERSION: Duration = Duration::from_secs(5);
 /// After this long, somebody who waits is told for what.
 const SLOW: Duration = Duration::from_secs(1);
@@ -211,9 +211,15 @@ pub fn state(name: &str, names: &mut Names) -> State {
     for line in lines.by_ref().take(LINES) {
         kept.push(names.text(&line));
     }
-    let more = lines.count();
-    if more > 0 {
-        kept.push(format!("… ({more} more lines)"));
+    // Of an answer that was cut, bark has not read the rest: there were at least so many lines.
+    let more = match lines.count() {
+        0 => None,
+        more => Some(format!("{more} more lines")),
+    };
+    let cut = said.cut.then(|| format!("cut after {} KiB", MOST / 1024));
+    let left_out: Vec<_> = more.into_iter().chain(cut).collect();
+    if !left_out.is_empty() {
+        kept.push(format!("… ({})", left_out.join(", ")));
     }
     State { agent, lines: kept }
 }

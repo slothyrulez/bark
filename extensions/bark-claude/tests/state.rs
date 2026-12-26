@@ -2,11 +2,14 @@
 //! up in it. With a `claude` and a home of its own.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
-use bark_testkit::process::{run, write_program};
+use bark_client::{STATE_READS, STATE_WITHIN};
+use bark_testkit::process::{make_pipe, other_names, run, write_program};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-claude");
@@ -35,8 +38,13 @@ impl User {
 
     /// What it says, line by line. It never fails for what Claude Code does.
     fn state(&self) -> Vec<String> {
+        lines(&mut self.asked_by(Path::new("/somewhere/bark")))
+    }
+
+    /// For a bark that names itself so.
+    fn asked_by(&self, bark: &Path) -> Command {
         let mut command = Command::new(PROGRAM);
-        command.args(["--bark", "/somewhere/bark", "state"]);
+        command.arg("--bark").arg(bark).arg("state");
         command
             .env(
                 "PATH",
@@ -44,12 +52,259 @@ impl User {
             )
             .env("HOME", self.root.path())
             .env_remove("CLAUDE_CONFIG_DIR");
-        let ran = run(&mut command);
-        assert!(ran.status.success(), "{ran:?}");
-        assert!(ran.stderr.is_empty(), "{ran:?}");
-        let said = String::from_utf8(ran.stdout).unwrap();
-        said.lines().map(str::to_owned).collect()
+        command
     }
+}
+
+/// What it says, line by line, and nothing beside it.
+fn lines(state: &mut Command) -> Vec<String> {
+    let ran = run(state);
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(ran.stderr.is_empty(), "{ran:?}");
+    let said = String::from_utf8(ran.stdout).unwrap();
+    said.lines().map(str::to_owned).collect()
+}
+
+/// The hooks as `bark setup` makes them for a bark with this path.
+fn hooks(bark: &Path) -> Value {
+    let bark = bark.to_str().unwrap();
+    // The paths of these tests have only plain letters, or a space and a `'`.
+    let quotes = bark.contains(' ');
+    let bark = match quotes {
+        true => format!("'{}'", bark.replace('\'', r"'\''")),
+        false => bark.to_owned(),
+    };
+    let wait = json!({
+        "type": "command",
+        "command": format!("{bark} hook wait"),
+        "asyncRewake": true,
+        "rewakeMessage": "Nothing failed. This is news from bark:",
+        "rewakeSummary": "bark: news",
+        "timeout": 604_800,
+    });
+    let unread = json!({"type": "command", "command": format!("{bark} hook unread")});
+    json!({
+        "SessionStart": [{"hooks": [wait]}],
+        "Stop": [{"hooks": [wait]}],
+        "UserPromptSubmit": [{"hooks": [unread, wait]}],
+    })
+}
+
+/// The lines after the version: how the server and the hooks stand.
+fn stands(server: &str, hooks: &str) -> [String; 2] {
+    [format!("Server: {server}"), format!("Hooks: {hooks}")]
+}
+
+const THIS: &str = "starts this bark";
+const THIS_TOO: &str = "starts this bark, by another path";
+const OTHER: &str = "starts another bark than this one";
+const MADE: &str = "as `bark setup` makes them";
+const MADE_TOO: &str = "as `bark setup` makes them, by another path";
+const NOT_MADE: &str = "not as `bark setup` makes them";
+const TOO_LONG: &str = "not looked at, the file is too long";
+
+/// A user with a Claude Code, and a bark that has more names than one: through a link, and through a link to
+/// its folder. A second name of the file and a copy are other barks.
+fn with_names() -> User {
+    let user = User::new();
+    user.claude("echo '2.1.7 (Claude Code)'");
+    for folder in [".claude", "real"] {
+        fs::create_dir(user.path(folder)).unwrap();
+    }
+    write_program(&user.path("real/bark"), "#!/bin/sh\n");
+    other_names(&user.path("real/bark"), user.root.path());
+    user
+}
+
+impl User {
+    /// With a server in Claude Code that starts this bark, and with the hooks of that one.
+    fn has(&self, server: &Path, hooks_of: &Path) {
+        // Not through a link that a test put there.
+        for file in [".claude.json", ".claude/settings.json"] {
+            let _ = fs::remove_file(self.path(file));
+        }
+        let server = json!({"type": "stdio", "command": server, "args": ["mcp"], "env": {}});
+        let servers = json!({"mcpServers": {"bark": server}});
+        fs::write(self.path(".claude.json"), servers.to_string()).unwrap();
+        let settings = json!({"model": "opus", "hooks": hooks(hooks_of)});
+        fs::write(self.path(".claude/settings.json"), settings.to_string()).unwrap();
+    }
+
+    fn after_the_version(&self, bark: &Path) -> Vec<String> {
+        let state = lines(&mut self.asked_by(bark));
+        assert_eq!(state[0], "agent: 2.1.7");
+        state[1..].to_vec()
+    }
+}
+
+/// Claude Code's files name bark by the path that `setup` was given. The bark that asks for a report may
+/// name itself by another one, through a link. It is the same bark, so the report says so, for the server and
+/// for the hooks alike, and that the path is another one: `setup` would replace it. Only what can be looked at
+/// counts, and only a full path. A second name of the file has no extension beside it, so it is another bark.
+#[test]
+fn files_that_name_this_bark_by_another_path_are_of_this_bark() {
+    let user = with_names();
+    let real = user.path("real/bark");
+    // By the same text, wherever the file is, and also when it is gone.
+    for bark in ["real/bark", "gone/bark", "nowhere/bark"] {
+        let bark = user.path(bark);
+        user.has(&bark, &bark);
+        assert_eq!(
+            user.after_the_version(&bark),
+            stands(THIS, MADE),
+            "{bark:?}"
+        );
+    }
+    // The files name another path of the same file than the bark that asks, in both directions. In the last
+    // one, the path in a hook is quoted.
+    fs::create_dir(user.path("it's a link")).unwrap();
+    symlink(&real, user.path("it's a link/bark")).unwrap();
+    for other in ["link/bark", "folder/real/bark", "it's a link/bark"] {
+        let other = user.path(other);
+        user.has(&other, &other);
+        assert_eq!(
+            user.after_the_version(&real),
+            stands(THIS_TOO, MADE_TOO),
+            "{other:?}"
+        );
+        user.has(&real, &real);
+        assert_eq!(
+            user.after_the_version(&other),
+            stands(THIS_TOO, MADE_TOO),
+            "{other:?}"
+        );
+    }
+    // Each file by itself.
+    user.has(&user.path("link/bark"), &user.path("folder/real/bark"));
+    assert_eq!(user.after_the_version(&real), stands(THIS_TOO, MADE_TOO));
+    user.has(&user.path("link/bark"), &real);
+    assert_eq!(user.after_the_version(&real), stands(THIS_TOO, MADE));
+    user.has(&real, &user.path("link/bark"));
+    assert_eq!(user.after_the_version(&real), stands(THIS, MADE_TOO));
+    user.has(&user.path("link/bark"), &user.path("copy/bark"));
+    assert_eq!(user.after_the_version(&real), stands(THIS_TOO, NOT_MADE));
+    user.has(&user.path("copy/bark"), &user.path("link/bark"));
+    assert_eq!(user.after_the_version(&real), stands(OTHER, MADE_TOO));
+
+    // A second name, another file, a link to nothing, and a file that is gone.
+    for other in ["second/bark", "copy/bark", "gone/bark", "nowhere/bark"] {
+        let other = user.path(other);
+        user.has(&other, &other);
+        let apart = stands(OTHER, NOT_MADE);
+        assert_eq!(user.after_the_version(&real), apart, "{other:?}");
+        user.has(&real, &real);
+        assert_eq!(user.after_the_version(&other), apart, "{other:?}");
+    }
+    // A path that is not full names no file: Claude Code starts it from the folder of each session.
+    user.has(Path::new("real/bark"), Path::new("real/bark"));
+    let inside = lines(user.asked_by(&real).current_dir(user.root.path()));
+    assert_eq!(inside[1..], stands(OTHER, NOT_MADE));
+}
+
+/// The hooks are bark's as a whole, for one path. Two names of the file among them are not what `bark setup`
+/// makes, and neither are hooks of this bark with one of another bark beside them.
+#[test]
+fn hooks_that_name_two_barks_are_not_as_setup_makes_them() {
+    let user = with_names();
+    let real = user.path("real/bark");
+    for other in ["link/bark", "copy/bark"] {
+        let mut mixed = hooks(&real);
+        mixed["Stop"] = hooks(&user.path(other))["Stop"].clone();
+        let settings = json!({ "hooks": mixed });
+        fs::write(user.path(".claude/settings.json"), settings.to_string()).unwrap();
+        for bark in ["real/bark", "link/bark", "second/bark"] {
+            let state = user.after_the_version(&user.path(bark));
+            assert_eq!(state, stands("missing", NOT_MADE), "{other} {bark}");
+        }
+    }
+}
+
+/// Nothing may wait for a report, and nothing may be read without an end: a pipe under the name of a file
+/// of Claude Code never ends, and neither does a link to one.
+#[test]
+fn what_is_no_file_holds_up_nothing() {
+    let user = with_names();
+    let pipe = |name: &str| make_pipe(&user.path(name));
+    pipe("pipe");
+    for (servers, settings) in [(true, false), (false, true), (true, true)] {
+        let files = [
+            (servers, ".claude.json"),
+            (settings, ".claude/settings.json"),
+        ];
+        user.has(&user.path("real/bark"), &user.path("real/bark"));
+        for (is_pipe, file) in files {
+            if is_pipe {
+                fs::remove_file(user.path(file)).unwrap();
+                symlink(user.path("pipe"), user.path(file)).unwrap();
+            }
+        }
+        // Nobody writes to the pipe, so whoever opens it waits.
+        let started = Instant::now();
+        let state = user.after_the_version(&user.path("real/bark"));
+        let server = if servers { "not understood" } else { THIS };
+        let hooks = if settings { "not understood" } else { MADE };
+        assert_eq!(state, stands(server, hooks));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+    // The pipe itself, and a folder.
+    fs::remove_file(user.path(".claude.json")).unwrap();
+    pipe(".claude.json");
+    fs::remove_file(user.path(".claude/settings.json")).unwrap();
+    fs::create_dir(user.path(".claude/settings.json")).unwrap();
+    let state = user.after_the_version(&user.path("real/bark"));
+    assert_eq!(state, stands("not understood", "not understood"));
+}
+
+/// A report has a few seconds, and how long a file takes goes by what it holds. So `state` reads less of a
+/// file than `setup` does, and says so for a longer one: by its length alone, whatever it holds.
+#[test]
+fn a_file_that_is_longer_than_a_report_reads_is_not_looked_at() {
+    let user = with_names();
+    let bark = user.path("real/bark");
+    // Longer by so much, with spaces after what it holds: it stays the JSON that it was.
+    let longer = |file: &str, by: u64| {
+        let file = fs::OpenOptions::new().append(true).open(user.path(file));
+        let mut file = file.unwrap();
+        let length = file.metadata().unwrap().len();
+        let spaces = usize::try_from(STATE_READS + by - length).unwrap();
+        std::io::Write::write_all(&mut file, &vec![b' '; spaces]).unwrap();
+    };
+    let (servers, settings) = (".claude.json", ".claude/settings.json");
+    for (long, expected) in [
+        (&[][..], stands(THIS, MADE)),
+        (&[servers][..], stands(TOO_LONG, MADE)),
+        (&[settings][..], stands(THIS, TOO_LONG)),
+        (&[servers, settings][..], stands(TOO_LONG, TOO_LONG)),
+    ] {
+        user.has(&bark, &bark);
+        // As long as it may be, it is read.
+        for file in [servers, settings] {
+            longer(file, 0);
+        }
+        assert_eq!(user.after_the_version(&bark), stands(THIS, MADE));
+        for file in long {
+            longer(file, 1);
+        }
+        let started = Instant::now();
+        assert_eq!(user.after_the_version(&bark), expected, "{long:?}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{long:?}");
+    }
+    // Nothing is said about what such a file holds, so not that it turns all hooks off either.
+    user.has(&bark, &bark);
+    fs::write(user.path(settings), r#"{"disableAllHooks": true}"#).unwrap();
+    let off = "All hooks are turned off (`disableAllHooks`).";
+    assert_eq!(user.after_the_version(&bark)[2], off);
+    longer(settings, 1);
+    assert_eq!(user.after_the_version(&bark), stands(THIS, TOO_LONG));
+    // A file of nothing is not read to find that out.
+    let nothing = fs::File::create(user.path(settings)).unwrap();
+    nothing.set_len(STATE_READS + 1).unwrap();
+    assert_eq!(user.after_the_version(&bark), stands(THIS, TOO_LONG));
+    nothing.set_len(STATE_READS).unwrap();
+    assert_eq!(
+        user.after_the_version(&bark),
+        stands(THIS, "not understood")
+    );
 }
 
 #[test]
@@ -168,6 +423,20 @@ fn a_claude_that_hangs_or_says_something_else_holds_up_nothing() {
     assert_eq!(user.state()[0], "agent: not found");
     fs::remove_file(user.path("bin/claude")).unwrap();
     assert_eq!(user.state()[0], "agent: not found");
+}
+
+/// bark waits 10 seconds for all of `state`, and the page for extensions gives an extension 9 of them. Claude
+/// Code is asked once, and the longest way is that it gives no answer.
+#[test]
+fn a_claude_that_hangs_is_done_within_what_bark_allows() {
+    let user = User::new();
+    user.claude("exec sleep 60");
+    let started = Instant::now();
+    assert_eq!(user.state()[0], "agent: does not answer");
+    let took = started.elapsed();
+    assert!(took <= STATE_WITHIN, "{took:?}");
+    // It did wait.
+    assert!(took >= Duration::from_secs(2), "{took:?}");
 }
 
 /// Also with a child that has its output open.

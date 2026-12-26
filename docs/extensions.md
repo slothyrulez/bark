@@ -77,6 +77,10 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
   each file before it changes the first thing, and ends with 1 while nothing has changed. It keeps nothing from that try: the
   agent program, or another setup, may write there meanwhile. And when it stops half way after all, it reads how things stand
   and says what is done with what failed.
+- **An entry is this bark's when it has the path that `setup` was given, letter for letter.** Another path to the same file
+  is the entry of another bark, and treated as one. Only `state` looks whether two paths lead to one file.
+- **An entry is bark's at all only when its program is named `bark`** and gets what bark's own entry gives it. Any other one
+  with the name `bark` is somebody else's server, and `setup` leaves it alone.
 - **3 also when somebody turned bark off there** and setup would not turn it on. The sentence says so.
 - **3 is about the files of the agent program.** `--write` may then still do something that fails, and end with 1: the one
   for Claude Code starts the node.
@@ -114,19 +118,20 @@ In bark's repository they are `bark_client::NOTHING_TO_DO` and `bark_client::NOT
 - **The other lines are fixed sentences of the extension**, such as `Server: starts this bark`. No value from a settings file,
   no text that the agent program printed, no path, no address, no token. bark replaces every word that it does not know by
   `***`, and takes out what a terminal would not show as it is. But the extension is the one that knows what is private there.
-- **At most 20 lines of 200 characters.** bark cuts the rest. It reads 16 KiB at most, and a last line that ends there
+- **A path that names bark is this bark's by its text, or because it leads there through a link.** Then the entry starts this
+  bark, and the report says so, and that it does by another path, since `setup` would replace it: `Server: starts this bark,
+  by another path`. `same_program` tells. A second name of the file, a hard link, is another bark: the extensions do not lie
+  beside it. `setup` goes by the text alone, because it writes the path that it was given.
+- **At most 20 lines of 200 characters.** bark cuts the rest. It reads 16 KiB at most, and the report says
+  `cut after 16 KiB` when there was more. A last line that ends there
   without its line end is not shown: its start could read as something else.
-- **"This bark" is the file, not the text of its path.** What the agent program starts may be a link to the bark that asks,
-  or the other way round. So for `state`, compare the files behind the two paths. What `setup` writes, and what it takes for
-  its own entry, is the path as it is written.
 - **Within 9 seconds.** The extension asks its agent program with limits of its own, and ends it when they are over. bark
   waits 10 seconds for `state` and 5 for `--version`. Then it ends the extension, and with it what the extension started,
   as far as that has not left the extension's group of processes.
-- **A limit for what it reads too.** Under the name of a settings file there may be a pipe, which never ends, or a link to
-  something without end. Read only what is a file, and only as much as can be understood in the time: `bark-agy` reads at
-  most 8 MiB of each file for `state`, and says of a longer one that it did not look at it. How long JSON takes goes by the
-  number of its values, not by its length. `setup`, for which nobody waits with a limit, may read more: there it is 64 MiB.
-  Without a limit bark waits its 10 seconds, and the report says only that `state` does not answer.
+- **Read at most 4 MiB of a file.** How long a file takes goes by what it holds, and a longer one was seen to take more
+  than those seconds. Say a fixed sentence for it, such as `Hooks: not looked at, the file is too long`. `setup` may
+  read more: nobody waits there with a limit. Under the name of a settings file there may also be a pipe, which never
+  ends, or a link to something without end: read only what is a file. `read_file` does all of that.
 - **Asking changes nothing.** Ask the agent program in the way that leaves all as it is: Antigravity, for one, updates itself
   when it is started, unless a variable tells it not to. And ask it from a folder that is no project, such as `/`, so that no
   project's settings answer.
@@ -165,6 +170,13 @@ the requests to the node, the connection, `is_version`, and `ask`, which runs an
 with a limit of time and size, and keeps what it writes about errors apart. It answers at the latest a second and a half
 after its limit of time, which is `ASK_SLACK`. With the program it ends what that started, but not what moved to another
 group of processes.
+
+`STATE_WITHIN` is the 9 seconds of `state`, and `state_fits` says whether the questions to the agent program are over
+within them, each with `ASK_SLACK`: let the build fail when they are not, as the extensions here do. `same_program` says
+whether a path in a file names the bark that asks, by its text or because both lead to one file, and `same_file` only
+the second. `read_file` reads only what is a file, and no more than you allow: it gives an error for a longer one, never
+its start, and it never waits, also when a pipe takes the place of the file. `STATE_READS` is the 4 MiB that `state` allows it. An answer of `ask` says whether its text or its errors were cut: the last line of what was kept is then not the
+program's last line.
 
 Its module `shown` is for every text that the extension did not write and prints among its own words: a value from a file of the
 agent, the name of a folder, what the agent's program says. `said` gives it as one word, in quotes unless it is plain, with line

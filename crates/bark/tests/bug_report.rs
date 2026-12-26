@@ -389,6 +389,20 @@ fn it_says_what_is_wrong_in_claude_code() {
     let report = user.report();
     has(&report, "Server: starts another bark than this one");
     has(&report, "All hooks are turned off (`disableAllHooks`).");
+    // Files of nothing. 4 MiB are read, and are no settings. One byte more is too long for a report, and
+    // that is said in words that are shown.
+    for (length, stands) in [
+        (4 * 1024 * 1024, "not understood"),
+        (4 * 1024 * 1024 + 1, "not looked at, the file is too long"),
+    ] {
+        for file in [".claude/settings.json", ".claude.json"] {
+            let file = fs::File::create(home.join(file)).unwrap();
+            file.set_len(length).unwrap();
+        }
+        let report = user.report();
+        has(&report, &format!("Server: {stands}"));
+        has(&report, &format!("Hooks: {stands}"));
+    }
 }
 
 /// After `bark setup --write`, with a `claude` that keeps the server as the real one does.
@@ -406,6 +420,25 @@ fn it_says_that_claude_code_is_set_up() {
     holds(
         &report,
         "== bark-claude\n\nServer: starts this bark\nHooks: as `bark setup` makes them\n\n== ",
+    );
+    // Set up by a link to this bark: every word of what is said then is shown too.
+    let link = user.path("link/bark");
+    fs::create_dir(user.path("link")).unwrap();
+    std::os::unix::fs::symlink(user.bark(), &link).unwrap();
+    for file in [".claude.json", ".claude/settings.json"] {
+        let file = user.path("zebra-home").join(file);
+        let text = fs::read_to_string(&file).unwrap();
+        let (bark, link) = (
+            user.bark().display().to_string(),
+            link.display().to_string(),
+        );
+        assert!(text.contains(&bark), "{text}");
+        fs::write(&file, text.replace(&bark, &link)).unwrap();
+    }
+    holds(
+        &user.report(),
+        "== bark-claude\n\nServer: starts this bark, by another path\n\
+        Hooks: as `bark setup` makes them, by another path\n\n== ",
     );
 }
 
@@ -775,13 +808,45 @@ fn only_so_much_of_what_an_extension_says_is_kept() {
     let report = user.report();
     // 13 bytes for the first line, then 8 for each. The start of one more is not a line.
     let lines = (16 * 1024 - 13) / 8;
-    holds(&report, &format!("\n… ({} more lines)\n", lines - 20));
+    // There were more than these, and the report says that it does not know how many.
+    holds(
+        &report,
+        &format!("\n… ({} more lines, cut after 16 KiB)\n", lines - 20),
+    );
     // The line that was cut is not shown as if the extension had said it so.
     let filled = "x".repeat(16 * 1024 - 13 - 1 - "Server: starts".len());
     let state = format!("echo 'agent: 4.5.6'; echo {filled}; echo 'Server: starts another bark'");
     user.extension("bark-long", &state);
     let report = user.report();
+    holds(
+        &report,
+        "== bark-long\n\n***\n… (cut after 16 KiB)\n\n== Settings",
+    );
+    // An answer that ends where bark stops reading is whole.
+    let filled = "x".repeat(16 * 1024 - 13 - 1);
+    let state = format!("echo 'agent: 4.5.6'; echo {filled}");
+    user.extension("bark-long", &state);
+    let report = user.report();
     holds(&report, "== bark-long\n\n***\n\n== Settings");
+    // And more lines than are shown, all of them read, are counted to the last.
+    user.extension("bark-long", "echo 'agent: 4.5.6'; yes missing | head -25");
+    let report = user.report();
+    holds(&report, "\n… (5 more lines)\n");
+}
+
+/// bark waits 10 seconds for `state`, and the page for extensions says so. An extension whose agent program
+/// is slow may need most of them.
+#[test]
+fn an_extension_that_answers_late_but_in_time_is_heard() {
+    let user = User::with(&[]);
+    let state = "sleep 7; echo 'agent: 4.5.6'; echo 'Server: starts this bark'";
+    user.extension("bark-slow", state);
+    let started = std::time::Instant::now();
+    let report = user.report();
+    let took = started.elapsed();
+    has(&report, "bark-slow, agent program: 4.5.6");
+    holds(&report, "== bark-slow\n\nServer: starts this bark\n");
+    assert!(took >= std::time::Duration::from_secs(7), "{took:?}");
 }
 
 #[test]
@@ -828,6 +893,9 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
     assert!(!report.contains("== bark-codex"), "{report}");
 
     let bark = user.bark();
+    let link = user.path("link/bark");
+    fs::create_dir(user.path("link")).unwrap();
+    std::os::unix::fs::symlink(&bark, &link).unwrap();
     let server = |command: &str, enabled: bool| {
         format!(
             "cat <<'END'\n{{\"enabled\":{enabled},\"transport\":{{\"type\":\"stdio\",\"command\":\"{command}\",\
@@ -840,6 +908,15 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
             "missing",
         ),
         (server(bark.to_str().unwrap(), true), "starts this bark"),
+        // By a link to it too.
+        (
+            server(link.to_str().unwrap(), true),
+            "starts this bark, by another path",
+        ),
+        (
+            server(link.to_str().unwrap(), false),
+            "starts this bark, by another path, turned off",
+        ),
         (
             server(bark.to_str().unwrap(), false),
             "starts this bark, turned off",

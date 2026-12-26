@@ -8,7 +8,9 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use bark_client::shown::{self, path, said, visible};
-use bark_client::{ASK_SLACK, Answer, STATE_PATIENCE, Unanswered, ask, is_version, on_path};
+use bark_client::{
+    Answer, NotRead, Unanswered, ask, is_version, on_path, read_file, same_program, state_fits,
+};
 use serde_json::{Map, Value};
 
 use crate::Result;
@@ -26,11 +28,13 @@ const PLACE: &str = "CODEX_HOME";
 
 const OTHER: &str = "Codex has another server with the name bark, so nothing changed";
 
-/// For `state`: how long Codex may need for each of its two answers, and how much of one is read. bark does not
-/// wait longer than `STATE_PATIENCE` for all of `state`, so a change that goes over it does not build.
+/// For `state`: how long Codex may need for each of its two answers, and how much of one is read. A change
+/// that takes `state` over its time does not build.
 const AGENT: Duration = Duration::from_secs(3);
-const _: () = assert!(2 * (AGENT.as_millis() + ASK_SLACK.as_millis()) < STATE_PATIENCE.as_millis());
+const _: () = assert!(state_fits(&[AGENT, AGENT]));
 const MOST: usize = 16 * 1024;
+/// No file of Codex is as long as this.
+const LONGEST: u64 = 64 * 1024 * 1024;
 
 /// The entry named `bark` among the servers of Codex.
 #[derive(PartialEq)]
@@ -189,8 +193,18 @@ pub fn setup(write: bool, program: &Path) -> Result<Said> {
 }
 
 /// What the user's file has for the server `bark`, if anything, or why that cannot be said.
+///
+/// Only a file is read, and only as far as such a file is ever long: a pipe under that name would never end,
+/// and a start of a file is not what it holds.
 fn entry(settings: &Path) -> std::result::Result<Option<toml::Table>, String> {
-    let text = fs::read_to_string(settings).map_err(|error| format!("cannot be read ({error})"))?;
+    let text = match read_file(settings, LONGEST) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Err("is not there".into()),
+        Err(NotRead::NotAFile) => return Err("is not a file".into()),
+        Err(NotRead::TooLong) => return Err("is too long for a file of Codex".into()),
+        Err(NotRead::Failed(error)) => return Err(format!("cannot be read ({error})")),
+    };
+    let text = String::from_utf8(text).map_err(|_| "is not TOML")?;
     let file: toml::Table = text.parse().map_err(|_| "is not TOML")?;
     let entry = file
         .get("mcp_servers")
@@ -373,17 +387,35 @@ fn stands(answer: std::result::Result<Answer, Unanswered>, program: Option<&str>
     };
     let place = place.as_deref();
     if !answer.well {
+        // Where it wrote more than was kept, the last line that was kept is not its last line.
+        if answer.aside_cut {
+            return "not understood";
+        }
         // As `server` tells them apart. What Codex wrote is compared here, and goes nowhere.
         return match answer.aside.lines().next_back() == Some(NO_SERVER) {
             true => "missing",
             false => "Codex fails",
         };
     }
-    match understood(&answer.said, program, place) {
+    let stands = |program: Option<&str>| understood(&answer.said, place, program);
+    match stands(program) {
         Ok(Server::Missing) => "missing",
         Ok(Server::Current { enabled: true }) => "starts this bark",
         Ok(Server::Current { enabled: false }) => "starts this bark, turned off",
-        Ok(Server::Old { .. }) => "starts another bark than this one",
+        // For `setup` it is another one, by its text. But a report says how things are, and a link to this
+        // bark starts it, unless the entry is another one for its place too.
+        Ok(Server::Old { command }) => {
+            let is_this = program.is_some_and(|program| same_program(&command, program));
+            match stands(Some(&command)) {
+                Ok(Server::Current { enabled: true }) if is_this => {
+                    "starts this bark, by another path"
+                }
+                Ok(Server::Current { enabled: false }) if is_this => {
+                    "starts this bark, by another path, turned off"
+                }
+                _ => "starts another bark than this one",
+            }
+        }
         Err(error) if error.to_string() == OTHER => "another server has the name",
         Err(_) => "not understood",
     }
@@ -396,11 +428,12 @@ fn server(agent: &Path, program: Option<&str>, place: Option<&str>) -> Result<Se
     if !ran.status.success() && wrote.lines().next_back() == Some(NO_SERVER) {
         return Ok(Server::Missing);
     }
-    understood(&printed(&GET, &ran)?, program, place)
+    understood(&printed(&GET, &ran)?, place, program)
 }
 
-/// What Codex printed about its server `bark`, read.
-fn understood(answer: &str, program: Option<&str>, place: Option<&str>) -> Result<Server> {
+/// What Codex printed about its server `bark`, read. `program` is the path of the bark that asks. By the text:
+/// `setup` writes the path that it was given, and says so when another one is there.
+fn understood(answer: &str, place: Option<&str>, program: Option<&str>) -> Result<Server> {
     let odd = |why: &str| {
         let asked = shown::command(&GET);
         format!("`codex {asked}` said something else than expected ({why}), so nothing changed")
