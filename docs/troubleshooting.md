@@ -14,10 +14,6 @@ Claude Code hears it from `who` too. No message is lost: the session sees them w
 **In Claude Code**, hooks wake a session. bark says this when its server has run there for a minute and no hook of bark has
 reported. Likely causes, and what to do:
 
-- **It was started in your home folder, or in a folder that you did not trust.** As far as we have seen, Claude Code runs hooks
-  only in a folder that it remembers as trusted, and does not remember that of the home folder. Start a new session in the folder
-  of a project, and say yes when Claude Code asks whether you trust it. To open the old one again there does not help if it
-  goes back to the folder where it began.
 - **It was opened before `bark setup --write`**, or the hooks are not there: `bark setup claude` says what is missing. Then start
   the session again.
 - **Hooks are turned off**, for example with `disableAllHooks` in the settings of Claude Code. `bark setup claude` says so.
