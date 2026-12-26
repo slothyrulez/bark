@@ -28,7 +28,9 @@ const NEVER: Duration = Duration::from_secs(4);
 /// The same for a session that nothing has woken before: there is no pause then.
 const NEVER_YET: Duration = Duration::from_secs(1);
 
-/// At most so often bark asks an extension again. Until then, and then some for a busy computer.
+/// At most so often bark asks an extension again that did not say yes or no.
+const NOT_YET: Duration = Duration::from_secs(60);
+/// Until then, and then some for a busy computer. A test that waits for this takes a minute by itself.
 const ASKED_AGAIN: Duration = Duration::from_secs(80);
 
 /// How long a server may take to end: Claude Code waits for that when somebody closes its window. It is a
@@ -146,6 +148,112 @@ fn an_extension_that_does_not_wake_is_asked_once_and_never_to_wake() {
         assert_eq!(extension.versions(), 1, "{case}");
         assert_eq!(here.inbox()["messages"][0]["text"], "1", "{case}");
     }
+}
+
+/// An extension may need something from the session first. It says so with 5, and is asked again after a later
+/// call: not before a minute is over, and then also when that call came sooner. From then on all is as if it had
+/// said yes the first time, also for the mail that came meanwhile.
+#[test]
+fn an_extension_that_does_not_wake_yet_is_asked_again_after_a_later_call() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    extension.ends("ask", 5);
+    let started = Instant::now();
+    let mut here = woken_by(&place, &extension);
+    asked(&extension, 1);
+    let mut api = other(&place);
+    only_runs(&mut api, "here");
+    extension.ends("ask", 0);
+    for _ in 0..3 {
+        calls(&mut here, "who", &json!({}), Some(THREAD));
+    }
+    sends(&mut api, "here", "1");
+    std::thread::sleep(NEVER_YET);
+    only_runs(&mut api, "here");
+    assert_eq!(extension.asked().len(), 1);
+    poll_until_for("the extension to be asked again", ASKED_AGAIN, || {
+        extension.asked().len() > 1
+    });
+    assert!(started.elapsed() >= NOT_YET, "{:?}", started.elapsed());
+    let ask = extension.got("wake --ask", Some(THREAD));
+    let wake = extension.got("wake", Some(THREAD));
+    assert_eq!(asked(&extension, 3), [ask.clone(), ask, wake]);
+}
+
+/// Only 5 means that, and only a later call makes bark ask: a session in which nothing happens has nothing new.
+#[test]
+fn no_other_end_is_asked_again_and_without_a_later_call_none_is() {
+    let sessions = [1, 2, 3, 4, 6, 5].map(|code| {
+        let place = Place::new();
+        let extension = StandIn::new("codex");
+        extension.ends("ask", code);
+        let here = woken_by(&place, &extension);
+        asked(&extension, 1);
+        (code, place, extension, here)
+    });
+    std::thread::sleep(NOT_YET + NEVER_YET);
+    for (code, _place, extension, mut here) in sessions {
+        assert_eq!(extension.asked().len(), 1, "{code} without a call");
+        calls(&mut here, "who", &json!({}), Some(THREAD));
+        if code == 5 {
+            asked(&extension, 2);
+        }
+        std::thread::sleep(NEVER_YET);
+        let times = if code == 5 { 2 } else { 1 };
+        assert_eq!(extension.asked().len(), times, "{code} after a call");
+    }
+}
+
+/// What it needs from the session may also be gone when mail comes. Then others see that a message does not wake
+/// the session, bark asks as before, and the mail is not taken for told.
+#[test]
+fn an_extension_that_can_wake_no_more_for_now_is_asked_again_too() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let mut here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    waits(&mut here, &mut api, Some(THREAD));
+    extension.ends("wake", 5);
+    sends(&mut api, "here", "1");
+    poll_until("the extension to end", || extension.woke() == ["5"]);
+    only_runs(&mut api, "here");
+    extension.ends("wake", 0);
+    calls(&mut here, "who", &json!({}), Some(THREAD));
+    poll_until_for("the extension to be asked again", ASKED_AGAIN, || {
+        extension.asked().len() > 2
+    });
+    let ask = extension.got("wake --ask", Some(THREAD));
+    let wake = extension.got("wake", Some(THREAD));
+    assert_eq!(asked(&extension, 4)[2..], [ask, wake]);
+}
+
+/// One that says that it wakes, and each time that it cannot yet, is not started in a loop: the pause is between
+/// two times that bark asks, whatever came in between.
+#[test]
+fn an_extension_that_always_says_not_yet_is_asked_once_a_minute() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    extension.ends("wake", 5);
+    let mut here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    waits(&mut here, &mut api, Some(THREAD));
+    sends(&mut api, "here", "1");
+    poll_until("the extension to end", || extension.woke() == ["5"]);
+    let ended = Instant::now();
+    let mut call = || calls(&mut here, "who", &json!({}), Some(THREAD));
+    poll_until_for("the extension to be asked again", ASKED_AGAIN, || {
+        call();
+        extension.woke().len() > 1
+    });
+    // It ended a moment before this test saw it.
+    assert!(ended.elapsed() + NEVER_YET >= NOT_YET);
+    for _ in 0..3 {
+        std::thread::sleep(NEVER_YET);
+        call();
+    }
+    let ask = extension.got("wake --ask", Some(THREAD));
+    let wake = extension.got("wake", Some(THREAD));
+    assert_eq!(extension.asked(), [ask.clone(), wake.clone(), ask, wake]);
 }
 
 /// No file next to bark at all: nothing is started, and the session works.

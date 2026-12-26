@@ -49,6 +49,7 @@ case "$3" in
             sleep 120
         fi
         read -r code < "$here/wake"
+        echo "$code" >> "$here/woke"
         exit "$code" ;;
 esac
 exit 2
@@ -120,6 +121,13 @@ impl StandIn {
     pub fn still_hangs(&self) -> bool {
         let pid = self.hanging().unwrap();
         test_kill_process(pid).is_ok() || rustix::process::test_kill_process_group(pid).is_ok()
+    }
+
+    /// With what each `wake` ended. A test that changes that waits for this first: `asked` tells of a `wake` that
+    /// may not have looked yet.
+    pub fn woke(&self) -> Vec<String> {
+        let woke = fs::read_to_string(self.file("woke")).unwrap_or_default();
+        woke.lines().map(str::to_owned).collect()
     }
 
     /// What it was started with, one line for each time, without the times that asked which one it is.

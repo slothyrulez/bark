@@ -12,8 +12,8 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
 use bark_node::{
-    Answer, CONTRACT, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, WAKE_OFF,
-    WAKE_PATIENCE, WOULD_WAKE_PATIENCE, ask_while, is_version,
+    Answer, CONTRACT, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, WAKE_NOT_YET,
+    WAKE_OFF, WAKE_PATIENCE, WOULD_WAKE_PATIENCE, ask_while, is_version,
 };
 
 use crate::private::{Names, own_version, shown};
@@ -238,18 +238,20 @@ fn clean(line: &str) -> String {
 }
 
 /// What an extension answers when bark asks it to wake the session of its agent program, or whether it would:
-/// by how it ends, with 0, with [`WAKE_OFF`], or in any other way.
+/// by how it ends, with 0, with [`WAKE_OFF`], with [`WAKE_NOT_YET`], or in any other way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Woke {
     Yes,
     No,
+    /// Not now, and perhaps later.
+    NotYet,
     /// Not now and not later: its user turned waking off, or nobody knows which conversation it would be.
     Off,
 }
 
 /// Whether the extension for this agent wakes a session when bark asks it to. `thread` is the conversation of
-/// the session, for an agent program that names it. It is asked like this once, before anything waits for
-/// mail, and must start nothing for the answer: every session of every agent program asks.
+/// the session, for an agent program that names it. It is asked like this before anything waits for mail: once,
+/// or again when it said "not yet". It must start nothing for the answer: every session of every agent program asks.
 ///
 /// First which program it is, as before every other question: one that is no extension, or one made for
 /// another bark, is asked nothing more.
@@ -290,6 +292,7 @@ fn woke(
     match answer.ok().and_then(|answer| answer.code) {
         Some(0) => Woke::Yes,
         Some(code) if code == i32::from(WAKE_OFF) => Woke::Off,
+        Some(code) if code == i32::from(WAKE_NOT_YET) => Woke::NotYet,
         _ => Woke::No,
     }
 }
