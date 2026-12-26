@@ -199,7 +199,7 @@ fn files_that_name_this_bark_by_another_path_are_of_this_bark() {
     user.has(Path::new("real/bark"), Path::new("real/bark"));
     let inside = lines(user.asked_by(&real).current_dir(user.root.path()));
     assert_eq!(inside[1..], stands(OTHER, NOT_MADE));
-    // One that starts no bark is somebody else's.
+    // Another program is somebody else's.
     user.has(&user.path("real/dog"), &real);
     let theirs = stands("another server has the name", MADE);
     assert_eq!(user.after_the_version(&real), theirs);

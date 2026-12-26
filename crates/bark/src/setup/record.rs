@@ -45,7 +45,7 @@ pub fn looked(word: &str, stands: Stands) {
 /// What a look found after a `--write` that failed. As any look, it does not take away that bark is in: it may have
 /// changed nothing, and an older bark is still there. But whoever had it added wants it, also after taking it out.
 pub fn failed(word: &str, stands: Stands) {
-    if stands == Stands::In || kept(word) != Some(Stands::In) {
+    if kept(word) != Some(Stands::In) {
         set(word, stands);
     }
 }

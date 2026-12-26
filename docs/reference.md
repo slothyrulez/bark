@@ -187,8 +187,9 @@ needs a default version.
 The server is in `.claude.json`, or in `.config.json` in Claude Code's folder if that older file is there: Claude Code uses it
 then, and so does setup.
 
-A server `bark` that starts no bark is somebody else's. With one, `--write` changes nothing, and `--remove` takes out bark's
-hooks, names the server and the file that it stays in, and ends with 0.
+A server `bark` is bark's when its command has the name `bark` and `mcp` is its only argument. Any other is somebody else's, also
+one that starts bark with one more argument. With such a one, `--write` changes nothing, and `--remove` takes out bark's hooks,
+names the server and the file that it stays in, and ends with 0.
 
 A server `bark` that starts another bark, from an earlier install somewhere else, is replaced, and the plan says so. Not if its
 entry has more than Claude Code writes by itself, such as a `timeout` or variables in `env`: `claude mcp add` would drop
@@ -210,8 +211,10 @@ change is made by `codex mcp` itself, so the rest of Codex's settings stays as i
 - `--bark PATH` names the bark that Codex shall start, with the full path of the program, if it is not the one next to
   `bark-codex`.
   `--remove` needs no bark
-- `--remove` takes out only what is bark's. A server `bark` that starts no bark stays: it names the file, or says that Codex has
-  it from another file, and ends with 0
+- `--remove` takes out only what is bark's: a server `bark` whose command has the name `bark` and whose only argument is `mcp`.
+  Any other stays, and it names the file and ends with 0. When Codex has the server from another file than your `config.toml`, it
+  says so, but not which file that is: Codex does not tell. If that one is bark's, bark is still in Codex: nothing changes, and
+  it ends with 1
 - Without a `codex`, `--remove` cannot take the server out. It reads Codex's `config.toml`: if the server is still there it says
   so, and ends with 1, also when it cannot read the file. If nothing has the name, it ends with 4, which is no fault
 - Without an option it ends with 0 after a plan, with 3 when bark is in Codex already, and with 4 when it does not find
@@ -349,7 +352,7 @@ without an option too, so that the plan it shows is one that `--write` carries o
 `--write` and `--remove` end with 0, or with 1, and `--remove` also with 4, as below. What stops them here stops them before
 anything changes:
 
-- a server `bark` that starts no bark
+- a server `bark` that is not bark's, as below
 - anything under the name `bark` among the hooks that bark did not write
 - a server that starts another bark and has more than `agy mcp add` writes, such as an `env`, or that is turned off. `--remove`
   takes it out and says what it had
@@ -364,7 +367,7 @@ anything changes:
 - an `mcp_config.json` that is a link: `agy mcp` would put a file of its own in its place. That stops `--remove` too, when a
   server of bark is behind the link
 
-`--remove` takes out only what is bark's. A server `bark` that starts no bark stays, and so does anything else under that name
+`--remove` takes out only what is bark's. Any other server `bark` stays, and so does anything else under that name
 among the hooks: it says so, and you take them out by hand if they shall go.
 A window that is open keeps bark's tools until it ends, and is no longer told of mail.
 

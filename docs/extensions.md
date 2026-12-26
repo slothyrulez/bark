@@ -126,8 +126,12 @@ So an extension without its agent program still looks into the files that it can
 | 4 | Nothing of bark is there, and the agent program is not found | One sentence on stdout. It is no fault, and `bark setup --remove` does not show it |
 | 1 | Something of bark is still there, or it cannot say | The reason on stderr, with what is left and in which file |
 
-- **It takes out what is bark's, and names the rest with its file**: a server or a hook of somebody else under the name `bark`
-  stays, and does not keep bark's own from going out. That is the same with and without the agent program.
+- **It takes out what is bark's, and names the rest with its file**: a server or a hook of somebody else that has bark's name or
+  runs bark stays, and does not keep bark's own from going out. That is the same with and without the agent program, and also
+  when it ends with 1. Where the agent program does not tell from which file it has something, as Codex, it says that it is from
+  another file than the usual one.
+- **It has the agent program take out only what it has seen to be bark's.** `codex mcp remove bark` takes out whatever has that
+  name, so `bark-codex` first looks whose it is in the file that this changes.
 - **It takes out what it can without the agent program**, such as hooks, before it says that the rest is still there.
 - **0 and not 4 if something of somebody else stays that runs bark or has its name**, such as a hook with a longer command. The
   sentence names it: after a 4 nobody would read it.

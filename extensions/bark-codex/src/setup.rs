@@ -51,7 +51,7 @@ enum Server {
     Current {
         enabled: bool,
     },
-    /// Somebody else's: it starts no bark.
+    /// Not bark's: another program, or bark with other arguments.
     Other,
 }
 
@@ -125,19 +125,27 @@ pub fn remove(program: Option<&Path>) -> Result<Said> {
         ),
     };
     let found = || server(&agent, None, place.as_deref());
-    match found()? {
-        Server::Missing => return Ok(Said::done("bark is not in Codex.\n")),
-        // One from another file may lie over bark's own, and that one still goes.
-        Server::Other => match held()? {
-            Holds::Barks => {}
-            held => {
-                return Ok(Said::done(format!(
-                    "bark is not in Codex.\n{}",
-                    named(&held)
-                )));
-            }
-        },
-        Server::Old { .. } | Server::Current { .. } => {}
+    let before = found()?;
+    if before == Server::Missing {
+        return Ok(Said::done("bark is not in Codex.\n"));
+    }
+    // Codex takes out of the user's file whatever has the name there. So it is asked only where that is bark's own,
+    // also when another file lies over it.
+    let held = held()?;
+    if held != Holds::Barks {
+        if before == Server::Other {
+            let named = named(&held);
+            return Ok(Said::done(format!("bark is not in Codex.\n{named}")));
+        }
+        let still = format!(
+            "bark is still in Codex: its server is from another file than {file}, which setup does not change, \
+            so nothing changed"
+        );
+        return Err(match held {
+            Holds::Other => format!("{still}\n{}", other.trim_end()),
+            _ => still,
+        }
+        .into());
     }
     codex(&agent, &REMOVE)?;
     let stays = match (found()?, holds(&settings)) {

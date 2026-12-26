@@ -58,7 +58,7 @@ enum Server {
         own: Vec<String>,
     },
     Current,
-    /// Somebody else's: it starts no bark.
+    /// Not bark's: another program, or bark with other arguments.
     Other,
 }
 
@@ -161,14 +161,14 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
     }
     // What stays of somebody else, that has bark's name or runs bark.
     let mut others = similar(&settings)?;
-    if server == Server::Other {
+    let named = || {
         let file = path(&servers);
-        others.insert_str(
-            0,
-            &format!(
-                "The server `bark` in {file} is not bark's and stays: take it out by hand if it shall go.\n"
-            ),
-        );
+        format!(
+            "The server `bark` in {file} is not bark's and stays: take it out by hand if it shall go.\n"
+        )
+    };
+    if server == Server::Other {
+        others.insert_str(0, &named());
     }
     let say = |text: &str| say(&format!("{text}{others}"));
     // `--write` says it after it has put bark there. Whoever only asks hears it before.
@@ -204,20 +204,30 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
         (Change::Remove, false) => {
             // First what needs no Claude Code: whoever took that away must still get rid of the hooks.
             write(&settings, &hooks)?;
+            let mut said =
+                "bark is no longer in Claude Code. Sessions that are open now keep it until they end.\n"
+                    .to_owned();
             if !is_out(&server) {
                 // Half of it is done by now, and whoever reads why the rest failed must know that.
                 let half = format!("bark has no hooks in {} now", path(&settings));
                 let file = path(&servers);
+                // Nobody hears of the others in another way.
+                let fault = |why: String| format!("{why}\n{others}").trim_end().to_owned();
                 let claude = claude.ok_or_else(|| {
-                    format!(
+                    fault(format!(
                         "{half}, but its server is still in {file}: bark finds no Claude Code to take it \
                         out, `claude` is not on the PATH"
-                    )
+                    ))
                 })?;
                 let ran = run(&claude, &REMOVE);
                 // Whether the server is out is read from the file, whatever `claude` said.
                 let still = match self::server(&servers, program) {
-                    Ok(server) if is_out(&server) => None,
+                    Ok(Server::Missing) => None,
+                    // Somebody was faster.
+                    Ok(Server::Other) => {
+                        said.push_str(&named());
+                        None
+                    }
                     Ok(_) => Some(format!("{half}, but its server is still in {file}")),
                     Err(why) => Some(format!(
                         "{half}, and bark cannot tell whether its server is still there: {}",
@@ -225,12 +235,10 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
                     )),
                 };
                 if let Some(still) = still {
-                    return Err(format!("{still}. {}", word(ran, &REMOVE)).into());
+                    return Err(fault(format!("{still}. {}", word(ran, &REMOVE))).into());
                 }
             }
-            say(
-                "bark is no longer in Claude Code. Sessions that are open now keep it until they end.\n",
-            )
+            say(&said)
         }
         (Change::Write, _) => {
             let replaced = match &server {
@@ -536,6 +544,7 @@ fn all_hooks(settings: &Object) -> impl Iterator<Item = &Value> {
 
 /// Names the hooks that run bark in some other way, which stay as they are.
 fn similar(settings: &Path) -> Result<String> {
+    let file = path(settings);
     let settings = read(settings)?.unwrap_or_default();
     let similar = all_hooks(&settings).filter(|hook| !is_own(hook));
     let commands = similar.filter_map(|hook| hook["command"].as_str());
@@ -544,7 +553,7 @@ fn similar(settings: &Path) -> Result<String> {
         .map(|command| {
             // No path: nobody has to know its letters again.
             let command = said(command, false);
-            format!("This hook also runs bark, and is left alone: {command}\n")
+            format!("This hook in {file} also runs bark, and is left alone: {command}\n")
         })
         .collect())
 }

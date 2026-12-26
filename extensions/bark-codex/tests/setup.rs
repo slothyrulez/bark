@@ -740,7 +740,7 @@ fn a_file_of_codex_that_is_no_file_or_too_long_is_not_read() {
 
 /// Only an entry of another bark is looked up in the file. A Codex that was never started has none.
 #[test]
-fn a_codex_without_a_file_gets_its_server_and_loses_it_again() {
+fn a_codex_without_a_file_gets_its_server_and_is_known_to_have_it() {
     let home = Home::new();
     assert!(home.works(&[]).contains("Nothing has changed yet"));
     home.works(&["--write"]);
@@ -749,8 +749,6 @@ fn a_codex_without_a_file_gets_its_server_and_loses_it_again() {
         let again = home.works(args);
         assert!(again.contains("already in Codex"), "{again}");
     }
-    let gone = home.works(&["--remove"]);
-    assert!(gone.contains("no longer in Codex"), "{gone}");
 }
 
 /// Such as one that is no TOML, or an entry without a `command`: Codex 0.180.0 then fails whatever it is asked.
@@ -902,6 +900,42 @@ fn it_takes_its_own_server_out_from_under_another_one() {
     home.write(&entry(OLD, ""));
     let why = home.fails(&["--remove"]);
     assert!(why.contains("is still in Codex"), "{why}");
+}
+
+/// `codex mcp remove` takes out of the user's file whatever has the name. So it runs only when that is bark's own, and
+/// not when Codex has bark's from a file of the whole machine.
+#[test]
+fn it_never_has_codex_take_out_what_is_not_barks() {
+    let theirs = "[mcp_servers.bark]\ncommand = \"/usr/bin/dog\"\nargs = []\n";
+    for settings in [None, Some("model = \"some\"\n"), Some(theirs)] {
+        for enabled in [true, false] {
+            let home = Home::new();
+            home.keep(&stdio(OLD, r#"["mcp"]"#, "null"), enabled);
+            if let Some(settings) = settings {
+                home.write(settings);
+            }
+            let config = home.path(".codex/config.toml");
+            let before = home.settings();
+            let still = format!(
+                "bark: bark is still in Codex: its server is from another file than {}, which setup does not change, \
+                so nothing changed\n",
+                config.display()
+            );
+            let stays = match settings {
+                Some(text) if text == theirs => not_barks(&config),
+                _ => String::new(),
+            };
+            assert_eq!(home.fails(&["--remove"]), format!("{still}{stays}"));
+            assert_eq!(home.settings(), before);
+            assert_eq!(home.calls(), GET, "{settings:?}");
+        }
+    }
+    // It cannot tell whose the one in the file is.
+    let home = Home::with(&stdio(OLD, r#"["mcp"]"#, "null"));
+    home.write("no");
+    let why = home.fails(&["--remove"]);
+    assert!(why.contains("bark cannot tell whether"), "{why}");
+    assert_eq!(home.calls(), GET);
 }
 
 #[test]
@@ -1077,10 +1111,15 @@ fn it_says_when_codex_still_answers_otherwise_after_a_change() {
         (Some(entry("/any/bark", "")), &stays[..]),
         (Some("BROKEN [".into()), &stays[..]),
     ] {
-        let home = Home::with_codex(&codex(&ours, &ours, false));
-        if let Some(settings) = &settings {
-            home.write(settings);
-        }
+        // What `remove` leaves of the file, in which bark's own was.
+        let leaves = match &settings {
+            None => "rm \"$HOME/.codex/config.toml\"".to_owned(),
+            Some(text) => format!("cat > \"$HOME/.codex/config.toml\" <<'END'\n{text}\nEND"),
+        };
+        let removes = format!("case $2 in\nremove) {leaves}\n;;\n");
+        let home =
+            Home::with_codex(&codex(&ours, &ours, false).replacen("case $2 in\n", &removes, 1));
+        home.write(&entry(OLD, ""));
         let why = home.fails(&["--remove"]);
         let file = home.path(".codex/config.toml").display().to_string();
         for part in parts {
