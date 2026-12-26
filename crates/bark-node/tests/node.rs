@@ -2391,6 +2391,11 @@ async fn a_server_that_was_told_is_told_again_only_after_a_pause() {
 #[tokio::test]
 async fn what_a_server_did_not_hear_goes_to_the_next_one() {
     for ends_before in [true, false] {
+        // A Mac does not tell the node that nobody reads the answer. The mail goes to the next one there when
+        // the connection closes, which this one does not.
+        if ends_before && cfg!(target_os = "macos") {
+            continue;
+        }
         let root = tempfile::tempdir().unwrap();
         let node = start(&folders(&root));
         let _web = node.session("/src/web").await;
