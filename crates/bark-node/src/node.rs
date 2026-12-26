@@ -621,6 +621,11 @@ impl Node {
         for session in sessions.filter(|session| session.mailbox == *from) {
             session.mailbox = to.clone();
         }
+        // If it is not heard, that is about the mail in the new one.
+        let told = self.told.values_mut().map(|(_, mailbox)| mailbox);
+        for mailbox in told.filter(|mailbox| *mailbox == from) {
+            mailbox.clone_from(to);
+        }
         // Mail may wait there that a closed session left.
         self.wake().await;
     }
@@ -2221,10 +2226,11 @@ async fn serve(stream: UnixStream, number: u64, node: mpsc::Sender<Event>) {
                 is_unheard = waits;
                 says_heard = matches!(
                     request,
-                    Request::Wait {
-                        says_heard: true,
-                        ..
-                    }
+                    Request::WaitForMail
+                        | Request::Wait {
+                            says_heard: true,
+                            ..
+                        }
                 );
                 if node
                     .send(Event::Asked(peer, Box::new(request), reply))

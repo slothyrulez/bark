@@ -9,7 +9,6 @@ use bark_node::{
     AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
     unexpected,
 };
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
@@ -37,11 +36,6 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let went_on = Arc::new(AtomicBool::new(false));
     let said = Said::default();
     let seen = Arc::new(wake::Seen::default());
-    // Before anything is started for the session: what an extension does for it must end with it, also when
-    // the agent program ends it with a signal. Those end a process that does not ask for them.
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut hangup = signal(SignalKind::hangup())?;
     let session = Arc::new(Mutex::new(Session {
         folders: Folders::locate(|name| std::env::var_os(name))?,
         program: std::env::current_exe()?,
@@ -59,19 +53,9 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if is_interactive() {
         tokio::spawn(stay(Arc::clone(&session)));
     }
-    let served = tokio::select! {
-        served = tools::serve(session, went_on, said, Arc::clone(&seen)) => Ok(served),
-        _ = terminate.recv() => Err(SignalKind::terminate()),
-        _ = interrupt.recv() => Err(SignalKind::interrupt()),
-        _ = hangup.recv() => Err(SignalKind::hangup()),
-    };
+    let served = tools::serve(session, went_on, said, Arc::clone(&seen)).await;
     seen.end().await;
-    match served {
-        Ok(served) => served,
-        // Not by returning: what reads the input would hold the process until the agent program closes that.
-        // It ends as a shell says that such a signal ended a program.
-        Err(signal) => std::process::exit(128 + signal.as_raw_value()),
-    }
+    served
 }
 
 /// Keeps the session in its mailbox, before it calls a tool and after the node was started again.
