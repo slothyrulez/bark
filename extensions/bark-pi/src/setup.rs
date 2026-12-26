@@ -18,11 +18,12 @@ use bark_client::{
 use rustix::fs::{Access, access};
 use serde_json::{Value, json};
 
+use crate::loads::{Loads, loads};
 use crate::script::{self, Script};
 
 /// What an error ends with when it came before the first change.
 const NOTHING: &str = ", so nothing changed";
-const AGAIN: &str = ", and then run this again";
+pub const AGAIN: &str = ", and then run this again";
 const REMOVE: [&str; 3] = ["mcp", "remove", "bark"];
 
 /// How long `pi` may take to say its version, for `state`, and how much is kept of what it says. It starts Node.js
@@ -102,9 +103,14 @@ pub fn state(bark: Option<&Path>) -> String {
         Some(asks) if same_program(named, asks) => "starts this bark, by another path",
         _ => "starts another bark than this one",
     };
+    let passed = match loads(&files.script, STATE_READS) {
+        Loads::Yes => "",
+        Loads::Off(_) => ", turned off in the settings",
+        Loads::Not(_, how) => how,
+    };
     let file = match Lies::at(&files.script) {
         Err(_) => "cannot be read".into(),
-        Ok(Lies::Nothing) => "missing".into(),
+        Ok(Lies::Nothing) => format!("missing{passed}"),
         Ok(Lies::Foreign) => "another file has the name".into(),
         Ok(Lies::Own { script, .. }) => {
             let older = if script.is_now {
@@ -112,7 +118,7 @@ pub fn state(bark: Option<&Path>) -> String {
             } else {
                 ", with an older text"
             };
-            format!("{}{older}", starts(&script.bark))
+            format!("{}{older}{passed}", starts(&script.bark))
         }
     };
     let server = match Server::read(&files.servers, STATE_READS) {
@@ -153,6 +159,8 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     let mut left = Vec::new();
     // What is to say when all went well.
     let mut said = String::new();
+    // Then bark does not know what else it did.
+    let mut pi_ran = false;
 
     let servers = shown::path(&files.servers);
     match Server::read(&files.servers, LONGEST) {
@@ -167,6 +175,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         )),
         Ok(Server::Bark(entry)) => {
             let (lead, server) = through_pi(&files.servers)?;
+            pi_ran = true;
             match server {
                 Ok(Server::Missing | Server::Foreign(_)) => {
                     out.push("The server is out");
@@ -205,14 +214,15 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
 
     if !left.is_empty() {
         let out = match out.as_slice() {
-            [] => "Nothing changed".into(),
-            out => out.join(". "),
+            [] if pi_ran => String::new(),
+            [] => ". Nothing changed".into(),
+            out => format!(". {}", out.join(". ")),
         };
         let said = match said.trim_end() {
             "" => String::new(),
             said => format!(". {}", said.replace('\n', " ")),
         };
-        return Err(format!("{}. {out}{said}", left.join(". ")));
+        return Err(format!("{}{out}{said}", left.join(". ")));
     }
     if !out.is_empty() {
         let gone = "bark is no longer in pi. A window that is open now keeps it until `/reload`, `/new` or its end.";
@@ -309,10 +319,10 @@ fn runs(program: &Path) -> bool {
 }
 
 /// Something that stops a change, and that somebody has to see to.
-struct Blocker {
-    what: String,
+pub struct Blocker {
+    pub what: String,
     /// What somebody does about it.
-    then: String,
+    pub then: String,
 }
 
 impl Blocker {
@@ -346,7 +356,8 @@ fn not_barks(servers: &Path, why: &str) -> Blocker {
 fn not_written(script: &Path) -> Blocker {
     Blocker {
         what: format!("{} is not as bark writes it", shown::path(script)),
-        then: format!("give it another name or take it away{AGAIN}"),
+        // Not another name: pi would load it under that too, and two files cannot give it one server.
+        then: format!("move it out of that folder{AGAIN}"),
     }
 }
 
@@ -357,6 +368,7 @@ struct Plan {
     bark: String,
     script: ScriptStep,
     server: ServerStep,
+    loads: Loads,
 }
 
 enum ScriptStep {
@@ -418,23 +430,26 @@ impl Plan {
             }
             Lies::Own { .. } => ScriptStep::Replace("starts another bark", "started another bark"),
         };
+        let loads = loads(&files.script, LONGEST);
         Ok(Self {
             files,
             bark,
             script,
             server,
+            loads,
         })
     }
 
+    /// Nothing is to do, also because its user turned it off.
     fn is_done(&self) -> bool {
-        match self.server {
-            ServerStep::Off => true,
-            ServerStep::None => matches!(self.script, ScriptStep::Keep),
+        match (&self.server, &self.loads) {
+            (ServerStep::Off, _) | (_, Loads::Off(_)) => true,
+            (ServerStep::None, Loads::Yes) => matches!(self.script, ScriptStep::Keep),
             _ => false,
         }
     }
 
-    /// Whether anything is in the way, as far as that is seen without writing: of two things the first. It is asked
+    /// Whether anything is in the way, as far as that is seen without writing: of more than one thing the first. It is asked
     /// before the first change, and when the plan is only shown.
     fn can_be_done(&self) -> Result<(), String> {
         let blockers = [
@@ -444,6 +459,11 @@ impl Plan {
             },
             match &self.script {
                 ScriptStep::Blocked(blocker) => Some(blocker),
+                _ => None,
+            },
+            // An entry that works must not go for a file that pi passes over.
+            match &self.loads {
+                Loads::Not(blocker, _) => Some(blocker),
                 _ => None,
             },
         ];
@@ -468,11 +488,16 @@ impl Plan {
 
     /// When nothing is to do.
     fn already(&self) -> String {
-        match self.server {
-            ServerStep::Off => format!(
+        match (&self.server, &self.loads) {
+            (ServerStep::Off, _) => format!(
                 "bark is turned off in pi: `enabled` is false for the server `bark` in {}. `bark setup pi --remove` \
                 takes that server out.\n",
                 shown::path(&self.files.servers)
+            ),
+            (_, Loads::Off(settings)) => format!(
+                "bark's file is turned off in pi: `extensions` in {} leaves {} out. `pi config` turns it on.\n",
+                shown::path(settings),
+                shown::path(&self.files.script)
             ),
             _ => "bark is already in pi.\n".into(),
         }
@@ -505,7 +530,8 @@ impl Plan {
             let starts = other.map(|(now, _)| format!(" {now}, and"));
             plan += &format!(
                 "\nThe server `bark` in {}{} would go: with it, bark does not hear which session it is for. pi takes it \
-                out:\n\npi {}\n",
+                out:\n\npi {}\n\nA project whose `.pi/mcp.json` turns `bark` off with `enabled` alone needs that server: \
+                without it, bark runs there too.\n",
                 shown::path(&self.files.servers),
                 starts.unwrap_or_default(),
                 shown::command(&REMOVE)
@@ -527,6 +553,7 @@ impl Plan {
             ));
         }
         self.can_be_done()?;
+        let mut gone = String::new();
         let mut said = "bark is in pi now. A window that is open now gets it with `/reload`.\n\
             bark cannot wake a window of pi yet.\n"
             .to_owned();
@@ -543,6 +570,7 @@ impl Plan {
                 through_pi(&self.files.servers).map_err(|why| format!("The file is in. {why}"))?;
             match server {
                 Ok(Server::Missing) => {
+                    gone = format!(", and the server `bark` is gone from {servers}");
                     let started = other.map(|(_, was)| format!(", which {was},"));
                     said += &format!(
                         "The server `bark`{} is gone from {servers}: the file does its work.\n",
@@ -563,7 +591,28 @@ impl Plan {
                 }
             }
         }
-        Ok(said)
+        // pi had the time to do something else, and so had everybody.
+        match self.is_not_in() {
+            None => Ok(said),
+            Some(why) => Err(format!(
+                "{why}{gone}. So bark is not in pi: run `bark setup pi --write` again"
+            )),
+        }
+    }
+
+    /// Why bark's file, which was seen or written, does not do its work now.
+    fn is_not_in(&self) -> Option<String> {
+        let file = shown::path(&self.files.script);
+        match Lies::at(&self.files.script) {
+            Err(why) => return Some(why.to_string()),
+            Ok(Lies::Nothing) => return Some(format!("{file} is not there any more")),
+            Ok(Lies::Own { script, .. }) if script.is_now && script.bark == self.bark => {}
+            Ok(_) => return Some(format!("{file} is not as bark wrote it any more")),
+        }
+        match loads(&self.files.script, LONGEST) {
+            Loads::Yes => None,
+            _ => Some(format!("{file} is in, but pi does not load it")),
+        }
     }
 }
 

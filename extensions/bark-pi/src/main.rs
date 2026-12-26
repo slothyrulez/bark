@@ -2,6 +2,7 @@
 
 #![deny(clippy::disallowed_methods)]
 
+mod loads;
 mod script;
 mod setup;
 

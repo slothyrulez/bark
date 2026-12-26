@@ -64,6 +64,10 @@ const ALREADY: &str = "bark is already in pi.\n";
 const NOT: &str = "bark is not in pi.\n";
 const GONE: &str = "bark is no longer in pi. A window that is open now keeps it until `/reload`, `/new` or its end.\n";
 
+/// What the plan says when an entry would go.
+const PROJECTS: &str = "\nA project whose `.pi/mcp.json` turns `bark` off with `enabled` alone needs that server: \
+    without it, bark runs there too.\n";
+
 const OLD: &str = "/old/place/bark";
 
 /// An entry of `mcp.json` as pi writes it, with these lines more.
@@ -329,7 +333,7 @@ fn an_entry_of_this_bark_goes_when_the_file_is_there() {
         let shown = home.shows();
         let goes = format!(
             "\nThe server `bark` in {} would go: with it, bark does not hear which session it is for. pi takes it \
-            out:\n\npi mcp remove bark\n",
+            out:\n\npi mcp remove bark\n{PROJECTS}",
             home.servers().display()
         );
         assert!(shown.starts_with("bark needs a file in pi. "), "{shown}");
@@ -381,7 +385,7 @@ fn an_entry_of_another_bark_goes_too_and_is_named() {
         let named = home.servers().display().to_string();
         let goes = format!(
             "\nThe server `bark` in {named} {now}, and would go: with it, bark does not hear which session it is for. \
-            pi takes it out:\n\npi mcp remove bark\n"
+            pi takes it out:\n\npi mcp remove bark\n{PROJECTS}"
         );
         let shown = home.shows();
         assert!(shown.ends_with(&goes), "{shown}");
@@ -447,6 +451,254 @@ fn when_pi_does_not_take_the_entry_out_it_says_what_is_there() {
     assert!(why.ends_with(&cannot) && !why.contains("zebra"), "{why}");
 }
 
+/// bark says that it is in only after it has looked once more: pi had the time to do something else.
+#[test]
+fn a_file_that_is_gone_when_pi_is_done_is_not_in() {
+    for (first, what) in [
+        ("rm \"$place/extensions/bark.js\"", "is not there any more"),
+        (
+            "echo zebra > \"$place/extensions/bark.js\"",
+            "is not as bark wrote it any more",
+        ),
+        (
+            "echo > \"$place/extensions/index.ts\"",
+            "is in, but pi does not load it",
+        ),
+    ] {
+        let home = Home::new();
+        home.serves(&servers(&[entry("bark", &home.bark(), "")]));
+        let ran = run(home.command(&["--write"]).env("PI_FIRST", first));
+        let why = format!(
+            "bark: {} {what}, and the server `bark` is gone from {}. So bark is not in pi: run `bark setup pi \
+            --write` again\n",
+            home.file().display(),
+            home.servers().display()
+        );
+        assert_eq!(failed(&ran), why);
+    }
+}
+
+/// What it writes first lies beside the file for a moment, and pi may start just then: pi loads what ends in `.js`
+/// or `.ts`. And a write that fails leaves nothing there.
+#[test]
+fn what_it_writes_first_is_nothing_that_pi_loads_and_does_not_stay() {
+    let limited = |home: &Home, trap: &str| {
+        let mut command = home.program(Path::new("/bin/sh"));
+        let script = format!("{trap} ulimit -f 0; exec \"$0\" setup --write");
+        command.args(["-c", &script]).arg(home.path("bin/bark-pi"));
+        run(&mut command)
+    };
+    let lies = |home: &Home| -> Vec<String> {
+        let files = fs::read_dir(home.path(".pi/agent/extensions")).unwrap();
+        let name = |file: fs::DirEntry| file.file_name().into_string().unwrap();
+        files.map(|file| name(file.unwrap())).collect()
+    };
+    // The system ends it in the middle of its work.
+    let home = Home::new();
+    let ran = limited(&home, "");
+    assert_eq!(ran.status.code(), None, "{ran:?}");
+    let left = lies(&home);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(
+        !left[0].ends_with(".js") && !left[0].ends_with(".ts"),
+        "{left:?}"
+    );
+    // Or tells it that it cannot write.
+    let home = Home::new();
+    let why = failed(&limited(&home, "trap '' XFSZ;"));
+    assert!(why.starts_with("bark: cannot write "), "{why}");
+    assert!(why.ends_with(", so nothing changed\n"), "{why}");
+    assert_eq!(lies(&home), [""; 0]);
+}
+
+/// pi passes over the file: then an entry that works must stay, and nobody is told that bark is in.
+#[test]
+fn where_pi_does_not_load_the_file_nothing_changes() {
+    type Case<'a> = (&'a str, &'a str, &'a str, &'a str);
+    let hides = "leaves bark's file out";
+    let may = "has a line that may leave bark's file out";
+    let list = "add the line `!bark.js` at its end";
+    let index = "is in the way: pi loads only that one from its folder";
+    let own = "move it into a folder of its own in there";
+    let package = "names what pi loads from that folder, and bark's file is not among it";
+    let odd = "is not the JSON that pi reads there, and bark cannot tell whether pi loads its file";
+    let set = "has a pattern in `extensions` that may leave bark's file out";
+    let plus = "take that out, or add `+extensions/bark.js` to that list if it starts with `!`";
+    let right = "put that right";
+    let cases: [Case; 21] = [
+        ("extensions/index.ts", "", index, own),
+        ("extensions/index.js", "", index, own),
+        (
+            "extensions/package.json",
+            r#"{"pi": {"extensions": ["./mine.ts"]}}"#,
+            package,
+            "add `./bark.js` to its `pi.extensions`",
+        ),
+        (
+            "extensions/package.json",
+            r#"{"pi": {"extensions": 7}}"#,
+            odd,
+            right,
+        ),
+        ("extensions/package.json", "zebra", odd, right),
+        ("extensions/.gitignore", "bark.js", hides, list),
+        ("extensions/.gitignore", "!bark.js\n/BARK.js\n", hides, list),
+        ("extensions/.ignore", "*\n!mine.ts\n", hides, list),
+        ("extensions/.ignore", "# all\r\n*.js\r\n", hides, list),
+        ("extensions/.fdignore", "[a-c]ark.js", may, list),
+        ("extensions/.fdignore", "**/b*", may, list),
+        ("extensions/.gitignore", " !bark.js\n", may, list),
+        ("extensions/.gitignore", "*\n!*.js\n", may, list),
+        ("settings.json", "zebra", odd, right),
+        ("settings.json", r#"{"extensions": 7}"#, odd, right),
+        ("settings.json", r#"{"extensions": ["a", 7]}"#, odd, right),
+        (
+            "settings.json",
+            r#"{"extensions": ["!extensions/*"]}"#,
+            set,
+            plus,
+        ),
+        (
+            "settings.json",
+            r#"{"extensions": ["!./extensions/bark.js"]}"#,
+            set,
+            plus,
+        ),
+        (
+            "settings.json",
+            r#"{"extensions": ["-file:///x/bark.js"]}"#,
+            set,
+            plus,
+        ),
+        (
+            "settings.json",
+            r#"{"extensions": ["-/x//bark.js"]}"#,
+            set,
+            plus,
+        ),
+        (
+            "settings.json",
+            r#"{"extensions": ["!**/{a,b}ark.js", "+bark.js"]}"#,
+            set,
+            plus,
+        ),
+    ];
+    for (file, text, what, then) in cases {
+        for has_entry in [true, false] {
+            for has_file in [true, false] {
+                let home = Home::new();
+                let path = home.path(".pi/agent").join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, text).unwrap();
+                if has_entry {
+                    home.serves(&servers(&[entry("bark", &home.bark(), "")]));
+                }
+                if has_file {
+                    home.write(&home.own());
+                }
+                home.refuses(&format!(
+                    "{} {what}, so nothing changed: {then}, and then run this again",
+                    path.display()
+                ));
+            }
+        }
+    }
+}
+
+/// These lie there too, and pi loads the file all the same.
+#[test]
+fn what_does_not_keep_pi_from_the_file_is_no_reason_to_stop() {
+    for (file, text) in [
+        ("extensions/mine.ts", ""),
+        ("extensions/mine/index.ts", ""),
+        ("extensions/package.json", r#"{"type": "module"}"#),
+        ("extensions/package.json", r#"{"pi": {"extensions": []}}"#),
+        (
+            "extensions/package.json",
+            r#"{"pi": {"extensions": ["./mine.ts", "./bark.js"]}}"#,
+        ),
+        (
+            "extensions/.gitignore",
+            "\n# bark.js\nnode_modules/\n*.log\n.env\nold/bark.js\nbark.js/\n",
+        ),
+        ("extensions/.gitignore", "*\n!bark.js\n"),
+        ("extensions/.ignore", "[a-c]*\r\n!/bark.js\r\n*.ts"),
+        ("settings.json", ""),
+        ("settings.json", "\u{feff}{\"extensions\": null}"),
+        (
+            "settings.json",
+            r#"{"extensions": ["/x/mine.ts", "-builtin:mcp-x", "!old.ts", "-bark.js"]}"#,
+        ),
+        (
+            "settings.json",
+            r#"{"extensions": ["!**", "+extensions/bark.js"]}"#,
+        ),
+    ] {
+        let home = Home::new();
+        let path = home.path(".pi/agent").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        home.serves(&servers(&[entry("bark", &home.bark(), "")]));
+        let ran = home.works(&["--write"]);
+        assert!(ran.starts_with(NOW), "{file} {text}: {ran}");
+        home.ends(&[], 3, ALREADY);
+    }
+    // With a list of its own in `package.json`, pi looks for nothing else.
+    let home = Home::new();
+    let folder = home.path(".pi/agent/extensions");
+    fs::create_dir(&folder).unwrap();
+    let names = r#"{"pi": {"extensions": ["bark.js"]}}"#;
+    fs::write(folder.join("package.json"), names).unwrap();
+    fs::write(folder.join("index.ts"), "").unwrap();
+    fs::write(folder.join(".gitignore"), "*").unwrap();
+    assert_eq!(home.works(&["--write"]), NOW);
+}
+
+/// `pi config` writes that. It is its user's word, as `enabled` is for a server.
+#[test]
+fn a_file_that_somebody_turned_off_stays_off() {
+    let full = |home: &Home| home.file().display().to_string();
+    let patterns: [&dyn Fn(&Home) -> String; 7] = [
+        &|_| "-extensions/bark.js".into(),
+        &|_| "-./extensions/bark.js".into(),
+        &|_| "-~/.pi/agent/extensions/bark.js".into(),
+        &|home| format!("-{}", full(home)),
+        &|_| "!extensions/bark.js".into(),
+        &|_| "!bark.js".into(),
+        &|home| format!("!{}", full(home)),
+    ];
+    for pattern in patterns {
+        for has_entry in [true, false] {
+            for has_file in [true, false] {
+                let home = Home::new();
+                let settings = home.path(".pi/agent/settings.json");
+                let pattern = pattern(&home);
+                // The one with a minus is stronger than this, and the other one is not there with it.
+                let more = if pattern.starts_with('-') {
+                    "+extensions/bark.js"
+                } else {
+                    "-mine.ts"
+                };
+                let text = format!(r#"{{"extensions": ["{more}", "{pattern}"]}}"#);
+                fs::write(&settings, text).unwrap();
+                if has_entry {
+                    home.serves(&servers(&[entry("bark", &home.bark(), "")]));
+                }
+                if has_file {
+                    home.write(&home.own());
+                }
+                let says = format!(
+                    "bark's file is turned off in pi: `extensions` in {} leaves {} out. `pi config` turns it on.\n",
+                    settings.display(),
+                    home.file().display()
+                );
+                home.ends(&[], 3, &says);
+                home.ends(&["--write"], 0, &says);
+            }
+        }
+    }
+}
+
 /// Somebody set more in it: only `--remove` takes that out.
 #[test]
 fn an_entry_that_the_file_does_not_stand_for_stops_it() {
@@ -468,6 +720,16 @@ fn an_entry_that_the_file_does_not_stand_for_stops_it() {
             Some(OLD),
             env,
             "has `env`, which bark's file would not keep",
+        ),
+        (
+            None,
+            ",\n      \"type\": \"sse\"",
+            "has `type`, which bark's file would not keep",
+        ),
+        (
+            None,
+            ",\n      \"enabled\": \"no\"",
+            "has `enabled`, which bark's file would not keep",
         ),
     ] {
         let home = Home::new();
@@ -673,8 +935,7 @@ fn a_file_that_bark_did_not_write_stays_and_stops_it() {
         let home = Home::new();
         home.write(&text);
         home.refuses(&format!(
-            "{} is not as bark writes it, so nothing changed: give it another name or take it away, and then run \
-            this again",
+            "{} is not as bark writes it, so nothing changed: move it out of that folder, and then run this again",
             home.file().display()
         ));
         let stays = format!(
@@ -703,7 +964,7 @@ fn what_lies_there_and_is_no_file_stays_and_stops_it() {
         makes(&home.file());
         let named = home.file().display().to_string();
         home.refuses(&format!(
-            "{named} is not as bark writes it, so nothing changed: give it another name or take it away, and then \
+            "{named} is not as bark writes it, so nothing changed: move it out of that folder, and then \
             run this again"
         ));
         let stays = "is not as bark writes it and stays: take it out by hand if it shall go.";
@@ -827,18 +1088,24 @@ fn without_pi_it_adds_nothing_and_takes_out_what_it_can() {
 fn when_pi_keeps_the_entry_the_file_goes_and_it_says_so() {
     let home = Home::new();
     home.serves(&servers(&[entry("bark", OLD, "")]));
-    for (has_file, ends) in [(true, "The file is out"), (false, "Nothing changed")] {
+    // pi ran, and bark does not know what it did: it does not say that nothing changed.
+    for (has_file, ends) in [(true, ". The file is out"), (false, "")] {
         if has_file {
             home.write(&home.own());
         }
         let ran = run(home.command(&["--remove"]).env("PI_DOES_NOTHING", "1"));
         let why = format!(
-            "bark: `pi mcp remove bark` reported no error. The server of bark is still in {}. {ends}\n",
+            "bark: `pi mcp remove bark` reported no error. The server of bark is still in {}{ends}\n",
             home.servers().display()
         );
         assert_eq!(failed(&ran), why);
         assert_eq!(home.written(), None);
     }
+    let ran = run(home
+        .command(&["--remove"])
+        .env("PI_FIRST", "echo zebra > \"$file\""));
+    let cannot = "so bark cannot tell whether its server is still in it\n";
+    assert!(failed(&ran).ends_with(cannot), "{ran:?}");
 }
 
 /// The folder where somebody stands may be the repository of somebody else, with a `pi` in it.

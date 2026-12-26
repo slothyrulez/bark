@@ -199,6 +199,58 @@ fn it_says_what_the_settings_have_beside_the_file() {
     assert_eq!(user.state(), expected);
 }
 
+/// As `setup` sees it, in words of its own: what is in those files is not for a report.
+#[test]
+fn it_says_when_pi_does_not_load_the_file() {
+    let user = User::new();
+    let bark = user.text("bin/bark");
+    write_program(&user.path("bin/bark"), "#!/bin/sh\n");
+    let script = SCRIPT.replace("/the/path/of/bark", &bark);
+    let off = r#"{"extensions": ["-extensions/bark.js"]}"#;
+    for (file, text, how) in [
+        ("settings.json", off, ", turned off in the settings"),
+        (
+            "settings.json",
+            "zebra",
+            ", and the settings may turn it off",
+        ),
+        (
+            "extensions/index.ts",
+            "",
+            ", and pi takes another file in its place",
+        ),
+        (
+            "extensions/package.json",
+            "zebra",
+            ", and pi may take another file in its place",
+        ),
+        (
+            "extensions/.gitignore",
+            "zebra*\n*\n",
+            ", and another file there turns it off",
+        ),
+        (
+            "extensions/.gitignore",
+            "[z]ebra",
+            ", and another file there may turn it off",
+        ),
+        ("extensions/.gitignore", "zebra", ""),
+    ] {
+        let path = user.path(".pi/agent").join(file);
+        fs::write(&path, text).unwrap();
+        for (has_file, stands) in [(true, "starts this bark"), (false, "missing")] {
+            match has_file {
+                true => fs::write(user.file(), &script).unwrap(),
+                false => fs::remove_file(user.file()).unwrap(),
+            }
+            let expected =
+                format!("agent: 1.11.0\nFile: {stands}{how}\nServer in the settings: none\n");
+            assert_eq!(user.state(), expected, "{file}");
+        }
+        fs::remove_file(path).unwrap();
+    }
+}
+
 #[test]
 fn it_looks_where_pi_keeps_its_files() {
     let user = User::new();
