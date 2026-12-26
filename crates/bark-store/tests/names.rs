@@ -852,6 +852,37 @@ async fn a_session_that_lost_its_mailbox_gets_the_only_one_of_its_window() {
     }
 }
 
+/// It says what it was started with. After a `/clear` its window has told a newer conversation, which its mailbox
+/// keeps. One that is not in its mailbox yet says the newest that anybody knows.
+#[tokio::test]
+async fn a_session_that_is_back_does_not_bring_back_an_older_conversation() {
+    let folder = Path::new("/src/web");
+    for (is_known, is_lost, own, expected) in [
+        (true, false, "web", "newer"),
+        (false, true, "web", "newer"),
+        (false, true, "nobody", "older"),
+        (false, false, "web", "older"),
+    ] {
+        let mut node = Node::new().await;
+        assert_eq!(node.resume("/src/web", "older").await, "web");
+        assert_eq!(node.goes_on("web", "newer", &[]).await, None);
+        node = node.reopen().await;
+        let (web, own) = (name("web"), [name(own)]);
+        let comer = Comer {
+            conversation: Some("older"),
+            before: is_known.then_some(&web),
+            is_lost,
+            own: &own,
+            ..Comer::default()
+        };
+        let entered = node.store.enter_as(folder, &comer).await.unwrap();
+        assert_eq!(entered, web);
+        let all = node.store.unended(&other()).await.unwrap().mailboxes;
+        let has = all[0].conversation.as_deref();
+        assert_eq!(has, Some(expected), "{is_known}, {is_lost}, {own:?}");
+    }
+}
+
 /// Nobody of the window comes back for what it left, so another window may have it. But one that its window did not
 /// leave waits: a server of that window may only start again.
 #[tokio::test]
