@@ -1,8 +1,9 @@
 //! What an extension reads of its agent program's files, and how it knows a file under two names.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -44,6 +45,8 @@ fn two_paths_are_one_file_through_a_link_and_not_by_a_second_name() {
         assert!(same_file(one, other), "{one:?} {other:?}");
     }
 
+    let slash = |path: &Path| PathBuf::from(format!("{}/", path.display()));
+    let dot = |path: &Path| PathBuf::from(format!("{}/.", path.display()));
     // A file with the same content is another file.
     let copy = folder.join("copy");
     fs::copy(&bark, &copy).unwrap();
@@ -66,6 +69,13 @@ fn two_paths_are_one_file_through_a_link_and_not_by_a_second_name() {
         (&dangling, &dangling),
         (&dangling, &other_dangling),
         (&bark, &folder.to_path_buf()),
+        // No program starts by these. Linux finds nothing there, but a Mac finds the file. With a folder, each
+        // system finds one, so that is how either of them shows it.
+        (&slash(&bark), &bark),
+        (&dot(&bark), &bark),
+        (&slash(folder), &folder.to_path_buf()),
+        (&dot(folder), &folder.to_path_buf()),
+        (&folder.to_path_buf(), &slash(folder)),
     ] {
         assert!(!same_file(one, other), "{one:?} {other:?}");
     }
@@ -267,6 +277,10 @@ fn a_pipe_that_takes_the_place_of_a_file_meanwhile_holds_up_nothing() {
             match read_file(&name, 1 << 20) {
                 Ok(Some(text)) => assert_eq!(text, b"0123456789"),
                 Err(NotRead::NotAFile) => {}
+                // A Mac was seen to say so for some of these openings, probably where the link is replaced
+                // while the system follows it. Nothing wrong was read then, and nothing waited.
+                Err(NotRead::Failed(error))
+                    if cfg!(target_os = "macos") && error.kind() == ErrorKind::InvalidInput => {}
                 other => panic!("{other:?}"),
             }
         }

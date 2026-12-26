@@ -3,6 +3,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use rustix::fs::{Mode, OFlags, open};
@@ -27,7 +28,14 @@ pub enum NotRead {
 ///
 /// For saying how things stand. What a program takes for its own entry, writes or removes is the text.
 pub fn same_file(one: &Path, other: &Path) -> bool {
-    let real = |path: &Path| fs::canonicalize(path).ok().filter(|_| path.is_absolute());
+    // A path that goes on after the name of a file, with `/` or `/.`, starts no program. A Mac finds the file by
+    // it all the same.
+    let ends_with_its_name = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().as_bytes();
+        !name.is_empty() && path.as_os_str().as_bytes().ends_with(name)
+    };
+    let names = |path: &Path| path.is_absolute() && ends_with_its_name(path);
+    let real = |path: &Path| fs::canonicalize(path).ok().filter(|_| names(path));
     real(one).is_some_and(|one| Some(one) == real(other))
 }
 
