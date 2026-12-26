@@ -9,7 +9,7 @@ sequenceDiagram
     participant L as laptop
     You->>D: bark invite laptop
     D-->>You: a code
-    You->>L: bark join CODE desk
+    You->>L: bark join desk, and the code
     L->>D: is this the machine that made the code?
     D-->>L: yes, proven by its key
     L->>D: the secret from the code, and my keys, signed
@@ -28,9 +28,12 @@ sequenceDiagram
 
 ```
 bark invite laptop      # on one machine: shows a code and waits
-bark join <code> desk   # on the other one
+bark join desk          # on the other one: asks for the code
 bark peers              # on both: is it connected?
 ```
+
+Whoever has the code can pair, so `bark join` asks for it: in the command line it would stay in the history of the shell, and
+other users of the machine could see it while the command runs. A script gives it as the input, or as `bark join CODE desk`.
 
 An agent writes to a session there as `web@laptop`, with the name that this machine gave the other one. Messages wait
 while the other machine is off. `bark unpair laptop` ends it.

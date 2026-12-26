@@ -4,11 +4,12 @@ mod place;
 mod server;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
 
 use bark_testkit::network::own_address;
 use bark_testkit::process;
+use bark_testkit::terminal::Terminal;
 use bark_testkit::wait::poll_until;
 use place::{BARK, Place};
 use rustix::process::{Pid, Signal, kill_process};
@@ -29,6 +30,16 @@ fn works(place: &Place, args: &[&str]) -> String {
     let ran = run(place, args);
     assert!(ran.status.success(), "{args:?}: {ran:?}");
     String::from_utf8(ran.stdout).unwrap()
+}
+
+/// `bark join`, which reads this from its input.
+fn joins(place: &Place, args: &[&str], input: &[u8]) -> Output {
+    let mut command = command(place, args);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+    // It may have ended before it read all.
+    let _ = child.stdin.take().unwrap().write_all(input);
+    process::output(child)
 }
 
 fn fails(place: &Place, args: &[&str]) -> String {
@@ -68,8 +79,10 @@ fn invite(place: &Place, label: &str) -> Invite {
     while !said.contains("Waiting") {
         assert_ne!(says.read_line(&mut said).unwrap(), 0, "it ended: {said}");
     }
-    let words = said.split_whitespace();
-    let code = words.skip_while(|word| *word != "join").nth(1);
+    // The form without the code comes first: that one keeps it out of the history of the shell.
+    assert!(said.contains("\n\n  bark join NAME\n\n"), "{said}");
+    let mut codes = said.lines().map(str::trim);
+    let code = codes.find(|line| line.starts_with("bark1_"));
     let code = code.unwrap_or_else(|| panic!("{said}")).into();
     Invite { code, child, says }
 }
@@ -112,7 +125,15 @@ fn keys_stay_apart(place: &Place) {
 fn two_machines_pair_show_it_and_part() {
     let (one, other) = (machine(), machine());
     let mut inviting = invite(&one, "laptop");
-    let joined = works(&other, &["join", &inviting.code, "desk"]);
+    let joined = joins(
+        &other,
+        &["join", "desk"],
+        format!("{}\n", inviting.code).as_bytes(),
+    );
+    assert!(joined.status.success(), "{joined:?}");
+    // Nobody is asked where nobody can answer.
+    assert_eq!(String::from_utf8(joined.stderr).unwrap(), "");
+    let joined = String::from_utf8(joined.stdout).unwrap();
     let mut invited = String::new();
     inviting.says.read_to_string(&mut invited).unwrap();
     assert!(inviting.child.wait().unwrap().success());
@@ -224,8 +245,80 @@ fn what_cannot_work_is_said_in_words() {
     for args in [
         ["invite", "Laptop"].as_slice(),
         &["join", "code", "a b"],
+        &["join"],
         &["unpair", ""],
     ] {
         assert!(!run(&one, args).status.success(), "{args:?}");
     }
+}
+
+/// Whoever has the code can pair. A terminal keeps what is said, and an agent may read it.
+#[test]
+fn no_error_of_join_says_the_code() {
+    // Shorter than a real one: the node would try for a while to reach the machine in it.
+    let code = format!("bark1_{}", "Zebra9_-".repeat(10));
+    let line = format!("{code}\n");
+    let other = machine();
+    let cases: &[(&[&str], &str)] = &[
+        (&["join", &code], ""),
+        (&["join", "desk", &code], ""),
+        (&["join", &code, "desk", "more"], ""),
+        (&["join", "desk", "more", &code], ""),
+        (&["join", &code, "Desk"], ""),
+        (&["join", &code, "desk"], ""),
+        (&["join", "desk"], &line),
+        (&["join", "Desk"], &line),
+        // Neither is one line with a code.
+        (&["join", "desk"], ""),
+        (&["join", "desk"], "\n"),
+    ];
+    for (args, input) in cases {
+        let ran = joins(&other, args, input.as_bytes());
+        assert_eq!(ran.status.code(), Some(1), "{args:?}: {ran:?}");
+        let said = [ran.stdout, ran.stderr].concat();
+        let said = String::from_utf8(said).unwrap();
+        assert!(said.starts_with("bark: "), "{args:?}: {said}");
+        assert!(!said.contains("ebra"), "{args:?}: {said}");
+    }
+    let log = fs::read_to_string(other.folders.log()).unwrap_or_default();
+    assert!(!log.contains("ebra"), "{log}");
+    let said = String::from_utf8(joins(&other, &["join", &code], b"").stderr).unwrap();
+    assert!(said.contains("`bark join NAME`"), "{said}");
+}
+
+#[test]
+fn join_reads_one_line_and_not_without_end() {
+    let other = machine();
+    // Nobody ends this input.
+    let mut command = command(&other, &["join", "desk"]);
+    command.stdin(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"  bark-code \nmore").unwrap();
+    let ran = process::output(child);
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(said.contains("not a whole code"), "{said}");
+    drop(input);
+    for input in ["x".repeat(1024 * 1024).as_bytes(), b"\xff\xfe\n"] {
+        let ran = joins(&other, &["join", "desk"], input);
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        assert!(ran.stderr.len() < 300, "{ran:?}");
+    }
+}
+
+#[test]
+fn at_a_terminal_join_asks_for_the_code() {
+    let other = machine();
+    let terminal = Terminal::new();
+    let mut command = command(&other, &["join", "desk"]);
+    terminal.gives(&mut command);
+    let seen = terminal.run(&mut command, &[("The code: ", "bark-code\n")]);
+    assert_eq!(seen.status.code(), Some(1), "{seen:?}");
+    assert!(seen.terminal.contains("not a whole code"), "{seen:?}");
+    // What cannot be is said before it asks.
+    let terminal = Terminal::new();
+    let mut command = self::command(&other, &["join", "a b"]);
+    terminal.gives(&mut command);
+    let seen = terminal.run(&mut command, &[]);
+    assert!(!seen.terminal.contains("The code"), "{seen:?}");
 }

@@ -1,6 +1,8 @@
 //! `bark invite`, `bark join` and `bark unpair`. Only the user pairs machines, so no session has a tool
 //! for it.
 
+use std::ffi::OsStr;
+use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write as _};
 use std::time::Duration;
 
 use bark_node::{
@@ -16,6 +18,21 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// The node gives up on the other machine before that.
 const JOINING: Duration = Duration::from_secs(20);
 
+/// What every code starts with.
+const START: &str = "bark1_";
+
+/// More than any code has, in bytes.
+const LINE_MAX: u64 = 4096;
+
+/// For a command line that is wrong and has a code in it: it is not repeated.
+pub const MISPLACED: &str = "this command does not take a code there. `bark join NAME` asks for it, where NAME is \
+     what the other machine is called here";
+
+/// Whoever has it can pair, so nothing says it again.
+pub fn holds_code(argument: &OsStr) -> bool {
+    argument.to_string_lossy().contains(START)
+}
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn invite(label: MachineName) -> Done {
     let mut node = node().await?;
@@ -28,8 +45,9 @@ pub async fn invite(label: MachineName) -> Done {
     };
     let _ = print(&format!(
         "Run this on {label} within 10 minutes, with the name that this machine gets there:\n\n  \
-         bark join {} NAME\n\nWhoever has the code can pair, once. Ctrl-C takes it back. \
-         Waiting...\n",
+         bark join NAME\n\nIt asks for the code:\n\n  {}\n\n`bark join CODE NAME` works too, but then \
+         the code stays in the history of the shell.\nWhoever has the code can pair, once. Ctrl-C \
+         takes it back. Waiting...\n",
         code.as_str()
     ))?;
     loop {
@@ -47,8 +65,39 @@ pub async fn invite(label: MachineName) -> Done {
     }
 }
 
+/// Without a code it is read from the input.
+pub fn join(code: Option<String>, label: &str) -> Done {
+    if holds_code(label.as_ref()) {
+        return Err(MISPLACED.into());
+    }
+    let label = label.parse()?;
+    let code = match code {
+        Some(code) => code,
+        None => read_code()?,
+    };
+    join_with(PairingCode::new(code), label)
+}
+
+/// One line. Somebody at a terminal is asked for it.
+fn read_code() -> Result<String, Box<dyn std::error::Error>> {
+    let input = io::stdin().lock();
+    if input.is_terminal() {
+        write!(io::stderr(), "The code: ")?;
+    }
+    let mut line = Vec::new();
+    input.take(LINE_MAX).read_until(b'\n', &mut line)?;
+    // What is no text is no code either, and the node says so.
+    let code = String::from_utf8_lossy(&line).trim().to_owned();
+    match code.is_empty() {
+        true => Err(
+            "there was no code in the input. `bark invite` shows it on the other machine".into(),
+        ),
+        false => Ok(code),
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
-pub async fn join(code: PairingCode, label: MachineName) -> Done {
+async fn join_with(code: PairingCode, label: MachineName) -> Done {
     let mut node = node().await?;
     let request = Request::Join { code, label };
     match timeout(JOINING, node.ask(&request)).await {
