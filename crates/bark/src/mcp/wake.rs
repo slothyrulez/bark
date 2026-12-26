@@ -22,6 +22,10 @@ use crate::extension::{self, Woke};
 
 /// At most so often an extension is asked again that said "not yet" or nothing: each time starts it twice.
 const NOT_YET: Duration = Duration::from_secs(60);
+/// So often in a row it may say nothing in time and is asked again by itself: a computer is busy for minutes, not
+/// for ever, and one that always hangs is not to be started for as long as the session is open. After that a later
+/// call is needed, as when it says "not yet".
+const SILENCES: u32 = 10;
 
 /// One of the two questions to the extension: whether it would wake the session, and to wake it.
 type Question = fn(&str, Option<&str>, &dyn Fn() -> bool) -> Woke;
@@ -174,7 +178,7 @@ impl Seen {
             question(&agent, thread.as_deref(), &goes_on)
         });
         match asked.await.unwrap_or(Woke::No) {
-            Woke::No | Woke::NotYet if self.ending.load(Ordering::Relaxed) => None,
+            Woke::No | Woke::NotYet | Woke::Silent if self.ending.load(Ordering::Relaxed) => None,
             woke => Some(woke),
         }
     }
@@ -201,6 +205,7 @@ async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
 async fn wakes_while_it_can(seen: &Arc<Seen>, session: &Arc<Mutex<Session>>, agent: &AgentName) {
     let mut called = seen.called.subscribe();
     let mut minds_signals = false;
+    let mut silences = 0;
     loop {
         let asking = seen.asking.lock().await;
         let would = seen.asks(agent, extension::would_wake).await;
@@ -216,12 +221,17 @@ async fn wakes_while_it_can(seen: &Arc<Seen>, session: &Arc<Mutex<Session>>, age
             Some(woke) => woke,
             None => return,
         };
-        if after != Woke::NotYet {
-            return;
+        silences = match after {
+            Woke::NotYet => 0,
+            Woke::Silent => silences + 1,
+            Woke::Yes | Woke::No | Woke::Off => return,
+        };
+        sleep(NOT_YET).await;
+        if after == Woke::Silent && silences < SILENCES {
+            continue;
         }
         // What the extension needs comes from the session, and one that calls nothing does nothing. Any call since
         // it was asked counts, so after a `wake` there mostly was one.
-        sleep(NOT_YET).await;
         // The sender is in `seen`, so this does not fail.
         let _ = called.changed().await;
     }
@@ -260,7 +270,7 @@ async fn wakes(seen: &Seen, session: &Arc<Mutex<Session>>, agent: &AgentName) ->
         match woke {
             Woke::Yes => waiter.knows = true,
             // The node tells about this mail no more, so only later mail tries again.
-            Woke::No | Woke::NotYet => {}
+            Woke::No | Woke::NotYet | Woke::Silent => {}
             Woke::Off => return Woke::Off,
         }
         waiter.node = Some(node);

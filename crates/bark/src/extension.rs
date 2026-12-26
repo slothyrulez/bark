@@ -358,13 +358,15 @@ pub enum Woke {
     No,
     /// Not now, and perhaps later.
     NotYet,
+    /// Nothing in time. The computer may be busy just now, which says nothing about whether it wakes.
+    Silent,
     /// Not now and not later: its user turned waking off, or nobody knows which conversation it would be.
     Off,
 }
 
 /// Whether the extension for this agent wakes a session when bark asks it to. `thread` is the conversation of
 /// the session, for an agent program that names it. It is asked like this before anything waits for mail: once,
-/// or again when it said "not yet" or did not answer in time. It must start nothing for the answer: every session
+/// or again when it said "not yet" or nothing in time. It must start nothing for the answer: every session
 /// of every agent program asks.
 ///
 /// First which program it is, as before every other question: one that is no extension, or one made for
@@ -379,8 +381,7 @@ pub fn would_wake(name: &str, thread: Option<&str>, goes_on: &dyn Fn() -> bool) 
         Err(why) => Err(why),
     };
     would.unwrap_or_else(|why| match why {
-        // A computer that is busy just now says nothing about whether it wakes.
-        Unanswered::Silent => Woke::NotYet,
+        Unanswered::Silent => Woke::Silent,
         Unanswered::Missing | Unanswered::Unstarted => Woke::No,
     })
 }

@@ -219,7 +219,8 @@ a session that runs. `bark-codex` does, with `codex queue`, unless its user has 
 - **A `wake` that does not start counts as 5.** An update may have taken the file away for a moment. Nobody was told, so bark
   asks again in the same way. If the file still does not start then, bark asks no more in this `bark mcp`.
 - **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds, as for
-  `--version` before it. No answer by then counts as 5, because the computer may only have been busy. When a signal ends
+  `--version` before it. If there is no answer by then, the computer may only have been busy: bark asks again a minute later, also
+  without a tool call. After ten times in a row without an answer it needs a later tool call, as with 5. When a signal ends
   `bark mcp` meanwhile, bark does not end the extension: one that hangs then runs on.
 - **Any other answer is asked for once in each `bark mcp`.** A session that runs does not notice that waking was turned on later.
   The next one does.
