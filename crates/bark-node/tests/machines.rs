@@ -1560,6 +1560,39 @@ async fn a_session_on_another_machine_is_named_with_the_label_of_its_machine() {
     assert_eq!(inbox_labels(&mut web).await, []);
 }
 
+/// Each message that waits may be from another machine, and the reader needs the name of every one.
+#[tokio::test]
+async fn the_machines_of_all_messages_that_wait_are_named() {
+    let one = Computer::new().await;
+    let mut web = one.session("/src/web").await;
+    let mut named = HashSet::new();
+    for label in ["laptop", "desk"] {
+        let mut peer = Peer::named(&one, label).await;
+        let message = peer.message(&peer.signs, "hello");
+        peer.say(message).await;
+        assert!(matches!(peer.hear().await, Frame::Accepted { .. }));
+        named.insert((peer.signs.machine_key(), label.parse().unwrap()));
+    }
+    assert_eq!(arrived_now(&mut web).await.len(), 2);
+    let labels: HashSet<_> = inbox_labels(&mut web).await.into_iter().collect();
+    assert_eq!(labels, named);
+}
+
+/// A notice says to whom a message did not go, also when no message from there waits.
+#[tokio::test]
+async fn the_machine_of_a_notice_is_named_with_its_label() {
+    let (one, other) = paired().await;
+    let mut api = one.session("/src/api").await;
+    let request = send_to("nobody@laptop", MessageId::random(), "hello");
+    state(&mut api, &request).await;
+    until_sent(&mut api, &request, Sent::Refused).await;
+    assert_eq!(arrived_now(&mut api).await, []);
+    let laptop = other.status().await.machine;
+    assert_eq!(notices(&mut api).await[0].to_machine, laptop);
+    let named = (laptop, "laptop".parse().unwrap());
+    assert_eq!(inbox_labels(&mut api).await, [named]);
+}
+
 /// The machines that wrote what is passed on are named too, however deep in the chain: without that, a
 /// reader is told that they are not paired.
 #[tokio::test]

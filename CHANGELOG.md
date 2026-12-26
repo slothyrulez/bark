@@ -39,7 +39,7 @@ that, so there is no way back to 0.2.0.
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for. The inbox marks it
 - **A message that was passed on names the machine of its author.** If that was another one than the one that passed it on, the
-  text said that it is not paired with yours, also when it is
+  text said that it is not paired with yours, also when it is. This is the work of the node, so it starts after `bark restart`
 - **`send` says that a delivered message is maybe not seen yet.** It is in the other mailbox. Agents took it for "the other one knows"
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
   that something may have been done, and to try again
