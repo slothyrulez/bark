@@ -195,7 +195,8 @@ fn a_wake_that_does_not_end_is_ended_with_what_it_started() {
     only_runs(&mut api, "here");
     listens(&mut api, "here");
     let took = started.elapsed();
-    assert!(!extension.still_hangs());
+    // What it started is dead by now, but counts until the system has cleared it away.
+    poll_until("the extension to be ended", || !extension.still_hangs());
     let limits = Duration::from_secs(10)..Duration::from_secs(25);
     assert!(limits.contains(&took), "{took:?}");
     // And it goes on: mail that comes later wakes it.
