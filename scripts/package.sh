@@ -100,5 +100,6 @@ done
 
 cp scripts/install.sh dist/
 cd dist
-if command -v sha256sum >/dev/null 2>&1; then sha256sum bark-*.tar.gz; else shasum -a 256 bark-*.tar.gz; fi >SHA256SUMS
+set -- bark-*.tar.gz install.sh
+if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi >SHA256SUMS
 cat SHA256SUMS

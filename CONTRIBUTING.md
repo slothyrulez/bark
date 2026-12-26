@@ -29,6 +29,20 @@ number is the same for all tests of one promise.
 **A new command, tool, option or reason goes into [the reference](docs/reference.md)** with an example that you ran. A test fails
 until its name is there. Whether the text and the examples are still right, only you can see.
 
+**A release** is built by GitHub (`.github/workflows/release.yml`), and published by hand:
+
+1. Raise the version in `Cargo.toml` and give it its part in `CHANGELOG.md`, in a pull request. To try the workflow, push a branch
+   `try-release/<name>`: it does everything but sign.
+2. After the merge, tag that commit of `main` and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
+3. When the run has ended, take its files into an empty folder: `gh run download <run> --name bark-release --dir dist`.
+4. Check them there as [Install bark](docs/install.md#a-ready-made-bark) says.
+5. `gh release create v0.3.0 --draft --verify-tag dist/*`, with the part of the changelog as its text. Look at it: there are five
+   files. Then publish it. A published release is locked, and takes no more files.
+
+**Never move a tag, and never make one again on another commit:** whoever has the first one would have another bark of the same
+version. If something is wrong after the tag, make a new version. If only the run failed, start it again. All five files must
+come from one run, because two builds do not give the same bytes.
+
 **A new decoder gets a fuzz target:**
 
 1. Add `fuzz/fuzz_targets/<name>.rs` and its `[[bin]]` in `fuzz/Cargo.toml`. Assert what must hold, not only that nothing
