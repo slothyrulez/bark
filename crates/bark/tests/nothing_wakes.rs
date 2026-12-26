@@ -1,6 +1,6 @@
-//! A session of Claude Code in which no hook of bark runs, such as one in a folder that Claude Code does not trust.
-//! Nothing wakes it, and bark says so: to whoever writes to it, to the session, and to the user. The node runs in
-//! the test, which moves its time on.
+//! A session of Claude Code in which no hook of bark runs, such as one with `disableAllHooks` in its settings. Nothing
+//! wakes it, and bark says so: to whoever writes to it, to the session, and to the user. The node runs in the test,
+//! which moves its time on.
 
 mod place;
 mod server;
