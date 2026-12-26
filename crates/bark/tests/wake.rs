@@ -7,6 +7,7 @@ mod standin;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt as _;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -232,11 +233,13 @@ fn a_wake_ends_when_the_server_of_its_session_ends() {
     }
 }
 
+const ENDS: [(Signal, i32); 3] = [(Signal::TERM, 143), (Signal::INT, 130), (Signal::HUP, 129)];
+
 /// A signal ends the server at once, as if it did not ask for signals: also while a call waits for a node that
 /// hangs, and whether or not the agent program still holds its input open. How it ended says which one it was.
 #[test]
 fn a_signal_ends_the_server_at_once_also_while_the_node_hangs() {
-    for (signal, code) in [(Signal::TERM, 143), (Signal::INT, 130), (Signal::HUP, 129)] {
+    for (signal, code) in ENDS {
         let place = Place::new();
         let extension = StandIn::new("codex");
         let mut here = woken_by(&place, &extension);
@@ -294,8 +297,10 @@ fn a_session_that_was_woken_is_not_woken_again_after_the_node_started_again() {
     api.end();
     place.kill();
 
-    // Another session starts the node. This one has not noticed, and nobody can tell it.
+    // Another session starts the node. This one comes back into its mailbox by itself, and goes on without
+    // waiting for mail.
     let mut api = other(&place);
+    only_runs(&mut api, "here");
     sends(&mut api, "here", "2");
     std::thread::sleep(NEVER);
     assert_eq!(extension.asked().len(), 2);
@@ -352,6 +357,8 @@ fn a_session_whose_calls_do_not_name_one_conversation_is_not_woken() {
             listens(&mut api, "here");
         }
         calls(&mut here, "who", &json!({}), second);
+        // From then on nobody is promised that a message wakes it, also before one comes.
+        only_runs(&mut api, "here");
         sends(&mut api, "here", "1");
         std::thread::sleep(NEVER_YET);
         only_runs(&mut api, "here");
@@ -497,4 +504,81 @@ fn mail_puts_one_line_into_the_session_of_codex_until_its_user_turns_that_off() 
     only_runs(&mut api, "here");
     std::thread::sleep(NEVER_YET);
     assert_eq!(calls().len(), 2, "it was turned off");
+}
+
+/// The agent program closes a session, or ends it with a signal, while its extension is about to wake it. The
+/// session that comes back has not heard of that mail, so it is woken for it.
+#[test]
+fn a_wake_that_was_cut_off_is_made_up_for_when_the_session_comes_back() {
+    type End = fn(&mut Server);
+    let closes: End = |here| drop(here.input.take());
+    let terminates: End = |here| {
+        kill_process(Pid::from_child(&here.child), Signal::TERM).unwrap();
+    };
+    for (case, end) in [("closed", closes), ("ended with a signal", terminates)] {
+        let place = Place::new();
+        let extension = StandIn::new("codex");
+        let mut here = woken_by(&place, &extension);
+        let mut api = other(&place);
+        listens(&mut api, "here");
+        extension.hangs(true);
+        sends(&mut api, "here", "1");
+        poll_until("the extension to hang", || extension.hanging().is_some());
+        end(&mut here);
+        ended_within(&mut here.child, LIMIT);
+        extension.hangs(false);
+
+        let _here = woken_by(&place, &extension);
+        let ask = extension.got("wake --ask", Some(THREAD));
+        let wake = extension.got("wake", Some(THREAD));
+        let all = [ask.clone(), wake.clone(), ask, wake];
+        assert_eq!(asked(&extension, 4), all, "{case}");
+        // Once: it has heard now.
+        only_runs(&mut api, "here");
+        std::thread::sleep(NEVER);
+        assert_eq!(extension.asked().len(), 4, "{case}");
+    }
+}
+
+/// A list from before the wake says nothing about the mail that woke the session.
+#[test]
+fn a_session_that_had_listed_before_it_was_woken_is_woken_once() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let mut here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    listens(&mut api, "here");
+    calls(&mut here, "inbox", &json!({}), Some(THREAD));
+    sends(&mut api, "here", "1");
+    asked(&extension, 2);
+    only_runs(&mut api, "here");
+    sends(&mut api, "here", "2");
+    std::thread::sleep(NEVER);
+    assert_eq!(extension.asked().len(), 2);
+}
+
+/// Only a server whose extension wakes has anything to end before itself. Every other one leaves the signals as
+/// whoever started it has set them: ignored with `nohup`, for one.
+#[test]
+fn a_server_that_wakes_nobody_leaves_the_signals_as_they_were() {
+    for (signal, _) in ENDS {
+        let place = Place::new();
+        let mut web = Server::ready(&place, "/src/web");
+        assert_eq!(web.name(), "web");
+        kill_process(Pid::from_child(&web.child), signal).unwrap();
+        let status = ended_within(&mut web.child, LIMIT);
+        assert_eq!(status.signal(), Some(signal.as_raw()), "{signal:?}");
+    }
+    let place = Place::new();
+    let mut command = Command::new("sh");
+    command.args(["-c", "trap '' HUP INT; exec \"$0\" mcp", BARK]);
+    command.envs(place.environment());
+    server::as_claude(&mut command, "cli", "/src/web");
+    let mut web = Server::session(command);
+    assert_eq!(web.name(), "web");
+    for signal in [Signal::HUP, Signal::INT] {
+        kill_process(Pid::from_child(&web.child), signal).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(web.name(), "web", "{signal:?}");
+    }
 }

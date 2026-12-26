@@ -3,12 +3,14 @@
 //! program wakes the session: only that knows how. Whether it does, the extension says once, before anything
 //! waits.
 
+use std::io;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as Lock, PoisonError};
 use std::time::Duration;
 
-use bark_node::{AgentName, NOT_KNOWN, Reply, Request, is_uuid};
+use bark_node::{AgentName, Client, NOT_KNOWN, Reply, Request, is_uuid};
 use serde_json::{Map, Value};
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Mutex;
 use tokio::sync::watch::{Receiver, Sender};
 use tokio::time::{sleep, timeout};
@@ -34,14 +36,14 @@ enum Thread {
 #[derive(Default)]
 pub struct Seen {
     started: AtomicBool,
-    thread: Lock<Thread>,
+    thread: Sender<Thread>,
     /// Each time that the session has listed its inbox.
     listed: Sender<()>,
     /// Each time that the session has got a mailbox, again or another one.
     entered: Sender<()>,
     /// The server ends: what the extension is doing for it ends too.
     ending: Arc<AtomicBool>,
-    /// Held while the extension is asked.
+    /// Held while the extension is asked, and until the node has heard that it was.
     asking: Mutex<()>,
 }
 
@@ -58,12 +60,21 @@ impl Seen {
         // The text of somebody else, which goes on as an argument to a program: only in this form.
         let named = meta.get(key).and_then(Value::as_str);
         let named = named.filter(|named| is_uuid(named));
-        let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
-        *thread = match (&*thread, named) {
-            (Thread::NoCall, Some(named)) => Thread::One(named.to_owned()),
-            (Thread::One(one), Some(named)) if one == named => return,
-            _ => Thread::Unsure,
-        };
+        self.thread.send_if_modified(|thread| {
+            *thread = match (&*thread, named) {
+                (Thread::NoCall, Some(named)) => Thread::One(named.to_owned()),
+                (Thread::One(one), Some(named)) if one == named => return false,
+                _ => Thread::Unsure,
+            };
+            true
+        });
+    }
+
+    /// Ready once it is not certain which conversation this is. That does not change again.
+    async fn unsure(&self) {
+        let mut thread = self.thread.subscribe();
+        // The sender is in here, so this does not fail.
+        let _ = thread.wait_for(|its| matches!(its, Thread::Unsure)).await;
     }
 
     pub fn listed(&self) {
@@ -83,7 +94,10 @@ impl Seen {
     /// that is a matter of milliseconds, and what does not end by that is not waited for.
     pub async fn end(&self) {
         self.ending.store(true, Ordering::Relaxed);
-        let _ = timeout(Duration::from_secs(1), self.asking.lock()).await;
+        if let Ok(asking) = timeout(Duration::from_secs(1), self.asking.lock()).await {
+            // Nothing is started any more: whoever wants to waits for this, until the process is gone.
+            std::mem::forget(asking);
+        }
     }
 
     /// After a tool call, and only the first time: before it, the session has no mailbox, and an agent
@@ -103,71 +117,149 @@ impl Seen {
         if agents::thread(agent).is_none() {
             return Ok(None);
         }
-        match &*self.thread.lock().unwrap_or_else(PoisonError::into_inner) {
+        match &*self.thread.borrow() {
             Thread::One(one) => Ok(Some(one.clone())),
             Thread::NoCall | Thread::Unsure => Err(()),
         }
     }
 
-    /// Asks the extension, off the thread that serves the tools: it may take seconds.
-    async fn asks(&self, agent: &AgentName, question: Question) -> Woke {
-        let Ok(thread) = self.thread(agent) else {
-            return Woke::Off;
-        };
-        let _asking = self.asking.lock().await;
-        // After this, the server waits for nothing that is started here.
-        if self.ending.load(Ordering::Relaxed) {
-            return Woke::No;
-        }
+    /// Asks the extension, off the thread that serves the tools: it may take seconds. Only while `asking` is
+    /// held. `None` when it was not asked, or was cut off because the server ends.
+    async fn asks(&self, agent: &AgentName, question: Question) -> Option<Woke> {
+        let thread = self.thread(agent).ok()?;
         let (agent, ending) = (agent.as_str().to_owned(), Arc::clone(&self.ending));
         let asked = tokio::task::spawn_blocking(move || {
             let goes_on = || !ending.load(Ordering::Relaxed);
             question(&agent, thread.as_deref(), &goes_on)
         });
-        asked.await.unwrap_or(Woke::No)
+        match asked.await.unwrap_or(Woke::No) {
+            Woke::No if self.ending.load(Ordering::Relaxed) => None,
+            woke => Some(woke),
+        }
     }
 }
 
-/// For as long as the server runs, unless the extension does not wake, or says that waking is turned off.
-///
-/// A session that was woken is not woken again before it has listed its inbox: until then it knows that
-/// there is mail, and what comes meanwhile is in the same list.
+/// For as long as the server runs, unless the extension does not wake, or says that waking is turned off, or
+/// it is not certain any more which conversation this is.
 async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
-    if seen.asks(&agent, extension::would_wake).await != Woke::Yes {
+    let asking = seen.asking.lock().await;
+    if seen.asks(&agent, extension::would_wake).await != Some(Woke::Yes) {
         return;
     }
-    let (mut listed, mut entered) = (seen.listed.subscribe(), seen.enters());
+    drop(asking);
+    if ends_on_signals(&seen).is_err() {
+        return;
+    }
+    let mut waiter = Waiter {
+        session,
+        node: None,
+        listed: seen.listed.subscribe(),
+        entered: seen.enters(),
+        knows: false,
+    };
     loop {
-        // Nothing but this keeps such a session in its mailbox after the node was started again.
-        let mut node = watch(&session).await;
+        // With the connection, what `who` says of the session ends: that a message wakes it.
+        let mut node = tokio::select! {
+            biased;
+            () = seen.unsure() => return,
+            node = waiter.mail() => node,
+        };
+        // Only a list from after this has that mail in it.
+        waiter.listed.borrow_and_update();
+        // Until the node has heard it: one that ends in between would have the session woken twice.
+        let _asking = seen.asking.lock().await;
+        // Without `Heard`, the node tells the server that comes next about this mail.
+        let Some(woke) = seen.asks(&agent, extension::wake).await else {
+            return;
+        };
+        let _ = node.ask(&Request::Heard).await;
+        match woke {
+            Woke::Yes => waiter.knows = true,
+            // The node tells about this mail no more, so only later mail tries again.
+            Woke::No => {}
+            Woke::Off => return,
+        }
+        waiter.node = Some(node);
+    }
+}
+
+/// What an extension does for the session must end with it, also when the agent program ends that with a
+/// signal. Such a signal ends a process that does not ask for it. So only a server that wakes asks: whoever
+/// started another one may have had it ignore them.
+fn ends_on_signals(seen: &Arc<Seen>) -> io::Result<()> {
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let seen = Arc::clone(seen);
+    tokio::spawn(async move {
+        let signal = tokio::select! {
+            _ = terminate.recv() => SignalKind::terminate(),
+            _ = interrupt.recv() => SignalKind::interrupt(),
+            _ = hangup.recv() => SignalKind::hangup(),
+        };
+        seen.end().await;
+        // Not by returning: what reads the input would hold the process until the agent program closes that.
+        // It ends as a shell says that such a signal ended a program.
+        std::process::exit(128 + signal.as_raw_value());
+    });
+    Ok(())
+}
+
+/// Waits for mail that the session was not told about.
+struct Waiter {
+    session: Arc<Mutex<Session>>,
+    /// The second connection, while there is one.
+    node: Option<Client>,
+    listed: Receiver<()>,
+    entered: Receiver<()>,
+    /// The session was woken and has not listed its inbox since. It is not woken again before: it knows that
+    /// there is mail, and what comes meanwhile is in the same list.
+    knows: bool,
+}
+
+impl Waiter {
+    /// The connection that told of it.
+    async fn mail(&mut self) -> Client {
         loop {
-            // What it gets now tells how things were before: only a mailbox from after it changes that.
-            entered.borrow_and_update();
-            match node.ask(&Request::WaitForMail).await {
-                Ok(Reply::Unread(_)) => {
-                    listed.borrow_and_update();
-                    match seen.asks(&agent, extension::wake).await {
-                        // Until it has listed. The sender of this is in `seen`, so it does not fail.
-                        Woke::Yes => drop(listed.changed().await),
-                        // Not woken: the node tells about this mail no more, so only later mail tries again.
-                        Woke::No => {}
-                        Woke::Off => return,
-                    }
+            // Nothing but this keeps such a session in its mailbox after the node was started again.
+            let mut node = match self.node.take() {
+                Some(node) => node,
+                None => watch(&self.session).await,
+            };
+            if self.hears(&mut node).await {
+                return node;
+            }
+            sleep(AGAIN).await;
+        }
+    }
+
+    /// `false` when this node is gone.
+    async fn hears(&mut self, node: &mut Client) -> bool {
+        loop {
+            if self.knows {
+                tokio::select! {
+                    // The sender is in `seen`, so this does not fail.
+                    _ = self.listed.changed() => self.knows = false,
+                    () = node.closed() => return false,
                 }
+            }
+            // What it gets now tells how things were before: only a mailbox from after it changes that.
+            self.entered.borrow_and_update();
+            match node.ask(&Request::WaitForMail).await {
+                Ok(Reply::Unread(_)) => return true,
                 // An older node. It is asked no more, but the one that comes after it is.
                 Ok(Reply::Failed(why)) if why.starts_with(NOT_KNOWN) => {
                     node.closed().await;
-                    break;
+                    return false;
                 }
                 // Another session has the mailbox, or this one has none for the node: until it has one again.
                 Ok(Reply::Replaced | Reply::Failed(_)) => tokio::select! {
-                    _ = entered.changed() => {}
+                    _ = self.entered.changed() => {}
                     () = sleep(PAUSE) => {}
-                    () = node.closed() => break,
+                    () = node.closed() => return false,
                 },
-                Ok(_) | Err(_) => break,
+                Ok(_) | Err(_) => return false,
             }
         }
-        sleep(AGAIN).await;
     }
 }

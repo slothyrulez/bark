@@ -2452,6 +2452,13 @@ fn is_quiet(line: &mut Line) -> bool {
     quiet
 }
 
+/// It says that it has heard of the mail: only when the extension has ended, so that nothing is lost when both
+/// are ended before.
+fn has_heard(second: &mut Line) {
+    assert_eq!(second.hear(), Request::Heard);
+    second.say(&Reply::Noted);
+}
+
 fn mail() -> Reply {
     Reply::Unread(Unread {
         from: vec![("api".into(), 1)],
@@ -2474,7 +2481,7 @@ fn an_older_node_is_asked_for_the_mail_once_and_the_node_after_it_again() {
     assert_eq!(before.as_deref(), Some("here"));
     let mut second = asks_for_mail(&stub, &mut line);
     second.say(&mail());
-    poll_until("the session to be woken", || extension.asked().len() == 2);
+    has_heard(&mut second);
     assert_eq!(extension.asked()[1], extension.got("wake", Some(THREAD)));
     assert_eq!(extension.versions(), 1);
 }
@@ -2522,8 +2529,11 @@ fn a_session_that_has_a_mailbox_again_asks_for_its_mail_at_once() {
     let gone = Instant::now();
     drop((line, second));
     let (mut line, _) = stub.enter("here");
-    asks_for_mail(&stub, &mut line);
+    let mut second = asks_for_mail(&stub, &mut line);
     assert!(gone.elapsed() < TURN, "{:?}", gone.elapsed());
+    // That it came back then is no reason to ask this node again at once.
+    second.say(&refused());
+    assert!(is_quiet(&mut second));
 }
 
 /// The session that was woken asks again when it has listed, and not before the list is there: what it lists
@@ -2535,7 +2545,8 @@ fn what_the_node_tells_after_a_list_wakes_the_session_again() {
     let stub = Stub::new(&place);
     let (mut here, mut line, mut second) = waits_for_mail(&stub, &extension, &place);
     second.say(&mail());
-    poll_until("the session to be woken", || extension.asked().len() == 2);
+    has_heard(&mut second);
+    assert_eq!(extension.asked().len(), 2);
     assert!(is_quiet(&mut second), "before it has listed");
     standin::begins(&mut here, "inbox", &json!({}));
     assert_eq!(line.hear(), Request::Inbox { after: 0 });
@@ -2551,7 +2562,6 @@ fn what_the_node_tells_after_a_list_wakes_the_session_again() {
     answer(&mut here);
     assert_eq!(second.hear(), Request::WaitForMail);
     second.say(&mail());
-    poll_until("the session to be woken again", || {
-        extension.asked().len() == 3
-    });
+    has_heard(&mut second);
+    assert_eq!(extension.asked().len(), 3);
 }

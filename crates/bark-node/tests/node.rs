@@ -2414,8 +2414,14 @@ async fn what_a_server_did_not_hear_goes_to_the_next_one() {
         };
         drop(api);
         stands(&node, "api", Presence::Away).await;
-        let (_, heard) = in_time(asks_at_once(node.client().await)).await.unwrap();
+        // This one reads it, and goes before it has done anything about it.
+        let (next, heard) = in_time(asks_at_once(node.client().await)).await.unwrap();
         assert_eq!(heard, mail(&[("api", 1)]), "{ends_before}");
+        drop(next);
+        let (mut next, heard) = in_time(asks_at_once(node.client().await)).await.unwrap();
+        assert_eq!(heard, mail(&[("api", 1)]), "{ends_before}");
+        assert_eq!(next.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+        drop(next);
         let mut again = asks_at_once(node.client().await);
         assert!(hears_nothing(&mut again).await, "again, {ends_before}");
     }
@@ -2517,8 +2523,9 @@ async fn a_node_that_starts_again_tells_a_server_nothing_twice() {
     let (mut api, _) = node.session("/src/api").await;
     send(&mut api, "web", "1", None).await;
     // It has heard it, and asks no more: the session was woken, and has not listed yet.
-    let (server, heard) = in_time(asked).await.unwrap();
+    let (mut server, heard) = in_time(asked).await.unwrap();
     assert_eq!(heard, mail(&[("api", 1)]));
+    assert_eq!(server.ask(&Request::Heard).await.unwrap(), Reply::Noted);
     drop((web, api, server));
     node.stop();
 
@@ -2528,6 +2535,51 @@ async fn a_node_that_starts_again_tells_a_server_nothing_twice() {
     let mut asked = asks(&node, "web", node.client().await).await;
     assert!(is_quiet(&mut asked).await, "a second time");
     assert_eq!(inbox(&mut web).await.len(), 1, "it still waits there");
+}
+
+/// The session gets another name while its server is about to wake it, and then the server goes.
+#[tokio::test]
+async fn what_a_server_did_not_hear_goes_with_the_new_name_of_its_mailbox() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut web, _) = node.session("/src/web").await;
+    let asked = asks(&node, "web", node.client().await).await;
+    let (mut api, _) = node.session("/src/api").await;
+    send(&mut api, "web", "hello", None).await;
+    let (server, _) = in_time(asked).await.unwrap();
+    let renamed = web.ask(&Request::Rename("site".parse().unwrap())).await;
+    assert_eq!(renamed.unwrap(), Reply::Renamed(Renamed::Done));
+    drop((api, server));
+    stands(&node, "api", Presence::Away).await;
+    let (_, heard) = in_time(asks_at_once(node.client().await)).await.unwrap();
+    assert_eq!(heard, mail(&[("api", 1)]));
+}
+
+/// Every few minutes the node forgets whoever is gone, and nobody else.
+#[tokio::test]
+async fn a_server_that_waits_is_there_after_the_node_has_tidied_up() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let its = Node::start(&folders, None).await.unwrap();
+    // In this runtime, where the time can be moved.
+    let node = Running {
+        folders,
+        stop: None,
+        thread: None,
+    };
+    let test = async {
+        let _web = node.session("/src/web").await;
+        let mut asked = asks(&node, "web", node.client().await).await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(6 * 60)).await;
+        tokio::time::resume();
+        assert!(is_quiet(&mut asked).await);
+        stands(&node, "web", Presence::Listening).await;
+    };
+    tokio::select! {
+        () = its.run(std::future::pending()) => panic!("the node ended"),
+        () = test => {}
+    }
 }
 
 /// Who asks again has heard the last answer. When it then goes while it waits, that answer is not told again.
