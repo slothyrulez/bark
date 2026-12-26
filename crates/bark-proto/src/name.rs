@@ -101,3 +101,45 @@ name!(
     /// What this machine's owner calls a machine. Other machines may call it something else.
     MachineName
 );
+
+/// The most characters the name of an agent program may have.
+pub const AGENT_MAX: usize = 32;
+
+/// Why a text is not the name of an agent program. It says nothing of the text, which may be a word of
+/// another program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("not the name of an agent program")]
+pub struct AgentNameError;
+
+/// bark's own word for an agent program, such as `claude` or `codex`: small letters and digits, in parts with
+/// `-` between them. It is what follows `bark-` in the name of the program that knows that agent program, so
+/// nothing fits that could lead to another file. Never the name that an agent program gives itself.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AgentName(String);
+
+impl AgentName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for AgentName {
+    type Err = AgentNameError;
+
+    fn from_str(text: &str) -> Result<Self, AgentNameError> {
+        let is_part = |part: &str| {
+            let fits = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+            !part.is_empty() && part.bytes().all(fits)
+        };
+        match text.len() <= AGENT_MAX && text.split('-').all(is_part) {
+            true => Ok(Self(text.to_owned())),
+            false => Err(AgentNameError),
+        }
+    }
+}
+
+impl fmt::Display for AgentName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}

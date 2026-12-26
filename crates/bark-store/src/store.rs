@@ -169,6 +169,9 @@ CREATE INDEX outbox_notices ON outbox (from_mailbox)
     // the last window of one is closed.
     "CREATE TABLE conversations (id TEXT PRIMARY KEY);
 INSERT INTO conversations SELECT DISTINCT conversation FROM mailboxes WHERE conversation IS NOT NULL",
+    // Which agent program its last session was, in bark's own word for it. NULL: it did not say, or an older
+    // bark did not ask.
+    "ALTER TABLE mailboxes ADD COLUMN agent TEXT",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.

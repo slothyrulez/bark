@@ -153,8 +153,8 @@ fn they_show_where_each_message_is_and_why() {
         lines[4],
         "",
         "Mailboxes:",
-        "  api: running, 1 unread, 1 waiting for an acknowledgement",
-        "  web: running",
+        "  api (Claude Code): running, 1 unread, 1 waiting for an acknowledgement",
+        "  web (Claude Code): running",
         "",
         "Queued:",
         "  for api: 1 message, since just now, held back: its mailbox is full",
@@ -350,9 +350,9 @@ fn other_programs_get_the_same_as_json() {
         "node_version": own_version(&place),
         "mailboxes": [
             {"id": "2", "name": "api", "state": "running", "unread": 1, "waiting": 1,
-                "process": process},
+                "process": process, "agent": "claude"},
             {"id": "1", "name": "web", "state": "running", "unread": 0, "waiting": 0,
-                "process": process},
+                "process": process, "agent": "claude"},
         ],
         "machines": [],
         "queued": [{"to": "api", "messages": 2, "held_back": "mailbox_full",
@@ -1002,4 +1002,132 @@ fn an_older_node_still_gives_json() {
     let message = json!({"id": id, "from": "web", "to": "web", "bytes": 5, "steps": steps});
     assert_eq!(said["messages"], json!([message]));
     node.join().unwrap();
+}
+
+/// Which agent program the last session of a mailbox was: for people by its name, for other programs in
+/// bark's word for it, which is also in the name of the program `bark-<word>` that knows it. For a mailbox
+/// without a session too. A mailbox whose session did not say it, or is of a program that bark does not
+/// know, shows nothing.
+#[test]
+fn status_says_which_agent_program_each_mailbox_has() {
+    let place = Place::new();
+    let mut codex = Server::another(&place);
+    let client = json!({"name": "codex-mcp-client", "version": "0.180.0"});
+    codex.initialize_as(client, "2025-11-25");
+    assert_eq!(codex.name(), "here");
+    let mut other = Server::another(&place);
+    other.initialize_as(
+        json!({"name": "zebra-client", "version": "1"}),
+        "2025-11-25",
+    );
+    assert_eq!(other.name(), "here-2");
+
+    let mailboxes = |status: &str| -> Vec<String> {
+        let lines = status.lines().skip_while(|line| *line != "Mailboxes:");
+        let lines = lines.skip(1).take_while(|line| !line.is_empty());
+        lines.map(str::to_owned).collect()
+    };
+    let status = works(&place, &["status"]);
+    assert_eq!(
+        mailboxes(&status),
+        ["  here (Codex): running", "  here-2: running"]
+    );
+    assert!(!status.contains("zebra"), "{status}");
+    // Nor does the node write down what the other program called itself.
+    let log = fs::read_to_string(place.folders.log()).unwrap();
+    assert!(!log.contains("zebra"), "{log}");
+    let agents = |status: &Value| -> Vec<(String, Value)> {
+        let mailboxes = status["mailboxes"].as_array().unwrap().iter();
+        mailboxes
+            .map(|it| (it["name"].as_str().unwrap().to_owned(), it["agent"].clone()))
+            .collect()
+    };
+    let said = works(&place, &["status", "--json"]);
+    let expected = [
+        ("here".to_owned(), json!("codex")),
+        ("here-2".to_owned(), Value::Null),
+    ];
+    assert_eq!(agents(&parsed(&said)), expected);
+    assert_eq!(said.matches("\"agent\"").count(), 1, "{said}");
+    assert!(!said.contains("zebra"), "{said}");
+
+    // Its session is gone. The mailbox still says what that was.
+    codex.end();
+    poll_until("the session of Codex has left", || {
+        let status = works(&place, &["status"]);
+        mailboxes(&status)[0] == "  here (Codex): not running"
+    });
+    let said = parsed(&works(&place, &["status", "--json"]));
+    assert_eq!(agents(&said), expected);
+    assert_eq!(said["mailboxes"][0]["state"], "away");
+}
+
+/// The node may be newer than this bark and know an agent program that this one has no name for. Its word
+/// has bark's form, so that is shown as it is. A later bark may also say it in another form: then that
+/// mailbox is shown without it, and all the others as they are.
+#[test]
+fn status_shows_the_word_of_an_agent_program_that_it_has_no_name_for() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let listener = UnixListener::bind(place.folders.socket()).unwrap();
+    let key = bark_proto::SigningKey::from_bytes(&[1; 32]).machine_key();
+    let load =
+        |name: &str, agent: Value| json!({"name": name, "unread": 0, "waiting": 0, "agent": agent});
+    let mailboxes = json!([
+        [load("api", json!("agy")), "running"],
+        [load("docs", json!("zed-9")), "away"],
+        [load("shop", json!("Zed 9")), "running"],
+        [load("tests", json!({"word": "zed", "since": 9})), "away"],
+        [load("web", json!("claude")), "listening"],
+        [{"name": "worker", "unread": 0, "waiting": 0}, "away"],
+    ]);
+    // It answers as long as the test runs.
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let mut request = String::new();
+            let mut lines = BufReader::new(client.try_clone().unwrap());
+            lines.read_line(&mut request).unwrap();
+            let reply = match request.trim() {
+                "\"status\"" => json!({"status": {"machine": key, "queues": [], "log": null,
+                    "history": null, "link": null, "mailboxes": mailboxes}}),
+                "\"processes\"" => json!({"processes": []}),
+                "\"version\"" => json!({"version": "9.9.9"}),
+                _ => json!({"failed": "not a request that this version of bark knows (column 3)"}),
+            };
+            writeln!(client, "{reply}").unwrap();
+        }
+    });
+
+    let status = works(&place, &["status"]);
+    let lines = status.lines().skip_while(|line| *line != "Mailboxes:");
+    let lines: Vec<_> = lines.skip(1).take_while(|line| !line.is_empty()).collect();
+    let expected = [
+        "  api (Antigravity): running",
+        "  docs (zed-9): not running",
+        "  shop: running",
+        "  tests: not running",
+        "  web (Claude Code): a message wakes it",
+        "  worker: not running",
+    ];
+    assert_eq!(lines, expected, "{status}");
+    // For other programs it stays the word.
+    let said = parsed(&works(&place, &["status", "--json"]));
+    let agents: Vec<_> = said["mailboxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| &it["agent"])
+        .collect();
+    assert_eq!(
+        agents,
+        [
+            &json!("agy"),
+            &json!("zed-9"),
+            &Value::Null,
+            &Value::Null,
+            &json!("claude"),
+            &Value::Null
+        ]
+    );
 }

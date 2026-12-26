@@ -83,6 +83,7 @@ fn load(mailbox: &str, unread: usize, waiting: usize) -> Load {
         waiting,
         mailbox: Some(if mailbox == "web" { 1 } else { 2 }),
         conversation: None,
+        agent: None,
     }
 }
 

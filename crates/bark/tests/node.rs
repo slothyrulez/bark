@@ -22,6 +22,7 @@ async fn enter(place: &Place, folder: &str) -> (Client, SessionName) {
         before: None,
         conversation: None,
         window: None,
+        agent: None,
     };
     match ask(&mut client, &request).await {
         Reply::Entered(name) => (client, name),

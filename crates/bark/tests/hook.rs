@@ -315,6 +315,39 @@ fn it_waits_only_in_a_session_that_somebody_uses() {
     assert!(place.nodes().is_empty(), "nor does it start anything");
 }
 
+/// Claude Code starts the server of a session and may take its time before it says anything to it. The
+/// session has its mailbox from the start: a message wakes it, a message to everybody reaches it, and its
+/// prompt hears of mail.
+#[test]
+fn a_session_can_be_reached_before_the_handshake_of_its_server() {
+    let place = Place::new();
+    let started = Instant::now();
+    // Started, and nothing said to it.
+    let _web = Server::start(&place, "/src/web");
+    let mut api = Other::new(&place);
+    let waits = hook(&place, "wait").spawn().unwrap();
+    let soon = Duration::from_secs(4).saturating_sub(started.elapsed());
+    poll_until_for("web has a hook, before any handshake", soon, || {
+        let who = api.0.works("who", json!({}));
+        who.contains("A message wakes: web.")
+    });
+    // A node that has just started sends nothing to everybody for some seconds, and says so.
+    let mut to_all = String::new();
+    poll_until_for("the node has settled", process::LIMIT, || {
+        let (said, failed) = api.0.call("send", json!({"to": "*", "text": "SECRET"}));
+        to_all = said;
+        !failed
+    });
+    assert!(to_all.contains("web: delivered"), "{to_all}");
+    let (code, unread, _) = said(process::run(&mut hook(&place, "unread")));
+    assert_eq!(code, Some(0));
+    assert!(unread.contains("1 unread from session api"), "{unread}");
+    api.send("SECRET");
+    let (code, _, news) = end(waits);
+    assert_eq!(code, Some(2));
+    assert!(news.contains("from session api"), "{news}");
+}
+
 #[test]
 fn before_a_prompt_it_says_how_much_is_unread() {
     let place = Place::new();
