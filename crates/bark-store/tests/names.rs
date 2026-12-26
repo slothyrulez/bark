@@ -204,19 +204,24 @@ fn message(to: &str) -> Verified {
 }
 
 fn message_from(from: &str, to: &str) -> Verified {
-    SigningKey::from_bytes(&[2; 32]).sign(Draft {
+    SigningKey::from_bytes(&[2; 32]).sign(draft(from, to, None))
+}
+
+/// For machine 1.
+fn draft(from: &str, to: &str, in_reply_to: Option<MessageId>) -> Draft {
+    Draft {
         id: MessageId::random(),
         from: name(from),
         to: name(to),
         to_machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
-        in_reply_to: None,
+        in_reply_to,
         depth: 0,
         broadcast: None,
         no_hurry: false,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from("hello"),
-    })
+    }
 }
 
 #[tokio::test]
@@ -1362,4 +1367,182 @@ async fn a_mailbox_that_is_held_is_not_free() {
     assert_eq!(other.unwrap(), name("web-2"));
     let own = enters(&mut node.store, folder, Some(&web), &[], None, None).await;
     assert_eq!(own.unwrap(), web);
+}
+
+impl Node {
+    /// A question from this mailbox to machine 2, which has dealt with it.
+    async fn asks(&mut self, from: &str) -> MessageId {
+        let question = SigningKey::from_bytes(&[1; 32]).sign(Draft {
+            to_machine: other(),
+            ..draft(from, "api", None)
+        });
+        let id = question.message().id;
+        self.store.queue(&[question], DAY * 30).await.unwrap();
+        self.store.accepted(&other(), id).await.unwrap();
+        let end = End::Acked;
+        let receipt = Receipt { id, end };
+        self.store.ended(&other(), receipt).await.unwrap();
+        id
+    }
+
+    /// Which mailbox gets the answer that `machine` sends to this name. `None` if it is refused.
+    async fn answered(&mut self, machine: u8, to: &str, question: MessageId) -> Option<String> {
+        let key = SigningKey::from_bytes(&[machine; 32]);
+        let answer = key.sign(draft("api", to, Some(question)));
+        let by = key.machine_key();
+        let said = self.store.goes_to(&name(to), &by, Some(question)).await;
+        let received = self.store.handed(&answer, DAY * 30, &LIMITS).await;
+        let mut got = None;
+        for (mailbox, _) in self.store.mailboxes().await.unwrap() {
+            if self
+                .waiting(mailbox.as_str())
+                .await
+                .contains(&answer.message().id)
+            {
+                assert_eq!(
+                    said.as_ref().unwrap(),
+                    &self.store.leads_to(&mailbox).await.unwrap()
+                );
+                assert_eq!(got.replace(mailbox.to_string()), None, "only one has it");
+            }
+        }
+        let expected = match got {
+            Some(_) => Received::Accepted,
+            None => UNKNOWN,
+        };
+        assert_eq!(received.unwrap(), expected);
+        assert_eq!(said.unwrap().is_some(), got.is_some(), "both say the same");
+        got
+    }
+
+    /// `web` asks, is `front` from then on, and nobody passes on its old name any more.
+    async fn asked_and_renamed() -> (Self, MessageId) {
+        let mut node = Self::new().await;
+        node.enter("/src/web").await;
+        let question = node.asks("web").await;
+        assert_eq!(node.rename("web", "front").await, Renamed::Done);
+        node.wait(DAY * 7).await;
+        (node.reopen().await, question)
+    }
+}
+
+#[tokio::test]
+async fn d22_an_answer_goes_to_the_mailbox_that_asked_not_to_who_has_its_name_now() {
+    let (mut node, question) = Node::asked_and_renamed().await;
+    assert_eq!(node.enter("/other/web").await, "web");
+    let to = node.answered(2, "web", question).await;
+    assert_eq!(to.as_deref(), Some("front"));
+    // Anything else goes by the name.
+    let (_, id) = node.handed("web").await;
+    assert_eq!(node.waiting("web").await, [id]);
+}
+
+#[tokio::test]
+async fn d22_an_answer_arrives_also_when_its_name_leads_nowhere() {
+    let (mut node, question) = Node::asked_and_renamed().await;
+    assert_eq!(node.handed("web").await.0, UNKNOWN);
+    let to = node.answered(2, "web", question).await;
+    assert_eq!(to.as_deref(), Some("front"));
+}
+
+/// One that learnt the id of a message would choose a mailbox with it.
+#[tokio::test]
+async fn d22_only_the_machine_that_was_asked_can_answer() {
+    let (mut node, question) = Node::asked_and_renamed().await;
+    for machine in [1, 3] {
+        assert_eq!(node.answered(machine, "web", question).await, None);
+    }
+    assert_eq!(node.enter("/other/web").await, "web");
+    for machine in [1, 3] {
+        let to = node.answered(machine, "web", question).await;
+        assert_eq!(to.as_deref(), Some("web"), "by the name");
+    }
+}
+
+/// One may tell somebody else what the question was answered with.
+#[tokio::test]
+async fn d22_an_answer_to_another_name_goes_by_that_name() {
+    let (mut node, question) = Node::asked_and_renamed().await;
+    node.enter("/src/db").await;
+    let to = node.answered(2, "db", question).await;
+    assert_eq!(to.as_deref(), Some("db"));
+    assert_eq!(node.answered(2, "nobody", question).await, None);
+    let to = node.answered(2, "front", question).await;
+    assert_eq!(to.as_deref(), Some("front"));
+}
+
+#[tokio::test]
+async fn d22_an_answer_to_an_unknown_question_goes_by_the_name() {
+    let (mut node, _) = Node::asked_and_renamed().await;
+    assert_eq!(node.answered(2, "web", MessageId::random()).await, None);
+    node.enter("/other/web").await;
+    let to = node.answered(2, "web", MessageId::random()).await;
+    assert_eq!(to.as_deref(), Some("web"));
+}
+
+/// The mailbox that asked is gone after 30 days without a session.
+#[tokio::test]
+async fn d22_an_answer_to_a_mailbox_that_is_gone_goes_by_the_name() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    node.leave("web").await;
+    node.wait(DAY * 29).await;
+    let question = node.asks("web").await;
+    node.wait(DAY).await;
+    assert_eq!(node.answered(2, "web", question).await, None);
+    assert_eq!(node.enter("/other/web").await, "web");
+    let to = node.answered(2, "web", question).await;
+    assert_eq!(to.as_deref(), Some("web"));
+}
+
+/// It has the question too.
+#[tokio::test]
+async fn d22_who_takes_a_mailbox_over_gets_the_answers_to_it() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    let question = node.asks("web").await;
+    node.leave("web").await;
+    assert_eq!(node.resume("/src/web", "two").await, "web-2");
+    let own = node.asks("web-2").await;
+    assert_eq!(node.take_over("web-2", "web").await, Renamed::Done);
+    node.wait(DAY * 7).await;
+    for (asked_as, question) in [("web", question), ("web-2", own)] {
+        let to = node.answered(2, asked_as, question).await;
+        assert_eq!(to.as_deref(), Some("web"), "{asked_as}");
+    }
+}
+
+/// It asked before it went back to an older conversation, and that mailbox waits for the one that it
+/// left.
+#[tokio::test]
+async fn d22_an_answer_stays_with_the_conversation_that_asked() {
+    let mut node = Node::new().await;
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    node.leave("web").await;
+    assert_eq!(node.resume("/src/web", "two").await, "web-2");
+    node.goes_on("web-2", "two", &[]).await;
+    let question = node.asks("web-2").await;
+    let went = node.goes_on("web-2", "one", &[]).await;
+    assert_eq!(went.as_deref(), Some("web"));
+    let to = node.answered(2, "web-2", question).await;
+    assert_eq!(to.as_deref(), Some("web-2"));
+}
+
+/// One that waits here because the mailbox is full, for example.
+#[tokio::test]
+async fn d22_an_answer_that_still_waits_says_which_mailbox_it_is_for() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    let own = SigningKey::from_bytes(&[1; 32]);
+    let question = own.sign(draft("web", "api", None));
+    let asked = question.message().id;
+    node.store.queue(&[question], DAY * 30).await.unwrap();
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    node.wait(DAY * 7).await;
+    let answer = own.sign(draft("api", "web", Some(asked)));
+    let id = answer.message().id;
+    node.store.queue(&[answer], DAY * 30).await.unwrap();
+    let tracks = node.store.tracks(&own.machine_key(), Some(id), 1).await;
+    let front = node.store.leads_to(&name("front")).await.unwrap();
+    assert_eq!(tracks.unwrap()[0].to_mailbox, front);
 }

@@ -14,8 +14,8 @@ use bark_node::{
     Missed, Node, PairingCode, Reply, Request, Sent, Status, Text, Unread, log_to_file, store_key,
 };
 use bark_proto::{
-    Broadcast, Draft, End, Frame, HOPS_MAX, MachineKey, Message, Presence, Refusal, SESSIONS_MAX,
-    SigningKey,
+    Broadcast, Draft, End, Frame, HOPS_MAX, MachineKey, Message, Presence, Refusal, Renamed,
+    SESSIONS_MAX, SigningKey,
 };
 use bark_store::Store;
 use bark_testkit::network::own_address;
@@ -1040,6 +1040,52 @@ async fn an_answer_goes_back_and_ends_what_it_answers() {
     assert_eq!(answer.in_reply_to, Some(question));
     assert_eq!(answer.depth, 1);
     until_sent(&mut api, &asked, Sent::Acked).await;
+}
+
+/// The word that the question was dealt with comes before the answer to it, and its name is another's by
+/// then.
+#[tokio::test]
+async fn an_answer_goes_to_who_asked_and_not_to_who_has_the_name_now() {
+    let (ahead, clock) = movable();
+    let mut one = Computer::off();
+    one.listens_on(&one.at.to_string());
+    one.start_with(|node| {
+        node.settled_after(Duration::ZERO, Duration::ZERO)
+            .clock(clock)
+    })
+    .await;
+    let other = Computer::new().await;
+    pair(&one, &other).await;
+    let (mut api, mut web) = (
+        one.session("/src/api").await,
+        other.session("/src/web").await,
+    );
+    let question = MessageId::random();
+    let asked = send_to("web@laptop", question, "which form?");
+    state(&mut api, &asked).await;
+    arrived(&mut web).await;
+    let renamed = ask(&mut api, Request::Rename("back".parse().unwrap())).await;
+    assert_eq!(renamed, Reply::Renamed(Renamed::Done));
+    ask(&mut web, Request::Ack(vec![question])).await;
+    until_sent(&mut api, &asked, Sent::Acked).await;
+    ahead.store(8 * 24 * HOUR, Ordering::Relaxed);
+    let mut new = one.session("/other/api").await;
+
+    let mut answer = send_to("api@desk", MessageId::random(), "the long one");
+    let Request::Send { in_reply_to, .. } = &mut answer else {
+        unreachable!()
+    };
+    *in_reply_to = Some(question);
+    let plain = send_to("api@desk", MessageId::random(), "are you new?");
+    for request in [&answer, &plain] {
+        state(&mut web, request).await;
+        until_sent(&mut web, request, Sent::Delivered).await;
+    }
+    for (session, expected) in [(&mut api, "the long one"), (&mut new, "are you new?")] {
+        let messages = arrived(session).await;
+        let texts: Vec<_> = messages.iter().map(|it| it.text.as_str()).collect();
+        assert_eq!(texts, [expected]);
+    }
 }
 
 #[tokio::test]

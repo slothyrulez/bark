@@ -52,6 +52,8 @@ that mail. If the old session does not come back, a new one gets its mailbox by 
 - Some agent programs never say which conversation it is. There the next session of the same program in that folder gets the
   mailbox and its mail, unless its name was chosen.
 
+**An answer goes to the mailbox that asked**, whatever its name is by then. If that mailbox is gone, the name decides.
+
 If you move a session to the background with the left arrow, its mailbox goes along, and bark tells the agent. The old terminal
 only shows it from then on. If an agent uses bark from there again, it counts as another session of that folder.
 

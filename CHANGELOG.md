@@ -28,6 +28,8 @@ that, so there is no way back to 0.2.0.
   to the mailbox of that conversation. Codex and Antigravity are recognised by their conversation too. For programs that do not
   name it, the next session of the same program gets the mailbox, as before
 - **A window keeps its mailbox when its agent program starts bark's server again**, also one with a chosen name
+- **An answer goes to the session that asked**, also if its mailbox was renamed long ago and another session has the old name.
+  Before, the name decided alone. The machine that asked needs this version for it
 - **A mailbox no longer counts as in use after a restart of the computer** because another process has the number of the old one
 - **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
   `--remove` takes it out again. It comes with the installer and `make install`. bark does not wake a Codex session yet

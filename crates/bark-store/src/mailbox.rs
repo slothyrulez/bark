@@ -9,7 +9,7 @@ use turso::Connection;
 
 use crate::history::{Way, change};
 use crate::machines::unheard;
-use crate::names::{named, resolve};
+use crate::names::{named, recipient};
 use crate::outbox::{NOTICE_LISTED, NOTICE_NEW, NOTICES};
 use crate::store::whole;
 use crate::values::{
@@ -523,7 +523,8 @@ async fn take(
     if message.bytes() > limits.message_bytes {
         return Ok(Received::Refused(Refusal::TooLarge));
     }
-    let Some(mailbox) = resolve(connection, now, &message.to).await? else {
+    let (to, by) = (&message.to, &message.from_machine);
+    let Some(mailbox) = recipient(connection, now, to, by, message.in_reply_to).await? else {
         return Ok(Received::Refused(Refusal::UnknownRecipient));
     };
     let sql = "SELECT count(*) FROM inbox WHERE mailbox = ?1 AND ended_at IS NULL";

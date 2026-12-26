@@ -1192,7 +1192,7 @@ impl Node {
         for (to, id) in to {
             let found = match &to.machine {
                 None => {
-                    let mailbox = self.store.leads_to(&to.session).await?;
+                    let mailbox = self.store.goes_to(&to.session, &own, in_reply_to).await?;
                     mailbox.map(|it| (Target::Here(it), own))
                 }
                 Some(label) => paired.iter().find(|it| it.label == *label).map(|it| {
@@ -1555,10 +1555,14 @@ impl Node {
         // In a list, a name that leads nowhere does not stop the others. But an answer ends the question,
         // so it goes to all or to nobody.
         let must_exist = to.len() == 1 || in_reply_to.is_some();
+        let own = self.key.machine_key();
         for (to, _) in to.iter().filter(|_| must_exist) {
             match &to.machine {
-                None if self.store.leads_to(&to.session).await?.is_none() => {
-                    return Ok(Some(format!("no session has the name {to}")));
+                None => {
+                    let mailbox = self.store.goes_to(&to.session, &own, in_reply_to).await?;
+                    if mailbox.is_none() {
+                        return Ok(Some(format!("no session has the name {to}")));
+                    }
                 }
                 Some(label) if !paired.iter().any(|it| it.label == *label) => {
                     return Ok(Some(format!("no machine with the name {label} is paired")));
@@ -1574,7 +1578,6 @@ impl Node {
             return Ok(Some(format!("the inbox has not listed a message {id}")));
         }
         // Its label may name another machine by now.
-        let own = self.key.machine_key();
         let is_gone = |author: &MachineKey| {
             *author != own && !paired.iter().any(|it| it.partner.machine == *author)
         };

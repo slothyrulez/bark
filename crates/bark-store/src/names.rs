@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
-use bark_proto::{AgentName, NAME_MAX, Renamed, SessionName};
+use bark_proto::{AgentName, MachineKey, MessageId, NAME_MAX, Renamed, SessionName};
 use turso::Connection;
 
 use crate::history::{self, Subject};
@@ -311,6 +311,16 @@ impl Store {
     /// none. Two names may lead to one mailbox.
     pub async fn leads_to(&self, name: &SessionName) -> Result<Option<i64>, StoreError> {
         resolve(&self.connection, self.now(), name).await
+    }
+
+    /// The mailbox that gets a message from machine `by` to this name, which may answer another one.
+    pub async fn goes_to(
+        &self,
+        name: &SessionName,
+        by: &MachineKey,
+        in_reply_to: Option<MessageId>,
+    ) -> Result<Option<i64>, StoreError> {
+        recipient(&self.connection, self.now(), name, by, in_reply_to).await
     }
 
     /// Every mailbox by name, and whether it has a session now.
@@ -653,7 +663,7 @@ pub async fn named(connection: &Connection, name: &SessionName) -> Result<Option
 }
 
 /// The mailbox that gets the mail for a name, which may be an old one.
-pub async fn resolve(
+async fn resolve(
     connection: &Connection,
     now: i64,
     name: &SessionName,
@@ -661,6 +671,30 @@ pub async fn resolve(
     let sql = "SELECT position FROM mailboxes WHERE name = ?1
         UNION ALL SELECT mailbox FROM forwards WHERE name = ?1 AND until > ?2";
     first(connection.query(sql, (name.to_string(), now)).await?).await
+}
+
+/// The mailbox that gets a message from machine `by` to this name. An answer goes to the one that asked,
+/// whatever that is called now, and whether or not the question has ended. It has to be from the machine
+/// that was asked, or one that learnt an id could choose a mailbox with it. And it has to bear the name
+/// that asked: somebody else may be told what the answer is.
+pub async fn recipient(
+    connection: &Connection,
+    now: i64,
+    name: &SessionName,
+    by: &MachineKey,
+    in_reply_to: Option<MessageId>,
+) -> Result<Option<i64>, StoreError> {
+    if let Some(question) = in_reply_to {
+        let sql = "SELECT mailboxes.position FROM outbox
+            JOIN mailboxes ON mailboxes.position = outbox.from_mailbox
+            WHERE outbox.id = ?1 AND outbox.to_machine = ?2 AND outbox.from_session = ?3";
+        let row = (question.to_string(), by.to_string(), name.to_string());
+        let asked = first(connection.query(sql, row).await?).await?;
+        if asked.is_some() {
+            return Ok(asked);
+        }
+    }
+    resolve(connection, now, name).await
 }
 
 /// Whether a message that can still be read bears this name, and is from another mailbox than `own`. If
