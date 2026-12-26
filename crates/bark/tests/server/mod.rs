@@ -2,6 +2,7 @@
 #![allow(dead_code, reason = "each test file uses a part of it")]
 
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
@@ -17,6 +18,17 @@ pub fn as_claude<'a>(command: &'a mut Command, entry: &str, folder: &str) -> &'a
         .env("CLAUDE_PROJECT_DIR", folder)
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDE_JOB_DIR")
+}
+
+/// As an agent program that is not Claude Code starts it: in the folder where it works, with nothing of
+/// the session that runs the tests.
+pub fn as_another<'a>(command: &'a mut Command, folder: &Path) -> &'a mut Command {
+    command
+        .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        .env_remove("CLAUDE_PROJECT_DIR")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDE_JOB_DIR")
+        .current_dir(folder)
 }
 
 pub struct Server {
@@ -36,6 +48,16 @@ impl Server {
         let mut command = Command::new(BARK);
         command.arg("mcp").envs(place.environment());
         as_claude(&mut command, entry, folder);
+        Self::run(command)
+    }
+
+    /// As another agent program than Claude Code starts it, in a folder `here`, before the handshake.
+    pub fn another(place: &Place) -> Self {
+        let folder = place.folders.data.with_file_name("here");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut command = Command::new(BARK);
+        command.arg("mcp").envs(place.environment());
+        as_another(&mut command, &folder);
         Self::run(command)
     }
 
@@ -113,10 +135,18 @@ impl Server {
     }
 
     pub fn initialize(&mut self, version: &str) -> Value {
+        self.initialize_as(
+            json!({"name": "claude-code", "version": "2.1.353"}),
+            version,
+        )
+    }
+
+    /// `client` is what the agent program says about itself.
+    pub fn initialize_as(&mut self, client: Value, version: &str) -> Value {
         let params = json!({
             "protocolVersion": version,
             "capabilities": {"roots": {}, "elicitation": {}},
-            "clientInfo": {"name": "claude-code", "version": "2.1.353"},
+            "clientInfo": client,
         });
         let agreed = self.ask("initialize", params);
         self.write(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);

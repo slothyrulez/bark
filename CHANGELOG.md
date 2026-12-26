@@ -19,6 +19,10 @@ that, so there is no way back to 0.2.0.
 - **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark-agy setup --write` has Antigravity add bark's server, and
   adds a hook that tells a window at each prompt how much mail is unread. `--remove` takes both out again. It comes with the
   installer and `make install`. bark does not wake an Antigravity window yet
+- **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
+  `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex or Antigravity gives
+  itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of
+  another program shows nothing, and nothing of what such a program says is kept
 - **`bark report` asks every `bark-<agent>` next to bark**, not only the one for Claude Code. Its lines have changed: `Claude Code:
   2.1.7` is now `bark-claude, agent program: 2.1.7`, and the part `Claude Code` is the part `bark-claude`. A program with such a
   name that is no part of bark gets only `--version`, and a file that everybody can write is not started. For `--version`,

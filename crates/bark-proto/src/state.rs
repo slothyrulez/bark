@@ -3,9 +3,10 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{End, MachineKey, MachineName, Message, MessageId, Refusal, SessionName};
+use crate::{AgentName, End, MachineKey, MachineName, Message, MessageId, Refusal, SessionName};
 
 /// How far a message that was sent from here has come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +182,28 @@ pub struct Load {
     /// Of its last session, which only said so. `None` also from an older node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// Which agent program its last session was, if that said so. `None` also from an older node, and for
+    /// something that is no such word: a later bark may give it another form, and a status with one word
+    /// less is better than none.
+    #[serde(
+        default,
+        deserialize_with = "agent_if_one",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub agent: Option<AgentName>,
+}
+
+fn agent_if_one<'de, D: Deserializer<'de>>(from: D) -> Result<Option<AgentName>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Said {
+        Word(String),
+        Other(IgnoredAny),
+    }
+    Ok(match Said::deserialize(from)? {
+        Said::Word(word) => word.parse().ok(),
+        Said::Other(_) => None,
+    })
 }
 
 /// The messages that a session has not got yet.
