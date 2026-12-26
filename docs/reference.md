@@ -602,6 +602,10 @@ send {"to": "tests@laptop", "forward": "e7211d4f-ce3f-498c-8eba-f7e6812e96fd", "
 ]
 ```
 
+A message that was passed on more than once has an entry for each time, the last one first. If the machine of an author is not
+paired with yours, `verified` says that it is not verified who wrote the message, and gives the key of that machine. `from` is
+missing then.
+
 **JSON.** For programs and agents that agree on the fields. bark checks only that it is JSON, and the other side sees
 `"content_type": "application/json"`.
 
