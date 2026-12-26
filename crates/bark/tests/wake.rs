@@ -592,21 +592,27 @@ fn another_process_cannot_wait_for_the_mail_of_a_session() {
     only_runs(&mut api, "web");
 }
 
-/// Every session asks the extension of its agent program whether it wakes. Those of this bark do not yet:
-/// they say so at once, each in the way of a question that it does not know, and do nothing for it.
+/// Every session asks the extension of its agent program whether it wakes. None of this bark's does by itself:
+/// they say so at once, those that know the question with 3, and do nothing for it.
 #[test]
 fn the_extensions_of_this_bark_say_at_once_that_they_do_not_wake() {
     for agent in ["claude", "codex", "agy"] {
         let home = tempfile::tempdir().unwrap();
         let mut asks = Command::new(extension(agent));
-        asks.args(["--bark", BARK, "wake", "--ask", "--thread", THREAD]);
+        asks.args(["--bark", BARK, "wake", "--ask"]);
+        if agent != "agy" {
+            // As bark asks: it knows no conversation of an Antigravity window.
+            asks.args(["--thread", THREAD]);
+        }
         asks.env_clear().env("HOME", home.path()).current_dir(&home);
+        // It may look there for what it keeps of a session, and not in the folder of whoever runs the tests.
+        asks.env("BARK_RUNTIME_DIR", home.path().join("run"));
         let started = Instant::now();
         let said = run(&mut asks);
         let took = started.elapsed();
         assert!(took < Duration::from_secs(5), "{agent}: {took:?}");
-        let code = said.status.code();
-        assert!(!matches!(code, Some(0 | 3) | None), "{agent}: {code:?}");
+        let expected = if agent == "agy" { 3 } else { 1 };
+        assert_eq!(said.status.code(), Some(expected), "{agent}");
         let left = std::fs::read_dir(&home).unwrap().count();
         assert_eq!(left, 0, "{agent}");
     }

@@ -18,8 +18,11 @@ that, so there is no way back to 0.2.0.
   `--remove` takes it out again. It comes with the installer and `make install`. bark does not wake a Codex session yet
 - **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark setup agy --write` has Antigravity add bark's server, and
   adds a hook that tells a window at each prompt how much mail is unread. `--remove` takes both out again. It comes with the
-  installer and `make install`. bark does not wake an Antigravity window yet. `bark report` says which Antigravity is there,
-  and how bark's server and its hook stand in it
+  installer and `make install`. `bark report` says which Antigravity is there, and how bark's server and its hook stand in it
+- **bark can wake an idle Antigravity window.** That is off until `bark-agy setup --write --wake` turns it on, because each time
+  is a turn on your account, and because bark then keeps a token of each open window on this computer. A message puts one line
+  into the window, always the same, which sends it to its inbox. `bark-agy setup --write --no-wake` turns it off at once and
+  deletes the tokens
 - **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
   `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex or Antigravity gives
   itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of

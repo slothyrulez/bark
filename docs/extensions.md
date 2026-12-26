@@ -154,17 +154,17 @@ Server: missing
 
 A session of Claude Code is woken by a hook, which waits at the node while the session is idle. An agent program without such
 a hook does not hear from bark that mail has come. Its extension can tell it, if the agent program has a way to put a line into
-a session that runs. No extension that comes with bark does that yet.
+a session that runs. `bark-agy` does, with `agy agentapi`, when its user has turned that on.
 
 - **bark asks once whether it does: `wake --ask`.** After the first tool call of a session, its `bark mcp` asks the extension
   of its agent program. With 0, `bark mcp` waits at the node for the mail of the session, and `who` tells other sessions that
   a message wakes it. With anything else it does not wait, and the extension is never asked to wake. 3 says that it would, but
   its user turned that off.
-- **5 is "not yet: ask again".** For an extension that needs something from the session before it can wake it. bark asks again
-  after a later tool call, at most once a minute. `wake` may end with it too, when what it needs is gone. Then `who` says no
-  longer that a message wakes the session, bark asks `--ask` again in the same way, not sooner, and when that ends with 0, the
-  mail that came wakes the session. Do not end so if you never wake: bark would start you again for as long as the session
-  works.
+- **5 is "not yet: ask again".** For an extension that needs something from the session before it can wake it, as `bark-agy`
+  needs to know how to reach the window. bark asks again after a later tool call, at most once a minute. `wake` may end with it
+  too, when what it needs is gone. Then `who` says no longer that a message wakes the session, bark asks `--ask` again in the
+  same way, not sooner, and when that ends with 0, the mail that came wakes the session. Do not end so if you never wake: bark
+  would start you again for as long as the session works.
 - **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds, as for
   `--version` before it. No answer by then counts as 5, because the computer may only have been busy. When a signal ends
   `bark mcp` meanwhile, bark does not end the extension: one that hangs then runs on.

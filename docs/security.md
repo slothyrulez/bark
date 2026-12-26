@@ -15,6 +15,8 @@
 
 - It does not protect you from programs that run **as your own user**. They can read the keys, as they can read your files.
 - It proves which **machine** a message is from. The name of the **session** is what that machine says.
+- If you turn on that [bark wakes Antigravity](other-agents.md#wake-antigravity), bark keeps the token of each open window's
+  local server in a file for your user only. Whoever has it can do with that window what you can, until the window ends.
 - It cannot stop an agent from believing what it reads. It says where a text is from, not whether it is true.
 - Anybody who can reach the port for invites can spoil an open invite. They cannot pair. You invite again.
 

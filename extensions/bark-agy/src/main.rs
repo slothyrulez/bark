@@ -3,6 +3,7 @@
 
 mod hook;
 mod setup;
+mod wake;
 
 use std::io::{self, Write as _};
 use std::path::PathBuf;
@@ -32,13 +33,28 @@ enum Command {
         #[arg(long)]
         write: bool,
         /// Take them out again.
-        #[arg(long, conflicts_with = "write")]
+        // All of them by name: clap asks no more for what an option requires once something excludes that.
+        #[arg(long, conflicts_with_all = ["write", "wake", "no_wake"])]
         remove: bool,
+        /// Have bark start a turn in an idle window when mail comes for it, on your account. Off without it.
+        #[arg(long, requires = "write")]
+        wake: bool,
+        /// Turn that off again. This changes nothing else, and needs no Antigravity.
+        #[arg(long, requires = "write", conflicts_with = "wake")]
+        no_wake: bool,
     },
     /// What Antigravity runs before a model call: it tells a window about unread mail.
     Hook,
     /// What `bark report` says about Antigravity. bark asks for it.
     State,
+    /// Tell bark how to reach a window. Its agent runs this when bark's hook asks for it.
+    Here,
+    /// Tell a window that it has mail, if that is turned on. bark asks for it when mail comes.
+    Wake {
+        /// Only say whether it would. Nothing is started.
+        #[arg(long)]
+        ask: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -62,8 +78,17 @@ fn main() -> ExitCode {
     let said = match command {
         Command::Hook => Ok((hook::answer(), 0)),
         Command::State => Ok((setup::state(bark.as_deref()), 0)),
-        Command::Setup { write, remove } => {
+        Command::Here => wake::here().map(|said| (said.into(), 0)),
+        Command::Wake { ask } => wake::wake(ask).map(|code| (String::new(), code)),
+        Command::Setup {
+            write,
+            remove,
+            wake,
+            no_wake,
+        } => {
             let change = match (write, remove) {
+                (true, _) if wake => Change::WriteAndWake,
+                (true, _) if no_wake => Change::NoWake,
                 (true, _) => Change::Write,
                 (_, true) => Change::Remove,
                 _ => Change::Show,

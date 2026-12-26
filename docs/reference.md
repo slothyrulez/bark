@@ -246,6 +246,11 @@ what bark needs in Antigravity: one server and one hook. It changes nothing with
 
 - `bark-agy setup --write` adds them
 - `bark-agy setup --remove` takes them out again
+- `bark-agy setup --write --wake` also has bark wake an idle window when mail comes for it. That is off until you turn it on:
+  each time is a turn on your account, and bark keeps a token of each open window for it, as below
+- `bark-agy setup --write --no-wake` turns that off again, at once and for every window, and deletes the tokens. It does
+  nothing else, so it works whatever is wrong with Antigravity or with bark, also without either. `--remove` does the same
+  before it takes anything out
 - `--bark PATH` names the bark that Antigravity shall start, with its full path, if it is not the one next to `bark-agy`
 
 ```
@@ -273,6 +278,7 @@ The hook, in /home/you/.gemini/config/hooks.json:
 }
 
 `bark setup agy --write` adds what is missing, and `bark setup agy --remove` takes it out again.
+bark does not wake an Antigravity window: it hears of mail at your next prompt. `bark-agy setup --write --wake` turns waking on.
 ```
 
 `agy mcp` itself adds and removes the server, so the rest of that file stays as Antigravity keeps it. The hook goes into
@@ -336,6 +342,26 @@ back rounded. The bark that it names must be a file that you can run. It takes `
 their full paths, and so never from the folder that it is started in. Antigravity itself adds the server, so only that needs
 an `agy`: the hook is written without one. `bark-agy --version` says which one this is.
 
+**Waking.** Whether bark wakes a window is in `bark.toml` next to `hooks.json`: `wake = true`, and `windows`, the folder with
+one file for each open window. Antigravity does not read it. `--write` without a word about waking leaves it as it is.
+
+- **What bark keeps of a window:** the address and the token of its local server, and its conversation. Whoever has the token
+  can do with the window what you can, until the window ends. The folder is `agy` in the folder of bark's socket, for your user
+  only, and what an ended window left there goes the next time that bark looks. The token goes to `agy` in its environment, and
+  nowhere else: bark never prints it, and does not send it to the node or into a message
+- **How bark gets it:** Antigravity gives it only to commands that the agent runs. So the hook asks the agent of a window once
+  to run `bark-agy here`, which needs the hook. When `agy` cannot hand a line over with that token, bark deletes it, and asks
+  for another at the next prompt. It asks three times at most in one window. Then `bark-agy state` says so
+- **What bark wakes with:** only a file that it can turn off itself, a plain one and no link, with no key but these two, and
+  only a folder with its full path that is yours, no link, and closed to others. With anything else it wakes nobody. A plain
+  file with no other key it replaces and deletes. Whatever else is there stays, and setup says why
+- **Off holds at once.** A line that is on its way is not called back. `--no-wake` deletes the tokens in the folder that the
+  file names, and in the one that bark would use now. If the file names none that bark can use, it says that a token may be
+  left. A token that it cannot delete it names, and ends with 1; the file then stays, with `wake = false`, so that the next
+  `--no-wake` finds the token. `who` still says of an open window that a message wakes it, until the next message comes for it
+
+If you allowed `bark-agy here` in Antigravity for good, `--remove` says where that stands. You take it out there.
+
 ### `bark-agy hook`
 
 Tells an Antigravity window how much mail is unread. Antigravity runs it before each model call, and it speaks before the first
@@ -345,11 +371,12 @@ one after your prompt:
 bark: 2 unread, 1 listed before, not acknowledged. The tool `inbox` lists them.
 ```
 
-A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. The hook speaks only
-for the window right above it: its command starts with `exec`, so that no shell stays between them. It wakes no window and
-starts no node. Antigravity takes one JSON object from a hook and nothing else, so it always answers with one and never
-fails: with the empty one when there is nothing to say, and whatever goes wrong. It finds the node as `bark mcp` does, from the
-same variables: one that only the server's entry in `mcp_config.json` names does not reach the hook.
+A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. The hook speaks
+only for the window right above it: its command starts with `exec`, so that no shell stays between them. When waking is turned
+on, it also asks the agent once to run `bark-agy here`. It wakes no window and starts no node. Antigravity takes one JSON
+object from a hook and nothing else, so it always answers with one and never fails: with the empty one when there is nothing to
+say, and whatever goes wrong. It finds the node as `bark mcp` does, from the same variables: one that only the server's entry
+in `mcp_config.json` names does not reach the hook.
 
 ### `bark-agy state`
 
@@ -361,12 +388,31 @@ $ bark-agy state
 agent: 1.6.4
 Server: starts this bark
 Hook: as `bark setup agy` makes it
+Waking: off
 ```
 
-It asks `agy` for its version and nothing else, and reads the two files that `setup` writes to. Nothing that they hold is
+It asks `agy` for its version and nothing else, and reads the three files that `setup` writes to. Nothing that they hold is
 in it, and nothing that `agy` prints but the number of its version. It never fails and waits for no file. One that is longer
 than 4 MiB it does not look at, and says so. Where a server or a hook leads to this bark through a link it says so, `by another
 path`: `setup` compares the paths as they are written, and would replace it.
+
+### `bark-agy here`
+
+Tells bark how to reach the window that it runs in. The agent runs it when bark's hook asks for that; you do not need it. It
+takes the address and the token from the variables that Antigravity gives to a command of its agent, and keeps them only if
+waking is on, the hook has asked in this window, and the address is one of this computer. It prints one sentence, and no part
+of what it keeps.
+
+### `bark-agy wake`
+
+Tells a window of Antigravity that it has mail. bark starts it when mail comes; you do not need it. It ends with 3 when waking
+is turned off, and with 5 as long as it does not know how to reach the window.
+
+- `--ask` only says whether it would, and starts nothing
+- `--bark PATH` is the bark that asks, as for `state`
+
+`agy agentapi send-message` puts one line into the conversation of the window's last turn. The line is always the same: that it
+is from bark and not from you, and to call `inbox`. No name and no text of a message is in it.
 
 ## Tools
 

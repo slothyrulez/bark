@@ -40,6 +40,9 @@ pub const AGENTS: [Agent; 3] = [
         name: "Antigravity",
         program: "agy",
         client: "antigravity-client",
+        // Its calls may name one, but a window goes on in another conversation after `/new`, and then `bark mcp`
+        // would not know which to wake for as long as it runs. The part for Antigravity knows the one of the last
+        // turn from its hook.
         thread: None,
     },
 ];

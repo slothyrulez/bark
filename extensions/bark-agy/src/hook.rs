@@ -5,9 +5,11 @@ use std::io::{IsTerminal as _, Read as _};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bark_client::{Client, Folders, Reply, Request, Unread};
+use bark_client::{Client, Folders, Process, Reply, Request, Unread};
 use serde::Deserialize;
 use serde_json::json;
+
+use crate::wake;
 
 /// For all of it, also for what Antigravity writes to it. The user waits for the model meanwhile.
 const LIMIT: Duration = Duration::from_secs(2);
@@ -61,17 +63,25 @@ pub fn answer() -> String {
 
 fn said() -> Option<String> {
     let until = Instant::now() + LIMIT;
-    if !input(until)?.starts_a_turn() {
+    let input = input(until)?;
+    if !input.starts_a_turn() {
         return None;
     }
+    let window = i32::try_from(std::os::unix::process::parent_id()).ok()?;
+    let asks = wake::asks(Process::with(window), input.root_conversation_id.as_deref());
+    let lines: Vec<_> = mail(window, until).into_iter().chain(asks).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+fn mail(window: i32, until: Instant) -> Option<String> {
     // Only now: most calls are not the first of a turn, and those need nothing more.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .ok()?;
     // The limit is made inside: it needs the clock of the runtime.
-    let line = runtime.block_on(async { tokio::time::timeout_at(until.into(), unread()).await });
-    line.ok().flatten()
+    let line = async { tokio::time::timeout_at(until.into(), unread(window)).await };
+    runtime.block_on(line).ok().flatten()
 }
 
 /// What Antigravity wrote to the hook.
@@ -99,11 +109,10 @@ fn input(until: Instant) -> Option<Input> {
 /// that process has a mailbox, and says nothing about one that has none. Nothing further up is asked about:
 /// there may be the session of another agent, from whose shell this Antigravity was started, and this window
 /// must not hear of that one's mail.
-async fn unread() -> Option<String> {
+async fn unread(window: i32) -> Option<String> {
     let folders = Folders::locate(|name| std::env::var_os(name)).ok()?;
     // It starts no node: without one, no window has a mailbox.
     let mut node = Client::connect(&folders).await.ok()?;
-    let window = i32::try_from(std::os::unix::process::parent_id()).ok()?;
     let unread = Request::Unread { session: window };
     let Reply::Unread(unread) = node.ask(&unread).await.ok()? else {
         return None;

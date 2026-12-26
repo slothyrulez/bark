@@ -107,14 +107,20 @@ const MODES: [&[&str]; 3] = [&[], &["--write"], &["--remove"]];
 const NOW: &str = "bark is in Antigravity now. Start windows that are open now again: they do not have bark's \
     tools yet.\n\
     Antigravity asks before the first call of each tool whether it may call it. After its first call, a window is \
-    told at each prompt how much mail is unread.\n\
-    bark cannot wake an Antigravity window yet.\n";
+    told at each prompt how much mail is unread.\n";
 const ALREADY: &str = "bark is already in Antigravity.\n";
+/// The last line of what `setup` says with and without `--write`, as long as waking is off.
+const NOT_WOKEN: &str = "bark does not wake an Antigravity window: it hears of mail at your next prompt. \
+    `bark-agy setup --write --wake` turns waking on.\n";
 const NOT: &str = "bark is not in Antigravity.\n";
 /// A signed-in window showed it: after `--remove` it still had the tools, and its next prompt came without the line.
 const GONE: &str = "bark is no longer in Antigravity. A window that is open now keeps bark's tools until it ends, \
     and is no longer told of mail.\n";
 const SERVER_OFF: &str = "Its server is turned off there: `agy mcp enable bark` turns it on.\n";
+
+fn unwoken(said: &str) -> String {
+    format!("{said}{NOT_WOKEN}")
+}
 
 const OLD: &str = "/old/place/bark";
 
@@ -240,6 +246,8 @@ impl Home {
             .env_clear()
             .env("PATH", path)
             .env("HOME", self.root.path())
+            // Not the folder of whoever runs the tests: a real window may have its token there.
+            .env("BARK_RUNTIME_DIR", self.path("run"))
             .current_dir(self.path("other"));
         command
     }
@@ -390,7 +398,7 @@ fn without_an_option_it_shows_what_it_would_do_and_changes_nothing() {
         The server:\n\nagy mcp add bark -- {bark} mcp\n\n\
         Antigravity keeps it in {servers}.\n\n\
         The hook, in {hooks}:\n\n{hook:#}\n\n\
-        `bark setup agy --write` adds what is missing, and `bark setup agy --remove` takes it out again.\n",
+        `bark setup agy --write` adds what is missing, and `bark setup agy --remove` takes it out again.\n{NOT_WOKEN}",
         bark = home.bark(),
         servers = home.file("mcp_config.json").display(),
         hooks = home.file("hooks.json").display(),
@@ -403,7 +411,7 @@ fn without_an_option_it_shows_what_it_would_do_and_changes_nothing() {
 #[test]
 fn write_has_antigravity_add_the_server_and_writes_the_hook() {
     let home = Home::new();
-    assert_eq!(home.works(&["--write"]), NOW);
+    assert_eq!(home.works(&["--write"]), unwoken(NOW));
     // From a folder that is no project, and with nothing that makes Antigravity update itself.
     assert_eq!(home.calls(), home.added());
     assert_eq!(home.read("mcp_config.json"), Some(servers(&[home.own()])));
@@ -420,7 +428,7 @@ fn an_empty_file_is_one_with_nothing_in_it() {
     home.write("mcp_config.json", "");
     home.write("hooks.json", "\n");
     assert_eq!(home.works(&["--remove"]), NOT);
-    assert_eq!(home.works(&["--write"]), NOW);
+    assert_eq!(home.works(&["--write"]), unwoken(NOW));
     assert_eq!(home.read("mcp_config.json"), Some(servers(&[home.own()])));
     assert_eq!(home.read("hooks.json"), Some(home.hooks()));
     assert_eq!(home.read("hooks.json.before-bark").as_deref(), Some("\n"));
@@ -431,8 +439,8 @@ fn a_second_write_changes_nothing_and_says_so() {
     let home = Home::new();
     home.works(&["--write"]);
     let before = home.all();
-    assert_eq!(home.works(&["--write"]), ALREADY);
-    assert_eq!(home.has_all(), ALREADY);
+    assert_eq!(home.works(&["--write"]), unwoken(ALREADY));
+    assert_eq!(home.has_all(), unwoken(ALREADY));
     assert_eq!(home.all(), before);
     assert_eq!(home.calls(), home.added());
 }
@@ -534,7 +542,7 @@ fn what_it_writes_first_has_a_name_of_its_own_for_each_run() {
     for taken in ["hooks.json.bark-new", "hooks.json.before-bark.bark-new"] {
         fs::create_dir(home.file(taken)).unwrap();
     }
-    assert_eq!(home.works(&["--write"]), NOW);
+    assert_eq!(home.works(&["--write"]), unwoken(NOW));
     let written = json!({"lint": {}, "bark": home.hook()});
     assert_eq!(home.read("hooks.json"), Some(pretty(&written)));
     assert_eq!(
@@ -547,7 +555,7 @@ fn what_it_writes_first_has_a_name_of_its_own_for_each_run() {
     home.write("hooks.json", "{\"lint\": {}}");
     let elsewhere = home.path("other/elsewhere");
     symlink(&elsewhere, home.file("hooks.json.before-bark")).unwrap();
-    assert_eq!(home.works(&["--write"]), NOW);
+    assert_eq!(home.works(&["--write"]), unwoken(NOW));
     assert!(!elsewhere.exists());
     assert!(!home.file("hooks.json.before-bark").is_symlink());
     assert_eq!(
@@ -601,7 +609,7 @@ fn a_link_to_the_file_of_the_servers_stops_it_because_antigravity_would_replace_
         the link by hand, and then run this again";
     home.refuses(&["--remove"], &refusal(&what, then));
     // Nothing of Antigravity's is needed for the hook alone.
-    assert_eq!(home.works(&["--write"]), NOW);
+    assert_eq!(home.works(&["--write"]), unwoken(NOW));
     assert_eq!(home.calls(), "");
 }
 
@@ -768,7 +776,10 @@ fn the_entry_of_another_bark_is_replaced_when_it_has_nothing_more() {
         assert!(!plan.contains(OLD), "{plan}");
         let replaced =
             format!("It replaced the server `bark` that was there, which started {starts}.\n");
-        assert_eq!(home.works(&["--write"]), format!("{NOW}{replaced}"));
+        assert_eq!(
+            home.works(&["--write"]),
+            format!("{NOW}{replaced}{NOT_WOKEN}")
+        );
         assert_eq!(home.calls(), home.added());
         assert_eq!(
             home.read("mcp_config.json"),
@@ -781,7 +792,10 @@ fn the_entry_of_another_bark_is_replaced_when_it_has_nothing_more() {
         let hook = Home::hook_of("/old/place/bark-agy");
         home.write("hooks.json", &pretty(&json!({"bark": hook})));
         let hook = "It replaced a hook of bark for this program in another place that was there.\n";
-        assert_eq!(home.works(&["--write"]), format!("{NOW}{replaced}{hook}"));
+        assert_eq!(
+            home.works(&["--write"]),
+            format!("{NOW}{replaced}{hook}{NOT_WOKEN}")
+        );
 
         // And `--remove` takes such a one out, with nothing to say about it.
         home.clear();
@@ -842,7 +856,7 @@ fn its_own_entry_stays_as_it_is_with_whatever_somebody_set_for_it() {
     );
     let plan = home.shows();
     assert!(plan.contains(&there), "{plan}");
-    assert_eq!(home.works(&["--write"]), NOW);
+    assert_eq!(home.works(&["--write"]), unwoken(NOW));
     assert_eq!(home.calls(), "");
     assert_eq!(home.read("mcp_config.json"), Some(servers(&[own])));
 
@@ -896,11 +910,11 @@ fn of_its_own_entry_with_keys_that_it_does_not_check_it_promises_nothing() {
         let written = home.works(&["--write"]);
         assert_eq!(
             written,
-            format!("bark's hook is in Antigravity now.\n{server}")
+            format!("bark's hook is in Antigravity now.\n{server}{NOT_WOKEN}")
         );
         assert_eq!(home.read("hooks.json"), Some(home.hooks()));
-        assert_eq!(home.works(&["--write"]), server);
-        assert_eq!(home.has_all(), server);
+        assert_eq!(home.works(&["--write"]), unwoken(&server));
+        assert_eq!(home.has_all(), unwoken(&server));
         assert!(!format!("{plan}{written}").contains("SECRET"), "{plan}");
         assert_eq!(home.calls(), "");
         assert_eq!(home.read("mcp_config.json"), Some(servers(&[own, zeta()])));
@@ -912,8 +926,8 @@ fn of_its_own_entry_with_keys_that_it_does_not_check_it_promises_nothing() {
     home.write("mcp_config.json", &servers(&[off]));
     home.write("hooks.json", &home.hooks());
     let server = format!("bark's server is there, with `cwd`, {check}{SERVER_OFF}");
-    assert_eq!(home.has_all(), server);
-    assert_eq!(home.works(&["--write"]), server);
+    assert_eq!(home.has_all(), unwoken(&server));
+    assert_eq!(home.works(&["--write"]), unwoken(&server));
     let gone = format!(
         "{GONE}The server had `disabled` and something that this program does not know, which bark does not \
         write.\n"
@@ -928,11 +942,20 @@ fn a_server_that_is_turned_off_stays_off_and_it_says_so() {
     let off = entry("bark", &home.bark(), true, "");
     home.write("mcp_config.json", &servers(std::slice::from_ref(&off)));
     let plan = home.works(&[]);
-    assert!(plan.ends_with(&format!("again.\n{SERVER_OFF}")), "{plan}");
-    assert_eq!(home.works(&["--write"]), format!("{}{SERVER_OFF}", NOW));
-    assert_eq!(home.works(&["--write"]), format!("{ALREADY}{SERVER_OFF}"));
+    assert!(
+        plan.ends_with(&format!("again.\n{SERVER_OFF}{NOT_WOKEN}")),
+        "{plan}"
+    );
+    assert_eq!(
+        home.works(&["--write"]),
+        format!("{NOW}{SERVER_OFF}{NOT_WOKEN}")
+    );
+    assert_eq!(
+        home.works(&["--write"]),
+        format!("{ALREADY}{SERVER_OFF}{NOT_WOKEN}")
+    );
     // Also when somebody turned it off: setup would not turn it on.
-    assert_eq!(home.has_all(), format!("{ALREADY}{SERVER_OFF}"));
+    assert_eq!(home.has_all(), format!("{ALREADY}{SERVER_OFF}{NOT_WOKEN}"));
     assert_eq!(home.calls(), "");
     assert_eq!(home.read("mcp_config.json"), Some(servers(&[off])));
 }
@@ -947,8 +970,11 @@ fn a_hook_that_is_turned_off_stays_off_and_it_says_so() {
         "Its hook is turned off there: `enabled` is false for it in {}.\n",
         home.file("hooks.json").display()
     );
-    assert_eq!(home.works(&["--write"]), format!("{}{hook_off}", NOW));
-    assert_eq!(home.has_all(), format!("{ALREADY}{hook_off}"));
+    assert_eq!(
+        home.works(&["--write"]),
+        format!("{NOW}{hook_off}{NOT_WOKEN}")
+    );
+    assert_eq!(home.has_all(), format!("{ALREADY}{hook_off}{NOT_WOKEN}"));
     assert_eq!(home.read("hooks.json"), Some(pretty(&json!({"bark": off}))));
 
     // Also when the program is in another place now.
@@ -958,7 +984,7 @@ fn a_hook_that_is_turned_off_stays_off_and_it_says_so() {
     let replaced = "It replaced a hook of bark for this program in another place that was there.\n";
     assert_eq!(
         home.works(&["--write"]),
-        format!("{NOW}{replaced}{hook_off}")
+        format!("{NOW}{replaced}{hook_off}{NOT_WOKEN}")
     );
     assert_eq!(home.read("hooks.json"), Some(pretty(&json!({"bark": off}))));
     assert_eq!(home.works(&["--remove"]), GONE);
@@ -999,7 +1025,8 @@ fn a_hook_of_bark_that_is_not_as_it_writes_it_now_is_replaced_and_it_says_so() {
             "\n}}\n\nIt would replace a hook of bark {why} that is there now.\n\n`bark setup agy --write` adds"
         );
         assert!(plan.contains(&replaces), "{plan}");
-        let replaced = format!("{NOW}It replaced a hook of bark {why} that was there.\n");
+        let replaced =
+            format!("{NOW}It replaced a hook of bark {why} that was there.\n{NOT_WOKEN}");
         assert_eq!(home.works(&["--write"]), replaced);
         let written = json!({"bark": home.hook(), "lint": {}});
         assert_eq!(home.read("hooks.json"), Some(pretty(&written)));
@@ -1278,7 +1305,7 @@ fn a_file_of_hooks_that_grows_when_it_is_written_is_read_again() {
     let others = json!({"other": {"PreInvocation": vec![other; 12_000]}});
     let compact = others.to_string();
     home.write("hooks.json", &compact);
-    assert_eq!(home.works(&["--write"]), NOW);
+    assert_eq!(home.works(&["--write"]), unwoken(NOW));
     let written = home.read("hooks.json").unwrap();
     assert!(
         compact.len() < 1024 * 1024 && written.len() > 1024 * 1024,
@@ -1286,7 +1313,7 @@ fn a_file_of_hooks_that_grows_when_it_is_written_is_read_again() {
         compact.len(),
         written.len()
     );
-    assert_eq!(home.has_all(), ALREADY);
+    assert_eq!(home.has_all(), unwoken(ALREADY));
     assert_eq!(home.works(&["--remove"]), GONE);
     let left: Value = serde_json::from_str(&home.read("hooks.json").unwrap()).unwrap();
     assert_eq!(left, others);
@@ -1383,7 +1410,7 @@ fn a_folder_that_it_cannot_write_into_stops_it_before_anything_changes() {
     }
     // And taking the hook out writes the file too. The server stays then.
     open(place).unwrap();
-    assert_eq!(home.works(&["--write"]), NOW);
+    assert_eq!(home.works(&["--write"]), unwoken(NOW));
     fs::remove_file(home.path("calls")).unwrap();
     close(place).unwrap();
     home.refuses(&["--remove"], &why(place));
@@ -1407,14 +1434,14 @@ fn a_folder_that_it_cannot_write_into_stops_it_before_anything_changes() {
     close(&folder).unwrap();
     let written = run(&mut home.command(&["--write"]));
     open(&folder).unwrap();
-    assert_eq!(said(&written), NOW);
+    assert_eq!(said(&written), unwoken(NOW));
     assert_eq!(fs::read_to_string(&kept).unwrap(), home.hooks());
     // And here the one where the hooks really are.
     fs::remove_file(home.file("mcp_config.json")).unwrap();
     close(kept.parent().unwrap()).unwrap();
     let written = run(&mut home.command(&["--write"]));
     open(kept.parent().unwrap()).unwrap();
-    assert_eq!(said(&written), NOW);
+    assert_eq!(said(&written), unwoken(NOW));
     // And with no hook there, only the server is to take out.
     home.clear();
     home.write("mcp_config.json", &servers(&[home.own()]));
@@ -1578,9 +1605,9 @@ fn it_looks_at_the_hook_again_after_agy_ran_also_when_it_was_to_stay() {
     home.write("hooks.json", &home.hooks());
     let mut command = home.command(&["--write"]);
     command.env("AGY_THEN", format!("rm '{}'", file.display()));
-    assert_eq!(said(&run(&mut command)), NOW);
+    assert_eq!(said(&run(&mut command)), unwoken(NOW));
     assert_eq!(home.read("hooks.json"), Some(home.hooks()));
-    assert_eq!(home.has_all(), ALREADY);
+    assert_eq!(home.has_all(), unwoken(ALREADY));
     // Turned off: it stays off, and it says so.
     fs::remove_file(home.file("mcp_config.json")).unwrap();
     let mut command = home.command(&["--write"]);
@@ -1589,7 +1616,7 @@ fn it_looks_at_the_hook_again_after_agy_ran_also_when_it_was_to_stay() {
         format!("printf '%s\\n' '{}' > '{}'", off.trim_end(), file.display()),
     );
     let expected = format!(
-        "{NOW}Its hook is turned off there: `enabled` is false for it in {}.\n",
+        "{NOW}Its hook is turned off there: `enabled` is false for it in {}.\n{NOT_WOKEN}",
         file.display()
     );
     assert_eq!(said(&run(&mut command)), expected);
@@ -1737,7 +1764,7 @@ fn it_takes_the_bark_that_it_is_told_about() {
     assert!(plan.contains(&shown), "{plan}");
     let mut command = home.program(&home.path("bin/bark-agy"));
     command.args(["setup", "--write", "--bark", &bark]);
-    assert_eq!(said(&run(&mut command)), NOW);
+    assert_eq!(said(&run(&mut command)), unwoken(NOW));
     assert_eq!(home.calls(), format!("/|mcp add bark -- {bark} mcp|1\n"));
     assert_eq!(
         home.read("mcp_config.json"),
@@ -1775,7 +1802,7 @@ fn the_hook_names_this_program_so_that_a_shell_finds_it_again() {
     copy_program(Path::new(PROGRAM), &program);
     let mut command = home.program(&program);
     command.args(["--bark", &home.bark(), "setup", "--write"]);
-    assert_eq!(said(&run(&mut command)), NOW);
+    assert_eq!(said(&run(&mut command)), unwoken(NOW));
     let written: Value = serde_json::from_str(&home.read("hooks.json").unwrap()).unwrap();
     let written = written["bark"]["PreInvocation"][0]["command"].as_str();
     let written = written.unwrap().to_owned();
@@ -1785,7 +1812,10 @@ fn the_hook_names_this_program_so_that_a_shell_finds_it_again() {
     assert_eq!(said(&ran), "it ran: hook\n");
     // And it knows its own again, from another place.
     let replaced = "It replaced a hook of bark for this program in another place that was there.\n";
-    assert_eq!(home.works(&["--write"]), format!("{NOW}{replaced}"));
+    assert_eq!(
+        home.works(&["--write"]),
+        format!("{NOW}{replaced}{NOT_WOKEN}")
+    );
     assert_eq!(home.read("hooks.json"), Some(home.hooks()));
 }
 
@@ -1876,8 +1906,8 @@ fn how_it_ends_without_an_option_says_what_write_then_does() {
                         assert!(written.status.success() && changed, "{case} {written:?}");
                     }
                     3 => {
-                        assert_eq!(shown, ALREADY, "{case}");
-                        assert_eq!(said(&written), ALREADY, "{case}");
+                        assert_eq!(shown, unwoken(ALREADY), "{case}");
+                        assert_eq!(said(&written), unwoken(ALREADY), "{case}");
                         assert!(!changed, "{case}");
                     }
                     _ => {
@@ -2021,7 +2051,7 @@ fn when_agy_is_missing_or_fails_it_says_so() {
 #[test]
 fn after_a_late_failure_of_agy_the_next_run_does_the_rest() {
     let home = Home::new();
-    for (args, done) in [(&["--write"], NOW), (&["--remove"], GONE)] {
+    for (args, done) in [(&["--write"], unwoken(NOW)), (&["--remove"], GONE.into())] {
         let mut command = home.command(args);
         command.env("AGY_ENDS_BADLY", "1");
         let why = failed(&run(&mut command));
@@ -2298,7 +2328,7 @@ fn it_finds_agy_through_a_link_in_a_folder_of_the_path() {
     symlink(home.path("other/agy"), home.path("links/agy")).unwrap();
     let mut command = home.command(&["--write"]);
     command.env("PATH", format!("{}:/usr/bin:/bin", home.text("links")));
-    assert_eq!(said(&run(&mut command)), NOW);
+    assert_eq!(said(&run(&mut command)), unwoken(NOW));
     assert_eq!(home.calls(), home.added());
 }
 
@@ -2331,7 +2361,7 @@ fn it_takes_no_agy_from_the_folder_that_it_runs_in_and_no_folder_for_one() {
     let mut command = home.command(&["--write"]);
     let path = format!("{}:{}:/usr/bin:/bin", home.text("first"), home.text("bin"));
     command.env("PATH", path);
-    assert_eq!(said(&run(&mut command)), NOW);
+    assert_eq!(said(&run(&mut command)), unwoken(NOW));
     assert_eq!(home.calls(), home.added());
 }
 
@@ -2713,4 +2743,340 @@ fn when_only_the_hook_was_to_do_and_writing_it_fails_nothing_changed() {
     fs::remove_file(home.path("bin/agy")).unwrap();
     home.write("mcp_config.json", &servers(&[home.own()]));
     fails(&["--remove"]);
+}
+
+/// What `setup` says as long as waking is on.
+const WOKEN: &str = "bark wakes an idle Antigravity window when mail comes for it, once its agent has told bark how \
+    to reach it. Each time is a turn on your account. `bark-agy setup --write --no-wake` turns that off.\n";
+const KEPT: &str = "What bark kept to reach the windows is deleted.\n";
+const ELSEWHERE: &str = "It names no folder of the windows that bark can use, so for one that is open there may still \
+    be a token on this computer.\n";
+
+impl Home {
+    fn switch(&self) -> String {
+        self.file("bark.toml").display().to_string()
+    }
+
+    /// What it says when it has turned waking on.
+    fn turned_on(&self) -> String {
+        format!(
+            "bark wakes an idle Antigravity window now when mail comes for it. Each time is a turn on your account.\n\
+            Start windows that are open again. At its first prompt, bark asks the agent of each window to run \
+            `{} here`, and Antigravity asks you whether it may.\n\
+            That gives bark the token of the local server of that window. Whoever has it can do with the window what \
+            you can, until the window ends. bark keeps it in {}, where only your user can read it.\n\
+            `bark-agy setup --write --no-wake` turns this off, deletes the tokens and {}.\n",
+            self.text("bin/bark-agy"),
+            self.text("run/agy"),
+            self.switch()
+        )
+    }
+
+    fn deleted(&self) -> String {
+        format!("Waking is off: {} is deleted.\n", self.switch())
+    }
+
+    fn none(&self) -> String {
+        format!("Waking is off: there is no {}.\n", self.switch())
+    }
+
+    /// A folder of windows, with the file of one in it and a file of somebody else.
+    fn windows(&self, name: &str) -> PathBuf {
+        let folder = self.path(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(folder.join("12-34"), "token").unwrap();
+        fs::write(folder.join("12-34.bark-new.56"), "token").unwrap();
+        fs::write(folder.join("notes"), "mine").unwrap();
+        folder
+    }
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let files = fs::read_dir(folder).unwrap();
+    let mut names: Vec<_> = files
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn waking_is_turned_on_only_when_asked_and_it_says_what_that_opens() {
+    let home = Home::new();
+    let on = home.turned_on();
+    assert_eq!(home.works(&["--write", "--wake"]), format!("{NOW}{on}"));
+    let text = home.read("bark.toml").unwrap();
+    let folder = home.text("run/agy");
+    assert!(
+        text.ends_with(&format!("\nwake = true\nwindows = \"{folder}\"\n")),
+        "{text}"
+    );
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&home.file("bark.toml")), 0o600);
+    assert_eq!(mode(&home.path("run/agy")), 0o700);
+    // Said each time, and left as it is by a `--write` that says nothing about it.
+    assert_eq!(home.works(&["--write"]), format!("{ALREADY}{WOKEN}"));
+    assert_eq!(home.has_all(), format!("{ALREADY}{WOKEN}"));
+    assert_eq!(home.works(&["--write", "--wake"]), format!("{ALREADY}{on}"));
+    assert_eq!(home.read("bark.toml"), Some(text));
+
+    // The windows that are open have their files where it was turned on first.
+    let mut elsewhere = home.command(&["--write", "--wake"]);
+    elsewhere.env("BARK_RUNTIME_DIR", home.path("run2"));
+    assert_eq!(said(&run(&mut elsewhere)), format!("{ALREADY}{on}"));
+    assert!(!home.path("run2").exists());
+}
+
+/// Whatever is wrong with Antigravity or with bark. And it is all that it does.
+#[test]
+fn waking_is_turned_off_without_an_agy_or_a_bark_and_every_token_goes() {
+    let home = Home::new();
+    home.works(&["--write", "--wake"]);
+    let there = home.windows("run/agy");
+    // As when it was turned on where another variable was set.
+    let here = home.windows("run2/agy");
+    fs::remove_file(home.path("bin/agy")).unwrap();
+    fs::remove_file(home.path("bin/bark")).unwrap();
+    home.write("mcp_config.json", "broken");
+    home.write("hooks.json", "broken");
+    let mut off = home.command(&["--write", "--no-wake"]);
+    off.env("BARK_RUNTIME_DIR", home.path("run2"));
+    assert_eq!(said(&run(&mut off)), home.deleted() + KEPT);
+    assert_eq!(home.read("bark.toml"), None);
+    for folder in [here, there] {
+        assert_eq!(names(&folder), ["notes"]);
+    }
+    assert_eq!(home.read("hooks.json").as_deref(), Some("broken"));
+    assert_eq!(home.works(&["--write", "--no-wake"]), home.none());
+}
+
+/// bark must not wake with a file that it cannot turn off. And off must find the tokens, or say that it did not.
+#[test]
+fn a_switch_that_is_somebody_elses_stays_and_nothing_is_turned_on() {
+    let home = Home::new();
+    let kept = home.path("other/kept.json");
+    let on = format!("wake = true\nwindows = \"{}\"\n", home.text("run/agy"));
+    let more = format!("{on}mine = 1\n");
+    type Change<'a> = &'a dyn Fn();
+    let cases: [(&str, Change); 4] = [
+        ("is a link", &|| {
+            home.link("bark.toml", &on);
+        }),
+        ("is not a file", &|| {
+            fs::create_dir_all(home.file("bark.toml")).unwrap();
+        }),
+        ("is not TOML", &|| home.write("bark.toml", "wake: yes")),
+        ("holds more than bark writes", &|| {
+            home.write("bark.toml", &more);
+        }),
+    ];
+    for (why, change) in cases {
+        home.clear();
+        let _ = fs::remove_file(&kept);
+        change();
+        let windows = home.windows("run/agy");
+        let switch = home.switch();
+        home.refuses(
+            &["--write", "--wake"],
+            &format!("{switch} {why}, so nothing changed"),
+        );
+        let before = home.read("bark.toml");
+        let off =
+            format!("{switch} {why}, so it stays. bark wakes nobody with it.\n{ELSEWHERE}{KEPT}");
+        assert_eq!(home.works(&["--write", "--no-wake"]), off);
+        assert_eq!(home.read("bark.toml"), before);
+        assert_eq!(names(&windows), ["notes"]);
+        let plan = home.works(&[]);
+        let line = format!("bark does not wake an Antigravity window: {switch} {why}.\n");
+        assert!(plan.ends_with(&line), "{plan}");
+    }
+    // These are bark's own by their keys, so they are replaced and deleted.
+    for text in [
+        "",
+        "wake = \"yes\"\n",
+        "wake = true\n",
+        "windows = \"run\"\n",
+    ] {
+        home.clear();
+        home.write("bark.toml", text);
+        let deleted = home.deleted();
+        assert_eq!(home.works(&["--write", "--no-wake"]), deleted + ELSEWHERE);
+        home.write("bark.toml", text);
+        home.works(&["--write", "--wake"]);
+        assert!(home.read("bark.toml").unwrap().ends_with(&on));
+    }
+}
+
+/// Another user could read the token there, or have it written somewhere else.
+#[test]
+fn a_folder_for_the_tokens_that_others_can_open_or_that_is_a_link_stops_it() {
+    let home = Home::new();
+    let folder = home.path("run/agy");
+    let refuses = |why: &str| {
+        let why = format!("{} {why}, so nothing changed", folder.display());
+        home.refuses(&["--write", "--wake"], &why);
+    };
+    fs::create_dir(home.path("run")).unwrap();
+    symlink(home.path("other"), &folder).unwrap();
+    refuses("is a link");
+    fs::remove_file(&folder).unwrap();
+    fs::write(&folder, "").unwrap();
+    refuses("is no folder");
+    fs::remove_file(&folder).unwrap();
+    fs::create_dir(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o710)).unwrap();
+    refuses("others can open");
+}
+
+/// Off comes first and holds. What is left is named, because the token in it is still good.
+#[test]
+fn a_token_that_cannot_be_deleted_is_named_and_waking_is_off_all_the_same() {
+    let home = Home::new();
+    home.works(&["--write", "--wake"]);
+    let folder = home.windows("run/agy");
+    let closed = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    let left = format!(
+        "Waking is off, in {}. That file still says where the tokens are that are left.\n",
+        home.switch()
+    );
+    // `--remove` does the rest all the same, and says that too.
+    for (args, rest) in [(&["--write", "--no-wake"][..], ""), (&["--remove"], GONE)] {
+        closed(0o500);
+        let ran = run(&mut home.command(args));
+        closed(0o700);
+        assert_eq!(ran.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8(ran.stdout).unwrap(),
+            format!("{left}{rest}")
+        );
+        let why = String::from_utf8(ran.stderr).unwrap();
+        for file in ["12-34", "12-34.bark-new.56"] {
+            let named = format!(
+                "cannot delete {}: Permission denied (os error 13). It may hold the token of a window, which is good \
+                until that window ends",
+                folder.join(file).display()
+            );
+            assert!(why.contains(&named), "{why}");
+        }
+        assert!(home.read("bark.toml").unwrap().contains("\nwake = false\n"));
+    }
+    // So the next one finds them also where another variable is set.
+    let mut off = home.command(&["--write", "--no-wake"]);
+    off.env("BARK_RUNTIME_DIR", home.path("run2"));
+    assert_eq!(said(&run(&mut off)), home.deleted() + KEPT);
+    assert_eq!(names(&folder), ["notes"]);
+}
+
+#[test]
+fn a_switch_that_cannot_be_deleted_is_still_on_and_it_says_so() {
+    let home = Home::new();
+    home.works(&["--write", "--wake"]);
+    let folder = home.windows("run/agy");
+    let closed = |mode| {
+        let config = home.path(".gemini/config");
+        fs::set_permissions(config, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    closed(0o500);
+    let ran = run(&mut home.command(&["--write", "--no-wake"]));
+    closed(0o700);
+    assert_eq!(ran.status.code(), Some(1));
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), KEPT);
+    let why = format!(
+        "bark: cannot delete {}: Permission denied (os error 13). Waking is still on\n",
+        home.switch()
+    );
+    assert_eq!(String::from_utf8(ran.stderr).unwrap(), why);
+    assert_eq!(names(&folder), ["notes"]);
+}
+
+#[test]
+fn remove_turns_waking_off_first_whatever_becomes_of_the_rest() {
+    let home = Home::new();
+    home.works(&["--write", "--wake"]);
+    let folder = home.windows("run/agy");
+    let off = home.deleted() + KEPT;
+    let mut fails = home.command(&["--remove"]);
+    fails.env("AGY_FAILS", "zebra");
+    let ran = run(&mut fails);
+    assert_eq!(ran.status.code(), Some(1));
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), off);
+    assert_eq!(names(&folder), ["notes"]);
+    // Now without: then it says what it always said.
+    assert_eq!(home.works(&["--remove"]), GONE);
+
+    home.works(&["--write", "--wake"]);
+    assert_eq!(
+        home.works(&["--remove"]),
+        format!("{}{GONE}", home.deleted())
+    );
+    // Only the switch is there. That is something of bark too, also without an Antigravity.
+    home.write("bark.toml", "wake = false\n");
+    let elsewhere = format!("{}{ELSEWHERE}{NOT}", home.deleted());
+    assert_eq!(home.works(&["--remove"]), elsewhere);
+    fs::remove_file(home.path("bin/agy")).unwrap();
+    home.write("bark.toml", "wake = false\n");
+    let said = home.works(&["--remove"]);
+    assert!(said.starts_with(&home.deleted()), "{said}");
+    let ran = run(&mut home.command(&["--remove"]));
+    assert_eq!(ran.status.code(), Some(4));
+}
+
+/// It goes with the program that it names. The list is the user's own, and Antigravity has no command for it.
+#[test]
+fn remove_names_the_command_that_the_user_allowed_for_waking() {
+    let home = Home::new();
+    let settings = home.path(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let program = home.text("bin/bark-agy");
+    let allows = |entry: &str| {
+        let all = json!({"permissions": {"allow": ["command(ls)", 5, entry]}});
+        fs::write(&settings, all.to_string()).unwrap();
+    };
+    allows(&format!("command({program} here)"));
+    let named = format!(
+        "{} still allows `command({program} here)`, which bark asked for to wake a window. Take it out there by \
+        hand.\n",
+        settings.display()
+    );
+    assert_eq!(home.works(&["--remove"]), format!("{NOT}{named}"));
+    home.works(&["--write"]);
+    assert_eq!(home.works(&["--remove"]), format!("{GONE}{named}"));
+    for other in [
+        format!("command({program} hook)"),
+        format!("command({program} here; ls)"),
+        "command(/bin/other here)".into(),
+        "mcp(bark/inbox)".into(),
+    ] {
+        allows(&other);
+        assert_eq!(home.works(&["--remove"]), NOT, "{other}");
+    }
+    fs::write(&settings, "broken").unwrap();
+    assert_eq!(home.works(&["--remove"]), NOT);
+}
+
+#[test]
+fn when_the_server_or_the_hook_cannot_go_in_waking_is_not_turned_on() {
+    let home = Home::new();
+    let mut command = home.command(&["--write", "--wake"]);
+    command.env("AGY_FAILS", "zebra");
+    let why = failed(&run(&mut command));
+    assert!(why.ends_with(". Waking is as it was before\n"), "{why}");
+    assert_eq!(home.read("bark.toml"), None);
+}
+
+#[test]
+fn the_options_for_waking_go_only_with_write_and_not_together() {
+    let home = Home::new();
+    for args in [
+        &["--wake"][..],
+        &["--no-wake"],
+        &["--write", "--wake", "--no-wake"],
+        &["--remove", "--wake"],
+        &["--remove", "--no-wake"],
+    ] {
+        let before = home.all();
+        home.fails(args);
+        assert_eq!(home.all(), before, "{args:?}");
+    }
 }
