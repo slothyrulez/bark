@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for secrets.sh, the push hook and `make hooks`, in small repositories of their own. The gates
+# Tests for secrets.sh, the push hook, `make hooks` and how package.sh stops, in small repositories of their own. The gates
 # are a stub there. The keys are made up when it runs, so that none is in this file.
 #   scripts/secrets-test.sh
 set -uo pipefail
@@ -17,6 +17,7 @@ mkdir "$work/bin"
 cat > "$work/bin/make" <<'STUB'
 #!/bin/sh
 echo "the gates run"
+echo "builds in ${CARGO_TARGET_DIR:-target}"
 at=$PWD
 while [ "$at" != / ]; do
     if grep -qs '^# theirs$' "$at/.cargo/config.toml"; then echo "with the settings of theirs"; fi
@@ -166,8 +167,9 @@ theirs() { # a branch of somebody else, with programs where hooks are looked for
   for file in .githooks/post-checkout .githooks/pre-push scripts/secrets.sh; do
     printf '#!/bin/sh\ntouch "%s"\n' "$repo/ran" > "$file"; chmod +x "$file"
   done
-  mkdir .cargo; echo "# theirs" > .cargo/config.toml
-  git add . && git commit -q -m theirs && git switch -q main; rm -f "$repo/ran"
+  mkdir .cargo target; echo "# theirs" > .cargo/config.toml
+  echo mine > "$repo/mine.txt"; ln -s "$repo/mine.txt" target/pre-push-failed.log.new
+  git add . && git add -f target && git commit -q -m theirs && git switch -q main; rm -f "$repo/ran"
 }
 
 new; theirs; git switch -q theirs
@@ -177,6 +179,8 @@ pushes "another branch is pushed from there" mine
 says "...with nothing of theirs" not ran
 git branch -q again main; out=$(git push origin again 2>&1)
 says "...nor their settings" test "${out#*of theirs}" = "$out"
+says "...nor what they built" test "${out#*builds in "$PWD/.git/"}" != "$out"
+says "...nor through their links" test "$(cat "$repo/mine.txt")" = mine
 
 new; git config core.hooksPath .githooks; "$real_make" -s hooks >/dev/null 2>&1; theirs; git switch -q theirs
 says "make hooks takes the old setting away" not ran
@@ -207,6 +211,28 @@ refused "a second working copy has the hook too" "a secret" second
 new; git worktree add -q "$repo/second" -b second 2>/dev/null; mv .git/hooks/pre-push "$repo/away"; cd "$repo/second" || exit 1
 "$real_make" -s hooks >/dev/null 2>&1; add a.txt "$(a_key)"
 refused "make hooks in a second working copy puts it where git looks" "a secret" second
+
+new; mkdir "$repo/full"; printf '#!/bin/sh\nfor to; do :; done; : > "$to"; exit 1\n' > "$repo/full/cp"; chmod +x "$repo/full/cp"
+PATH="$repo/full:$PATH" "$real_make" -s hooks >/dev/null 2>&1; add a.txt "$(a_key)"
+refused "make hooks stops half way, and the old hook still looks" "a secret"
+
+new; git branch -q other; add a.txt two
+out=$(env -u HOME -u XDG_CACHE_HOME git push origin main 2>&1)
+says "what is checked out needs no other folder" test "${out#*the gates run}" != "$out"
+out=$(env -u HOME -u XDG_CACHE_HOME git push origin other 2>&1)
+says "...and another branch is not pushed without one" test "${out#*the gates run}" = "$out"
+out=$(HOME="$repo/home" XDG_CACHE_HOME=near git push origin other 2>&1)
+says "a folder that is not a full path is not taken" test -d "$repo/home/.cache/bark-gates" -a ! -e near
+
+new; git branch -q other; git branch -q third; git push -q origin other >/dev/null 2>&1; cp -r "$repo/here" "$repo/copy"; mv "$repo/here" "$repo/moved"
+cd "$repo/copy" || exit 1
+pushes "a copy of a clone that is gone checks another branch" third
+cd "$repo/moved" || exit 1; git branch -q fourth
+pushes "...and so does one that was moved" fourth
+
+new; cp "$root/scripts/package.sh" scripts/; git add .; git commit -q -m package
+out=$(TMPDIR="$repo/nowhere" sh scripts/package.sh x86_64-unknown-linux-musl 2>&1); code=$?
+says "package.sh stops where there is no temporary folder" test "$code" != 0 -a -d "$repo/here/.git" -a -e "$repo/here/a.txt"
 
 new; add a.txt two; out=$(CDPATH=.:/tmp git push origin main 2>&1)
 says "folders that cd looks in do not disturb the hook" test "${out#*make hooks}" = "$out"

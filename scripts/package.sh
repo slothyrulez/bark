@@ -18,8 +18,10 @@ export RUSTFLAGS
 
 mkdir -p dist
 rm -f dist/bark-*.tar.gz dist/SHA256SUMS dist/install.sh
-# A full path, because this script ends in another folder than it starts in.
-work=$(cd "$(mktemp -d)" && pwd)
+# Two steps: where mktemp fails, this has to stop, and not go on with the folder that it is in. A full path, because
+# this script ends in another folder than it starts in.
+work=$(mktemp -d)
+work=$(cd "$work" && pwd)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 # And only that, so everything is compiled anew, in a folder of its own: 1.5 GB for each target. The caches of kache

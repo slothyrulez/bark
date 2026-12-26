@@ -17,23 +17,19 @@ hook="$hooks/pre-push"
 if [ -e "$hook" ] && ! grep -qF 'Installed by `make hooks`' "$hook"; then
     refuse "$hook is not bark's"
 fi
+# An earlier `make hooks` had set this one.
+ours=$(printf 'local\t.githooks')
+others=$(git config --show-scope --get-all core.hooksPath | grep -vxF "$ours") || :
+[ -z "$others" ] || refuse "git takes its hooks from another place, by core.hooksPath ($others)"
 
-# An earlier `make hooks` had set this. Where it is not the only one, it comes back: without it, git would look in
-# the other place, and a push would go out with no check.
-old=
-back() { [ -z "$old" ] || git config --local core.hooksPath "$old"; }
-trap back EXIT
-if [ "$(git config --local core.hooksPath)" = .githooks ]; then
-    old=.githooks
-    git config --local --unset-all core.hooksPath
-fi
-if other=$(git config core.hooksPath); then
-    refuse "git takes its hooks from $other (core.hooksPath)"
-fi
-
+# Each file is put in place whole, and the old setting goes last. Wherever this stops, a push is checked or refused.
+put() {
+    cp "$1" "$2.new"
+    chmod +x "$2.new"
+    mv "$2.new" "$2"
+}
 mkdir -p "$hooks"
-cp scripts/secrets.sh "$hooks/bark-secrets.sh"
-cp .githooks/pre-push "$hook"
-chmod +x "$hooks/bark-secrets.sh" "$hook"
-old=
+put scripts/secrets.sh "$hooks/bark-secrets.sh"
+put .githooks/pre-push "$hook"
+if git config --local core.hooksPath >/dev/null; then git config --local --unset-all core.hooksPath; fi
 echo "pre-push hook installed: every push looks for secrets and runs 'make gates'"

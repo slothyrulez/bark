@@ -39,10 +39,12 @@ test-ci: ## Run all tests strictly (no fail-fast, no retries), for chasing flake
 
 gates: fmt-check audit licenses clippy test ## The gates: formatting, advisories, licenses, clippy, tests (run by the pre-push hook)
 
-# Without --no-fetch it also asks crates.io which versions were withdrawn. The copy on disk may be months old.
+# Without --no-fetch it also asks crates.io which versions were withdrawn: the copy on disk may be months old. It asks
+# without an end where crates.io does not answer, so curl tries that first.
 audit: ## Check Cargo.lock against the RustSec advisories (ignores: .cargo/audit.toml)
-	@if cargo audit update-db >/dev/null; then set --; \
-	else echo "(offline: checking against the advisories on disk, and maybe not for withdrawn versions)"; set -- --no-fetch; fi; \
+	@if cargo audit update-db >/dev/null \
+		&& curl -fsS --max-time 10 -o /dev/null https://index.crates.io/config.json; then set --; \
+	else echo "(no answer: checking against what is on disk, and maybe not for withdrawn versions)"; set -- --no-fetch; fi; \
 	cargo audit "$$@" --deny unsound --deny yanked
 
 # Before anything is compiled. `make install` needs only Rust and a C compiler, so without cargo-audit it goes on.
