@@ -214,7 +214,10 @@ fn what_is_no_file_is_not_read_and_nothing_waits() {
     symlink(&pipe, &to_pipe).unwrap();
     let endless = folder.join("endless");
     symlink("/dev/zero", &endless).unwrap();
-    for path in [pipe, to_pipe, endless, folder.clone()] {
+    // A socket cannot even be opened.
+    let socket = folder.join("socket");
+    let _listens = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    for path in [pipe, to_pipe, endless, socket, folder.clone()] {
         let (done, waits) = channel();
         let read = path.clone();
         std::thread::spawn(move || done.send(read_file(&read, 1 << 20)));
