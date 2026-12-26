@@ -100,6 +100,12 @@ pub enum Request {
         says_heard: bool,
     },
     Heard,
+    /// From the server of a session, on a second connection that has no mailbox: the first one is for the
+    /// session's tools. The reply comes when there is mail for the mailbox of that session that it has not
+    /// been told about, as for a hook, or when a newer connection takes over. It says `Heard` once the session
+    /// was woken or could not be: if it goes without that, the next one gets the answer. Nothing here says which
+    /// session: the node takes the one of the process that asks. A node that does not know this refuses it.
+    WaitForMail,
     /// Which agent program the session is, which it may learn only after it entered. The mailbox of this
     /// connection gets the word, and the answer is `Noted`. Not a part of `Enter` alone: a session must
     /// not wait for the word before it can be reached.

@@ -119,7 +119,10 @@ fn without_codex_it_says_so_and_nothing_else() {
 fn it_says_the_version_of_codex_and_how_the_server_of_bark_stands() {
     let user = User::new();
     user.codex("echo 'codex-cli 0.180.0'", MISSING);
-    assert_eq!(user.state(), "agent: 0.180.0\nServer: missing\n");
+    assert_eq!(
+        user.state(),
+        "agent: 0.180.0\nServer: missing\nWaking: off\n"
+    );
     // Asked from the root: in the folder of a project, Codex would answer with the settings of that project.
     assert_eq!(user.calls(), "/: --version\n/: mcp get bark --json\n");
 
@@ -147,14 +150,23 @@ fn it_says_the_version_of_codex_and_how_the_server_of_bark_stands() {
         ),
     ] {
         user.serves(command, enabled, env);
-        assert_eq!(user.state(), format!("agent: 0.180.0\nServer: {stands}\n"));
+        assert_eq!(
+            user.state(),
+            format!("agent: 0.180.0\nServer: {stands}\nWaking: off\n")
+        );
     }
     // Where Codex is kept elsewhere, the entry names that place.
     user.serves(&bark, true, r#"{"CODEX_HOME":"/other"}"#);
     let elsewhere = said(user.command().env("CODEX_HOME", "/other"));
-    assert_eq!(elsewhere, "agent: 0.180.0\nServer: starts this bark\n");
+    assert_eq!(
+        elsewhere,
+        "agent: 0.180.0\nServer: starts this bark\nWaking: off\n"
+    );
     let nowhere = said(user.command().env("CODEX_HOME", "other"));
-    assert_eq!(nowhere, "agent: 0.180.0\nServer: not understood\n");
+    assert_eq!(
+        nowhere,
+        "agent: 0.180.0\nServer: not understood\nWaking: not understood\n"
+    );
 }
 
 /// The entry names bark by the path that `setup` was given. The bark that asks for a report may name itself by
@@ -168,7 +180,7 @@ fn an_entry_that_names_this_bark_by_another_path_starts_this_bark() {
     write_program(&user.path("bin/bark"), "#!/bin/sh\n");
     other_names(&user.path("bin/bark"), user.root.path());
     let state = |bark: &str| said(&mut user.asked_by(bark));
-    let stands = |stands: &str| format!("agent: 0.180.0\nServer: {stands}\n");
+    let stands = |stands: &str| format!("agent: 0.180.0\nServer: {stands}\nWaking: off\n");
     let path = |name: &str| user.path(name).into_os_string().into_string().unwrap();
 
     for other in ["link/bark", "folder/bin/bark"] {
@@ -226,7 +238,7 @@ fn without_a_bark_every_entry_is_another_bark_s() {
         asks.env("HOME", user.root.path()).env_remove("CODEX_HOME");
         said(&mut asks)
     };
-    let stands = |stands: &str| format!("agent: 0.180.0\nServer: {stands}\n");
+    let stands = |stands: &str| format!("agent: 0.180.0\nServer: {stands}\nWaking: off\n");
     user.serves(&user.bark(), true, "null");
     assert_eq!(state(), stands("starts another bark than this one"));
     user.codex(VERSION, MISSING);
@@ -250,7 +262,7 @@ fn a_last_line_that_is_not_the_last_one_of_codex_says_nothing() {
         user.state()
     };
     let (understood, missing, fails) = ("not understood", "missing", "Codex fails");
-    let stands = |stands: &str| format!("agent: 0.180.0\nServer: {stands}\n");
+    let stands = |stands: &str| format!("agent: 0.180.0\nServer: {stands}\nWaking: off\n");
     // The line ends exactly where the 16 KiB end.
     let before = 16 * 1024 - NO_SERVER.len() - 2;
     // Something else comes after it.
@@ -278,7 +290,10 @@ fn nothing_that_codex_prints_is_in_it() {
     let user = User::new();
     let bark = user.bark();
     user.serves(&bark, true, r#"{"TOKEN":"SECRETWORD"}"#);
-    assert_eq!(user.state(), "agent: 0.180.0\nServer: starts this bark\n");
+    assert_eq!(
+        user.state(),
+        "agent: 0.180.0\nServer: starts this bark\nWaking: off\n"
+    );
     for (server, stands) in [
         (
             r#"echo '{"env":{"TOKEN":"SECRETWORD"},}'"#,
@@ -298,7 +313,10 @@ fn nothing_that_codex_prints_is_in_it() {
             "echo SECRETWORD; echo 'codex-cli 0.180.0'; echo SECRETWORD >&2",
             server,
         );
-        assert_eq!(user.state(), format!("agent: 0.180.0\nServer: {stands}\n"));
+        assert_eq!(
+            user.state(),
+            format!("agent: 0.180.0\nServer: {stands}\nWaking: off\n")
+        );
     }
 }
 
@@ -330,7 +348,7 @@ fn a_codex_that_fails_is_told_from_one_without_bark() {
         user.codex("echo 'codex-cli 0.180.0'", &server);
         assert_eq!(
             user.state(),
-            format!("agent: 0.180.0\nServer: {stands}\n"),
+            format!("agent: 0.180.0\nServer: {stands}\nWaking: off\n"),
             "{server}"
         );
     }
@@ -368,7 +386,10 @@ fn a_codex_that_says_no_version_or_hangs_holds_up_nothing() {
         ),
     ] {
         user.codex(version, MISSING);
-        assert_eq!(user.state(), format!("agent: {agent}\nServer: missing\n"));
+        assert_eq!(
+            user.state(),
+            format!("agent: {agent}\nServer: missing\nWaking: off\n")
+        );
     }
     // One that does not answer is not asked a second time.
     fs::remove_file(user.path("calls")).unwrap();
@@ -376,7 +397,10 @@ fn a_codex_that_says_no_version_or_hangs_holds_up_nothing() {
     assert_eq!(user.state(), "agent: does not answer\n");
     assert_eq!(user.calls(), "/: --version\n");
     user.codex("echo 'codex-cli 0.180.0'", "exec sleep 60");
-    assert_eq!(user.state(), "agent: 0.180.0\nServer: Codex fails\n");
+    assert_eq!(
+        user.state(),
+        "agent: 0.180.0\nServer: Codex fails\nWaking: off\n"
+    );
 }
 
 /// bark waits 10 seconds for all of `state`, and the page for extensions gives an extension 9 of them. Codex is
@@ -386,7 +410,10 @@ fn a_codex_that_is_slow_twice_is_done_within_what_bark_allows() {
     let user = User::new();
     user.codex("sleep 2; echo 'codex-cli 0.180.0'", "exec sleep 60");
     let started = Instant::now();
-    assert_eq!(user.state(), "agent: 0.180.0\nServer: Codex fails\n");
+    assert_eq!(
+        user.state(),
+        "agent: 0.180.0\nServer: Codex fails\nWaking: off\n"
+    );
     let took = started.elapsed();
     assert!(took <= STATE_WITHIN, "{took:?}");
     // It waited for both.
@@ -410,10 +437,29 @@ fn without_a_bark_named_it_takes_the_one_next_to_it() {
         said(&mut alone)
     };
     user.serves(&user.bark(), true, "null");
-    assert_eq!(state(), "agent: 0.180.0\nServer: starts this bark\n");
+    assert_eq!(
+        state(),
+        "agent: 0.180.0\nServer: starts this bark\nWaking: off\n"
+    );
     user.serves("/etc/bark", true, "null");
-    let other = "agent: 0.180.0\nServer: starts another bark than this one\n";
+    let other = "agent: 0.180.0\nServer: starts another bark than this one\nWaking: off\n";
     assert_eq!(state(), other);
+}
+
+#[test]
+fn it_says_whether_bark_wakes_a_session() {
+    let user = User::new();
+    user.codex(VERSION, MISSING);
+    let switch = user.path(".codex/bark.toml");
+    for (text, stands) in [
+        ("wake = true\n", "on"),
+        ("wake = false\n", "off"),
+        ("wake = \"zebra\"\n", "not understood"),
+    ] {
+        fs::write(&switch, text).unwrap();
+        let expected = format!("agent: 0.180.0\nServer: missing\nWaking: {stands}\n");
+        assert_eq!(user.state(), expected, "{text}");
+    }
 }
 
 /// `codex` is started from the root, and the folders that it gets are the ones that somebody meant.

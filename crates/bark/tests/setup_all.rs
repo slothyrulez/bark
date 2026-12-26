@@ -608,10 +608,12 @@ fn a_part_that_takes_too_long_or_says_too_much_is_left_out() {
     parts.does("agy", "plan", "echo half\nkill -KILL $$\n");
     let started = std::time::Instant::now();
     let ran = run(&mut parts.command(&["--write"]));
-    // Whoever waits is told for what, after a second.
+    // Whoever waits is told for what, after a second. On a busy computer another part may take that long as well,
+    // and before this one.
     let told = String::from_utf8_lossy(&ran.stderr).into_owned();
     assert!(
-        told.starts_with("bark: waiting for bark-claude\n"),
+        told.lines()
+            .any(|line| line == "bark: waiting for bark-claude"),
         "{told}"
     );
     let (shown, faults, code) = outputs(ran);
@@ -657,7 +659,8 @@ fn with_no_agent_program_at_all_it_says_which_ones_it_knows() {
     for word in ["claude", "codex", "agy"] {
         parts.is_not_found(word);
     }
-    let none = "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity\n";
+    let none =
+        "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi\n";
     for args in [&[][..], &["--write"], &["--remove"]] {
         let seen = parts.at_terminal(args, None);
         assert_eq!(seen.terminal, none, "{args:?}");

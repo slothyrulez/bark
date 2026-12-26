@@ -20,6 +20,13 @@ pub const NOTHING_TO_DO: u8 = 3;
 /// And when its agent program is not on this computer. That is no fault of anything.
 pub const NOT_INSTALLED: u8 = 4;
 
+/// How an extension's `wake` ends when its user turned waking off, beside 0 for a session that it woke. bark
+/// then asks it no more for that session.
+pub const WAKE_OFF: u8 = 3;
+/// And when it cannot wake this session yet, because it needs something from the session first. bark asks it again
+/// later. Not for one that never wakes: bark would start it again and again.
+pub const WAKE_NOT_YET: u8 = 5;
+
 /// What an extension says for `--version` after its name: which one it is, and on a second line that it is an
 /// extension of bark, with [`CONTRACT`]. Most programs print their name and a number, and next to bark may lie
 /// one of somebody else with such a name. Only the second line tells bark that it may ask more.
@@ -51,4 +58,15 @@ pub fn is_version(text: &str) -> bool {
     };
     let parts = numbers.split('.').count();
     (2..=3).contains(&parts) && numbers.split('.').all(is_number) && early.is_none_or(is_early)
+}
+
+/// Whether it has the form of a UUID, of whatever version: 32 hexadecimal digits in five groups. A conversation
+/// that an agent program names so goes on as an argument to a program.
+pub fn is_uuid(text: &str) -> bool {
+    let groups: Vec<_> = text.split('-').collect();
+    let lengths = groups.iter().map(|group| group.len());
+    lengths.eq([8, 4, 4, 4, 12])
+        && groups
+            .iter()
+            .all(|group| group.bytes().all(|it| it.is_ascii_hexdigit()))
 }
