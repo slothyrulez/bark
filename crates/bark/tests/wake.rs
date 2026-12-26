@@ -30,8 +30,9 @@ const NEVER_YET: Duration = Duration::from_secs(1);
 
 /// At most so often bark asks an extension again that did not say yes or no.
 const NOT_YET: Duration = Duration::from_secs(60);
-/// Until then, and then some for a busy computer. A test that waits for this takes a minute by itself.
-const ASKED_AGAIN: Duration = Duration::from_secs(80);
+/// Until then. A test that waits for this takes a minute by itself. On a very busy computer the stand-in may miss its
+/// time too, and then it is a minute more until bark asks the next time.
+const ASKED_AGAIN: Duration = Duration::from_secs(150);
 
 /// How long a server may take to end: Claude Code waits for that when somebody closes its window. It is a
 /// matter of milliseconds, and the rest is for a busy computer.
