@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use bark_node::{Client, Folders, Process, runtime_in};
+use bark_node::{Client, Folders, Process, on_path, runtime_in, shown};
 use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::Change;
@@ -28,17 +28,17 @@ pub fn service(change: Change) -> Result<ExitCode> {
     let before = read(&path)?;
     // Replaced from a shell with other folders, the service of the user would be lost.
     let others = before.as_deref().filter(|it| !is_for(it, &folders));
-    let others = others.map(|it| data_of(it).unwrap_or("?").to_owned());
+    let others = others.map(|it| shown::said(data_of(it).unwrap_or("?"), true));
     let mut said = match (change, others) {
         (Change::Show, _) if before.as_deref() == Some(&unit) => {
-            let path = path.display();
+            let path = shown::path(&path);
             // The file alone may be left from a `--write` that failed.
             match now(&folders) {
                 Now::Runs => format!("bark runs as a service already: {path}\n"),
                 Now::Restarts => format!(
                     "{path} is written, and systemd starts its node again after it ended. \
                     `journalctl --user -u {UNIT}` says why it ended, or the end of {}.\n",
-                    folders.log().display()
+                    shown::path(&folders.log())
                 ),
                 Now::Outside => format!("{path} is written and enabled. {HAND_OVER}"),
                 Now::NotEnabled(enabled) => format!(
@@ -49,7 +49,7 @@ pub fn service(change: Change) -> Result<ExitCode> {
                     "{path} is written, but its node failed, and systemd does not start it any more. \
                     `journalctl --user -u {UNIT}` says why, or the end of {}. When that is \
                     repaired, `bark restart` starts it again.\n",
-                    folders.log().display()
+                    shown::path(&folders.log())
                 ),
                 Now::Stopped { enabled, active } => format!(
                     "{path} is written, but systemd does not run it: it is {enabled} and {active}. \
@@ -64,12 +64,15 @@ pub fn service(change: Change) -> Result<ExitCode> {
             let now = match others {
                 Some(data) => Some(format!(
                     "{} runs bark for other folders: {data}. ",
-                    path.display()
+                    shown::path(&path)
                 )),
-                None => before
-                    .as_deref()
-                    .and_then(program_of)
-                    .map(|it| format!("{} runs {it} now. ", path.display())),
+                None => before.as_deref().and_then(program_of).map(|it| {
+                    format!(
+                        "{} runs {} now. ",
+                        shown::path(&path),
+                        shown::said(&it, true)
+                    )
+                }),
             };
             let now = match before.is_none().then(|| without_file(&folders)) {
                 None | Some(Ok(WithoutFile::Gone)) => now,
@@ -78,7 +81,7 @@ pub fn service(change: Change) -> Result<ExitCode> {
                 }
                 Some(Ok(WithoutFile::Ours)) => Some(format!(
                     "systemd still runs {UNIT}, but {} is missing. `bark service --remove` ends it. ",
-                    path.display()
+                    shown::path(&path)
                 )),
                 Some(Err(why)) => Some(format!(
                     "bark could not ask systemd whether it runs {UNIT}: {why}\n"
@@ -88,14 +91,14 @@ pub fn service(change: Change) -> Result<ExitCode> {
                 "{}bark would write {}:\n\n{unit}\nand run:\n  systemctl --user daemon-reload\n  \
                 systemctl --user enable --now {UNIT}\n\n`bark service --write` does that.\n",
                 now.unwrap_or_default(),
-                path.display()
+                shown::path(&path)
             )
         }
         (Change::Write, Some(data)) => {
             return Err(format!(
                 "{} runs bark for other folders: {data}, so nothing changed. Take it out first with \
                 `bark service --remove`, with the BARK_* settings of that service",
-                path.display()
+                shown::path(&path)
             )
             .into());
         }
@@ -103,7 +106,7 @@ pub fn service(change: Change) -> Result<ExitCode> {
             return Err(format!(
                 "{} runs bark for other folders: {data}, so nothing changed. Run this with the BARK_* \
                 settings of that service",
-                path.display()
+                shown::path(&path)
             )
             .into());
         }
@@ -115,9 +118,7 @@ pub fn service(change: Change) -> Result<ExitCode> {
             // systemd may run it on after somebody deleted its file.
             let was_active = (before.is_some() || runs) && is_active();
             fs::create_dir_all(path.parent().ok_or("the unit has no folder")?)?;
-            let new = path.with_extension("service.new");
-            fs::write(&new, &unit)?;
-            fs::rename(&new, &path)?;
+            replace(&path, &unit)?;
             systemctl(&["daemon-reload"])?;
             forgive(&folders);
             systemctl(&["enable", "--now", UNIT])?;
@@ -137,7 +138,7 @@ pub fn service(change: Change) -> Result<ExitCode> {
             if let Some(problem) = problem {
                 return Err(format!(
                     "{problem} `journalctl --user -u {UNIT}` says why, or the end of {}",
-                    folders.log().display()
+                    shown::path(&folders.log())
                 )
                 .into());
             }
@@ -242,7 +243,7 @@ fn may_be_for_others(path: &Path) -> String {
     format!(
         "systemd still runs {UNIT}, but {} is missing. It may be for other folders, so nothing changed. \
         To end it:\n  systemctl --user stop {UNIT}",
-        path.display()
+        shown::path(path)
     )
 }
 
@@ -282,7 +283,7 @@ pub fn misses_node(folders: &Folders) -> Option<String> {
     missing.then(|| {
         format!(
             "The service does not run it. `journalctl --user -u {UNIT}` says why, or the end of {}.\n",
-            folders.log().display()
+            shown::path(&folders.log())
         )
     })
 }
@@ -357,6 +358,21 @@ fn read(path: &Path) -> io::Result<Option<String>> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Writes the unit to a new file and then puts that in its place. What lies at the name of the new one is taken
+/// away and never written through: it may be a link, or the rest of a write that stopped.
+fn replace(path: &Path, unit: &str) -> Result<()> {
+    let new = path.with_extension("service.new");
+    let written = || {
+        match fs::remove_file(&new) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        fs::File::create_new(&new)?.write_all(unit.as_bytes())?;
+        fs::rename(&new, path)
+    };
+    written().map_err(|error| format!("cannot write {}: {error}", shown::path(&new)).into())
 }
 
 fn unit(program: &Path, folders: &Folders) -> Result<String> {
@@ -528,12 +544,21 @@ fn is_active() -> bool {
 /// Without it, a user's services start at login and end with the last one.
 fn lingers() -> bool {
     let user = rustix::process::getuid().as_raw().to_string();
-    let said = Command::new("loginctl")
+    let Some(mut loginctl) = tool("loginctl") else {
+        return false;
+    };
+    let said = loginctl
         .args(["show-user", &user, "--property=Linger", "--value"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
     said.is_ok_and(|said| String::from_utf8_lossy(&said.stdout).trim() == "yes")
+}
+
+/// A program of systemd, by its full path. By its name alone, the system would also take one from the folder where
+/// somebody stands, if the PATH has a part that is no full path.
+fn tool(name: &str) -> Option<Command> {
+    on_path(name, std::env::var_os("PATH").as_deref()).map(Command::new)
 }
 
 fn systemctl(args: &[&str]) -> Result<()> {
@@ -568,7 +593,8 @@ fn output(args: &[&str], until: Option<Instant>) -> Result<String> {
 
 /// Ended with all it started if it does not end before `until`.
 fn ran(args: &[&str], until: Option<Instant>) -> Result<Output> {
-    let mut command = Command::new("systemctl");
+    let mut command =
+        tool("systemctl").ok_or("systemctl is missing: bark service needs systemd")?;
     // Without it, it cannot reach the user's systemd. Some agents start bark so. XDG ignores a relative one.
     let given = std::env::var_os("XDG_RUNTIME_DIR").filter(|it| Path::new(it).is_absolute());
     if given.is_none()
@@ -584,13 +610,7 @@ fn ran(args: &[&str], until: Option<Instant>) -> Result<Output> {
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn();
-    let mut child = match child {
-        Ok(child) => child,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            return Err("systemctl is missing: bark service needs systemd".into());
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let mut child = child.map_err(|error| format!("systemctl does not start: {error}"))?;
     while let Some(until) = until
         && child.try_wait()?.is_none()
     {

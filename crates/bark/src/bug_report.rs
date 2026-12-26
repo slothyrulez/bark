@@ -8,7 +8,7 @@ use std::path::Path;
 
 use bark_node::{
     Config, Folders, History, LinkState, MachineKey, NOT_KNOWN, Presence, Reply, Request, Status,
-    Step, Track, VERSION,
+    Step, Track, VERSION, shown,
 };
 use jiff::Timestamp;
 use rustix::system::uname;
@@ -48,7 +48,10 @@ pub fn write() -> Done {
     }
     let name = save(&text).map_err(|error| {
         let folder = std::env::current_dir().unwrap_or_default();
-        format!("cannot write the report in {}: {error}", folder.display())
+        format!(
+            "cannot write the report in {}: {error}",
+            shown::path(&folder)
+        )
     })?;
     print(&format!(
         "The report is in {name}, in this folder. Nothing was sent. Read it before you send it to \

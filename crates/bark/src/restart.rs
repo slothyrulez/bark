@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use bark_node::{
     Client, ClientError, Config, Folders, NOT_KNOWN, Process, Reply, Request, VERSION, is_in_use,
-    link_secret, signing_key, store_key, unexpected,
+    link_secret, shown, signing_key, store_key, unexpected,
 };
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::time::{sleep, timeout};
@@ -99,8 +99,8 @@ async fn fits(folders: &Folders, mut node: Client, by_systemd: bool) -> Result<(
         format!(
             "the node that runs is for other folders than {} and {}, so nothing changed. Run this with the \
             BARK_* settings that it was started with",
-            folders.data.display(),
-            folders.config.display()
+            shown::path(&folders.data),
+            shown::path(&folders.config)
         )
     };
     if !is_in_use(folders) || !folders.config.is_dir() {

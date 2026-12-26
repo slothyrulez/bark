@@ -1131,3 +1131,42 @@ fn status_shows_the_word_of_an_agent_program_that_it_has_no_name_for() {
         ]
     );
 }
+
+/// Whoever chose the names of bark's folders, no code in them reaches the terminal: not from the status, and not
+/// from what is wrong with a file or a folder.
+#[test]
+fn what_a_terminal_does_not_show_is_written_out_in_the_paths_of_bark() {
+    let mut place = Place::new();
+    let odd = place.folders.data.join("odd\u{1b}[2J");
+    let (data, config) = (odd.join("data"), odd.join("config"));
+    for folder in [&odd, &data, &config] {
+        fs::create_dir_all(folder).unwrap();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // Its own from here on: by them it finds its node again, to end it.
+    (place.folders.data, place.folders.config) = (data.clone(), config.clone());
+    let says = |args: &[&str]| {
+        let ran = bark(&place, args);
+        let said = String::from_utf8([ran.stdout, ran.stderr].concat()).unwrap();
+        assert!(!said.contains('\u{1b}'), "{args:?}: {said:?}");
+        said
+    };
+    let holds = |said: &str, text: &str| assert!(said.contains(text), "{text}: {said}");
+    says(&["start-node"]);
+    let log = r"/odd\u{1b}[2J/data/node.log'";
+    let status = says(&["status"]);
+    holds(&status, "Log of the node: '/");
+    holds(&status, log);
+    place.kill();
+    let status = says(&["status"]);
+    holds(&status, "The log of the last one: '/");
+    holds(&status, log);
+
+    fs::write(config.join("config.toml"), "zebra = [").unwrap();
+    holds(&says(&["node"]), r"/odd\u{1b}[2J/config/config.toml'");
+    fs::remove_file(config.join("config.toml")).unwrap();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o770)).unwrap();
+    let open = says(&["node"]);
+    holds(&open, "other users can write to '/");
+    holds(&open, r"/odd\u{1b}[2J/data'");
+}

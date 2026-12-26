@@ -964,6 +964,15 @@ fn it_says_where_it_cannot_write() {
     let real = here.canonicalize().unwrap();
     let expected = format!("cannot write the report in {}: ", real.display());
     assert!(said.contains(&expected), "{said}");
+
+    // The folder has the name that somebody gave it.
+    let odd = user.path("odd\u{1b}[2J");
+    fs::create_dir(&odd).unwrap();
+    fs::set_permissions(&odd, fs::Permissions::from_mode(0o500)).unwrap();
+    let mut command = user.command(&user.bark());
+    let ran = process::run(command.arg("report").current_dir(&odd));
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(said.contains(r"/odd\u{1b}[2J': "), "{said:?}");
 }
 
 /// Only the user may read it, and an older one stays.

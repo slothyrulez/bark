@@ -100,7 +100,13 @@ that, so there is no way back to 0.2.0.
 - **`bark setup --remove` takes the hooks out also without a `claude`.** With the server still there, it took nothing out
   then. Now it says that the server is still there, and ends with 1
 - **`bark setup` starts only a `claude` that a full path on the `PATH` names.** With an empty part in the `PATH`, or one that
-  is no full path, it started a `claude` that lay in the folder where you stood
+  is no full path, it started a `claude` that lay in the folder where you stood. The same for a program that `claude` starts
+  by its name, such as `node`, and for `systemctl` and `loginctl` in `bark service`
+- **`bark setup` finds the server also where Claude Code has the older `.config.json` for it.** It did not look there, so it
+  said that nothing had changed after `claude` had added the server, and added no hooks
+- **Paths are shown so that nothing in them can act on the terminal**, also by `bark service`, `bark restart`, `bark status`
+  and in errors: a line break or a code is written out, and a path with such a sign or a space stands in quotes
+- **`bark service --write` does not write through a link** that lies where it puts its new file
 - **`bark setup` no longer repeats text from Claude Code's files as it is.** A file that is not the JSON it expects is named
   with line and column, not with what it holds. A hook of somebody else that runs bark is shown as one word in quotes, and what
   `claude` says when it fails, or the node when it does not start, is moved in under a line of bark. There and in the paths,
