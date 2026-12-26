@@ -614,7 +614,9 @@ fn a_session_gets_the_name_that_it_has_in_claude_code() {
 fn a_chosen_name_does_not_follow_the_title() {
     let place = Place::new();
     let mut web = Server::ready(&place, "/src/web");
-    prompt(&place, "front");
+    // Before it has a mailbox there may be no node yet, and then the hook does not read its input.
+    assert_eq!(web.name(), "web");
+    assert!(prompt(&place, "front").contains("you are front now"));
     web.works("rename", json!({"name": "front"}));
     assert_eq!(prompt(&place, "other"), "");
     assert_eq!(web.name(), "front");
