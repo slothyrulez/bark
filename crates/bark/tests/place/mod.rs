@@ -61,6 +61,39 @@ pub fn copy(bark: &Path, agents: &[&str]) {
     }
 }
 
+/// A folder with bark and these extensions and nothing else, in the folder that Cargo has for tests, under this
+/// name: the same one for every test that asks for it, so its path is known when the tests are built. Each file is
+/// another name of the one that Cargo built, and is put there anew when that one is newer: by a rename, since
+/// other tests start it at the same time.
+pub fn only(name: &str, agents: &[&str]) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::create_dir_all(&folder).unwrap();
+    let mut files = vec![(PathBuf::from(BARK), folder.join("bark"))];
+    for agent in agents {
+        files.push((extension(agent), folder.join(format!("bark-{agent}"))));
+    }
+    for (from, to) in files {
+        let built = fs::metadata(&from).unwrap();
+        let same = |there: fs::Metadata| {
+            use std::os::unix::fs::MetadataExt as _;
+            // The same file, or a copy that was made after it was built.
+            (there.dev(), there.ino()) == (built.dev(), built.ino())
+                || (there.len() == built.len()
+                    && there.modified().unwrap() >= built.modified().unwrap())
+        };
+        if fs::metadata(&to).is_ok_and(same) {
+            continue;
+        }
+        let new = folder.join(format!(".new-{}", std::process::id()));
+        let _ = fs::remove_file(&new);
+        if fs::hard_link(&from, &new).is_err() {
+            bark_testkit::process::copy_program(&from, &new);
+        }
+        fs::rename(&new, &to).unwrap();
+    }
+    folder
+}
+
 /// A folder with bark and these extensions, and nothing else: next to the bark that Cargo built lies whatever
 /// was built last. It is in the folder that Cargo has for tests, on the same disk, so that no test has a copy of
 /// its own.

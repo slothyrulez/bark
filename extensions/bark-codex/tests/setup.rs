@@ -208,6 +208,14 @@ fn printed(transport: &str, enabled: bool) -> String {
     )
 }
 
+/// What `--remove` says of a server of somebody else that has bark's name in this file.
+fn not_barks(file: &Path) -> String {
+    format!(
+        "The server `bark` in {} is not bark's and stays: take it out by hand if it shall go.\n",
+        file.display()
+    )
+}
+
 /// As `codex mcp get bark --json` prints the part of a server that a program starts.
 fn stdio(command: &str, args: &str, env: &str) -> String {
     format!(
@@ -262,15 +270,17 @@ fn it_shows_what_it_would_add_and_changes_nothing() {
         &format!("codex mcp add bark -- {} mcp", home.bark()),
         &home.path(".codex/config.toml").display().to_string(),
         "Nothing has changed yet",
-        "--write",
-        "--remove",
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
-    // What bark's user types: `setup --write` alone, after `bark`, would be Claude Code's.
-    let last = "\n`bark setup codex --write` adds it, and `bark setup codex --remove` takes it out again.\n";
+    // How to have it done is bark's to say, which knows by which command somebody came here.
+    let last = format!(
+        "\nCodex keeps it in {}.\n",
+        home.path(".codex/config.toml").display()
+    );
+    assert!(shown.ends_with(&last), "{shown}");
     assert!(
-        shown.ends_with(&format!("{last}{}", home.sleeps())),
+        !shown.contains("--write") && !shown.contains("--remove"),
         "{shown}"
     );
     assert_eq!(home.calls(), GET);
@@ -764,7 +774,7 @@ fn a_file_of_codex_that_is_no_file_or_too_long_is_not_read() {
 
 /// Only an entry of another bark is looked up in the file. A Codex that was never started has none.
 #[test]
-fn a_codex_without_a_file_gets_its_server_and_loses_it_again() {
+fn a_codex_without_a_file_gets_its_server_and_is_known_to_have_it() {
     let home = Home::new();
     assert!(home.works(&[]).contains("Nothing has changed yet"));
     home.works(&["--write"]);
@@ -773,8 +783,6 @@ fn a_codex_without_a_file_gets_its_server_and_loses_it_again() {
         let again = home.works(args);
         assert!(again.contains("already in Codex"), "{again}");
     }
-    let gone = home.works(&["--remove"]);
-    assert!(gone.contains("no longer in Codex"), "{gone}");
 }
 
 /// Such as one that is no TOML, or an entry without a `command`: Codex 0.180.0 then fails whatever it is asked.
@@ -870,16 +878,97 @@ fn another_server_with_the_name_is_left_alone() {
     ] {
         let home = Home::with(&transport);
         let before = home.kept();
-        for args in ALL {
+        for args in [&[][..], &["--write"]] {
             let why = home.fails(args);
             assert!(
                 why.contains("another server with the name bark, and that one stays as it is"),
                 "{transport}: {why}"
             );
         }
+        // `--remove` takes out what is bark's, and names what stays: that is no fault. Nothing in the file says whose
+        // it is, so it is of another one.
+        let config = home.path(".codex/config.toml");
+        let elsewhere = format!(
+            "bark is not in Codex.\nThe server `bark` that Codex has from another file than {} is not bark's and \
+            stays.\n",
+            config.display()
+        );
+        assert_eq!(home.works(&["--remove"]), elsewhere, "{transport}");
+        home.write("[mcp_servers.bark]\nurl = \"https://example.invalid/mcp\"\n");
+        let named = format!("bark is not in Codex.\n{}", not_barks(&config));
+        assert_eq!(home.works(&["--remove"]), named, "{transport}");
+        // It cannot say.
+        home.write("no");
+        let why = home.fails(&["--remove"]);
+        let unknown = format!(
+            "bark: {} is not TOML, so bark cannot tell whether its server is in Codex\n",
+            config.display()
+        );
+        assert_eq!(why, unknown);
         assert_eq!(home.kept(), before);
-        assert_eq!(home.calls(), GET.repeat(3), "{transport}");
+        assert_eq!(home.calls(), GET.repeat(5), "{transport}");
     }
+}
+
+/// A file of the whole machine may lay another server over bark's. bark's own still goes out of the user's file.
+#[test]
+fn it_takes_its_own_server_out_from_under_another_one() {
+    let other = printed(&stdio("/usr/bin/dog", "[]", "null"), true);
+    let codex = |removes: &str| {
+        format!(
+            "#!/bin/sh\ncase $2 in\nget) cat <<END\n{other}\nEND\n;;\nremove) {removes} ;;\n*) exit 9 ;;\nesac\n"
+        )
+    };
+    let home = Home::with_codex(&codex("echo > \"$HOME/.codex/config.toml\""));
+    home.write(&entry(OLD, ""));
+    let config = home.path(".codex/config.toml");
+    let gone = format!(
+        "bark is no longer in Codex. Sessions that are open now keep it until they end.\n\
+        The server `bark` that Codex has from another file than {} is not bark's and stays.\n",
+        config.display()
+    );
+    assert_eq!(home.works(&["--remove"]), gone);
+
+    let home = Home::with_codex(&codex(":"));
+    home.write(&entry(OLD, ""));
+    let why = home.fails(&["--remove"]);
+    assert!(why.contains("is still in Codex"), "{why}");
+}
+
+/// `codex mcp remove` takes out of the user's file whatever has the name. So it runs only when that is bark's own, and
+/// not when Codex has bark's from a file of the whole machine.
+#[test]
+fn it_never_has_codex_take_out_what_is_not_barks() {
+    let theirs = "[mcp_servers.bark]\ncommand = \"/usr/bin/dog\"\nargs = []\n";
+    for settings in [None, Some("model = \"some\"\n"), Some(theirs)] {
+        for enabled in [true, false] {
+            let home = Home::new();
+            home.keep(&stdio(OLD, r#"["mcp"]"#, "null"), enabled);
+            if let Some(settings) = settings {
+                home.write(settings);
+            }
+            let config = home.path(".codex/config.toml");
+            let before = home.settings();
+            let still = format!(
+                "bark: bark is still in Codex: its server is from another file than {}, which setup does not change, \
+                so nothing changed\n",
+                config.display()
+            );
+            let stays = match settings {
+                Some(text) if text == theirs => not_barks(&config),
+                _ => String::new(),
+            };
+            assert_eq!(home.fails(&["--remove"]), format!("{still}{stays}"));
+            assert_eq!(home.settings(), before);
+            assert_eq!(home.calls(), GET, "{settings:?}");
+        }
+    }
+    // It cannot tell whose the one in the file is.
+    let home = Home::with(&stdio(OLD, r#"["mcp"]"#, "null"));
+    home.write("no");
+    let why = home.fails(&["--remove"]);
+    assert!(why.contains("bark cannot tell whether"), "{why}");
+    assert_eq!(home.calls(), GET);
 }
 
 #[test]
@@ -1055,10 +1144,15 @@ fn it_says_when_codex_still_answers_otherwise_after_a_change() {
         (Some(entry("/any/bark", "")), &stays[..]),
         (Some("BROKEN [".into()), &stays[..]),
     ] {
-        let home = Home::with_codex(&codex(&ours, &ours, false));
-        if let Some(settings) = &settings {
-            home.write(settings);
-        }
+        // What `remove` leaves of the file, in which bark's own was.
+        let leaves = match &settings {
+            None => "rm \"$HOME/.codex/config.toml\"".to_owned(),
+            Some(text) => format!("cat > \"$HOME/.codex/config.toml\" <<'END'\n{text}\nEND"),
+        };
+        let removes = format!("case $2 in\nremove) {leaves}\n;;\n");
+        let home =
+            Home::with_codex(&codex(&ours, &ours, false).replacen("case $2 in\n", &removes, 1));
+        home.write(&entry(OLD, ""));
         let why = home.fails(&["--remove"]);
         let file = home.path(".codex/config.toml").display().to_string();
         for part in parts {
@@ -1116,10 +1210,9 @@ fn a_codex_that_only_the_folder_where_this_runs_has_is_not_taken() {
         };
         let shown = ran(&[]);
         assert_eq!(shown.status.code(), Some(4), "{path}: {shown:?}");
-        for args in [&["--write"][..], &["--remove"]] {
-            let why = why(&ran(args));
-            assert!(why.contains("`codex` is not on the PATH"), "{path}: {why}");
-        }
+        let why = why(&ran(&["--write"]));
+        assert!(why.contains("`codex` is not on the PATH"), "{path}: {why}");
+        assert_eq!(ran(&["--remove"]).status.code(), Some(4), "{path}");
         assert_eq!(home.calls(), "", "{path}");
     }
     // A full path after such a part still counts.
@@ -1164,12 +1257,98 @@ fn a_home_that_is_no_full_path_stays_the_same_one() {
 fn without_codex_it_says_that_codex_is_missing() {
     let home = Home::new();
     fs::remove_file(home.path("bin/codex")).unwrap();
-    // For whoever wants a change. Asked only what it would do, it says the same and that is no fault.
-    for args in [&["--write"][..], &["--remove"]] {
-        let why = home.fails(args);
-        assert!(why.contains("`codex`"), "{why}");
-        assert!(why.contains("PATH"), "{why}");
+    // For whoever wants to add it. Asked only what it would do, it says the same and that is no fault.
+    let why = home.fails(&["--write"]);
+    assert!(why.contains("`codex`"), "{why}");
+    assert!(why.contains("PATH"), "{why}");
+}
+
+/// Whoever took Codex away, or runs this from a shell that does not find it, must hear what is left of bark. Only
+/// `codex` takes a server out, but the file says whether there is one. With nothing there, nothing is wrong.
+#[test]
+fn without_codex_it_says_what_is_left_of_bark() {
+    let home = Home::new();
+    home.works(&["--write"]);
+    fs::remove_file(home.path("bin/codex")).unwrap();
+    let config = home.path(".codex/config.toml");
+    let kept = fs::read_to_string(&config).unwrap();
+    let file = config.display();
+    let left = format!(
+        "bark: bark's server is still in {file}: bark finds no Codex to take it out, `codex` is not on the PATH\n"
+    );
+    assert_eq!(home.fails(&["--remove"]), left);
+    // Whichever bark it starts.
+    let old = kept.replace(&home.bark(), OLD);
+    assert_ne!(old, kept);
+    fs::write(&config, &old).unwrap();
+    assert_eq!(home.fails(&["--remove"]), left);
+    assert_eq!(fs::read_to_string(&config).unwrap(), old);
+
+    // It cannot say.
+    fs::write(&config, "zebra = [").unwrap();
+    let why = home.fails(&["--remove"]);
+    let unknown =
+        format!("bark: {file} is not TOML, so bark cannot tell whether its server is in Codex: ");
+    assert!(why.starts_with(&unknown), "{why}");
+
+    // Nothing of bark: no such server, no file, no folder. One of somebody else that has its name is said, and not
+    // with 4: bark does not show what is said with that.
+    let nothing = format!(
+        "bark is not in Codex: {file} has nothing of bark, and `codex` is not on the PATH.\n"
+    );
+    let no_fault = |code: i32, more: &str| {
+        let ran = run(&mut home.command(&["--remove"]));
+        assert!(ran.stderr.is_empty(), "{ran:?}");
+        let said = String::from_utf8(ran.stdout).unwrap();
+        let expected = format!("{nothing}{more}");
+        assert_eq!((ran.status.code(), said), (Some(code), expected));
+    };
+    fs::write(&config, "model = \"o\"\n").unwrap();
+    no_fault(4, "");
+    for other in [
+        "[mcp_servers]\nbark = 5\n",
+        "[mcp_servers.bark]\nurl = \"https://example.invalid/mcp\"\n",
+        "[mcp_servers.bark]\ncommand = \"dog\"\nargs = [\"mcp\"]\n",
+        "[mcp_servers.bark]\ncommand = \"/bin/bark\"\nargs = [\"at\", \"cats\"]\n",
+    ] {
+        fs::write(&config, other).unwrap();
+        no_fault(0, &not_barks(&config));
+        assert_eq!(fs::read_to_string(&config).unwrap(), other);
     }
+    fs::remove_file(&config).unwrap();
+    no_fault(4, "");
+    // A link to nothing: something was meant to be there, and it may have bark.
+    symlink(home.path("away.toml"), &config).unwrap();
+    let why = home.fails(&["--remove"]);
+    let unknown = format!("bark: {file} cannot be read (");
+    assert!(why.starts_with(&unknown), "{why}");
+    assert!(
+        why.contains("bark cannot tell whether its server is in Codex"),
+        "{why}"
+    );
+    fs::remove_dir_all(home.path(".codex")).unwrap();
+    no_fault(4, "");
+}
+
+/// A Codex that is kept somewhere else has its file there, and the usual place says nothing about it.
+#[test]
+fn without_codex_it_looks_where_that_codex_is_kept() {
+    let home = Home::new();
+    home.works(&["--write"]);
+    fs::remove_file(home.path("bin/codex")).unwrap();
+    let remove = || {
+        let mut command = home.command(&["--remove"]);
+        run(command.env("CODEX_HOME", home.path("other")))
+    };
+    let ran = remove();
+    assert_eq!(ran.status.code(), Some(4), "{ran:?}");
+    let config = home.path("other/config.toml");
+    let named = config.display().to_string();
+    assert!(String::from_utf8(ran.stdout).unwrap().contains(&named));
+    fs::rename(home.path(".codex/config.toml"), &config).unwrap();
+    let why = why(&remove());
+    let left = format!("bark: bark's server is still in {named}: ");
+    assert!(why.starts_with(&left), "{why}");
 }
 
 /// It would not know its own entry again.
@@ -1355,10 +1534,8 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
     command.args(["--bark", "/somewhere/dog", "setup"]);
     let ran = run(command.env("CODEX_HOME", "not/a/full/path"));
     assert_eq!((ran.status.code(), ran.stdout), (Some(4), absent.into()));
-    for args in [&["--write"][..], &["--remove"]] {
-        let why = home.fails(args);
-        assert!(why.contains("`codex` is not on the PATH"), "{why}");
-    }
+    let why = home.fails(&["--write"]);
+    assert!(why.contains("`codex` is not on the PATH"), "{why}");
 }
 
 /// Waking costs the user a turn each time, so it is off until somebody turns it on. Only a word about it changes
@@ -1368,7 +1545,7 @@ fn waking_is_turned_on_and_off_by_its_own_word_only() {
     let home = Home::new();
     let switch = home.switch();
     let wakes = || fs::read_to_string(&switch).map(|text| text.lines().last().unwrap().to_owned());
-    assert!(home.works(&[]).ends_with(&home.sleeps()));
+    assert!(!home.works(&[]).contains("wake"), "a plan is what it adds");
     assert!(home.works(&["--write"]).ends_with(&home.sleeps()));
     assert!(!switch.exists(), "nobody has said anything");
 
@@ -1407,11 +1584,7 @@ fn waking_is_turned_on_and_off_by_its_own_word_only() {
         format!("{deleted}bark is not in Codex.\n")
     );
     assert!(!switch.exists());
-    let none = format!("Waking is off: there is no {}.\n", switch.display());
-    assert_eq!(
-        home.works(&["--remove"]),
-        format!("{none}bark is not in Codex.\n")
-    );
+    assert_eq!(home.works(&["--remove"]), "bark is not in Codex.\n");
     // Both at once, in a Codex without bark. And nothing is left beside the file.
     assert!(
         home.works(&["--write", "--wake"])
@@ -1565,7 +1738,8 @@ fn waking_is_turned_off_whatever_else_is_wrong() {
     type Break = fn(&Home);
     let cases: [(&str, Break); 5] = [
         ("another server", |home| {
-            home.keep(&stdio("/usr/bin/other", "[]", "null"), true)
+            home.keep(&stdio("/usr/bin/other", "[]", "null"), true);
+            home.write("[mcp_servers.bark]\ncommand = \"/usr/bin/other\"\nargs = []\n");
         }),
         ("a bark at another place", |home| {
             home.keep(&stdio("/old/bark", "[\"mcp\"]", "null"), true)
@@ -1592,17 +1766,20 @@ fn waking_is_turned_off_whatever_else_is_wrong() {
                 fs::read_to_string(home.switch()).is_ok_and(|text| text.contains("wake = true"));
             assert!(!on, "{case}, {word:?}");
             if word == ["--remove"] {
-                // The rest is refused as before.
-                assert_eq!(ran.status.code(), Some(1), "{case}: {said}");
+                let deleted = format!("Waking is off: {} is deleted.\n", home.switch().display());
                 let why = String::from_utf8(ran.stderr).unwrap();
-                assert!(
-                    !why.is_empty() && !why.contains("so nothing changed\n"),
-                    "{case}: {why}"
-                );
-                assert_eq!(
-                    said,
-                    format!("Waking is off: {} is deleted.\n", home.switch().display())
-                );
+                // The rest goes as without a switch.
+                let (code, rest) = match case {
+                    "another server" => {
+                        let other = not_barks(&home.path(".codex/config.toml"));
+                        (0, format!("bark is not in Codex.\n{other}"))
+                    }
+                    _ => (1, String::new()),
+                };
+                assert_eq!(ran.status.code(), Some(code), "{case}: {said}{why}");
+                assert_eq!(why.is_empty(), code == 0, "{case}: {why}");
+                assert!(!why.contains("so nothing changed\n"), "{case}: {why}");
+                assert_eq!(said, deleted + &rest, "{case}");
             } else {
                 assert_eq!(ran.status.code(), Some(0), "{case}");
                 assert_eq!(said, home.sleeps(), "{case}");
@@ -1645,7 +1822,7 @@ fn it_says_that_bark_wakes_only_when_its_server_can() {
     let old = Home::with_old("");
     fs::write(old.switch(), "wake = true\n").unwrap();
     let on = format!(
-        "takes it out again.\nWaking is turned on, in {}.\n",
+        "which starts {OLD}.\nWaking is turned on, in {}.\n",
         old.switch().display()
     );
     let shown = old.works(&[]);
@@ -1739,6 +1916,8 @@ fn a_switch_that_cannot_be_changed_is_said_with_what_was_done() {
     assert_eq!((code, said.as_str()), (Some(1), ""));
     assert!(why.starts_with(&cannot("write")), "{why}");
     assert!(why.ends_with(". Waking is still on\n"), "{why}");
+    // Codex takes a server out only where the file here has bark's.
+    fs::write(place.join("config.toml"), entry(OLD, "")).unwrap();
     let (code, said, why) = runs(&["--remove"], true);
     assert_eq!(code, Some(1), "{said}{why}");
     assert!(said.contains("bark is no longer in Codex"), "{said}");
@@ -1760,6 +1939,39 @@ fn a_switch_that_cannot_be_changed_is_said_with_what_was_done() {
         why.starts_with(&cannot("delete")) && !why.contains("still"),
         "{why}"
     );
+}
+
+/// bark does not show what is said with 4, which is for a computer where nothing of bark was and nothing stays.
+#[test]
+fn without_codex_the_switch_is_not_passed_over() {
+    let home = Home::new();
+    fs::remove_file(home.path("bin/codex")).unwrap();
+    let switch = home.switch();
+    let place = home.path(".codex");
+    let removes = |closed: bool| {
+        let mode = if closed { 0o500 } else { 0o700 };
+        fs::set_permissions(&place, Permissions::from_mode(mode)).unwrap();
+        let ran = run(&mut home.command(&["--remove"]));
+        fs::set_permissions(&place, Permissions::from_mode(0o700)).unwrap();
+        let text = |text| String::from_utf8(text).unwrap();
+        (ran.status.code(), text(ran.stdout), text(ran.stderr))
+    };
+    assert_eq!(removes(false).0, Some(4));
+
+    fs::write(&switch, "wake = true\n").unwrap();
+    let (code, said, why) = removes(true);
+    assert_eq!(code, Some(1), "{said}{why}");
+    assert!(why.ends_with(". Waking is still on\n"), "{why}");
+    let (code, said, why) = removes(false);
+    assert_eq!((code, why.as_str()), (Some(0), ""));
+    let deleted = format!("Waking is off: {} is deleted.\n", switch.display());
+    assert!(said.starts_with(&deleted), "{said}");
+    assert_eq!(removes(false).0, Some(4));
+
+    fs::write(&switch, "wake = true\nzebra = 1\n").unwrap();
+    let (code, said, why) = removes(false);
+    assert_eq!((code, why.as_str()), (Some(0), ""));
+    assert!(said.contains("so it stays"), "{said}");
 }
 
 /// A session asks for it at any time, and must not find half of it.

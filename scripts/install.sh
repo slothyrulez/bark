@@ -171,7 +171,7 @@ if [ -n "$old" ]; then
     echo "The old one runs on until its node stops: \`bark status\` says so."
 else
     echo "Installed $version as $to/bark."
-    echo "Next: \`bark setup\` shows what it adds to Claude Code, \`bark setup --write\` adds it."
+    echo "Next: \`bark setup\` shows what it adds to your agent programs, \`bark setup --write\` adds it."
 fi
 # Nothing was written beside the link. What lies there under one of these names is not the new one.
 if [ -n "$link" ]; then

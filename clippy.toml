@@ -1,0 +1,4 @@
+# Denied in every crate that says something to people, at the top of its `lib.rs` or `main.rs`. Tests may do it.
+disallowed-methods = [
+    { path = "std::path::Path::display", reason = "a path may hold codes for the terminal: use `shown::path` of `bark-client`" },
+]

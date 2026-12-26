@@ -16,8 +16,8 @@ writes another.
 
 bark starts an extension with `--bark` and the full path of the bark that asks before the command:
 `bark-<agent> --bark /home/you/.local/bin/bark state`. Only `--version` comes without it. Where bark asks and the extension
-answers, which is `--version`, `state` and `setup` alone, the extension gets nothing to read from. A hook, `setup --write` and
-`setup --remove` take bark's place, and have what bark had.
+answers, which is `--version`, `state` and every `setup`, the extension gets nothing to read from. A hook takes bark's place,
+and has what bark had.
 
 That path is the one by which bark knows itself: on Linux the real file, on a Mac the link that it was started through. bark
 starts the extension in the folder that its user is in, which may be a project with settings of its own for the agent program.
@@ -28,14 +28,22 @@ starts the extension in the folder that its user is in, which may be a project w
 | `state` | First `agent: ` and the version of the agent program. Then sentences of its own about how bark is set up there | 0, also when the agent program is not installed |
 | `setup` | What bark needs in the agent program, or that nothing is missing. It changes nothing | 0, 3 or 4, or 1 with the reason on stderr: see below |
 | `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
-| `setup --remove` | What it took out, or that there was nothing | 0, or 4 where the agent program is missing and nothing of bark is in its settings, or 1 with the reason on stderr |
+| `setup --remove` | What it took out, or that there was nothing | 0 or 4, or 1 with the reason on stderr: see below |
 | `wake --ask` | Nothing that bark reads | 0 if it wakes sessions, 3 if it would but its user turned that off, anything else if it does not |
 | `wake` | Nothing that bark reads | 0 if the session was told that it has mail, 3 if its user turned that off, anything else if it could not |
 
 An extension may have more commands. `bark setup <agent>` starts `bark-<agent> --bark … setup`, with `--write` or `--remove` if
-it has one, after it has asked that file for `--version`. `bark setup` without a name and `bark hook` start `bark-claude`,
-without asking first. For `bark hook`, and for `setup` with `--write` or `--remove`, the extension takes bark's place as the same
-process, so what Claude Code writes to a hook and the hook's exit code pass as they are. `setup` alone runs as a child of bark.
+it has one, after it has asked that file for `--version`. `bark hook` starts `bark-claude`, without asking first, and there the
+extension takes bark's place as the same process, so what Claude Code writes to a hook and the hook's exit code pass as they
+are. Every `setup` runs as a child of bark, which has something to do afterwards: it keeps what setup found, for `bark status`.
+
+`bark setup` without a name asks every extension that bark has a name of an agent program for, after `--version`: first
+`setup` alone, with ten seconds and 16 KiB for what it prints, and what it prints is kept and shown together with the
+others. A plan that is longer, or later, leaves that extension out. Then, after one yes for all, `setup --write` of each that
+showed a plan, with its outputs as they are. At a terminal the yes may come late, so bark asks `setup` alone again right before
+each `--write`, and starts it only if the plan is still the same. After a `setup --write` that ended with a fault, bark asks
+`setup` alone once more, to know how things stand. `bark setup --remove` asks nothing first: it goes to every extension of this
+bark, without a limit of time, and shows what each says when it is done, except after a 4.
 
 ## `--version` comes first
 
@@ -91,8 +99,6 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
   it. `bark-claude` needs `claude` only when the server has to change: where the server is there, it shows a plan for the
   hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold.
 - **`--write` never ends with 4.** Without an agent program that it needs it ends with 1, before it changes anything.
-- **`--remove` looks into the files also without the agent program.** Nothing of bark in them: one sentence, and 4. Otherwise it
-  takes out what it can without the program, and ends with 1 if something is left, with what that is and in which file.
 - **4 says what was looked for**, such as that `codex` is not on the PATH, and not that the agent program is not installed:
   somebody may start theirs in another way.
 - **Look for the agent program once, and start the file that was found.** `bark_client::on_path` gives it: the first file
@@ -102,10 +108,35 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
 - **Say in the plan what `--write` will complain about after it has written**, such as that Claude Code has all hooks turned
   off. And what it would replace.
 - **Not 2.** A program gives that for a command line that it does not know.
+- **Not how to have it done.** The plan ends with its last fact. bark adds the line with the command, `bark setup --write` or
+  `bark setup codex --write`: it knows by which command somebody came, and says it once for all agent programs.
+- **The reason on stderr starts with `bark: `**, as bark starts a fault. When bark asks all extensions it leads the reason in
+  with `bark leaves Codex out: ` in place of that.
 - **`bark setup` itself ends with 0** for 0, 3 and 4. The numbers are for bark. An extension that something ended before it
   was done gives 1, and bark says which program that was.
 
 In bark's repository they are `bark_client::NOTHING_TO_DO` and `bark_client::NOT_INSTALLED`.
+
+## `setup --remove`
+
+Somebody who deletes bark runs this first, perhaps from a shell that does not find the agent program, or after they deleted that.
+So an extension without its agent program still looks into the files that it can read:
+
+| Exit code | What it means | What it prints |
+|---|---|---|
+| 0 | bark is out, or was not there | One sentence on stdout |
+| 4 | Nothing of bark is there, and the agent program is not found | One sentence on stdout. It is no fault, and `bark setup --remove` does not show it |
+| 1 | Something of bark is still there, or it cannot say | The reason on stderr, with what is left and in which file |
+
+- **It takes out what is bark's, and names the rest with its file**: a server or a hook of somebody else that has bark's name or
+  runs bark stays, and does not keep bark's own from going out. That is the same with and without the agent program, and also
+  when bark's own cannot go. Where the agent program does not tell from which file it has something, as Codex, it says that it is
+  from another file than the usual one.
+- **It has the agent program take out only what it has seen to be bark's.** `codex mcp remove bark` takes out whatever has that
+  name, so `bark-codex` first looks whose it is in the file that this changes.
+- **It takes out what it can without the agent program**, such as hooks, before it says that the rest is still there.
+- **0 and not 4 if something of somebody else stays that runs bark or has its name**, such as a hook with a longer command. The
+  sentence names it: after a 4 nobody would read it.
 
 ## `state`
 

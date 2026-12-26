@@ -1,5 +1,7 @@
 //! What both ends of a message agree on: names, ids, frames and limits. No I/O.
 
+#![deny(clippy::disallowed_methods)]
+
 mod address;
 mod content_type;
 mod frame;

@@ -204,6 +204,77 @@ fn they_show_where_each_message_is_and_why() {
     assert_eq!(steps(&works(&place, &["log", &last])), ["queued", &behind]);
 }
 
+/// What `bark setup` found when it last looked is said for so long as the agent program is on this computer and
+/// bark is not in it. Nothing is started for that, and whoever took bark out is not reminded.
+#[test]
+fn status_names_an_agent_program_that_bark_is_not_in() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let programs = tempfile::tempdir().unwrap();
+    let started = programs.path().join("started");
+    for program in ["claude", "codex"] {
+        let notes = format!("#!/bin/sh\necho {program} >> '{}'\n", started.display());
+        process::write_program(&programs.path().join(program), &notes);
+    }
+    let status = |record: &str, args: &[&str]| {
+        fs::write(place.folders.data.join("agents.json"), record).unwrap();
+        let mut command = Command::new(BARK);
+        command.arg("status").args(args);
+        command
+            .envs(place.environment())
+            .env("PATH", programs.path());
+        let ran = process::run(&mut command);
+        assert!(ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    // After all that the node says.
+    let last = |record: &str| {
+        let said = status(record, &[]);
+        let (_, last) = said.split_once("\nQueued: nothing\n").expect(&said);
+        last.to_owned()
+    };
+    let line = |name: &str, word: &str| {
+        format!(
+            "bark has something to add in {name}: `bark setup {word}` shows it, `bark setup {word} --remove` ends \
+            this line.\n"
+        )
+    };
+    let record = |claude: &str, codex: &str, agy: &str| {
+        json!({"version": 1, "agents": {"claude": claude, "codex": codex, "agy": agy}}).to_string()
+    };
+    // One that was not there when setup looked, and is now, is as one that bark is not in. `agy` is still not there.
+    let both = format!(
+        "\n{}{}",
+        line("Claude Code", "claude"),
+        line("Codex", "codex")
+    );
+    assert_eq!(last(&record("not_in", "not_found", "not_in")), both);
+    let one = format!("\n{}", line("Codex", "codex"));
+    assert_eq!(last(&record("in", "not_in", "not_found")), one);
+    assert_eq!(last(&record("in", "not_wanted", "not_found")), "");
+    // A file that bark did not write so, or no file, says nothing.
+    let other = r#"{"version": 2, "agents": {"codex": "not_in"}}"#;
+    for none in [
+        "{",
+        "",
+        other,
+        r#"{"version": 1, "agents": {"codex": "no"}}"#,
+    ] {
+        assert_eq!(last(none), "", "{none}");
+    }
+    fs::remove_file(place.folders.data.join("agents.json")).unwrap();
+    let said = works(&place, &["status"]);
+    assert!(said.ends_with("\nQueued: nothing\n"), "{said}");
+    // It is a hint for somebody who reads, and no part of what a program gets.
+    let json = status(&record("not_in", "not_in", "not_in"), &["--json"]);
+    assert!(
+        !json.contains("setup") && !json.contains("not_in"),
+        "{json}"
+    );
+    assert!(!started.exists(), "{:?}", fs::read_to_string(&started));
+}
+
 #[test]
 fn status_names_the_log_of_the_node() {
     let place = Place::new();

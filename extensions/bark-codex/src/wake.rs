@@ -132,22 +132,23 @@ impl Switch {
         Ok(turned?)
     }
 
-    /// For when bark goes out of Codex: turns it off and leaves no file, and says so, or why the file stays.
-    pub fn remove(&self) -> Result<String> {
+    /// For when bark goes out of Codex: turns it off and leaves no file, and says so, or why the file stays. Nothing
+    /// if there was none.
+    pub fn remove(&self) -> Result<Option<String>> {
         let file = self.shown();
         if let Some(why) = self.stays() {
-            return Ok(format!(
+            return Ok(Some(format!(
                 "{file} {why}, so it stays. bark wakes nobody with it.\n"
-            ));
+            )));
         }
         if BY_ITSELF {
             // Without a file it would be on, and the server may stay.
             self.turn_off()?;
-            return Ok(format!("Waking is off, in {file}.\n"));
+            return Ok(Some(format!("Waking is off, in {file}.\n")));
         }
         match self.delete() {
-            Ok(true) => Ok(format!("Waking is off: {file} is deleted.\n")),
-            Ok(false) => Ok(format!("Waking is off: there is no {file}.\n")),
+            Ok(true) => Ok(Some(format!("Waking is off: {file} is deleted.\n"))),
+            Ok(false) => Ok(None),
             Err(error) => Err(self.and_is_on(self.failed("delete", &error).into())),
         }
     }
@@ -187,7 +188,7 @@ pub fn wake(thread: Option<&str>, ask: bool) -> Result<bool> {
     if Switch::at(setup::place()?.as_deref())?.stands() != Waking::On {
         return Ok(false);
     }
-    let codex = setup::program()?;
+    let codex = setup::program().ok_or(setup::ABSENT)?;
     if !ask {
         queue(&codex, thread)?;
     }

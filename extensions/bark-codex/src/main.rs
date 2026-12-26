@@ -1,6 +1,8 @@
 //! What bark needs in Codex: its entry among the servers there. Codex keeps that entry itself, so this
 //! asks `codex` for every change.
 
+#![deny(clippy::disallowed_methods)]
+
 mod setup;
 mod wake;
 
@@ -8,7 +10,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bark_client::{EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, WAKE_OFF, shown};
+use bark_client::{EXTENSION, NOT_INSTALLED, WAKE_OFF, shown};
 use clap::{Parser, Subcommand};
 
 use setup::Said;
@@ -106,17 +108,7 @@ fn run(bark: Option<PathBuf>, write: bool, wake: bool) -> Result<ExitCode> {
         Some(bark) => bark,
         None => beside()?,
     };
-    // How it ends when it only shows tells bark what writing would do.
-    match setup::setup(write, &bark, wake) {
-        Ok(said) if said.same && !write => say(&said.text, NOTHING_TO_DO.into()),
-        Ok(said) => done(said),
-        // Not "is not installed": somebody may reach theirs in another way, and then `--write` fails as well.
-        Err(error) if !write && error.is::<setup::NotInstalled>() => say(
-            "bark finds no Codex: `codex` is not on the PATH.\n",
-            NOT_INSTALLED.into(),
-        ),
-        Err(error) => Err(error),
-    }
+    done(setup::setup(write, &bark, wake)?)
 }
 
 /// The switch first, whatever becomes of the server: nobody shall have to mend something before bark stops
@@ -125,17 +117,26 @@ fn remove(bark: Option<&Path>) -> Result<ExitCode> {
     let place = setup::place()?;
     let place = place.as_deref();
     let switched = Switch::at(place)?.remove();
-    let switched = switched.and_then(|text| say(&text, ExitCode::SUCCESS));
+    let switched = switched.and_then(|said| match said {
+        Some(text) => say(&text, ExitCode::SUCCESS).map(|_| true),
+        None => Ok(false),
+    });
     if let Err(error) = &switched {
         fails(error.as_ref());
     }
-    let code = say(&setup::remove(bark, place)?, ExitCode::SUCCESS)?;
-    Ok(switched.map_or(ExitCode::FAILURE, |_| code))
+    let said = setup::remove(bark, place)?;
+    let code = say(&said.text, said.code.into())?;
+    Ok(match switched {
+        Err(_) => ExitCode::FAILURE,
+        // There was something of bark, or something stays. After any other number nobody reads that.
+        Ok(true) if said.code == NOT_INSTALLED => ExitCode::SUCCESS,
+        Ok(_) => code,
+    })
 }
 
 /// What was done is said also when the switch did not change then.
 fn done(said: Said) -> Result<ExitCode> {
-    let code = say(&said.text, ExitCode::SUCCESS)?;
+    let code = say(&said.text, said.code.into())?;
     said.failed.map_or(Ok(code), Err)
 }
 
