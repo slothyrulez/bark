@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bark_node::{AgentName, Client, NOT_KNOWN, Reply, Request, is_uuid};
+use rmcp::model::RequestId;
 use serde_json::{Map, Value};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Mutex;
@@ -18,6 +19,9 @@ use tokio::time::{sleep, timeout};
 use super::{AGAIN, PAUSE, Said, Session, watch};
 use crate::agents;
 use crate::extension::{self, Woke};
+
+/// At most so often an extension is asked again that said "not yet" or nothing: each time starts it twice.
+const NOT_YET: Duration = Duration::from_secs(60);
 
 /// One of the two questions to the extension: whether it would wake the session, and to wake it.
 type Question = fn(&str, Option<&str>, &dyn Fn() -> bool) -> Woke;
@@ -36,6 +40,8 @@ enum Thread {
 #[derive(Default)]
 pub struct Seen {
     started: AtomicBool,
+    /// The last call of a tool, by an agent program that bark knows. One call may ask the node more than once.
+    called: Sender<Option<RequestId>>,
     thread: Sender<Thread>,
     /// Each time that the session has listed its inbox.
     listed: Sender<()>,
@@ -101,12 +107,19 @@ impl Seen {
         }
     }
 
-    /// After a tool call, and only the first time: before it, the session has no mailbox, and an agent
-    /// program that names the conversation has not named it.
-    pub fn start(self: &Arc<Self>, session: &Arc<Mutex<Session>>, agent: &Said) {
+    /// After each tool call. It starts the one that waits for mail the first time: before that, the session has no
+    /// mailbox, and an agent program that names the conversation has not named it.
+    pub fn start(self: &Arc<Self>, session: &Arc<Mutex<Session>>, agent: &Said, call: &RequestId) {
         let Some(agent) = agent.get().cloned().flatten() else {
             return;
         };
+        self.called.send_if_modified(|last| {
+            let is_new = last.as_ref() != Some(call);
+            if is_new {
+                *last = Some(call.clone());
+            }
+            is_new
+        });
         if !self.started.swap(true, Ordering::Relaxed) {
             tokio::spawn(wait(Arc::clone(self), Arc::clone(session), agent));
         }
@@ -134,7 +147,7 @@ impl Seen {
             question(&agent, thread.as_deref(), &goes_on)
         });
         match asked.await.unwrap_or(Woke::No) {
-            Woke::No if self.ending.load(Ordering::Relaxed) => None,
+            Woke::No | Woke::NotYet if self.ending.load(Ordering::Relaxed) => None,
             woke => Some(woke),
         }
     }
@@ -143,16 +156,40 @@ impl Seen {
 /// For as long as the server runs, unless the extension does not wake, or says that waking is turned off, or
 /// it is not certain any more which conversation this is.
 async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
-    let asking = seen.asking.lock().await;
-    if seen.asks(&agent, extension::would_wake).await != Some(Woke::Yes) {
-        return;
+    let mut called = seen.called.subscribe();
+    let mut minds_signals = false;
+    loop {
+        let asking = seen.asking.lock().await;
+        // A call from while it is asked is a later one.
+        called.borrow_and_update();
+        let would = seen.asks(&agent, extension::would_wake).await;
+        drop(asking);
+        let after = match would {
+            Some(Woke::Yes) => {
+                if !minds_signals && ends_on_signals(&seen).is_err() {
+                    return;
+                }
+                minds_signals = true;
+                wakes(&seen, &session, &agent).await
+            }
+            Some(woke) => woke,
+            None => return,
+        };
+        if after != Woke::NotYet {
+            return;
+        }
+        // What the extension needs comes from the session, and one that calls nothing does nothing.
+        sleep(NOT_YET).await;
+        // The sender is in `seen`, so this does not fail.
+        let _ = called.changed().await;
     }
-    drop(asking);
-    if ends_on_signals(&seen).is_err() {
-        return;
-    }
+}
+
+/// Has the extension wake the session each time that mail has come. It ends with why that is over: it cannot for
+/// now, or not any more.
+async fn wakes(seen: &Seen, session: &Arc<Mutex<Session>>, agent: &AgentName) -> Woke {
     let mut waiter = Waiter {
-        session,
+        session: Arc::clone(session),
         node: None,
         listed: seen.listed.subscribe(),
         entered: seen.enters(),
@@ -162,7 +199,7 @@ async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
         // With the connection, what `who` says of the session ends: that a message wakes it.
         let mut node = tokio::select! {
             biased;
-            () = seen.unsure() => return,
+            () = seen.unsure() => return Woke::Off,
             node = waiter.mail() => node,
         };
         // Only a list from after this has that mail in it.
@@ -170,16 +207,19 @@ async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
         // Held until the node has heard it: a server that ends waits for this, and one that ended in between
         // would have the session woken twice.
         let _asking = seen.asking.lock().await;
-        // Without `Heard`, the node tells the server that comes next about this mail.
-        let Some(woke) = seen.asks(&agent, extension::wake).await else {
-            return;
+        // Without `Heard`, the node tells the one that comes next about this mail: the next server, or this one
+        // when the extension can wake again.
+        let woke = match seen.asks(agent, extension::wake).await {
+            Some(Woke::NotYet) => return Woke::NotYet,
+            Some(woke) => woke,
+            None => return Woke::Off,
         };
         let _ = node.ask(&Request::Heard).await;
         match woke {
             Woke::Yes => waiter.knows = true,
             // The node tells about this mail no more, so only later mail tries again.
-            Woke::No => {}
-            Woke::Off => return,
+            Woke::No | Woke::NotYet => {}
+            Woke::Off => return Woke::Off,
         }
         waiter.node = Some(node);
     }

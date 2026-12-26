@@ -12,8 +12,8 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
 use bark_node::{
-    Answer, CONTRACT, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, WAKE_OFF,
-    WAKE_PATIENCE, WOULD_WAKE_PATIENCE, ask_while, is_version,
+    Answer, CONTRACT, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, WAKE_NOT_YET,
+    WAKE_OFF, WAKE_PATIENCE, WOULD_WAKE_PATIENCE, ask_while, is_version,
 };
 
 use crate::private::{Names, own_version, shown};
@@ -141,20 +141,26 @@ fn runs(file: &Path) -> bool {
 /// This is the first question to a file that only has the right name, so it is the one that every program
 /// knows, without a path of the user. Until the answer is that of an extension, nothing else is asked.
 pub fn version(name: &str) -> Result<String, String> {
-    version_while(name, &|| true)
+    version_while(name, &|| true).unwrap_or_else(|why| Err(unanswered(why).into()))
 }
 
-/// As [`version`], and it gives up when `goes_on` says no.
-fn version_while(name: &str, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
-    let file = file(name).map_err(|_| "does not start")?;
+/// As [`version`], and it gives up when `goes_on` says no. `Err` when the file did not answer, so that nobody
+/// knows which one it is.
+fn version_while(
+    name: &str,
+    goes_on: &dyn Fn() -> bool,
+) -> Result<Result<String, String>, Unanswered> {
+    let file = file(name).map_err(|_| Unanswered::Unstarted)?;
     // Whoever may write it decides what it does, with all that this user may do. Not so for the group: where each
     // user has a group of their own, every program they build or install is open to it, bark too.
     let open = |file: std::fs::Metadata| file.permissions().mode() & 0o002 != 0;
     if file.metadata().is_ok_and(open) {
-        return Err("everybody can write this file, so it was not started".into());
+        return Ok(Err(
+            "everybody can write this file, so it was not started".into()
+        ));
     }
     let mut program = Command::new(file);
-    let answer = slowly(name, program.arg("--version"), VERSION, goes_on).map_err(unanswered)?;
+    let answer = slowly(name, program.arg("--version"), VERSION, goes_on)?;
     // Two lines and nothing else. Its name and a number is what most programs say: the second line is what
     // only an extension says, with the number of what bark may expect of it.
     let mut lines = answer.said.split('\n');
@@ -164,11 +170,13 @@ fn version_while(name: &str, goes_on: &dyn Fn() -> bool) -> Result<String, Strin
     let contract = contract.and_then(|line| line.strip_prefix("bark extension "));
     let is_number =
         |it: &&str| (1..=5).contains(&it.len()) && it.bytes().all(|it| it.is_ascii_digit());
-    match (own.and_then(own_version), contract.filter(is_number)) {
-        (Some(own), Some(contract)) if whole && contract == CONTRACT.to_string() => Ok(own),
-        (Some(own), Some(_)) if whole => Err(format!("{own}, made for another bark")),
-        _ => Err("not an extension of bark".into()),
-    }
+    Ok(
+        match (own.and_then(own_version), contract.filter(is_number)) {
+            (Some(own), Some(contract)) if whole && contract == CONTRACT.to_string() => Ok(own),
+            (Some(own), Some(_)) if whole => Err(format!("{own}, made for another bark")),
+            _ => Err("not an extension of bark".into()),
+        },
+    )
 }
 
 fn unanswered(why: Unanswered) -> &'static str {
@@ -238,37 +246,44 @@ fn clean(line: &str) -> String {
 }
 
 /// What an extension answers when bark asks it to wake the session of its agent program, or whether it would:
-/// by how it ends, with 0, with [`WAKE_OFF`], or in any other way.
+/// by how it ends, with 0, with [`WAKE_OFF`], with [`WAKE_NOT_YET`], or in any other way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Woke {
     Yes,
     No,
+    /// Not now, and perhaps later.
+    NotYet,
     /// Not now and not later: its user turned waking off, or nobody knows which conversation it would be.
     Off,
 }
 
 /// Whether the extension for this agent wakes a session when bark asks it to. `thread` is the conversation of
-/// the session, for an agent program that names it. It is asked like this once, before anything waits for
-/// mail, and must start nothing for the answer: every session of every agent program asks.
+/// the session, for an agent program that names it. It is asked like this before anything waits for mail: once,
+/// or again when it said "not yet" or did not answer in time. It must start nothing for the answer: every session
+/// of every agent program asks.
 ///
 /// First which program it is, as before every other question: one that is no extension, or one made for
 /// another bark, is asked nothing more.
 pub fn would_wake(name: &str, thread: Option<&str>, goes_on: &dyn Fn() -> bool) -> Woke {
-    if version_while(name, goes_on).is_err() {
-        return Woke::No;
-    }
-    woke(
-        name,
-        &["wake", "--ask"],
-        thread,
-        WOULD_WAKE_PATIENCE,
-        goes_on,
-    )
+    let would = match version_while(name, goes_on) {
+        Ok(Ok(_)) => {
+            let ask = ["wake", "--ask"];
+            woke(name, &ask, thread, WOULD_WAKE_PATIENCE, goes_on)
+        }
+        Ok(Err(_)) => Ok(Woke::No),
+        Err(why) => Err(why),
+    };
+    would.unwrap_or_else(|why| match why {
+        // A computer that is busy just now says nothing about whether it wakes.
+        Unanswered::Silent => Woke::NotYet,
+        Unanswered::Missing | Unanswered::Unstarted => Woke::No,
+    })
 }
 
 /// Has the extension wake the session: there is mail for it. It gets no word of the mail.
 pub fn wake(name: &str, thread: Option<&str>, goes_on: &dyn Fn() -> bool) -> Woke {
-    woke(name, &["wake"], thread, WAKE_PATIENCE, goes_on)
+    // It may have told the session before bark ended it. "Not yet" would have it told again.
+    woke(name, &["wake"], thread, WAKE_PATIENCE, goes_on).unwrap_or(Woke::No)
 }
 
 fn woke(
@@ -277,21 +292,20 @@ fn woke(
     thread: Option<&str>,
     patience: Duration,
     goes_on: &dyn Fn() -> bool,
-) -> Woke {
-    let Ok(mut program) = with_bark(name) else {
-        return Woke::No;
-    };
+) -> Result<Woke, Unanswered> {
+    let mut program = with_bark(name).map_err(|_| Unanswered::Unstarted)?;
     program.args(args);
     if let Some(thread) = thread {
         program.args(["--thread", thread]);
     }
     // Nothing of what it prints is used, and so nothing is kept.
-    let answer = ask_while(&mut program, patience, 0, goes_on);
-    match answer.ok().and_then(|answer| answer.code) {
+    let answer = ask_while(&mut program, patience, 0, goes_on)?;
+    Ok(match answer.code {
         Some(0) => Woke::Yes,
         Some(code) if code == i32::from(WAKE_OFF) => Woke::Off,
+        Some(code) if code == i32::from(WAKE_NOT_YET) => Woke::NotYet,
         _ => Woke::No,
-    }
+    })
 }
 
 /// Asks, and tells whoever waits for it when that takes long.

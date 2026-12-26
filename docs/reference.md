@@ -161,7 +161,8 @@ of Codex's settings stays as it is.
 - `bark-codex setup --write --no-wake` turns that off again, at once and for every session of the Codex that is kept there. It
   does nothing else, so it works whatever is wrong with Codex or with the server, also without either. `--remove` turns it off
   too, before it takes the server out. If you had `CODEX_HOME` set when you turned it on, set the same one to turn it off: each
-  place of Codex has a switch of its own, and each of the three options names the file that it changed. `who` still says of a session that is open that a message wakes it, until the next message comes for it
+  place of Codex has a switch of its own, and each of the three options names the file that it changed. `who` still says of a
+  session that is open that a message wakes it, until the next message comes for it
 - `--bark PATH` names the bark that Codex shall start, with the full path of the program, if it is not the one next to
   `bark-codex`.
   `--remove` needs no bark

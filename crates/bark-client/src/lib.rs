@@ -26,7 +26,8 @@ pub use local::{
 pub use process::{Process, started_by};
 pub use program::on_path;
 pub use version::{
-    CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, WAKE_OFF, is_uuid, is_version,
+    CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, WAKE_NOT_YET, WAKE_OFF, is_uuid,
+    is_version,
 };
 pub use words::{WENT_ON, unexpected};
 

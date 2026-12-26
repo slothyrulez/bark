@@ -226,7 +226,7 @@ impl Server {
         if let Ok(Reply::Inbox { .. }) = asked {
             self.wake.listed();
         }
-        self.wake.start(&self.session, &self.agent);
+        self.wake.start(&self.session, &self.agent, &context.id);
         match asked {
             Ok(Reply::Rejected(reason)) => Err(format!("Nothing was done: {reason}.")),
             // A part of it may have been done before.
