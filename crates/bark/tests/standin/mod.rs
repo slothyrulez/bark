@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use bark_testkit::process::write_program;
 use rustix::process::{Pid, test_kill_process};
@@ -12,7 +11,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::place::{Place, beside};
-use crate::server::{Server, as_another};
+use crate::server::Server;
 
 /// The conversation that the calls of a session name, as Codex names its own.
 pub const THREAD: &str = "01a2a98a-1401-72b2-8781-e1867bc7a7ec";
@@ -119,12 +118,7 @@ impl StandIn {
     /// A session of the agent program, in a folder `here`: the `bark mcp` next to this, after the handshake
     /// in which the agent program says that it is `client`.
     pub fn session(&self, place: &Place, client: &str) -> Server {
-        let folder = place.folders.data.with_file_name("here");
-        fs::create_dir_all(&folder).unwrap();
-        let mut command = Command::new(self.bark());
-        command.arg("mcp").envs(place.environment());
-        as_another(&mut command, &folder);
-        let mut server = Server::run(command);
+        let mut server = Server::another_of(&self.bark(), place);
         server.initialize_as(json!({"name": client, "version": "0.180.0"}), "2025-11-25");
         server
     }
@@ -139,9 +133,16 @@ pub fn call(tool: &str, arguments: &Value, thread: Option<&str>) -> Value {
     call
 }
 
-/// Makes that call, and gives what the tool says.
+/// Makes that call with the id 77, and does not wait for the answer.
+pub fn begins(server: &mut Server, tool: &str, arguments: &Value) {
+    let call = call(tool, arguments, Some(THREAD));
+    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": call});
+    server.write(&call.to_string());
+}
+
+/// Makes that call, and gives what the tool says. It must not be an error.
 pub fn calls(server: &mut Server, tool: &str, arguments: &Value, thread: Option<&str>) -> String {
-    let reply = server.ask("tools/call", call(tool, arguments, thread));
-    let text = reply["result"]["content"][0]["text"].as_str();
-    text.unwrap_or_else(|| panic!("{reply}")).into()
+    let (text, failed) = server.made(call(tool, arguments, thread));
+    assert!(!failed, "{text}");
+    text
 }

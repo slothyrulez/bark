@@ -12,8 +12,8 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
 use bark_node::{
-    Answer, CONTRACT, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, ask_while,
-    is_version,
+    Answer, CONTRACT, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, WAKE_OFF,
+    WAKE_PATIENCE, WOULD_WAKE_PATIENCE, ask_while, is_version,
 };
 
 use crate::private::{Names, own_version, shown};
@@ -23,10 +23,6 @@ use crate::private::{Names, own_version, shown};
 const VERSION: Duration = Duration::from_secs(5);
 /// After this long, somebody who waits is told for what.
 const SLOW: Duration = Duration::from_secs(1);
-/// How long an extension may take to say whether it would wake a session, and to wake one. The second is as
-/// long as for `state`: it asks its agent program too.
-const WOULD_WAKE: Duration = Duration::from_secs(5);
-const WAKE: Duration = Duration::from_secs(10);
 /// What is kept of an answer: bytes, then lines and the characters of each.
 const MOST: usize = 16 * 1024;
 const LINES: usize = 20;
@@ -242,12 +238,12 @@ fn clean(line: &str) -> String {
 }
 
 /// What an extension answers when bark asks it to wake the session of its agent program, or whether it would:
-/// by how it ends, with 0, with 3, or in any other way.
+/// by how it ends, with 0, with [`WAKE_OFF`], or in any other way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Woke {
     Yes,
     No,
-    /// Its user turned waking off.
+    /// Not now and not later: its user turned waking off, or nobody knows which conversation it would be.
     Off,
 }
 
@@ -261,12 +257,18 @@ pub fn would_wake(name: &str, thread: Option<&str>, goes_on: &dyn Fn() -> bool) 
     if version_while(name, goes_on).is_err() {
         return Woke::No;
     }
-    woke(name, &["wake", "--ask"], thread, WOULD_WAKE, goes_on)
+    woke(
+        name,
+        &["wake", "--ask"],
+        thread,
+        WOULD_WAKE_PATIENCE,
+        goes_on,
+    )
 }
 
 /// Has the extension wake the session: there is mail for it. It gets no word of the mail.
 pub fn wake(name: &str, thread: Option<&str>, goes_on: &dyn Fn() -> bool) -> Woke {
-    woke(name, &["wake"], thread, WAKE, goes_on)
+    woke(name, &["wake"], thread, WAKE_PATIENCE, goes_on)
 }
 
 fn woke(
@@ -284,10 +286,11 @@ fn woke(
         program.args(["--thread", thread]);
     }
     // Nothing of what it prints is used, and so nothing is kept.
-    match ask_while(&mut program, patience, 0, goes_on) {
-        Ok(Answer { code: Some(0), .. }) => Woke::Yes,
-        Ok(Answer { code: Some(3), .. }) => Woke::Off,
-        Ok(_) | Err(_) => Woke::No,
+    let answer = ask_while(&mut program, patience, 0, goes_on);
+    match answer.ok().and_then(|answer| answer.code) {
+        Some(0) => Woke::Yes,
+        Some(code) if code == i32::from(WAKE_OFF) => Woke::Off,
+        _ => Woke::No,
     }
 }
 

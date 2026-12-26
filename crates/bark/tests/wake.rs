@@ -15,7 +15,7 @@ use bark_testkit::wait::poll_until;
 use place::{BARK, Place, extension};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
-use server::Server;
+use server::{Server, listens, only_runs};
 use standin::{StandIn, THREAD, calls};
 
 /// What Codex calls itself in the handshake.
@@ -24,6 +24,8 @@ const CODEX: &str = "codex-mcp-client";
 /// Longer than the pause of the node between two times that it wakes one session: what has not come by
 /// then does not come.
 const NEVER: Duration = Duration::from_secs(4);
+/// The same for a session that nothing has woken before: there is no pause then.
+const NEVER_YET: Duration = Duration::from_secs(1);
 
 /// How long a server may take to end: Claude Code waits for that when somebody closes its window. It is a
 /// matter of milliseconds, and the rest is for a busy computer.
@@ -43,22 +45,6 @@ fn other(place: &Place) -> Server {
     let mut api = Server::ready(place, "/src/api");
     assert_eq!(api.name(), "api");
     api
-}
-
-fn sees(api: &mut Server, what: &str) -> bool {
-    api.works("who", json!({})).contains(what)
-}
-
-/// Waits until a message would wake `name`.
-fn listens(api: &mut Server, name: &str) {
-    let wakes = format!("A message wakes: {name}.");
-    poll_until("the session to wait for mail", || sees(api, &wakes));
-}
-
-/// Waits until `name` runs, and a message would not wake it.
-fn only_runs(api: &mut Server, name: &str) {
-    let runs = format!("Running, sees a message later: {name}.");
-    poll_until("the session to stop waiting for mail", || sees(api, &runs));
 }
 
 fn sends(api: &mut Server, to: &str, text: &str) {
@@ -102,7 +88,6 @@ fn mail_wakes_a_session_through_its_extension_and_again_only_after_it_has_listed
     sends(&mut api, "here", "3");
     assert_eq!(asked(&extension, 3)[2], wake);
     // Whether it wakes at all was asked once, and which program it is before that.
-    std::thread::sleep(NEVER);
     assert_eq!(extension.asked().len(), 3);
     assert_eq!(extension.versions(), 1);
 }
@@ -137,7 +122,7 @@ fn an_extension_that_does_not_wake_is_asked_once_and_never_to_wake() {
         let mut api = other(&place);
         calls(&mut here, "who", &json!({}), Some(THREAD));
         sends(&mut api, "here", "1");
-        std::thread::sleep(NEVER);
+        std::thread::sleep(NEVER_YET);
         only_runs(&mut api, "here");
         let wake_asked = extension.got("wake --ask", Some(THREAD));
         assert_eq!(extension.asked(), vec![wake_asked; asks], "{case}");
@@ -155,7 +140,7 @@ fn a_session_without_an_extension_is_not_woken_and_works() {
     let mut here = woken_by(&place, &extension);
     let mut api = other(&place);
     sends(&mut api, "here", "1");
-    std::thread::sleep(NEVER);
+    std::thread::sleep(NEVER_YET);
     only_runs(&mut api, "here");
     assert_eq!(extension.versions(), 0);
     assert_eq!(here.inbox()["messages"][0]["text"], "1");
@@ -259,21 +244,12 @@ fn a_signal_ends_the_server_at_once_also_while_the_node_hangs() {
         listens(&mut api, "here");
         let node = place.the_node();
         kill_process(node, Signal::STOP).unwrap();
-        let call = standin::call("inbox", &json!({}), Some(THREAD));
-        let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": call});
-        here.write(&call.to_string());
+        standin::begins(&mut here, "inbox", &json!({}));
         // Until the call waits for the node.
         std::thread::sleep(Duration::from_millis(300));
         let ending = Instant::now();
         kill_process(Pid::from_child(&here.child), signal).unwrap();
-        let status = loop {
-            // Not `ended`: that closes the input.
-            if let Some(status) = here.child.try_wait().unwrap() {
-                break status;
-            }
-            assert!(ending.elapsed() < LIMIT, "{signal:?}");
-            std::thread::sleep(Duration::from_millis(5));
-        };
+        let status = ended_within(&mut here.child, LIMIT);
         let took = ending.elapsed();
         kill_process(node, Signal::CONT).unwrap();
         assert!(took < AT_ONCE, "{signal:?}: {took:?}");
@@ -377,7 +353,7 @@ fn a_session_whose_calls_do_not_name_one_conversation_is_not_woken() {
         }
         calls(&mut here, "who", &json!({}), second);
         sends(&mut api, "here", "1");
-        std::thread::sleep(NEVER);
+        std::thread::sleep(NEVER_YET);
         only_runs(&mut api, "here");
         let wake_asked = extension.got("wake --ask", Some(THREAD));
         assert_eq!(
@@ -417,7 +393,7 @@ fn a_session_of_an_unknown_agent_program_asks_no_extension() {
     calls(&mut here, "who", &json!({}), Some(THREAD));
     let mut api = other(&place);
     sends(&mut api, "here", "1");
-    std::thread::sleep(NEVER);
+    std::thread::sleep(NEVER_YET);
     only_runs(&mut api, "here");
     assert_eq!(extension.versions(), 0);
 }

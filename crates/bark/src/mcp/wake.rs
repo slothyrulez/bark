@@ -13,14 +13,12 @@ use tokio::sync::Mutex;
 use tokio::sync::watch::Sender;
 use tokio::time::{sleep, timeout};
 
-use super::{Said, Session, watch};
+use super::{AGAIN, PAUSE, Said, Session, watch};
 use crate::agents;
 use crate::extension::{self, Woke};
 
-/// After the node refused, or when the session has no mailbox: before it asks again by itself.
-const PAUSE: Duration = Duration::from_secs(30);
-/// After the connection was lost.
-const AGAIN: Duration = Duration::from_secs(1);
+/// One of the two questions to the extension: whether it would wake the session, and to wake it.
+type Question = fn(&str, Option<&str>, &dyn Fn() -> bool) -> Woke;
 
 /// From which conversation the tool calls of this session came, for an agent program whose calls say that.
 #[derive(Default)]
@@ -37,10 +35,10 @@ enum Thread {
 pub struct Seen {
     started: AtomicBool,
     thread: Lock<Thread>,
-    /// Goes up when the session has listed its inbox.
-    listed: Sender<u64>,
-    /// Goes up when the session has got a mailbox, again or another one.
-    entered: Sender<u64>,
+    /// Each time that the session has listed its inbox.
+    listed: Sender<()>,
+    /// Each time that the session has got a mailbox, again or another one.
+    entered: Sender<()>,
     /// The server ends: what the extension is doing for it ends too.
     ending: Arc<AtomicBool>,
     /// Held while the extension is asked.
@@ -69,11 +67,11 @@ impl Seen {
     }
 
     pub fn listed(&self) {
-        self.listed.send_modify(|times| *times += 1);
+        self.listed.send_replace(());
     }
 
     pub fn entered(&self) {
-        self.entered.send_modify(|times| *times += 1);
+        self.entered.send_replace(());
     }
 
     /// The server ends. Ready when nothing that the extension was started for runs any more. It is killed, so
@@ -107,7 +105,10 @@ impl Seen {
     }
 
     /// Asks the extension, off the thread that serves the tools: it may take seconds.
-    async fn asks(&self, agent: &AgentName, thread: Option<String>, would: bool) -> Woke {
+    async fn asks(&self, agent: &AgentName, question: Question) -> Woke {
+        let Ok(thread) = self.thread(agent) else {
+            return Woke::Off;
+        };
         let _asking = self.asking.lock().await;
         // After this, the server waits for nothing that is started here.
         if self.ending.load(Ordering::Relaxed) {
@@ -116,10 +117,7 @@ impl Seen {
         let (agent, ending) = (agent.as_str().to_owned(), Arc::clone(&self.ending));
         let asked = tokio::task::spawn_blocking(move || {
             let goes_on = || !ending.load(Ordering::Relaxed);
-            match would {
-                true => extension::would_wake(&agent, thread.as_deref(), &goes_on),
-                false => extension::wake(&agent, thread.as_deref(), &goes_on),
-            }
+            question(&agent, thread.as_deref(), &goes_on)
         });
         asked.await.unwrap_or(Woke::No)
     }
@@ -130,29 +128,20 @@ impl Seen {
 /// A session that was woken is not woken again before it has listed its inbox: until then it knows that
 /// there is mail, and what comes meanwhile is in the same list.
 async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
-    let Ok(thread) = seen.thread(&agent) else {
-        return;
-    };
-    if seen.asks(&agent, thread, true).await != Woke::Yes {
+    if seen.asks(&agent, extension::would_wake).await != Woke::Yes {
         return;
     }
     let (mut listed, mut entered) = (seen.listed.subscribe(), seen.entered.subscribe());
     loop {
         // Nothing but this keeps such a session in its mailbox after the node was started again.
-        let Some(mut node) = watch(&session).await else {
-            sleep(PAUSE).await;
-            continue;
-        };
+        let mut node = watch(&session).await;
         loop {
             // What it gets now tells how things were before: only a mailbox from after it changes that.
             entered.borrow_and_update();
             match node.ask(&Request::WaitForMail).await {
                 Ok(Reply::Unread(_)) => {
-                    let Ok(thread) = seen.thread(&agent) else {
-                        return;
-                    };
                     listed.borrow_and_update();
-                    match seen.asks(&agent, thread, false).await {
+                    match seen.asks(&agent, extension::wake).await {
                         // Until it has listed. The sender of this is in `seen`, so it does not fail.
                         Woke::Yes => drop(listed.changed().await),
                         // Not woken: the node tells about this mail no more, so only later mail tries again.

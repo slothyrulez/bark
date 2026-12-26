@@ -20,6 +20,10 @@ pub const NOTHING_TO_DO: u8 = 3;
 /// And when its agent program is not on this computer. That is no fault of anything.
 pub const NOT_INSTALLED: u8 = 4;
 
+/// How an extension's `wake` ends when its user turned waking off, beside 0 for a session that it woke. bark
+/// then asks it no more for that session.
+pub const WAKE_OFF: u8 = 3;
+
 /// What an extension says for `--version` after its name: which one it is, and on a second line that it is an
 /// extension of bark, with [`CONTRACT`]. Most programs print their name and a number, and next to bark may lie
 /// one of somebody else with such a name. Only the second line tells bark that it may ask more.

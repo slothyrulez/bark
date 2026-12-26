@@ -24,6 +24,11 @@ pub const ASK_SLACK: Duration = GRACE.saturating_add(Duration::from_millis(500))
 /// with [`state_fits`] when it is built.
 pub const STATE_PATIENCE: Duration = Duration::from_secs(10);
 
+/// How long bark waits for an extension to say whether it would wake a session, which is `wake --ask`.
+pub const WOULD_WAKE_PATIENCE: Duration = Duration::from_secs(5);
+/// And to wake one, which is `wake`. As long as for `state`: it asks its agent program too.
+pub const WAKE_PATIENCE: Duration = Duration::from_secs(10);
+
 /// How long an extension may take for `state` at most, as the page for extensions says: a second less than
 /// bark waits, for the start of the extension itself.
 pub const STATE_WITHIN: Duration = STATE_PATIENCE.saturating_sub(Duration::from_secs(1));

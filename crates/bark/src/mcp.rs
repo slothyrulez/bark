@@ -81,17 +81,29 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 /// wake the session or write to it, and a message to everybody passes it by.
 async fn stay(session: Arc<Mutex<Session>>) {
     loop {
-        match watch(&session).await {
-            Some(mut node) => node.closed().await,
-            None => sleep(Duration::from_secs(30)).await,
-        }
-        sleep(Duration::from_secs(1)).await;
+        watch(&session).await.closed().await;
+        sleep(AGAIN).await;
     }
 }
 
-/// Makes sure that the session is in its mailbox, and gives a connection to the node that is not the one of the
-/// session: that one is in use during calls. `None` if it has no mailbox now, or if it moved away.
-async fn watch(session: &Mutex<Session>) -> Option<Client> {
+/// Before a session without a mailbox tries again by itself.
+const PAUSE: Duration = Duration::from_secs(30);
+/// After the connection was lost.
+const AGAIN: Duration = Duration::from_secs(1);
+
+/// Waits until the session is in its mailbox, and gives a connection to the node that is not the one of the
+/// session: that one is in use during calls.
+async fn watch(session: &Mutex<Session>) -> Client {
+    loop {
+        if let Some(node) = enters(session).await {
+            return node;
+        }
+        sleep(PAUSE).await;
+    }
+}
+
+/// `None` if the session has no mailbox now, or if it moved away.
+async fn enters(session: &Mutex<Session>) -> Option<Client> {
     // Nobody works here any more then, and other sessions would write to nobody.
     let moved_to = moved_to().await;
     let mut session = session.lock().await;

@@ -2216,11 +2216,8 @@ async fn an_older_node_still_hears_which_conversation_a_hook_is_from() {
 /// that is for the session's tools, and a wait there would hold them up.
 type Asked = tokio::task::JoinHandle<(Client, Reply)>;
 
-async fn asks(node: &Running, mailbox: &str, mut server: Client) -> Asked {
-    let asked = tokio::spawn(async move {
-        let reply = server.ask(&Request::WaitForMail).await.unwrap();
-        (server, reply)
-    });
+async fn asks(node: &Running, mailbox: &str, server: Client) -> Asked {
+    let asked = asks_at_once(server);
     stands(node, mailbox, Presence::Listening).await;
     asked
 }
@@ -2250,6 +2247,11 @@ async fn stands(node: &Running, mailbox: &str, expected: Presence) {
 /// Whether it hears nothing, also after the pause between two times that a session is woken.
 async fn hears_nothing(asked: &mut Asked) -> bool {
     timeout(Duration::from_millis(3500), asked).await.is_err()
+}
+
+/// The same where the node has not woken the session before, so that nothing holds up what it would say.
+async fn is_quiet(asked: &mut Asked) -> bool {
+    timeout(Duration::from_millis(500), asked).await.is_err()
 }
 
 /// A session whose agent program has no hook that waits is woken by its server: that asks for the mail
@@ -2350,7 +2352,7 @@ async fn what_wakes_no_hook_reaches_no_server_that_waits() {
         no_hurry: true,
     };
     assert!(matches!(api.ask(&calm).await.unwrap(), Reply::Sent { .. }));
-    assert!(hears_nothing(&mut asked).await);
+    assert!(is_quiet(&mut asked).await);
     assert_eq!(presence(&mut api, "web").await, Presence::Listening);
     // One that wakes comes, and the inbox has all three.
     send(&mut api, "web", "now", None).await;
@@ -2492,7 +2494,7 @@ async fn what_the_session_has_listed_wakes_its_server_no_more() {
     stands(&node, "api", Presence::Away).await;
     assert_eq!(inbox(&mut web).await.len(), 1);
     let mut asked = asks(&node, "web", node.client().await).await;
-    assert!(hears_nothing(&mut asked).await, "what was listed");
+    assert!(is_quiet(&mut asked).await, "what was listed");
     asked.abort();
     stands(&node, "web", Presence::Running).await;
     // What comes after the list, while its server does not wait yet, is not lost.
@@ -2524,7 +2526,7 @@ async fn a_node_that_starts_again_tells_a_server_nothing_twice() {
     let mut web = node.client().await;
     assert_eq!(enter(&mut web, "/src/web", Some(&name)).await, name);
     let mut asked = asks(&node, "web", node.client().await).await;
-    assert!(hears_nothing(&mut asked).await, "a second time");
+    assert!(is_quiet(&mut asked).await, "a second time");
     assert_eq!(inbox(&mut web).await.len(), 1, "it still waits there");
 }
 
@@ -2546,4 +2548,23 @@ async fn what_a_server_has_heard_stays_heard_when_it_goes_later() {
     stands(&node, "web", Presence::Running).await;
     let mut again = asks_at_once(node.client().await);
     assert!(hears_nothing(&mut again).await, "a second time");
+}
+
+/// A test wakes with a word of its own, and only a hook can say that. Of a session that its server waits for,
+/// the node does not say that nothing would wake it.
+#[tokio::test]
+async fn a_test_of_a_session_that_its_server_waits_for_says_how_to_try_it() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let _web = node.session("/src/web").await;
+    let mut asked = asks(&node, "web", node.client().await).await;
+    let test = Request::Test("web".parse().unwrap());
+    let Reply::Rejected(why) = node.client().await.ask(&test).await.unwrap() else {
+        panic!("it was tested");
+    };
+    assert!(
+        why.starts_with("a message wakes web, through the extension"),
+        "{why}"
+    );
+    assert!(is_quiet(&mut asked).await);
 }

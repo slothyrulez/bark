@@ -2421,9 +2421,7 @@ async fn a_node_that_starts_again_between_two_calls_of_codex_still_knows_what_it
 /// With it the connection of the session, and the second one, on which it has asked for its mail.
 fn waits_for_mail(stub: &Stub, extension: &StandIn, place: &Place) -> (Server, Line, Line) {
     let mut here = extension.session(place, "codex-mcp-client");
-    let call = standin::call("rename", &json!({"name": "here"}), Some(THREAD));
-    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": call});
-    here.write(&call.to_string());
+    standin::begins(&mut here, "rename", &json!({"name": "here"}));
     let (mut line, before) = stub.enter("here");
     assert_eq!(before, None);
     assert_eq!(line.hear(), Request::Rename("here".parse().unwrap()));
@@ -2510,9 +2508,7 @@ fn a_session_that_has_a_mailbox_again_asks_for_its_mail_at_once() {
     second.say(&refused());
     // Only the connection of the session was lost, and its next call enters again.
     drop(line);
-    let call = standin::call("rename", &json!({"name": "here"}), Some(THREAD));
-    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": call});
-    here.write(&call.to_string());
+    standin::begins(&mut here, "rename", &json!({"name": "here"}));
     let (mut line, _) = stub.enter("here");
     assert_eq!(line.hear(), Request::Rename("here".parse().unwrap()));
     line.say(&Reply::Renamed(Renamed::Done));
@@ -2541,9 +2537,7 @@ fn what_the_node_tells_after_a_list_wakes_the_session_again() {
     second.say(&mail());
     poll_until("the session to be woken", || extension.asked().len() == 2);
     assert!(is_quiet(&mut second), "before it has listed");
-    let call = standin::call("inbox", &json!({}), Some(THREAD));
-    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": call});
-    here.write(&call.to_string());
+    standin::begins(&mut here, "inbox", &json!({}));
     assert_eq!(line.hear(), Request::Inbox { after: 0 });
     assert!(is_quiet(&mut second), "before the list is there");
     line.say(&Reply::Inbox {

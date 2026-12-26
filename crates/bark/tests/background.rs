@@ -7,14 +7,14 @@ mod standin;
 
 use std::fs;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use bark_node::{Process, Reply, Request};
 use bark_testkit::process;
 use place::{BARK, Place, ask};
 use serde_json::{Value, json};
-use server::{Server, as_claude};
+use server::{Server, as_claude, listens, only_runs};
 use standin::StandIn;
 use tempfile::TempDir;
 
@@ -55,8 +55,12 @@ impl Claude {
 
 /// A session in a process of its own.
 fn terminal(place: &Place, claude: &Claude, folder: &str) -> Server {
+    terminal_of(Path::new(BARK), place, claude, folder)
+}
+
+fn terminal_of(bark: &Path, place: &Place, claude: &Claude, folder: &str) -> Server {
     let mut command = Command::new("sh");
-    command.args(["-c", "\"$0\" mcp; exit", BARK]);
+    command.args(["-c", "\"$0\" mcp; exit"]).arg(bark);
     session(command, place, claude, folder, |command| command)
 }
 
@@ -71,8 +75,12 @@ fn background(place: &Place, claude: &Claude, folder: &str) -> Server {
 
 /// In a process that ends with it, so that others may get its mailbox.
 fn background_apart(place: &Place, claude: &Claude, folder: &str) -> Server {
+    background_apart_of(Path::new(BARK), place, claude, folder)
+}
+
+fn background_apart_of(bark: &Path, place: &Place, claude: &Claude, folder: &str) -> Server {
     let mut command = Command::new("sh");
-    command.args(["-c", "\"$0\" mcp; exit", BARK]);
+    command.args(["-c", "\"$0\" mcp; exit"]).arg(bark);
     session(command, place, claude, folder, |command| {
         command
             .env(
@@ -439,19 +447,6 @@ async fn whatever_does_not_fit_moves_nothing() {
     assert_eq!(next().name(), "front", "and this fits");
 }
 
-/// Waits until `api` sees this about the others.
-async fn sees(api: &mut Server, what: &str) {
-    let until = std::time::Instant::now() + process::LIMIT;
-    loop {
-        let who = api.works("who", json!({}));
-        if who.contains(what) {
-            return;
-        }
-        assert!(std::time::Instant::now() < until, "not {what:?}: {who}");
-        tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
-    }
-}
-
 /// Where an extension wakes the session, the server of the window waited for the mail. That went along to
 /// the background, and the window waits for it no more, also not after a start of the node: it gets no
 /// mailbox then, as nobody works there.
@@ -459,30 +454,17 @@ async fn sees(api: &mut Server, what: &str) {
 async fn the_window_waits_no_more_for_the_mail_that_went_along() {
     let (place, claude) = (Place::new(), Claude::new());
     let extension = StandIn::new("claude");
-    let sh = || {
-        let mut command = Command::new("sh");
-        command
-            .args(["-c", "\"$0\" mcp; exit"])
-            .arg(extension.bark());
-        command
-    };
-    let mut window = session(sh(), &place, &claude, "/src/web", |command| command);
+    let bark = extension.bark();
+    let mut window = terminal_of(&bark, &place, &claude, "/src/web");
     assert_eq!(window.name(), "web");
     let mut api = Server::ready(&place, "/src/api");
     assert_eq!(api.name(), "api");
-    sees(&mut api, "A message wakes: web.").await;
+    listens(&mut api, "web");
 
     claude.write(process_of(&place, "web").await, json!({}));
-    let mut moved = session(sh(), &place, &claude, "/src/web", |command| {
-        command
-            .env(
-                "CLAUDE_CODE_SESSION_ID",
-                "4f6147ba-6f13-414e-a419-1c06737b3e29",
-            )
-            .env("CLAUDE_JOB_DIR", claude.job())
-    });
+    let mut moved = background_apart_of(&bark, &place, &claude, "/src/web");
     // It has the mailbox before it calls a tool, and waits for mail only after that.
-    sees(&mut api, "Running, sees a message later: web.").await;
+    only_runs(&mut api, "web");
     api.works("send", json!({"to": "web", "text": "1"}));
     tokio::time::sleep(std::time::Duration::from_secs(4)).await;
     let ask = extension.got("wake --ask", None);
@@ -494,10 +476,10 @@ async fn the_window_waits_no_more_for_the_mail_that_went_along() {
     bark_testkit::wait::poll_until("it to be woken", || extension.asked().len() == 3);
     assert_eq!(extension.asked(), woken);
     assert_eq!(moved.inbox()["messages"][0]["text"], "1");
-    sees(&mut api, "A message wakes: web.").await;
+    listens(&mut api, "web");
 
     place.kill();
-    sees(&mut api, "A message wakes: web.").await;
+    listens(&mut api, "web");
     tokio::time::sleep(std::time::Duration::from_secs(4)).await;
     let who = api.works("who", json!({}));
     assert!(!who.contains("web-2"), "{who}");
@@ -510,5 +492,5 @@ async fn the_window_waits_no_more_for_the_mail_that_went_along() {
     let said = window.fails("who", json!({}));
     assert!(said.contains("You are web-2"), "{said}");
     assert_eq!(window.name(), "web-2");
-    sees(&mut api, "A message wakes: web, web-2.").await;
+    listens(&mut api, "web, web-2");
 }
