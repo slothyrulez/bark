@@ -22,7 +22,11 @@ that, so there is no way back to 0.2.0.
   ends with 1 if it is still in one, also in one whose program is gone. `bark status` names an agent program that setup has
   something to add in, such as one that you installed later
 - **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
-  `--remove` takes it out again. It comes with the installer and `make install`. bark does not wake a Codex session yet
+  `--remove` takes it out again. It comes with the installer and `make install`
+- **bark wakes an idle Codex session.** `bark setup codex --write` turns that on. Each time is a turn on your Codex account: the
+  plan that `bark setup` shows says so. A message then puts one line into the session, always the same, which sends it to its
+  inbox. `bark-codex setup --write --no-wake` turns it off at once, and it stays off when setup runs again, also after a
+  `--remove`
 - **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark setup agy --write` has Antigravity add bark's server, and
   adds a hook that tells a window at each prompt how much mail is unread. `--remove` takes both out again. It comes with the
   installer and `make install`. bark does not wake an Antigravity window yet. `bark report` says which Antigravity is there,

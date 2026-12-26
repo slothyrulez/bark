@@ -2,6 +2,7 @@
 
 mod place;
 mod server;
+mod standin;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 use bark_node::{
     Broadcast, Change, Client, Elsewhere, End, Machine, Missed, NOT_KNOWN, Notice, Notices,
     Outcome, Page, PairingNews, Presence, Reason, Refusal, Renamed, Reply, Request, Sent, Status,
-    Step, Track, Waiting,
+    Step, Track, Unread, Waiting,
 };
 use bark_proto::{Draft, Message, MessageId, SigningKey, Text};
 use bark_testkit::process::{LIMIT, ended};
@@ -23,6 +24,7 @@ use place::{BARK, Place, ask};
 use rustix::process::{Signal, kill_process};
 use serde_json::{Value, json};
 use server::{Server, as_another, as_claude};
+use standin::{StandIn, THREAD};
 
 /// What Claude Code 2.1.353 sent, recorded. It asks for the newest revision first. When that is
 /// refused it starts again in the old way, although no specification promises that.
@@ -2578,4 +2580,153 @@ async fn a_node_that_starts_again_between_two_calls_of_codex_still_knows_what_it
     );
     assert_eq!(other.name(), "here-2");
     assert_eq!(agent_of(&place, "here-2").await, None);
+}
+
+/// A session of Codex whose extension wakes, in the mailbox `here` of a stand-in node, after its first call.
+/// With it the connection of the session, and the second one, on which it has asked for its mail.
+fn waits_for_mail(stub: &Stub, extension: &StandIn, place: &Place) -> (Server, Line, Line) {
+    let mut here = extension.session(place, "codex-mcp-client");
+    standin::begins(&mut here, "rename", &json!({"name": "here"}));
+    let (mut line, before) = stub.enter("here");
+    assert_eq!(before, None);
+    assert_eq!(line.hear(), Request::Rename("here".parse().unwrap()));
+    line.say(&Reply::Renamed(Renamed::Done));
+    assert_eq!(answer(&mut here), "You are here.");
+    let second = asks_for_mail(stub, &mut line);
+    (here, line, second)
+}
+
+/// The session makes sure that it is in its mailbox, and asks for its mail on a connection of its own.
+fn asks_for_mail(stub: &Stub, line: &mut Line) -> Line {
+    assert_eq!(line.hear(), Request::Who);
+    line.say(&Reply::Who {
+        name: "here".parse().unwrap(),
+        others: vec![],
+    });
+    let mut second = Line(BufReader::new(stub.accept()));
+    assert_eq!(second.hear(), Request::WaitForMail);
+    second
+}
+
+/// Whether it stays open, and nothing comes over it for a while.
+fn is_quiet(line: &mut Line) -> bool {
+    let a_while = Duration::from_millis(1500);
+    line.0.get_ref().set_read_timeout(Some(a_while)).unwrap();
+    let quiet = line.0.read_line(&mut String::new()).is_err();
+    line.0.get_ref().set_read_timeout(Some(LIMIT)).unwrap();
+    quiet
+}
+
+/// It says that it has heard of the mail: only when the extension has ended, so that nothing is lost when both
+/// are ended before.
+fn has_heard(second: &mut Line) {
+    assert_eq!(second.hear(), Request::Heard);
+    second.say(&Reply::Noted);
+}
+
+fn mail() -> Reply {
+    Reply::Unread(Unread {
+        from: vec![("api".into(), 1)],
+        ..Unread::default()
+    })
+}
+
+/// After an update an older node may run on, which does not know the request. It is asked once and then no
+/// more. But the node that comes after it is asked: that is often the new one.
+#[test]
+fn an_older_node_is_asked_for_the_mail_once_and_the_node_after_it_again() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let stub = Stub::new(&place);
+    let (_here, line, mut second) = waits_for_mail(&stub, &extension, &place);
+    second.say(&Reply::Failed(format!("{NOT_KNOWN} (column 15)")));
+    assert!(is_quiet(&mut second));
+    drop((line, second));
+    let (mut line, before) = stub.enter("here");
+    assert_eq!(before.as_deref(), Some("here"));
+    let mut second = asks_for_mail(&stub, &mut line);
+    second.say(&mail());
+    has_heard(&mut second);
+    assert_eq!(extension.asked()[1], extension.got("wake", Some(THREAD)));
+    assert_eq!(extension.versions(), 1);
+}
+
+/// A node that refuses for another reason: the session has no mailbox for it, say. It is not asked again and
+/// again.
+#[test]
+fn a_node_that_refuses_to_tell_of_mail_is_not_asked_at_once_again() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let stub = Stub::new(&place);
+    let (_here, _line, mut second) = waits_for_mail(&stub, &extension, &place);
+    second.say(&Reply::Failed(
+        "no session of this process has a mailbox".into(),
+    ));
+    assert!(is_quiet(&mut second));
+    second.say(&Reply::Replaced);
+    assert!(is_quiet(&mut second));
+}
+
+/// Until the session has a mailbox again: then the same connection asks at once, and does not wait for its
+/// next turn, which comes after half a minute.
+#[test]
+fn a_session_that_has_a_mailbox_again_asks_for_its_mail_at_once() {
+    const TURN: Duration = Duration::from_secs(15);
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let stub = Stub::new(&place);
+    let (mut here, line, mut second) = waits_for_mail(&stub, &extension, &place);
+    let refused = || Reply::Failed("no session of this process has a mailbox".into());
+    second.say(&refused());
+    // Only the connection of the session was lost, and its next call enters again.
+    drop(line);
+    standin::begins(&mut here, "rename", &json!({"name": "here"}));
+    let (mut line, _) = stub.enter("here");
+    assert_eq!(line.hear(), Request::Rename("here".parse().unwrap()));
+    line.say(&Reply::Renamed(Renamed::Done));
+    answer(&mut here);
+    let entered = Instant::now();
+    assert_eq!(second.hear(), Request::WaitForMail);
+    assert!(entered.elapsed() < TURN, "{:?}", entered.elapsed());
+
+    // The node is gone meanwhile: the session comes back by itself, as soon as from any other wait.
+    second.say(&refused());
+    let gone = Instant::now();
+    drop((line, second));
+    let (mut line, _) = stub.enter("here");
+    let mut second = asks_for_mail(&stub, &mut line);
+    assert!(gone.elapsed() < TURN, "{:?}", gone.elapsed());
+    // That it came back then is no reason to ask this node again at once.
+    second.say(&refused());
+    assert!(is_quiet(&mut second));
+}
+
+/// The session that was woken asks again when it has listed, and not before the list is there: what it lists
+/// must not wake it. What the node tells it then, of mail that came right after the list, wakes it again.
+#[test]
+fn what_the_node_tells_after_a_list_wakes_the_session_again() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let stub = Stub::new(&place);
+    let (mut here, mut line, mut second) = waits_for_mail(&stub, &extension, &place);
+    second.say(&mail());
+    has_heard(&mut second);
+    assert_eq!(extension.asked().len(), 2);
+    assert!(is_quiet(&mut second), "before it has listed");
+    standin::begins(&mut here, "inbox", &json!({}));
+    assert_eq!(line.hear(), Request::Inbox { after: 0 });
+    assert!(is_quiet(&mut second), "before the list is there");
+    line.say(&Reply::Inbox {
+        machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
+        page: Page::default(),
+        notices: Notices::default(),
+        pairings: vec![],
+        labels: vec![],
+        newer: vec![],
+    });
+    answer(&mut here);
+    assert_eq!(second.hear(), Request::WaitForMail);
+    second.say(&mail());
+    has_heard(&mut second);
+    assert_eq!(extension.asked().len(), 3);
 }

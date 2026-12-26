@@ -460,6 +460,7 @@ wait
 waiting
 waits
 wakes
+waking
 was
 way
 were

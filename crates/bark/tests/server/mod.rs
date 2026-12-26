@@ -7,6 +7,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
 use bark_testkit::process::{LIMIT, ended};
+use bark_testkit::wait::poll_until;
 use serde_json::{Value, json};
 
 use crate::place::{BARK, Place};
@@ -57,9 +58,14 @@ impl Server {
 
     /// As another agent program than Claude Code starts it, in a folder `here`, before the handshake.
     pub fn another(place: &Place) -> Self {
+        Self::another_of(Path::new(BARK), place)
+    }
+
+    /// The same with the bark at another path.
+    pub fn another_of(bark: &Path, place: &Place) -> Self {
         let folder = place.folders.data.with_file_name("here");
         std::fs::create_dir_all(&folder).unwrap();
-        let mut command = Command::new(BARK);
+        let mut command = Command::new(bark);
         command.arg("mcp").envs(place.environment());
         as_another(&mut command, &folder);
         Self::run(command)
@@ -159,7 +165,12 @@ impl Server {
 
     /// What a tool says, and whether it is an error.
     pub fn call(&mut self, tool: &str, arguments: Value) -> (String, bool) {
-        let reply = self.ask("tools/call", json!({"name": tool, "arguments": arguments}));
+        self.made(json!({"name": tool, "arguments": arguments}))
+    }
+
+    /// The same for a call with more in it.
+    pub fn made(&mut self, call: Value) -> (String, bool) {
+        let reply = self.ask("tools/call", call);
         let result = &reply["result"];
         let text = result["content"][0]["text"].as_str();
         let text = text.unwrap_or_else(|| panic!("{reply}"));
@@ -189,6 +200,25 @@ impl Server {
         let name = name.and_then(|name| name.strip_suffix('.'));
         name.unwrap_or_else(|| panic!("{text}")).into()
     }
+}
+
+/// Whether the session sees this about the others.
+pub fn sees(session: &mut Server, what: &str) -> bool {
+    session.works("who", json!({})).contains(what)
+}
+
+/// Waits until the session sees that a message would wake `names`, and no other.
+pub fn listens(session: &mut Server, names: &str) {
+    let wakes = format!("A message wakes: {names}.");
+    poll_until("the session to wait for mail", || sees(session, &wakes));
+}
+
+/// Waits until the session sees that `names` run, and a message would not wake them.
+pub fn only_runs(session: &mut Server, names: &str) {
+    let runs = format!("Running, sees a message later: {names}.");
+    poll_until("the session to stop waiting for mail", || {
+        sees(session, &runs)
+    });
 }
 
 impl Drop for Server {

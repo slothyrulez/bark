@@ -608,10 +608,12 @@ fn a_part_that_takes_too_long_or_says_too_much_is_left_out() {
     parts.does("agy", "plan", "echo half\nkill -KILL $$\n");
     let started = std::time::Instant::now();
     let ran = run(&mut parts.command(&["--write"]));
-    // Whoever waits is told for what, after a second.
+    // Whoever waits is told for what, after a second. On a busy computer another part may take that long as well,
+    // and before this one.
     let told = String::from_utf8_lossy(&ran.stderr).into_owned();
     assert!(
-        told.starts_with("bark: waiting for bark-claude\n"),
+        told.lines()
+            .any(|line| line == "bark: waiting for bark-claude"),
         "{told}"
     );
     let (shown, faults, code) = outputs(ran);
