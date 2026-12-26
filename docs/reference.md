@@ -236,8 +236,8 @@ bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
 
 ### `bark-agy setup`
 
-The part for Antigravity is a program of its own, next to `bark`. It shows what bark needs in Antigravity: one server and one
-hook. It changes nothing without an option.
+The part for Antigravity is a program of its own, next to `bark`, and `bark setup agy` starts it with the same options. It shows
+what bark needs in Antigravity: one server and one hook. It changes nothing without an option.
 
 - `bark-agy setup --write` adds them
 - `bark-agy setup --remove` takes them out again
@@ -267,13 +267,14 @@ The hook, in /home/you/.gemini/config/hooks.json:
   }
 }
 
-`bark-agy setup --write` adds what is missing, and `bark-agy setup --remove` takes it out again.
+`bark setup agy --write` adds what is missing, and `bark setup agy --remove` takes it out again.
 ```
 
 `agy mcp` itself adds and removes the server, so the rest of that file stays as Antigravity keeps it. The hook goes into
 `hooks.json` under the name `bark`, and the file from before bark is kept once beside it, as `hooks.json.before-bark`.
 
-Without an option it shows only what is still to do, and how it ends says which case it is:
+Without an option it shows only what is still to do, and how it ends says which case it is. `bark setup agy` ends with 0 for the
+first three:
 
 | It ends with | When |
 |---|---|
@@ -311,7 +312,7 @@ that is no text: Antigravity leaves such an entry out. An entry of this bark wit
 
 `--write` replaces a server that starts another bark and has nothing more. It also replaces a hook of bark that is not as bark
 writes it now, such as one with another `timeout`. It says what it replaced. A server or a hook of bark that you turned off
-stays off. If the hook cannot be written after the server went in, it says so, and `bark-agy setup --write` again finishes
+stays off. If the hook cannot be written after the server went in, it says so, and `bark setup agy --write` again finishes
 it.
 
 It writes `hooks.json` whole. Of a key that is there twice it keeps the last, and a number that is too long for a program comes
@@ -343,7 +344,7 @@ Says which Antigravity is installed and how bark's server and its hook stand in 
 $ bark-agy state
 agent: 1.6.4
 Server: starts this bark
-Hook: as `bark-agy setup` makes it
+Hook: as `bark setup agy` makes it
 ```
 
 It asks `agy` for its version and nothing else, and reads the two files that `setup` writes to. Nothing that they hold is

@@ -389,7 +389,7 @@ fn without_an_option_it_shows_what_it_would_do_and_changes_nothing() {
         The server:\n\nagy mcp add bark -- {bark} mcp\n\n\
         Antigravity keeps it in {servers}.\n\n\
         The hook, in {hooks}:\n\n{hook:#}\n\n\
-        `bark-agy setup --write` adds what is missing, and `bark-agy setup --remove` takes it out again.\n",
+        `bark setup agy --write` adds what is missing, and `bark setup agy --remove` takes it out again.\n",
         bark = home.bark(),
         servers = home.file("mcp_config.json").display(),
         hooks = home.file("hooks.json").display(),
@@ -819,7 +819,7 @@ fn the_entry_of_another_bark_stays_when_somebody_set_more_for_it_and_remove_take
             "the server `bark` in {} starts another bark and has {more}, which `agy mcp add` would not keep",
             home.file("mcp_config.json").display()
         );
-        let then = "`bark-agy setup --remove` takes it out";
+        let then = "`bark setup agy --remove` takes it out";
         home.refuses(&[], &refusal(&what, then));
         home.refuses(&["--write"], &refusal(&what, then));
         assert_eq!(home.calls(), "", "{old}");
@@ -848,7 +848,7 @@ fn its_own_entry_stays_as_it_is_with_whatever_somebody_set_for_it() {
 
     home.write("mcp_config.json", &servers(&[]));
     let there = format!(
-        "\n\nThe hook is there already, in {}.\n\n`bark-agy setup --write` adds",
+        "\n\nThe hook is there already, in {}.\n\n`bark setup agy --write` adds",
         home.file("hooks.json").display()
     );
     let plan = home.shows();
@@ -996,7 +996,7 @@ fn a_hook_of_bark_that_is_not_as_it_writes_it_now_is_replaced_and_it_says_so() {
         home.write("hooks.json", &pretty(&json!({"bark": old, "lint": {}})));
         let plan = home.shows();
         let replaces = format!(
-            "\n}}\n\nIt would replace a hook of bark {why} that is there now.\n\n`bark-agy setup --write` adds"
+            "\n}}\n\nIt would replace a hook of bark {why} that is there now.\n\n`bark setup agy --write` adds"
         );
         assert!(plan.contains(&replaces), "{plan}");
         let replaced = format!("{NOW}It replaced a hook of bark {why} that was there.\n");
@@ -1793,7 +1793,7 @@ fn when_the_hook_fails_after_the_server_it_says_how_far_it_came() {
     let mut command = home.command(&["--write"]);
     command.env("AGY_THEN", &breaks);
     let expected =
-        format!("{odd}. The server is in, the hook is not: run `bark-agy setup --write` again\n");
+        format!("{odd}. The server is in, the hook is not: run `bark setup agy --write` again\n");
     assert_eq!(failed(&run(&mut command)), expected);
     assert_eq!(home.read("mcp_config.json"), Some(servers(&[home.own()])));
 
@@ -1802,7 +1802,7 @@ fn when_the_hook_fails_after_the_server_it_says_how_far_it_came() {
     let mut command = home.command(&["--remove"]);
     command.env("AGY_THEN", &breaks);
     let expected =
-        format!("{odd}. The server is out, the hook is not: run `bark-agy setup --remove` again\n");
+        format!("{odd}. The server is out, the hook is not: run `bark setup agy --remove` again\n");
     assert_eq!(failed(&run(&mut command)), expected);
     assert_eq!(home.read("mcp_config.json"), Some(servers(&[])));
 
@@ -1816,7 +1816,7 @@ fn when_the_hook_fails_after_the_server_it_says_how_far_it_came() {
     );
     let expected = format!(
         "bark: the key `bark` in {} holds something that bark did not write (it has more than `enabled` and \
-        `PreInvocation`). The server is in, the hook is not: run `bark-agy setup --write` again\n",
+        `PreInvocation`). The server is in, the hook is not: run `bark setup agy --write` again\n",
         file.display()
     );
     assert_eq!(failed(&run(&mut command)), expected);

@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use bark_client::{ASK_SLACK, STATE_PATIENCE, Unanswered, ask, is_version};
+use bark_client::{
+    ASK_SLACK, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, ask, is_version, on_path,
+};
 use serde_json::{Map, Value, json};
 
 /// In seconds. The hook gives up long before.
@@ -36,14 +38,6 @@ const NOT_FOUND: &str = "not found";
 
 const NOT_ONE: &str = "its `PreInvocation` is not a list of one hook";
 const NOT_THIS: &str = "its command is not `exec`, the full path of a `bark-agy`, and `hook`";
-
-/// How `setup` ends when it only shows, beside 0 for a plan and 1 for what it cannot do: all that bark needs is
-/// there already. bark asks every extension what it would do, and reads how each ends, not its sentences. Not 2,
-/// which a program gives for a command line that it does not know.
-const NOTHING_TO_DO: u8 = 3;
-/// And when there is no `agy` on this computer and what is to do needs one. That is no fault of anything, and
-/// bark then asks its user nothing and writes nothing.
-const NOT_INSTALLED: u8 = 4;
 
 type Object = Map<String, Value>;
 
@@ -146,7 +140,7 @@ pub fn state(bark: Option<&Path>) -> String {
                 false => "not ",
             };
             let off = if off { ", turned off" } else { "" };
-            format!("{not}as `bark-agy setup` makes it{off}")
+            format!("{not}as `bark setup agy` makes it{off}")
         }
     };
     format!("agent: {agent}\nServer: {server}\nHook: {hook}\n")
@@ -208,7 +202,7 @@ fn remove(files: &Files) -> Result<String, String> {
     }
     if has_hook {
         let after = match more {
-            Some(_) => ". The server is out, the hook is not: run `bark-agy setup --remove` again",
+            Some(_) => ". The server is out, the hook is not: run `bark setup agy --remove` again",
             None => NOTHING,
         };
         rewrite(&files.hooks, None).map_err(|why| format!("{why}{after}"))?;
@@ -421,7 +415,7 @@ impl<'a> Plan<'a> {
                     entry.starts(),
                     entry.more.join(" and ")
                 ),
-                then: "`bark-agy setup --remove` takes it out".into(),
+                then: "`bark setup agy --remove` takes it out".into(),
             }),
             server => match (linked(servers, Some(bark)), server) {
                 (Some(link), _) => ServerStep::Blocked(link),
@@ -593,7 +587,7 @@ impl<'a> Plan<'a> {
         let plan = format!(
             "bark needs a server and a hook in Antigravity. Nothing has changed yet.\n\n\
             {server}\n{hook}\n\
-            `bark-agy setup --write` adds what is missing, and `bark-agy setup --remove` takes it out again.\n{notes}"
+            `bark setup agy --write` adds what is missing, and `bark setup agy --remove` takes it out again.\n{notes}"
         );
         Ok((plan, 0))
     }
@@ -610,7 +604,7 @@ impl<'a> Plan<'a> {
         }
         if let HookStep::Write { .. } = self.hook {
             let after = if adds {
-                ". The server is in, the hook is not: run `bark-agy setup --write` again"
+                ". The server is in, the hook is not: run `bark setup agy --write` again"
             } else {
                 NOTHING
             };
@@ -1168,15 +1162,9 @@ fn through_agy(servers: &Path, bark: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// The `agy` that the PATH names, if it names one that this user can run. With its full path: it is started
-/// from another folder than this one.
+/// The `agy` that is started, with its full path.
 fn found() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    // An empty part, or no PATH at all, stands for the folder that this was started in, and a part that is no
-    // full path leads there too, or into the project next to it. Not from there.
-    let folders = std::env::split_paths(&path).filter(|folder| folder.is_absolute());
-    let mut named = folders.map(|folder| folder.join("agy"));
-    named.find(|agy| runs(agy))
+    on_path("agy", std::env::var_os("PATH").as_deref())
 }
 
 fn program() -> Result<PathBuf, String> {

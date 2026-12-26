@@ -125,8 +125,8 @@ fn stands(server: &str, hook: &str) -> String {
     format!("agent: 1.6.4\nServer: {server}\nHook: {hook}\n")
 }
 
-const AS_MADE: &str = "as `bark-agy setup` makes it";
-const NOT_AS_MADE: &str = "not as `bark-agy setup` makes it";
+const AS_MADE: &str = "as `bark setup agy` makes it";
+const NOT_AS_MADE: &str = "not as `bark setup agy` makes it";
 
 /// Every machine gets every extension, so this is the usual case. What is left in the files of an Antigravity
 /// that is gone interests nobody.
