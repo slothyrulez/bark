@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bark_node::{AgentName, Client, NOT_KNOWN, Reply, Request};
+use bark_node::{AgentName, Client, NOT_KNOWN, Reply, Request, Unwoken};
 use rmcp::model::RequestId;
 use serde_json::{Map, Value};
 use tokio::signal::unix::{SignalKind, signal};
@@ -45,6 +45,10 @@ pub struct Seen {
     thread: Sender<Thread>,
     /// Each time that the session has listed its inbox.
     listed: Sender<()>,
+    /// The handshake said that hooks wake this session. Not whether they do.
+    hooks: Sender<bool>,
+    /// The node said that one of them has reported. That holds for as long as this runs, also for a later node.
+    hooked: AtomicBool,
     /// Each time that the session has got a mailbox, again or another one.
     entered: Sender<()>,
     /// The server ends: what the extension is doing for it ends too.
@@ -81,6 +85,29 @@ impl Seen {
         let mut thread = self.thread.subscribe();
         // The sender is in here, so this does not fail.
         let _ = thread.wait_for(|its| matches!(its, Thread::Unsure)).await;
+    }
+
+    /// The first handshake has said which agent program it is.
+    pub fn is(&self, agent: &AgentName) {
+        self.hooks.send_replace(agents::hooks(agent));
+    }
+
+    /// For a session that somebody uses: tells the node that nothing wakes it, unless hooks do and one of them
+    /// has reported. Over this connection, as long as it is there. Ready when there is nothing more to say.
+    pub async fn says_that_no_hook_came(&self, node: &mut Client) {
+        if self.hooked.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut hooks = self.hooks.subscribe();
+        tokio::select! {
+            // The sender is in here, so this does not fail.
+            _ = hooks.wait_for(|has| *has) => {}
+            () = node.closed() => return,
+        }
+        let mut entered = self.enters();
+        if nothing_wakes(node, Unwoken::NoHook, &mut entered).await {
+            self.hooked.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn listed(&self) {
@@ -153,22 +180,38 @@ impl Seen {
     }
 }
 
-/// For as long as the server runs, unless the extension does not wake, or says that waking is turned off, or
-/// it is not certain any more which conversation this is.
+/// For as long as the server runs: has the extension wake the session, and tells the node when that is over.
 async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
+    wakes_while_it_can(&seen, &session, &agent).await;
+    // Of a session that hooks wake, this one knows nothing.
+    if agents::hooks(&agent) {
+        return;
+    }
+    while !seen.ending.load(Ordering::Relaxed) {
+        let mut entered = seen.enters();
+        let mut node = watch(&session).await;
+        nothing_wakes(&mut node, Unwoken::Extension, &mut entered).await;
+        node.closed().await;
+        sleep(AGAIN).await;
+    }
+}
+
+/// Until the extension does not wake, or says that waking is turned off, or it is not certain any more which
+/// conversation this is.
+async fn wakes_while_it_can(seen: &Arc<Seen>, session: &Arc<Mutex<Session>>, agent: &AgentName) {
     let mut called = seen.called.subscribe();
     let mut minds_signals = false;
     loop {
         let asking = seen.asking.lock().await;
-        let would = seen.asks(&agent, extension::would_wake).await;
+        let would = seen.asks(agent, extension::would_wake).await;
         drop(asking);
         let after = match would {
             Some(Woke::Yes) => {
-                if !minds_signals && ends_on_signals(&seen).is_err() {
+                if !minds_signals && ends_on_signals(seen).is_err() {
                     return;
                 }
                 minds_signals = true;
-                wakes(&seen, &session, &agent).await
+                wakes(seen, session, agent).await
             }
             Some(woke) => woke,
             None => return,
@@ -244,6 +287,26 @@ fn ends_on_signals(seen: &Arc<Seen>) -> io::Result<()> {
         std::process::exit(128 + signal.as_raw_value());
     });
     Ok(())
+}
+
+/// Tells the node this about the session, for as long as the connection is there. `true` once the node has said
+/// that a hook has reported.
+async fn nothing_wakes(node: &mut Client, why: Unwoken, entered: &mut Receiver<()>) -> bool {
+    loop {
+        entered.borrow_and_update();
+        match node.ask(&Request::NothingWakes(why)).await {
+            Ok(Reply::Noted) => return true,
+            // An older node. The one that comes after it hears it too.
+            Ok(Reply::Failed(said)) if said.starts_with(NOT_KNOWN) => return false,
+            // For the node the session has no mailbox now, or a newer connection has said it.
+            Ok(Reply::Replaced | Reply::Failed(_)) => tokio::select! {
+                _ = entered.changed() => {}
+                () = sleep(PAUSE) => {}
+                () = node.closed() => return false,
+            },
+            Ok(_) | Err(_) => return false,
+        }
+    }
 }
 
 /// Waits for mail that the session was not told about.

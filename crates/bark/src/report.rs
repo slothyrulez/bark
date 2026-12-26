@@ -25,8 +25,18 @@ pub type Done = Result<ExitCode, Box<dyn std::error::Error>>;
 
 pub fn status() -> Done {
     match ask(&Request::Status)? {
-        Reply::Status(status) => print(&(node() + &now(&status) + &crate::setup::missing())),
+        Reply::Status(status) => {
+            print(&(node() + &now(&status, &unwoken()) + &crate::setup::missing()))
+        }
         other => Err(unexpected(other).into()),
+    }
+}
+
+/// The sessions that nothing wakes. None from a node that is too old to say it, or does not answer.
+pub fn unwoken() -> Vec<SessionName> {
+    match ask_if_running(&Request::Unwoken) {
+        Ok(Some(Reply::Unwoken(all))) => all.into_iter().map(|(name, _)| name).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -190,7 +200,7 @@ pub fn link(status: &Status) -> Option<String> {
     })
 }
 
-fn now(status: &Status) -> String {
+fn now(status: &Status, unwoken: &[SessionName]) -> String {
     let own = &status.machine;
     let mut lines = vec![format!("Machine: {own}")];
     lines.extend(link(status));
@@ -210,7 +220,7 @@ fn now(status: &Status) -> String {
         [] => lines.push("Mailboxes: none".into()),
         mailboxes => {
             lines.push("Mailboxes:".into());
-            lines.extend(mailboxes.iter().map(mailbox));
+            lines.extend(mailboxes.iter().map(|it| mailbox(it, unwoken)));
         }
     }
     lines.push(String::new());
@@ -288,9 +298,10 @@ fn steps(steps: usize, since: Option<i64>) -> String {
     }
 }
 
-fn mailbox((load, presence): &(Load, Presence)) -> String {
+fn mailbox((load, presence): &(Load, Presence), unwoken: &[SessionName]) -> String {
     let presence = match presence {
         Presence::Away => "not running",
+        Presence::Running if unwoken.contains(&load.name) => "running, nothing wakes it",
         Presence::Running => "running",
         Presence::Listening => "a message wakes it",
     };

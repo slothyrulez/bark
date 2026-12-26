@@ -1,7 +1,7 @@
 //! What an agent sees of bark.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -9,7 +9,7 @@ use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
     MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page, PairingNews,
     Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent, SessionAddress,
-    SessionName, Text, WENT_ON, Waiting,
+    SessionName, Text, Unwoken, WENT_ON, Waiting,
 };
 use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
@@ -266,7 +266,8 @@ impl Server {
             Ok(Reply::Who { name, others }) => (name, others),
             other => return Err(unexpected(other)),
         };
-        let mut said = sessions(&name, &others);
+        let unwoken = self.session.lock().await.unwoken().await;
+        let mut said = sessions(&name, &others, &unwoken);
         said.extend(match self.ask(&Request::Elsewhere, context).await {
             Ok(Reply::Elsewhere(machines)) => elsewhere(&machines),
             other => {
@@ -312,7 +313,7 @@ impl Server {
                     let to: Vec<_> = ids.collect();
                     let mut outcomes: Vec<_> = copies.into_iter().map(|(_, copy)| copy).collect();
                     let away = self.settled(&to, &mut outcomes, context).await;
-                    sent_to_all(&to, &outcomes, &away, &missed)
+                    sent_to_all(&to, &outcomes, away, &missed)
                 }
                 // An older node.
                 Ok(Reply::Broadcast(copies)) => {
@@ -323,7 +324,7 @@ impl Server {
                             ((SessionAddress { session, machine }, copy.id), copy)
                         })
                         .unzip();
-                    let said = sent_to_all(&to, &outcomes, &HashSet::new(), &[]);
+                    let said = sent_to_all(&to, &outcomes, HashSet::new(), &[]);
                     let only = "Only sessions on this machine got it: the node is older than this session.";
                     said.map(|said| format!("{said}\n{only}"))
                 }
@@ -371,10 +372,19 @@ impl Server {
                 too_deep,
             }) => {
                 let away = self.settled(&to, &mut outcomes, context).await;
+                // What wakes nobody has words of its own.
+                let wakes = !send.no_hurry && !too_deep;
+                let arrived_here = |((name, _), copy): (&(SessionAddress, _), &Outcome)| {
+                    name.machine.is_none() && copy.state == Sent::Delivered
+                };
+                let unwoken = match wakes && to.iter().zip(&outcomes).any(arrived_here) {
+                    true => self.session.lock().await.unwoken().await,
+                    false => HashMap::new(),
+                };
                 sent(
                     &to,
                     &outcomes,
-                    &away,
+                    &Others { away, unwoken },
                     no_names,
                     answered,
                     too_deep,
@@ -467,6 +477,9 @@ impl ServerHandler for Server {
             .set(agents::of_client(&request.client_info.name))
             .is_ok()
         {
+            if let Some(Some(agent)) = self.agent.get() {
+                self.wake.is(agent);
+            }
             let session = Arc::clone(&self.session);
             // Not awaited: the session may be starting a node, and the handshake must not wait for that.
             tokio::spawn(async move { session.lock().await.says().await });
@@ -507,7 +520,7 @@ fn json_type() -> ContentType {
 fn sent(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    away: &HashSet<MachineName>,
+    others: &Others,
     no_names: Vec<String>,
     answered: Option<Acked>,
     too_deep: bool,
@@ -515,7 +528,7 @@ fn sent(
 ) -> Answer {
     let all_bad = outcomes.iter().all(is_bad);
     let some_bad = !no_names.is_empty() || outcomes.iter().any(is_bad);
-    let mut lines = each_became(to, outcomes, away);
+    let mut lines = each_became(to, outcomes, others);
     lines.extend(no_names);
     if some_bad && !all_bad {
         lines.push("Do not send it to the others again.".into());
@@ -548,17 +561,27 @@ fn sent(
     }
 }
 
+/// What is known of those that a message goes to.
+struct Others {
+    /// The machines that are not connected.
+    away: HashSet<MachineName>,
+    /// The sessions here that nothing wakes.
+    unwoken: HashMap<SessionName, Unwoken>,
+}
+
 fn each_became(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    away: &HashSet<MachineName>,
+    Others { away, unwoken }: &Others,
 ) -> Vec<String> {
     let each = to.iter().zip(outcomes);
     each.map(|((name, _), copy)| {
         let machine = name.machine.as_ref();
+        let is_unwoken = machine.is_none() && unwoken.contains_key(&name.session);
         became(
             name,
             machine.filter(|machine| away.contains(*machine)),
+            is_unwoken,
             copy,
         )
     })
@@ -568,10 +591,12 @@ fn each_became(
 fn sent_to_all(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    away: &HashSet<MachineName>,
+    away: HashSet<MachineName>,
     missed: &[(MachineName, Missed)],
 ) -> Answer {
-    let mut lines = each_became(to, outcomes, away);
+    // It wakes nobody anyway, and says so.
+    let unwoken = HashMap::new();
+    let mut lines = each_became(to, outcomes, &Others { away, unwoken });
     if to.is_empty() {
         lines.push("Nobody got it: no other session runs on this machine.".into());
     }
@@ -611,9 +636,14 @@ fn sent_to_all(
 fn became(
     name: &SessionAddress,
     away: Option<&MachineName>,
+    is_unwoken: bool,
     Outcome { id, state, reason }: &Outcome,
 ) -> String {
     match state {
+        Sent::Delivered if is_unwoken => format!(
+            "{name}: delivered, but nothing wakes that session. It sees the message when it calls `inbox`, for \
+             example because its user asks it to, id {id}"
+        ),
         Sent::Delivered => format!("{name}: delivered, maybe not seen yet, id {id}"),
         Sent::Acked => format!("{name}: delivered, id {id}"),
         Sent::Queued => {
@@ -646,10 +676,34 @@ fn refused(reason: Option<Reason>) -> &'static str {
     }
 }
 
-fn sessions(name: &SessionName, others: &[(SessionName, Presence)]) -> Vec<String> {
+fn sessions(
+    name: &SessionName,
+    others: &[(SessionName, Presence)],
+    unwoken: &HashMap<SessionName, Unwoken>,
+) -> Vec<String> {
     let mut lines = vec![format!("You are {name}.")];
-    lines.extend(by_presence(others, |name| name.to_string()));
-    if others.is_empty() {
+    // Where the extension does not wake, the user may have chosen that.
+    if unwoken.get(name) == Some(&Unwoken::NoHook) {
+        lines.push(
+            "Nothing wakes you, because no hook of bark has reported: tell your user. \
+             docs/troubleshooting.md says what to do."
+                .into(),
+        );
+    }
+    let (never, others): (Vec<_>, Vec<_>) = others
+        .iter()
+        .cloned()
+        .partition(|(name, is)| *is == Presence::Running && unwoken.contains_key(name));
+    if !never.is_empty() {
+        let names: Vec<_> = never.iter().map(|(name, _)| name.to_string()).collect();
+        lines.push(format!(
+            "Nothing wakes these, they see a message when they call `inbox`: {}.",
+            names.join(", ")
+        ));
+    }
+    lines.extend(by_presence(&others, |name| name.to_string()));
+    let others = others.len() + never.len();
+    if others == 0 {
         lines.push("There is no other session on this machine.".into());
     }
     lines

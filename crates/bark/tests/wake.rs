@@ -16,7 +16,7 @@ use bark_testkit::wait::{poll_until, poll_until_for};
 use place::{BARK, Place, extension};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
-use server::{Server, listens, only_runs, sees};
+use server::{Server, listens, nothing_wakes, only_runs, sees};
 use standin::{StandIn, THREAD, calls};
 
 /// What Codex calls itself in the handshake.
@@ -142,7 +142,7 @@ fn an_extension_that_does_not_wake_is_asked_once_and_never_to_wake() {
         calls(&mut here, "who", &json!({}), Some(THREAD));
         sends(&mut api, "here", "1");
         std::thread::sleep(NEVER_YET);
-        only_runs(&mut api, "here");
+        nothing_wakes(&mut api, "here");
         let wake_asked = extension.got("wake --ask", Some(THREAD));
         assert_eq!(extension.asked(), vec![wake_asked; asks], "{case}");
         assert_eq!(extension.versions(), 1, "{case}");
@@ -332,7 +332,7 @@ fn a_session_without_an_extension_is_not_woken_and_works() {
     let mut api = other(&place);
     sends(&mut api, "here", "1");
     std::thread::sleep(NEVER_YET);
-    only_runs(&mut api, "here");
+    nothing_wakes(&mut api, "here");
     assert_eq!(elsewhere.versions(), 0);
     assert_eq!(here.inbox()["messages"][0]["text"], "1");
 }
@@ -374,7 +374,7 @@ fn a_session_that_was_not_woken_waits_again_and_one_whose_waking_is_off_waits_no
     extension.ends("wake", 3);
     sends(&mut api, "here", "3");
     asked(&extension, 4);
-    only_runs(&mut api, "here");
+    nothing_wakes(&mut api, "here");
     sends(&mut api, "here", "4");
     std::thread::sleep(NEVER);
     assert_eq!(extension.asked().len(), 4);
@@ -565,10 +565,10 @@ fn a_session_whose_calls_do_not_name_one_conversation_is_not_woken() {
         }
         calls(&mut here, "who", &json!({}), second);
         // From then on nobody is promised that a message wakes it, also before one comes.
-        only_runs(&mut api, "here");
+        nothing_wakes(&mut api, "here");
         sends(&mut api, "here", "1");
         std::thread::sleep(NEVER_YET);
-        only_runs(&mut api, "here");
+        nothing_wakes(&mut api, "here");
         let wake_asked = extension.got("wake --ask", Some(THREAD));
         assert_eq!(
             extension.asked(),

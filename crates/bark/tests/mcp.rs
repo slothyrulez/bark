@@ -408,14 +408,16 @@ impl Line {
     }
 
     /// The next request as it was written. Not the one by which a session says which agent program it is:
-    /// that comes at some moment after the handshake, and is answered here.
+    /// that comes at some moment after the handshake, and is answered here. Nor the question which sessions
+    /// nothing wakes, which comes before the answers of `who` and `send`.
     fn line(&mut self) -> String {
         loop {
             let line = self.raw();
-            if !matches!(serde_json::from_str(&line), Ok(Request::Agent(_))) {
-                return line;
+            match serde_json::from_str(&line) {
+                Ok(Request::Agent(_)) => self.say(&Reply::Noted),
+                Ok(Request::Unwoken) => self.say(&Reply::Unwoken(vec![])),
+                _ => return line,
             }
-            self.say(&Reply::Noted);
         }
     }
 
@@ -2291,6 +2293,8 @@ fn who_over(session: &mut Server, line: &mut Line) -> String {
         name: "web".parse().unwrap(),
         others: vec![],
     });
+    assert_eq!(line.any(), Request::Unwoken);
+    line.say(&Reply::Unwoken(vec![]));
     assert_eq!(line.any(), Request::Elsewhere);
     line.say(&Reply::Elsewhere(vec![]));
     session.line()
@@ -2605,4 +2609,58 @@ fn what_the_node_tells_after_a_list_wakes_the_session_again() {
     second.say(&mail());
     has_heard(&mut second);
     assert_eq!(extension.asked().len(), 3);
+}
+
+/// A session of Claude Code says at once that nothing wakes it, for the case that no hook comes. An older node
+/// does not know that, nor the question of others for it: all is as it was, and it is told no more. The next node
+/// hears it, and once that has said that a hook reported, no later one does.
+#[test]
+fn an_older_node_does_not_hear_again_that_nothing_wakes_a_session() {
+    let unknown = Reply::Failed(format!("{} (column 15)", bark_node::NOT_KNOWN));
+    let place = Place::new();
+    let (mut stub, mut web, mut line) = entered(&place);
+    let mut second = Line(BufReader::new(stub.watch.take().unwrap()));
+    let claim = Request::NothingWakes(bark_node::Unwoken::NoHook);
+    assert_eq!(second.hear(), claim);
+    second.say(&unknown);
+    let send = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
+        "params": {"name": "send", "arguments": {"to": "api", "text": "hello"}}});
+    web.write(&send.to_string());
+    let Request::Send { to, .. } = line.hear() else {
+        panic!("no send");
+    };
+    let id = to[0].1;
+    line.say(&Reply::Sent {
+        outcomes: vec![Outcome {
+            id,
+            state: Sent::Delivered,
+            reason: None,
+        }],
+        answered: None,
+        too_deep: false,
+    });
+    assert_eq!(line.any(), Request::Unwoken);
+    line.say(&unknown);
+    let said = format!("api: delivered, maybe not seen yet, id {id}");
+    assert_eq!(answer(&mut web), said);
+    assert!(is_quiet(&mut second));
+
+    let comes_back = |stub: &Stub| {
+        let (mut line, before) = stub.enter("web");
+        assert_eq!(before.as_deref(), Some("web"));
+        assert_eq!(line.hear(), Request::Who);
+        line.say(&Reply::Who {
+            name: "web".parse().unwrap(),
+            others: vec![],
+        });
+        (line, Line(BufReader::new(stub.accept())))
+    };
+    drop((line, second));
+    let (line, mut second) = comes_back(&stub);
+    assert_eq!(second.hear(), claim);
+    second.say(&Reply::Noted);
+    assert!(is_quiet(&mut second));
+    drop((line, second));
+    let (_line, mut second) = comes_back(&stub);
+    assert!(is_quiet(&mut second), "it knows that hooks run");
 }

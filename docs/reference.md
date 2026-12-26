@@ -30,7 +30,7 @@ History: 26 steps since 2026-12-24 10:18:03, whole when checked just now
 
 Mailboxes:
   api (Claude Code): a message wakes it, 0 unread, 1 waiting for an acknowledgement
-  web (Codex): running
+  web (Codex): running, nothing wakes it
 
 Queued:
   for tests@laptop: 1 message, since 5 min ago
@@ -446,7 +446,8 @@ Not running, messages wait for them: tests@laptop.
 | | |
 |---|---|
 | A message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: whether it hears of the message then or when it is done is up to its agent program |
-| Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it: at its next prompt |
+| Nothing wakes these, they see a message when they call `inbox` | when it looks there, for example because its user asks it to. [Why, and what to do](troubleshooting.md#nothing-wakes-my-session) |
+| Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it, and is not certain of that: at its next prompt, or when it calls `inbox` |
 | Not running, messages wait for them | when it is open again |
 
 ### `send`
@@ -532,6 +533,13 @@ You are shop.
 ```
 send {"to": "api", "text": "Which fields does /login return now?"}
 api: delivered, maybe not seen yet, id 085a86cb-2e58-460b-a66a-dd28d5169d6e
+```
+
+If nothing wakes that session, `send` says so, and who can help: its user.
+
+```
+send {"to": "docs", "text": "Is the page on /login done?"}
+docs: delivered, but nothing wakes that session. It sees the message when it calls `inbox`, for example because its user asks it to, id 5f0c7d52-3e0b-4c39-9d3c-0b1f5f6c1c11
 ```
 
 **To another machine.** If that is off, the message waits, for up to 30 days.

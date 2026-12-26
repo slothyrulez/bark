@@ -9,7 +9,7 @@ use bark_node::{
 use jiff::Timestamp;
 use serde::Serialize;
 
-use crate::report::{Done, ask_if_running, print, version};
+use crate::report::{Done, ask_if_running, print, unwoken, version};
 
 const VERSION: u32 = 1;
 
@@ -40,6 +40,9 @@ struct Mailbox {
     id: Option<String>,
     name: SessionName,
     state: &'static str,
+    /// Only with `running`, and only where it is certain.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    nothing_wakes: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     session: Option<String>,
     /// Which agent program its last session was, in bark's word for it.
@@ -141,7 +144,7 @@ pub fn status() -> Done {
     show(Some(Now {
         node_version: version(),
         last_step,
-        mailboxes: mailboxes(&status, &processes),
+        mailboxes: mailboxes(&status, &processes, &unwoken()),
         machines: machines(&status),
         queued: queued(&status),
     }))
@@ -181,7 +184,11 @@ fn show<T: Serialize>(content: Option<T>) -> Done {
     print(&(serde_json::to_string(&document)? + "\n"))
 }
 
-fn mailboxes(status: &Status, processes: &[(SessionName, Process)]) -> Vec<Mailbox> {
+fn mailboxes(
+    status: &Status,
+    processes: &[(SessionName, Process)],
+    unwoken: &[SessionName],
+) -> Vec<Mailbox> {
     let process = |name| {
         let found = processes.iter().find(|(mailbox, _)| mailbox == name);
         found.map(|(_, process)| *process)
@@ -196,6 +203,7 @@ fn mailboxes(status: &Status, processes: &[(SessionName, Process)]) -> Vec<Mailb
                 Presence::Running => "running",
                 Presence::Listening => "listening",
             },
+            nothing_wakes: *presence == Presence::Running && unwoken.contains(&load.name),
             session: load.conversation.clone(),
             agent: load.agent.clone(),
             unread: load.unread,

@@ -217,6 +217,14 @@ pub fn only_runs(session: &mut Server, names: &str) {
     });
 }
 
+/// Waits until the session sees that nothing wakes `names`.
+pub fn nothing_wakes(session: &mut Server, names: &str) {
+    let never = format!("Nothing wakes these, they see a message when they call `inbox`: {names}.");
+    poll_until("the session to be one that nothing wakes", || {
+        sees(session, &never)
+    });
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();

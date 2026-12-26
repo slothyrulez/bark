@@ -1,5 +1,6 @@
 //! The MCP server of one session. It keeps nothing but a connection to the node.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 use bark_node::{
     AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
-    unexpected,
+    Unwoken, unexpected,
 };
 use tokio::sync::Mutex;
 use tokio::time::sleep;
@@ -51,7 +52,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     // `claude -p` gets a mailbox when it calls a tool. Before, it could take the one of a session that
     // is closed now.
     if is_interactive() {
-        tokio::spawn(stay(Arc::clone(&session)));
+        tokio::spawn(stay(Arc::clone(&session), Arc::clone(&seen)));
     }
     let served = tools::serve(session, went_on, said, Arc::clone(&seen)).await;
     seen.end().await;
@@ -63,9 +64,11 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// It does not wait for the handshake, which may come seconds later: until it has entered, nobody can
 /// wake the session or write to it, and a message to everybody passes it by.
-async fn stay(session: Arc<Mutex<Session>>) {
+async fn stay(session: Arc<Mutex<Session>>, seen: Arc<wake::Seen>) {
     loop {
-        watch(&session).await.closed().await;
+        let mut node = watch(&session).await;
+        seen.says_that_no_hook_came(&mut node).await;
+        node.closed().await;
         sleep(AGAIN).await;
     }
 }
@@ -261,6 +264,19 @@ impl Session {
         Ok(reply)
     }
 
+    /// The sessions that nothing wakes. None from a node that is too old to say it, or that does not answer.
+    async fn unwoken(&mut self) -> HashMap<SessionName, Unwoken> {
+        match self.ask(&Request::Unwoken, || false).await {
+            Ok(Reply::Unwoken(all)) => all.into_iter().collect(),
+            Err(Failure::Moved { to, .. }) => {
+                // The next call tells the agent.
+                self.moved = Some(to);
+                HashMap::new()
+            }
+            _ => HashMap::new(),
+        }
+    }
+
     /// The first handshake has come. A session that entered before it has a mailbox that does not say
     /// yet which agent program it is: the node hears it now, over the connection that has the mailbox.
     /// Whatever the node answers: an older one says that it does not know the request, and reads on.
@@ -318,7 +334,10 @@ fn known(reply: Reply, asked: bool) -> Result<Reply, Failure> {
 
 /// Not `Inbox`: it notes what it has listed.
 fn only_reads(request: &Request) -> bool {
-    matches!(request, Request::Who | Request::Elsewhere)
+    matches!(
+        request,
+        Request::Who | Request::Elsewhere | Request::Unwoken
+    )
 }
 
 async fn moved_to() -> Option<String> {

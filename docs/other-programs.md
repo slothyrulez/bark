@@ -5,7 +5,8 @@ bark, and never show what a message says.
 
 - **`running`** is `false` when bark is not running. That is no error. `node_version` is which bark runs then.
 - **`mailboxes`** have an `id`, a text that stays when the `name` changes. `state` is `listening` (a message wakes the
-  session), `running` or `away`. `unread` are the messages that the agent has not listed, `waiting` all that it has not
+  session), `running` or `away`. `nothing_wakes` is `true` for one that is `running` and that nothing wakes, and is left out
+  where bark is not certain of that ([why](troubleshooting.md#nothing-wakes-my-session)). `unread` are the messages that the agent has not listed, `waiting` all that it has not
   acknowledged. `process` is the Claude Code session: its `pid`, and when it `started`, in clock ticks since the computer
   did (field 22 of `/proc/<pid>/stat`), or on a Mac in seconds since 1970. `session` is the id that the last session in it
   had in Claude Code, also when it is `away`. Bark did not verify it, and the same one may be in two folders. `agent` is
