@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for secrets.sh and its place in the push hook, in small repositories of their own. The gates
+# Tests for secrets.sh, the push hook and `make hooks`, in small repositories of their own. The gates
 # are a stub there. The keys are made up when it runs, so that none is in this file.
 #   scripts/secrets-test.sh
 set -uo pipefail
@@ -10,6 +10,8 @@ work=$(mktemp -d "$root/.scratch/secrets-test.XXXXXX")
 fails=0
 trap 'rm -rf "$work"' EXIT
 
+# The one that `make hooks` needs. In the small repositories `make` is the stub.
+real_make=$(command -v make)
 mkdir "$work/bin"
 printf '#!/bin/sh\necho "the gates run"\n' > "$work/bin/make"
 chmod +x "$work/bin/make"
@@ -26,11 +28,12 @@ new() { # a repository that was pushed once, with the hook
   mkdir scripts .githooks
   cp "$root/scripts/secrets.sh" scripts/ 2>/dev/null
   cp "$root/.githooks/pre-push" .githooks/
+  cp "$root/Makefile" .
   echo one > a.txt
   git add . && git commit -q -m base
   git remote add origin "$repo/remote"
   git push -q origin main 2>/dev/null
-  git config core.hooksPath .githooks
+  "$real_make" -s hooks > "$repo/hooks.txt" 2>&1 || { echo "FAIL make hooks"; cat "$repo/hooks.txt"; exit 1; }
 }
 add() { echo "$2" >> "$1"; git add "$1"; git commit -q -m "${3:-a change}"; }
 words() { printf '%s\n' "# private" "" "Zebra" "me@zebra.example" > "$repo/words"; git config bark.privateWords "$repo/words"; }
@@ -142,5 +145,44 @@ refused "the list of words is gone" "cannot read"
 new; add a.txt two; mkdir "$repo/few"; for t in git sh bash env sed grep cat mktemp rm tr dirname mkdir mv tee; do ln -s "$(command -v $t)" "$repo/few/$t"; done
 ln -s "$work/bin/make" "$repo/few/make"
 PATH="$repo/few" refused "gitleaks is not installed" "gitleaks"
+
+says() { # name, what is true
+  if "${@:2}"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi
+}
+ran() { [ -e "$repo/ran" ]; }
+not() { ! "$@"; }
+theirs() { # a branch of somebody else, with programs where hooks are looked for
+  git switch -q -c theirs
+  for file in .githooks/post-checkout .githooks/pre-push scripts/secrets.sh; do
+    printf '#!/bin/sh\ntouch "%s"\n' "$repo/ran" > "$file"; chmod +x "$file"
+  done
+  git add . && git commit -q -m theirs && git switch -q main; rm -f "$repo/ran"
+}
+
+new; theirs; git switch -q theirs
+says "a branch that is looked at runs nothing" not ran
+git branch -q mine main; git switch -q mine; add a.txt two; git switch -q theirs
+pushes "another branch is pushed from there" mine
+says "...with nothing of theirs" not ran
+
+new; git config core.hooksPath .githooks; "$real_make" -s hooks >/dev/null 2>&1; theirs; git switch -q theirs
+says "make hooks takes the old setting away" not ran
+
+new; echo "# more" >> .githooks/pre-push; git commit -qam "a new hook"
+out=$(git push origin main 2>&1)
+says "a hook that is older than the file says so" test "${out#*make hooks}" != "$out"
+"$real_make" -s hooks >/dev/null 2>&1; add a.txt two; out=$(git push origin main 2>&1)
+says "...and not after make hooks" test "${out#*make hooks}" = "$out"
+
+new; echo "echo mine" > .git/hooks/pre-push
+says "a hook of somebody else stays" not "$real_make" -s hooks 2>/dev/null
+says "...as it is" test "$(cat .git/hooks/pre-push)" = "echo mine"
+
+new; mkdir "$repo/all"; printf '[core]\n\thooksPath = %s\n' "$repo/all" > "$repo/global"
+GIT_CONFIG_GLOBAL="$repo/global" says "a folder for the hooks of all repositories gets none" not "$real_make" -s hooks 2>/dev/null
+says "...and is as it was" test -z "$(ls "$repo/all")"
+
+new; git worktree add -q "$repo/second" -b second 2>/dev/null; cd "$repo/second" || exit 1; add a.txt "$(a_key)"
+refused "a second working copy has the hook too" "a secret" second
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }

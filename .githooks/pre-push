@@ -2,6 +2,9 @@
 # A search for secrets and the PR gates, enforced locally before every push.
 # Installed by `make hooks`. Skipping it (`git push --no-verify`) is for emergencies only.
 #
+# `make hooks` copies it and scripts/secrets.sh into git's own folder. So what a branch brings does not run at a
+# checkout, nor when another branch is pushed from there.
+#
 # It checks the commits being pushed, not whatever is on disk: when the
 # pushed commit is the checked-out one and the tree is clean, in place;
 # otherwise (uncommitted changes, another branch) in the gate worktree
@@ -15,6 +18,10 @@ head="$(git rev-parse HEAD)"
 # this repo instead.
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
+secrets="$(cd "$(dirname "$0")" && pwd)/bark-secrets.sh"
+if ! cmp -s "$0" "$top/.githooks/pre-push" || ! cmp -s "$secrets" "$top/scripts/secrets.sh"; then
+    echo "pre-push: this checkout has another hook than the one that runs. If you trust it, run: make hooks" >&2
+fi
 gate_dir="$top/target/gate-worktree"
 failed="$top/target/pre-push-failed.log"
 checked=""
@@ -57,7 +64,7 @@ while read -r _local_ref local_sha remote_ref _remote_sha; do
         *) continue ;;       # a deletion: nothing to check
     esac
     # First, and for each name: it is quick, and what is out stays out.
-    (cd "$top" && scripts/secrets.sh "$local_sha" "$2" "$remote_ref" </dev/null)
+    (cd "$top" && "$secrets" "$local_sha" "$2" "$remote_ref" </dev/null)
     # A tag is checked as the commit it names; one naming no commit has no code.
     commit="$(git -C "$top" rev-parse --quiet --verify "${local_sha}^{commit}")" || continue
     case " $checked " in *" $commit "*) continue ;; esac
