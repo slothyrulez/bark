@@ -61,7 +61,8 @@ $ bark log --last 1
 | `--check` | looks for damage in the history instead: `The history is whole. It has 26 steps since …` |
 | `--json` | [for other programs](other-programs.md) |
 
-`waits for the one before it` means: messages to one session keep their order, and an earlier one is held back.
+`waits for the one before it` means: messages of one session to one name on another machine keep their order, and an earlier
+one is held back. That may be an answer to a session that had the name before, and whose mailbox is full.
 
 ### `bark test`
 
@@ -689,9 +690,10 @@ send {"to": "tests@laptop", "text": "Does the branch new-form build there?"}
 tests@laptop: waits, because laptop is not connected now. bark sends it when laptop is back, id 735edc3a-f945-439d-beae-104c2d0bacdc
 ```
 
-**An answer.** The message that it answers is then done with, without an `ack`. Send it to the name that asked: it reaches
-that session also if its mailbox has another name by now, or if another session has the old one. After 20 answers in a row the
-next ones wake nobody, so that two agents do not go on for ever.
+**An answer.** The message that it answers is then done with, without an `ack`. Send it to the name that it is
+from: it reaches the session that sent it to you, also if its mailbox has another name by now, or if another session has the old
+one. The answer to a forwarded message goes to whoever passed it on. After 20 answers in a row the next ones wake nobody, so
+that two agents do not go on for ever.
 
 ```
 send {"to": "web", "text": "id, name and role.", "in_reply_to": "085a86cb-2e58-460b-a66a-dd28d5169d6e"}

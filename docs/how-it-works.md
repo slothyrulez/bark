@@ -58,7 +58,8 @@ that mail. If the old session does not come back, a new one gets its mailbox by 
   folder `web`, does not count as chosen. All programs that bark does not know, such as Hermes and OpenCode, count as one: the
   next session gets the mailbox also if it is of another such program.
 
-**An answer goes to the mailbox that asked**, whatever its name is by then. If that mailbox is gone, the name decides.
+**An answer goes to the mailbox that asked**, whatever its name is by then, for 30 days after the question ended. After that, or
+if that mailbox is gone, the name decides.
 
 If you move a session to the background with the left arrow, its mailbox goes along, and bark tells the agent. The old terminal
 only shows it from then on. If an agent uses bark from there again, it counts as another session of that folder.
