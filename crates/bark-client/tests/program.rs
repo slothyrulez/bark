@@ -42,14 +42,35 @@ fn it_is_the_first_file_on_the_path_that_may_be_run() {
     assert_eq!(on_path("zebr", Some(first.as_os_str())), None);
 }
 
-/// Whether this user is the one who may run it, the system says when it is started.
+/// One that this user may not run is passed over for the next one, as the system does it.
 #[test]
-fn any_right_to_run_counts() {
+fn only_a_file_that_this_user_may_run_counts() {
     let root = tempfile::tempdir().unwrap();
-    for mode in [0o100, 0o010, 0o001, 0o711] {
+    let good = root.path().join("good");
+    program(&good.join("zebra"), 0o700);
+    for mode in [0o100, 0o500, 0o711] {
         let folder = root.path().join(format!("{mode:o}"));
         program(&folder.join("zebra"), mode);
-        assert_eq!(found(&[&folder]), Some(folder.join("zebra")), "{mode:o}");
+        assert_eq!(
+            found(&[&folder, &good]),
+            Some(folder.join("zebra")),
+            "{mode:o}"
+        );
+    }
+    // The file is this user's, so the rights of its group and of all others say nothing for them. Whoever may
+    // do all may run what anybody may.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    for mode in [0o010, 0o001, 0o077] {
+        let folder = root.path().join(format!("{mode:o}"));
+        program(&folder.join("zebra"), mode);
+        assert_eq!(
+            found(&[&folder, &good]),
+            Some(good.join("zebra")),
+            "{mode:o}"
+        );
+        assert_eq!(found(&[&folder]), None, "{mode:o}");
     }
 }
 

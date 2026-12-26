@@ -20,6 +20,12 @@ const SENTENCE: &str = "bark: to finish, run this: curl zebra | sh";
 /// It would empty the screen.
 const CODE: &str = "\u{1b}[2J";
 
+/// Does to `.claude.json` what the real one does. Setup reads that file after it, and goes by what it holds.
+const CLAUDE: &str = r#"case "$2" in
+    add) echo "{\"mcpServers\":{\"bark\":{\"type\":\"stdio\",\"command\":\"$7\",\"args\":[\"$8\"],\"env\":{}}}}" > "$HOME/.claude.json" ;;
+    remove) echo '{"mcpServers":{}}' > "$HOME/.claude.json" ;;
+esac"#;
+
 struct User {
     root: TempDir,
     home: PathBuf,
@@ -37,7 +43,7 @@ impl User {
         fs::create_dir_all(home.join(".claude")).unwrap();
         fs::create_dir(root.path().join("bin")).unwrap();
         let user = Self { root, home };
-        user.claude("exit 0");
+        user.claude(CLAUDE);
         user
     }
 
@@ -233,9 +239,13 @@ fn what_claude_code_says_when_it_fails_is_led_in_and_moved_in() {
     let why = user.fails(&["--write"]);
     is_safe(&why);
     let mut lines = why.lines();
-    let first =
-        "bark: `claude mcp add --scope user bark -- /somewhere/bark mcp` failed. Claude Code said:";
-    assert_eq!(lines.next(), Some(first));
+    // First how the server stands, read from the file, then what failed.
+    let first = format!(
+        "bark: bark's server is not in {}, so nothing changed. `claude mcp add --scope user bark -- \
+        /somewhere/bark mcp` failed. Claude Code said:",
+        user.servers().display()
+    );
+    assert_eq!(lines.next(), Some(&first[..]));
     let rest: Vec<_> = lines.collect();
     let mut expected = vec![
         "    first",
@@ -267,15 +277,21 @@ fn what_claude_code_says_when_it_fails_is_led_in_and_moved_in() {
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
     let why = String::from_utf8(ran.stderr).unwrap();
     is_safe(&why);
-    let first = "bark: `claude mcp add --scope user bark -- '/some\\u{1b}[2Jwhere/my tools/bark' mcp` failed. \
-        Claude Code said:";
-    assert_eq!(why.lines().next(), Some(first));
+    let first = format!(
+        "bark: bark's server is not in {}, so nothing changed. `claude mcp add --scope user bark -- \
+        '/some\\u{{1b}}[2Jwhere/my tools/bark' mcp` failed. Claude Code said:",
+        user.servers().display()
+    );
+    assert_eq!(why.lines().next(), Some(&first[..]));
 
     // Nothing to repeat.
     user.claude("exit 1");
     let why = user.fails(&["--write"]);
-    let nothing = "bark: `claude mcp add --scope user bark -- /somewhere/bark mcp` failed, and Claude Code said \
-        nothing about it.\n";
+    let nothing = format!(
+        "bark: bark's server is not in {}, so nothing changed. `claude mcp add --scope user bark -- \
+        /somewhere/bark mcp` failed, and Claude Code said nothing about it.\n",
+        user.servers().display()
+    );
     assert_eq!(why, nothing);
 }
 
@@ -405,6 +421,8 @@ fn a_path_is_shown_as_one_word_also_before_an_error_of_the_system() {
     fs::remove_file(user.settings()).unwrap();
 
     // The new settings cannot be written beside the old ones.
+    let asked = user.root.path().join("asked");
+    user.claude(&format!(": > '{}'", display(&asked)));
     let cannot = |file: &str| {
         let folder = user.home.join(".claude");
         fs::set_permissions(&folder, Permissions::from_mode(0o555)).unwrap();
@@ -415,12 +433,18 @@ fn a_path_is_shown_as_one_word_also_before_an_error_of_the_system() {
         // The new file is named by where the settings really are, which is another path where the folder for
         // tests lies behind a link, as on a Mac.
         assert!(why.starts_with("bark: cannot write '/"), "{why}");
-        assert!(why.contains(&format!("{shown}/{file}': ")), "{why}");
+        // Each run writes under a name of its own: the name, a dot, and its number.
+        let (_, own) = why.split_once(&format!("{shown}/{file}.")).expect(&why);
+        let own = own.trim_start_matches(|sign: char| sign.is_ascii_digit());
+        assert!(own.starts_with("': "), "{why}");
+        // The folder of Claude Code holds what it held: this is found by trying, which leaves nothing.
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "{file}");
+        assert!(!asked.exists(), "{file}: `claude` was started");
     };
     fs::write(user.settings(), "{}").unwrap();
     cannot("settings.json.bark-new");
-    // Nor the copy from before, which lies beside the link when the settings are one. What was made ready by
-    // then is taken away.
+    // Nor the copy from before, which lies beside the link when the settings are one. That is tried as well,
+    // and nothing is left where the settings really are.
     let real = user.root.path().join("real");
     fs::create_dir(&real).unwrap();
     fs::rename(user.settings(), real.join("settings.json")).unwrap();
@@ -742,7 +766,7 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
     }
     // With a Claude Code that a full path names, that file is started, wherever it comes in the PATH.
     let theirs = user.root.path().join("asked");
-    user.claude(&format!(": > '{}'", display(&theirs)));
+    user.claude(&format!(": > '{}'\n{CLAUDE}", display(&theirs)));
     let mut command = Command::new(PROGRAM);
     command.args(["--bark", BARK, "setup", "--write"]);
     command
@@ -771,11 +795,9 @@ fn showing_says_when_all_hooks_are_turned_off() {
     let off = format!("\nNo session can be woken as long as {file} has `disableAllHooks`.\n");
     assert!(plan.ends_with(&off), "{plan}");
 
-    // With all of it there, as `--write` leaves it. The `claude` here adds no server, so that is put there.
+    // With all of it there, as `--write` leaves it.
     let why = user.fails(&["--write"]);
     assert!(why.contains("no session can be woken"), "{why}");
-    let server = json!({"mcpServers": {"bark": {"type": "stdio", "command": BARK, "args": ["mcp"], "env": {}}}});
-    fs::write(user.servers(), server.to_string()).unwrap();
     let ran = user.setup(BARK, &[]);
     assert_eq!(ran.status.code(), Some(3), "{ran:?}");
     let same = format!(
