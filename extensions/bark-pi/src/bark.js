@@ -66,9 +66,9 @@ export default function (pi) {
       waiter = own;
       let said = "";
       own.stdout.setEncoding("utf8").on("data", (part) => {
-        const isWhole = said.includes("\n");
         said += part;
-        if (own !== waiter || isWhole || !said.includes("\n")) return;
+        // It says one line, and maybe only when it has been ended already.
+        if (own !== waiter || !said.includes("\n")) return;
         timer = setTimeout(tell, first, said.slice(0, said.indexOf("\n")));
       });
       const ended = (code) => {

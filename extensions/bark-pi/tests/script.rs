@@ -113,9 +113,15 @@ impl Pi {
 
     #[track_caller]
     fn runs_with(&self, does: &str, args: &str, bark: &str, typed: u32) -> String {
+        self.runs_after(50, does, args, bark, typed)
+    }
+
+    /// With this pause before the first line of a session.
+    #[track_caller]
+    fn runs_after(&self, first: u32, does: &str, args: &str, bark: &str, typed: u32) -> String {
         let mut text = include_str!("../src/bark.js").replace("/the/path/of/bark", bark);
         for (from, to) in [
-            ("FIRST = 1_000;", "FIRST = 50;".to_owned()),
+            ("FIRST = 1_000;", format!("FIRST = {first};")),
             ("TYPED = 10_000;", format!("TYPED = {typed};")),
             ("LOOK = 1_000;", "LOOK = 20;".to_owned()),
             ("PAUSE = 60_000;", "PAUSE = 400;".to_owned()),
@@ -321,6 +327,73 @@ is("session_shutdown", ctx);
 "#;
     let pi = Pi::new().says("bark: a line\n");
     pi.runs_with(does, "", &pi.bark(), 1_000);
+}
+
+/// pi may need a moment between the start of the session and the prompt that it was started with. What bark says
+/// comes first then, and still waits.
+#[test]
+fn the_first_line_of_a_session_leaves_time_for_a_prompt() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+const ctx = session("an-id", "tui");
+is("session_start", ctx);
+await until("the line", () => log().length === 1);
+await pause(500);
+same(sent, []);
+await is("input", ctx);
+await pause(2_500);
+same(sent, []);
+is("session_shutdown", ctx);
+"#;
+    let pi = Pi::new().says("bark: a line\n");
+    pi.runs_after(2_000, does, "", &pi.bark(), 20_000);
+}
+
+/// It goes into the turn that runs, and no other one comes of it.
+#[test]
+fn what_is_typed_in_a_turn_holds_no_line_back() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+const ctx = session("an-id", "tui");
+idle = false;
+is("session_start", ctx);
+await is("agent_start", ctx);
+await is("input", ctx);
+idle = true;
+const begun = Date.now();
+await is("agent_settled", ctx);
+await until("a turn", () => sent.length === 1);
+if (Date.now() - begun > 10_000) throw new Error("late");
+is("session_shutdown", ctx);
+"#;
+    let pi = Pi::new().says("bark: a line\n");
+    pi.runs_with(does, "", &pi.bark(), 20_000);
+}
+
+/// Mail may come just when a turn starts. bark was not told that pi has it, so the next one that waits says it.
+#[test]
+fn a_line_of_one_that_was_ended_starts_no_turn() {
+    if !has_node() {
+        return;
+    }
+    let pi = Pi::new();
+    let late = "#!/bin/sh\necho start >> \"$LOG\"\nread -r word\necho 'bark: late'\necho end >> \"$LOG\"\n";
+    write_program(&pi.path("bin/bark-pi"), late);
+    let does = r#"
+const ctx = session("an-id", "tui");
+is("session_start", ctx);
+await logged("start");
+await is("agent_start", ctx);
+await logged("start", "end");
+await pause(300);
+same(sent, []);
+is("session_shutdown", ctx);
+"#;
+    pi.runs(does, "");
 }
 
 /// As while pi makes the conversation shorter: no turn starts or ends then.
