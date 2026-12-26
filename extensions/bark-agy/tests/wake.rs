@@ -151,20 +151,19 @@ impl Woken {
     /// input.
     #[track_caller]
     fn hook_of(&self, args: &[&str], input: Stdio) -> String {
-        let turn = self.home("turn");
-        fs::write(&turn, window::turn()).unwrap();
         // In a shell of its own: without that, `dash` takes the file for its own input meanwhile.
-        let mut window = self.with(self.place.program(Path::new("sh")));
-        window
-            .args([
-                "-c",
-                "(exec \"$0\" hook < \"$HOME/turn\"); exit $?",
-                PROGRAM,
-            ])
-            .args(args)
-            .stdin(input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let script = "(exec \"$0\" hook < \"$HOME/turn\"); exit $?";
+        let mut window = self.place.program(Path::new("sh"));
+        window.args(["-c", script, PROGRAM]).args(args).stdin(input);
+        self.hook_below(window)
+    }
+
+    /// What the hook answers that this program starts, with `turn` for its input.
+    #[track_caller]
+    fn hook_below(&self, window: Command) -> String {
+        fs::write(self.home("turn"), window::turn()).unwrap();
+        let mut window = self.with(window);
+        window.stdout(Stdio::piped()).stderr(Stdio::piped());
         window::answered(&output(window.spawn().unwrap()))
     }
 
@@ -315,7 +314,6 @@ fn the_hook_asks_only_at_the_start_of_a_turn_of_the_user_and_only_when_waking_is
     assert!(!it.windows().exists());
 }
 
-/// The agent may run it unasked, a person may, and it may be told anything.
 /// `agy -p` cannot ask its user whether the agent may run a command. It refuses that, and then prints no answer at
 /// all to the script that waits for one.
 #[test]
@@ -372,6 +370,28 @@ fn whoever_has_no_terminal_for_its_input_is_not_asked() {
     }
 }
 
+/// A program may write over what it was started with. When the system cuts that short, nobody can tell any more
+/// whether it was started for a script.
+#[cfg(target_os = "linux")]
+#[test]
+fn whoever_does_not_show_what_it_was_started_with_is_not_asked() {
+    let it = Woken::new();
+    let window = |title: &str| {
+        let hook = r#"exec "$0" hook < "$HOME/turn""#;
+        let script = format!("{title} system 'sh', '-c', '{hook}', $ARGV[0]; exit $? >> 8");
+        let mut window = it.place.program(Path::new("perl"));
+        window.args(["-e", &script, PROGRAM]).stdin(terminal());
+        // The place for a title goes on over the variables, and the system shows no more than one page of it.
+        window.env("LONG", "a".repeat(9000));
+        window
+    };
+    assert_eq!(it.hook_below(window("$0 = 'x' x 20000;")), NOTHING);
+    assert_eq!(it.noted(), 0);
+    // The same one is asked when it shows that.
+    assert_eq!(it.hook_below(window("")), asks());
+}
+
+/// The agent may run it unasked, a person may, and it may be told anything.
 #[test]
 fn here_keeps_only_what_was_asked_for_and_only_the_way_to_this_computer() {
     let it = Woken::new();

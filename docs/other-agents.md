@@ -103,9 +103,9 @@ Then a message starts a turn in an idle window of Antigravity, as in Claude Code
   ends. bark keeps it on this computer, in a file that only your user can read, and sends it nowhere else.
 
 Start the windows that are open again. At its first prompt, bark asks the agent of each window to run `bark-agy here`, and
-Antigravity asks you whether it may. If you say no, bark does not ask again in that window, and does not wake it. To say yes for
-all windows, allow that command in Antigravity, with the path that it shows. A window is woken only after it has called one of
-bark's tools: before that it has no mailbox.
+Antigravity asks you whether it may. If you say no, Antigravity ends that turn: type your prompt again. bark does not ask again
+in that window, and does not wake it. To say yes for all windows, allow that command in Antigravity, with the path that it
+shows. A window is woken only after it has called one of bark's tools: before that it has no mailbox.
 
 `bark-agy setup --write --no-wake` turns it off at once, whatever else is wrong, and deletes the tokens.
 
