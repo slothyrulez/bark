@@ -18,6 +18,10 @@
   session writes only in its own name. But one that can run commands runs them as you, so it can also write in the name of
   another session on that machine.
 - It cannot stop an agent from believing what it reads. It says where a text is from, not whether it is true.
+- **A message can start a turn in an idle session**, in Claude Code and in Codex, and that turn is on your account. Only what runs
+  as your user on this computer, and the machines that you have paired, can send one. After 20 answers in a row the next ones wake
+  nobody, so that two agents do not answer each other for ever. A new message, which answers none, starts that count again. For
+  Codex, `bark-codex setup --write --no-wake` turns waking off.
 - Anybody who can reach the port for invites can spoil an open invite. They cannot pair. You invite again.
 
 `bark log` shows what happened to each message in the last 30 days, never what it said. bark also keeps a history of these

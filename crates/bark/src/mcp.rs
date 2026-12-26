@@ -12,12 +12,12 @@ use bark_node::{
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
-use crate::background::{self, window};
-use crate::claude::{conversation, is_interactive};
+use crate::starter;
 
 mod arrival;
 mod shown;
 mod tools;
+mod wake;
 
 /// How long the node may take to start.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -28,29 +28,29 @@ type Said = Arc<OnceLock<Option<AgentName>>>;
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    let folder = match std::env::var_os("CLAUDE_PROJECT_DIR") {
-        Some(folder) => folder.into(),
-        None => std::env::current_dir()?,
-    };
     let went_on = Arc::new(AtomicBool::new(false));
     let said = Said::default();
+    let seen = Arc::new(wake::Seen::default());
     let session = Arc::new(Mutex::new(Session {
         folders: Folders::locate(|name| std::env::var_os(name))?,
         program: std::env::current_exe()?,
-        folder,
+        folder: starter::folder()?,
         name: None,
         moved: None,
         went_on: Arc::clone(&went_on),
         agent: Arc::clone(&said),
+        wake: Arc::clone(&seen),
         used_after: None,
         client: None,
     }));
     // `claude -p` gets a mailbox when it calls a tool. Before, it could take the one of a session that
     // is closed now.
-    if is_interactive() {
+    if starter::is_interactive() {
         tokio::spawn(stay(Arc::clone(&session)));
     }
-    tools::serve(session, went_on, said).await
+    let served = tools::serve(session, went_on, said, Arc::clone(&seen)).await;
+    seen.end().await;
+    served
 }
 
 /// Keeps the session in its mailbox, before it calls a tool and after the node was started again.
@@ -60,33 +60,51 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 /// wake the session or write to it, and a message to everybody passes it by.
 async fn stay(session: Arc<Mutex<Session>>) {
     loop {
-        // Nobody works here any more, and other sessions would write to nobody.
-        let moved_to = moved_to().await;
-        if moved_to.is_some() && moved_to != session.lock().await.used_after {
-            sleep(Duration::from_secs(30)).await;
-            continue;
+        watch(&session).await.closed().await;
+        sleep(AGAIN).await;
+    }
+}
+
+/// Before a session without a mailbox tries again by itself. When a call of it got one meanwhile, that is sooner.
+const PAUSE: Duration = Duration::from_secs(30);
+/// After the connection was lost.
+const AGAIN: Duration = Duration::from_secs(1);
+
+/// Waits until the session is in its mailbox, and gives a connection to the node that is not the one of the
+/// session: that one is in use during calls.
+async fn watch(session: &Mutex<Session>) -> Client {
+    // From before it tries, so that no mailbox is missed.
+    let mut entered = session.lock().await.wake.enters();
+    loop {
+        if let Some(node) = enters(session).await {
+            return node;
         }
-        let node = {
-            let mut session = session.lock().await;
-            let entered = match session.ask(&Request::Who, || false).await {
-                Ok(_) => true,
-                Err(Failure::Moved { to, .. }) => {
-                    session.moved = Some(to);
-                    true
-                }
-                Err(_) => false,
-            };
-            // A connection of its own, because the other one is in use during calls.
-            match entered {
-                true => Client::connect(&session.folders).await.ok(),
-                false => None,
-            }
-        };
-        match node {
-            Some(node) => node.closed().await,
-            None => sleep(Duration::from_secs(30)).await,
+        tokio::select! {
+            _ = entered.changed() => {}
+            () = sleep(PAUSE) => {}
         }
-        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// `None` if the session has no mailbox now, or if it moved away.
+async fn enters(session: &Mutex<Session>) -> Option<Client> {
+    // Nobody works here any more then, and other sessions would write to nobody.
+    let moved_to = moved_to().await;
+    let mut session = session.lock().await;
+    if moved_to.is_some() && moved_to != session.used_after {
+        return None;
+    }
+    let entered = match session.ask(&Request::Who, || false).await {
+        Ok(_) => true,
+        Err(Failure::Moved { to, .. }) => {
+            session.moved = Some(to);
+            true
+        }
+        Err(_) => false,
+    };
+    match entered {
+        true => Client::connect(&session.folders).await.ok(),
+        false => None,
     }
 }
 
@@ -146,6 +164,8 @@ struct Session {
     went_on: Arc<AtomicBool>,
     /// Shared, because the handshake does not wait for `Session` either.
     agent: Said,
+    /// Hears when the session has got a mailbox.
+    wake: Arc<wake::Seen>,
     /// The job to which its session had moved when it last got a mailbox. So somebody uses it again.
     used_after: Option<String>,
     client: Option<Client>,
@@ -252,11 +272,14 @@ impl Session {
 
     async fn enter(&mut self) -> Result<(Client, SessionName), ClientError> {
         let mut client = Client::connect_or_start(&self.folders, &self.program, PATIENCE).await?;
-        let window = tokio::task::spawn_blocking(window).await.ok().flatten();
+        let window = tokio::task::spawn_blocking(starter::window)
+            .await
+            .ok()
+            .flatten();
         let enter = Request::Enter {
             folder: self.folder.clone().into(),
             before: self.name.clone(),
-            conversation: conversation(),
+            conversation: starter::conversation(),
             window,
             // If the handshake comes later, `says` tells this node.
             agent: self.agent.get().cloned().flatten(),
@@ -271,6 +294,7 @@ impl Session {
         };
         self.used_after = moved_to().await;
         self.name = Some(name.clone());
+        self.wake.entered();
         Ok((client, name))
     }
 }
@@ -296,7 +320,7 @@ fn only_reads(request: &Request) -> bool {
 }
 
 async fn moved_to() -> Option<String> {
-    let moved_to = tokio::task::spawn_blocking(background::moved_to).await;
+    let moved_to = tokio::task::spawn_blocking(starter::moved_to).await;
     moved_to.ok().flatten()
 }
 

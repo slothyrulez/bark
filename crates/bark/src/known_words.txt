@@ -313,6 +313,7 @@ passes
 path
 peer
 permission
+pi
 pipe
 place
 plain
@@ -384,6 +385,7 @@ speak
 standard
 start
 started
+starter
 starts
 stat
 state
@@ -427,7 +429,9 @@ tools
 tracks
 trailing
 transport
+turn
 turned
+turns
 two
 type
 u
@@ -457,6 +461,7 @@ wait
 waiting
 waits
 wakes
+waking
 was
 way
 were
