@@ -81,13 +81,14 @@ Update all paired machines together if the release says that the link has change
 With the place of your bark, if it is another one:
 
 ```
-bark setup --remove          # out of Claude Code
-bark setup codex --remove    # out of Codex, if you put it there
-bark setup agy --remove      # out of Antigravity, if you put it there
+bark setup --remove          # out of Claude Code, Codex and Antigravity
 bark service --remove        # if it runs as a service
 pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
 rm ~/.local/bin/bark ~/.local/bin/bark-claude ~/.local/bin/bark-codex ~/.local/bin/bark-agy
 ```
+
+If the first line says that something of bark is still there, mend that before you delete the programs: nothing else takes it
+out.
 
 Your messages and keys stay in `~/.local/share/bark` and `~/.config/bark`. Remove those folders too if you want them gone. The
 pairings are gone with them.

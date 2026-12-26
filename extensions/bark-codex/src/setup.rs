@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use bark_client::shown::{self, path, said, visible};
 use bark_client::{
-    Answer, NotRead, Unanswered, ask, is_version, on_path, read_file, same_program, state_fits,
+    Answer, NOT_INSTALLED, NOTHING_TO_DO, NotRead, Unanswered, ask, is_version, on_path, read_file,
+    same_program, state_fits,
 };
 use serde_json::{Map, Value};
 
@@ -36,6 +37,9 @@ const MOST: usize = 16 * 1024;
 /// No file of Codex is as long as this.
 const LONGEST: u64 = 64 * 1024 * 1024;
 
+/// What setup says of a Codex that it does not find.
+const ABSENT: &str = "`codex` is not on the PATH";
+
 /// The entry named `bark` among the servers of Codex.
 #[derive(PartialEq)]
 enum Server {
@@ -47,39 +51,36 @@ enum Server {
     Current {
         enabled: bool,
     },
+    /// Not bark's: another program, or bark with other arguments.
+    Other,
 }
 
-/// What setup says, and whether that is that all is as it would make it.
+/// What the user's own file has under the name `bark`.
+#[derive(PartialEq)]
+enum Holds {
+    Nothing,
+    /// The same entry that `codex mcp get` shows as bark's, of whichever bark.
+    Barks,
+    Other,
+}
+
+/// What setup says, and the number that it ends with. The number tells bark which of the answers that are no fault
+/// it is.
 pub struct Said {
     pub text: String,
-    pub same: bool,
+    pub code: u8,
 }
 
 impl Said {
-    fn change(text: String) -> Self {
-        Self { text, same: false }
-    }
-
-    fn same(text: String) -> Self {
-        Self { text, same: true }
+    fn done(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self { text, code: 0 }
     }
 }
-
-/// There is no Codex on this computer. A fault only for whoever wants to change something in it.
-#[derive(Debug)]
-pub struct NotInstalled;
-
-impl std::fmt::Display for NotInstalled {
-    fn fmt(&self, to: &mut std::fmt::Formatter) -> std::fmt::Result {
-        to.write_str("`codex` is not on the PATH. Is Codex installed?")
-    }
-}
-
-impl std::error::Error for NotInstalled {}
 
 /// Takes bark out of Codex, and says what came of it. With a bark only if somebody named one: the entry goes
 /// whichever bark it starts.
-pub fn remove(program: Option<&Path>) -> Result<String> {
+pub fn remove(program: Option<&Path>) -> Result<Said> {
     if let Some(program) = program {
         // bark always names itself, so the way without a bark is said as it can be typed.
         let why = |error| {
@@ -88,34 +89,103 @@ pub fn remove(program: Option<&Path>) -> Result<String> {
         checked(program).map_err(why)?;
     }
     let place = place()?;
-    let agent = self::program()?;
+    let settings = settings(place.as_deref())?;
+    let file = path(&settings);
+    let held = || {
+        holds(&settings).map_err(|why| {
+            format!("{file} {why}, so bark cannot tell whether its server is in Codex")
+        })
+    };
+    // It names what stays. Nobody hears of it otherwise, and whoever deletes bark wants to be done with it.
+    let other = format!(
+        "The server `bark` in {file} is not bark's and stays: take it out by hand if it shall go.\n"
+    );
+    let Some(agent) = self::program() else {
+        // Only Codex takes its server out. Without it, whoever wants to be rid of bark must hear what is left, and
+        // where: the user's own file says it.
+        let none = format!("bark is not in Codex: {file} has nothing of bark, and {ABSENT}.\n");
+        return match held().map_err(|why| format!("{why}: {ABSENT}"))? {
+            Holds::Barks => Err(format!(
+                "bark's server is still in {file}: bark finds no Codex to take it out, {ABSENT}"
+            )
+            .into()),
+            // bark does not show what is said with this number.
+            Holds::Nothing => Ok(Said {
+                text: none,
+                code: NOT_INSTALLED,
+            }),
+            Holds::Other => Ok(Said::done(none + &other)),
+        };
+    };
+    // Codex answers with somebody else's. The user's own file may have it, or not: then another file does.
+    let named = |held: &Holds| match held {
+        Holds::Other => other.clone(),
+        _ => format!(
+            "The server `bark` that Codex has from another file than {file} is not bark's and stays.\n"
+        ),
+    };
     let found = || server(&agent, None, place.as_deref());
-    if found()? == Server::Missing {
-        return Ok("bark is not in Codex.\n".into());
+    let before = found()?;
+    if before == Server::Missing {
+        return Ok(Said::done("bark is not in Codex.\n"));
     }
-    codex(&agent, &REMOVE)?;
-    if found()? != Server::Missing {
-        // Another file is named for it only when the user's is seen to have none.
-        let settings = settings(place.as_deref())?;
-        let gone = matches!(settings.try_exists(), Ok(false)) || entry(&settings) == Ok(None);
-        if !gone {
-            return Err(still("in", &REMOVE));
+    // Codex takes out of the user's file whatever has the name there. So it is asked only where that is bark's own,
+    // also when another file lies over it.
+    let held = held()?;
+    if held != Holds::Barks {
+        if before == Server::Other {
+            let named = named(&held);
+            return Ok(Said::done(format!("bark is not in Codex.\n{named}")));
         }
-        let file = path(&settings);
-        return Err(format!(
-            "{file} has none now, but Codex still has a server `bark`: from another file, which setup \
-            does not change"
-        )
+        let still = format!(
+            "bark is still in Codex: its server is from another file than {file}, which setup does not change, \
+            so nothing changed"
+        );
+        return Err(match held {
+            Holds::Other => format!("{still}\n{}", other.trim_end()),
+            _ => still,
+        }
         .into());
     }
-    Ok("bark is no longer in Codex. Sessions that are open now keep it until they end.\n".into())
+    codex(&agent, &REMOVE)?;
+    let stays = match (found()?, holds(&settings)) {
+        (Server::Missing, _) => String::new(),
+        (Server::Other, Ok(held)) if held != Holds::Barks => named(&held),
+        // Another file is named for it only when the user's is seen to have none.
+        (Server::Old { .. } | Server::Current { .. }, Ok(Holds::Nothing)) => {
+            return Err(format!(
+                "{file} has none now, but Codex still has a server `bark`: from another file, which setup \
+                does not change"
+            )
+            .into());
+        }
+        _ => return Err(still("in", &REMOVE)),
+    };
+    Ok(Said::done(format!(
+        "bark is no longer in Codex. Sessions that are open now keep it until they end.\n{stays}"
+    )))
 }
 
 /// Shows what bark needs in Codex, or adds it, and says what came of it.
 pub fn setup(write: bool, program: &Path) -> Result<Said> {
     // Before all else: only Codex keeps its servers, so without it there is nothing to say or to do, whatever
     // else is wrong. Looked for once, and then started by this path.
-    let agent = self::program()?;
+    let Some(agent) = self::program() else {
+        // Not "is not installed": somebody may reach theirs in another way. A fault only for whoever wants to
+        // change something in it.
+        return match write {
+            true => Err(format!("{ABSENT}. Is Codex installed?").into()),
+            false => Ok(Said {
+                text: format!("bark finds no Codex: {ABSENT}.\n"),
+                code: NOT_INSTALLED,
+            }),
+        };
+    };
+    // All is as setup would make it.
+    let same = |text: String| Said {
+        text,
+        code: if write { 0 } else { NOTHING_TO_DO },
+    };
     let program = checked(program)?;
     let place = place()?;
     let place = place.as_deref();
@@ -125,14 +195,14 @@ pub fn setup(write: bool, program: &Path) -> Result<Said> {
     let replaced = match found()? {
         Server::Missing => None,
         Server::Current { enabled: true } => {
-            return Ok(Said::same("bark is already in Codex.\n".into()));
+            return Ok(same("bark is already in Codex.\n".into()));
         }
         Server::Current { enabled: false } => {
             // Codex reads more files than the user's, and any of them may say it.
             let off = toml::Value::Boolean(false);
-            let off = |entry: &toml::Table| entry.get("enabled") == Some(&off);
+            let off = |entry: &toml::Value| entry.get("enabled") == Some(&off);
             // Setup does not turn it on: somebody turned it off.
-            return Ok(Said::same(match entry(&settings) {
+            return Ok(same(match entry(&settings) {
                 Ok(Some(entry)) if off(&entry) => format!(
                     "bark is already in Codex, but turned off there: its server has `enabled = false` in \
                     {file}.\n"
@@ -158,10 +228,11 @@ pub fn setup(write: bool, program: &Path) -> Result<Said> {
             }
             Some(command)
         }
+        Server::Other => return Err(OTHER.into()),
     };
     let add = add(program, place);
     if !write {
-        return Ok(Said::change(plan(&add, replaced.as_deref(), &file)));
+        return Ok(Said::done(plan(&add, replaced.as_deref(), &file)));
     }
     codex(&agent, &add)?;
     let now = found()?;
@@ -186,7 +257,7 @@ pub fn setup(write: bool, program: &Path) -> Result<Said> {
         let command = said(&command, true);
         format!(", in place of the one that started {command}")
     });
-    Ok(Said::change(format!(
+    Ok(Said::done(format!(
         "bark is in Codex now{}. New sessions have its tools, and sessions that were open before \
         must be started again.\n\
         bark cannot wake a Codex session yet: it sees its mail when it calls `inbox`.\n",
@@ -199,7 +270,7 @@ pub fn setup(write: bool, program: &Path) -> Result<Said> {
 ///
 /// Only a file is read, and only as far as such a file is ever long: a pipe under that name would never end,
 /// and a start of a file is not what it holds.
-fn entry(settings: &Path) -> std::result::Result<Option<toml::Table>, String> {
+fn entry(settings: &Path) -> std::result::Result<Option<toml::Value>, String> {
     let text = match read_file(settings, LONGEST) {
         Ok(Some(text)) => text,
         Ok(None) => return Ok(None),
@@ -212,11 +283,31 @@ fn entry(settings: &Path) -> std::result::Result<Option<toml::Table>, String> {
     let entry = file
         .get("mcp_servers")
         .and_then(|servers| servers.get("bark"));
-    Ok(entry.and_then(toml::Value::as_table).cloned())
+    Ok(entry.cloned())
+}
+
+fn holds(settings: &Path) -> std::result::Result<Holds, String> {
+    let is_barks = |entry: &toml::Value| {
+        let command = entry.get("command").and_then(toml::Value::as_str);
+        let args = entry.get("args").and_then(toml::Value::as_array);
+        command
+            .zip(args)
+            .is_some_and(|(command, args)| is_own(command, args.iter().map(toml::Value::as_str)))
+    };
+    Ok(match entry(settings)? {
+        None => Holds::Nothing,
+        Some(entry) if is_barks(&entry) => Holds::Barks,
+        Some(_) => Holds::Other,
+    })
+}
+
+/// Whether an entry with this command and these arguments is bark's, of whichever bark.
+fn is_own<'a>(command: &str, args: impl Iterator<Item = Option<&'a str>>) -> bool {
+    is_bark(command) && args.eq([Some("mcp")])
 }
 
 /// Whether an entry of the file starts this program.
-fn starts(entry: &toml::Table, command: &str) -> bool {
+fn starts(entry: &toml::Value, command: &str) -> bool {
     entry.get("command").and_then(toml::Value::as_str) == Some(command)
 }
 
@@ -252,7 +343,8 @@ fn stays(settings: &Path, command: &str) -> Option<String> {
             .is_none_or(|env| env.keys().any(|name| name != PLACE)),
         _ => true,
     };
-    let mut names: Vec<_> = entry.iter().filter(own).map(|(name, _)| name).collect();
+    let entry = entry.as_table().into_iter().flatten();
+    let mut names: Vec<_> = entry.filter(own).map(|(name, _)| name).collect();
     // Not as the file has them, nor as this program was built.
     names.sort_unstable();
     (!names.is_empty()).then(|| {
@@ -279,8 +371,7 @@ fn plan(add: &[String], replaced: Option<&str>, file: &str) -> String {
     format!(
         "bark needs a server in Codex. Nothing has changed yet.\n\n\
         {server}\n\ncodex {}\n\n\
-        Codex keeps it in {file}.\n{}\
-        `bark setup codex --write` adds it, and `bark setup codex --remove` takes it out again.\n",
+        Codex keeps it in {file}.\n{}",
         shown::command(add),
         replaced.unwrap_or_default(),
     )
@@ -356,7 +447,7 @@ fn checked(program: &Path) -> Result<&str> {
 /// in its errors, and none of that belongs in a report.
 pub fn state(program: Option<&Path>) -> String {
     // Every machine gets every extension, so this is the usual case.
-    let Ok(codex) = self::program() else {
+    let Some(codex) = self::program() else {
         return "agent: not found\n".into();
     };
     let asked = |args: &[&str]| ask(started(&codex).args(args), AGENT, MOST);
@@ -417,7 +508,7 @@ fn stands(answer: std::result::Result<Answer, Unanswered>, program: Option<&str>
                 _ => "starts another bark than this one",
             }
         }
-        Err(error) if error.to_string() == OTHER => "another server has the name",
+        Ok(Server::Other) => "another server has the name",
         Err(_) => "not understood",
     }
 }
@@ -451,7 +542,7 @@ fn understood(answer: &str, place: Option<&str>, program: Option<&str>) -> Resul
     let transport = server.get("transport").and_then(Value::as_object);
     let transport = transport.ok_or_else(|| odd("no `transport`"))?;
     if transport.get("type") != Some(&"stdio".into()) {
-        return Err(OTHER.into());
+        return Ok(Server::Other);
     }
     let command = transport.get("command").and_then(Value::as_str);
     let command = command.ok_or_else(|| odd("no `command`"))?;
@@ -469,8 +560,8 @@ fn understood(answer: &str, place: Option<&str>, program: Option<&str>) -> Resul
         },
         Some(_) => return Err(odd("an `env` that is no table").into()),
     };
-    if !is_bark(command) || args[..] != ["mcp"] {
-        return Err(OTHER.into());
+    if !is_own(command, args.iter().map(Value::as_str)) {
+        return Ok(Server::Other);
     }
     Ok(if Some(command) == program && names == place {
         Server::Current { enabled }
@@ -488,9 +579,8 @@ fn codex(agent: &Path, args: &[impl AsRef<str>]) -> Result<String> {
 
 /// The `codex` that the PATH names, by its full path: it is started from another folder than this one, and it
 /// shall be the file that was found, not whatever has its name where this runs.
-fn program() -> Result<PathBuf> {
-    let found = on_path("codex", std::env::var_os("PATH").as_deref());
-    Ok(found.ok_or(NotInstalled)?)
+fn program() -> Option<PathBuf> {
+    on_path("codex", std::env::var_os("PATH").as_deref())
 }
 
 /// Starts the `codex` that was found, from the root, with the folders in full that it is told of: one that is no

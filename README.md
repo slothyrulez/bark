@@ -50,7 +50,7 @@ How far that goes, and where it ends: [Can agents trust bark?](docs/security.md)
 Install bark for me, from https://github.com/slothyrulez/bark.
 Follow the steps "by hand" under "Start" in its README. You do not need to clone it.
 Read install.sh before you run it, and remove the downloaded files after it.
-Show me what `bark setup` would add to Claude Code. Run `bark setup --write` only after my yes.
+Show me what `bark setup` would add. Run `bark setup --write` only after my yes.
 Do not pair it with another machine. At the end, tell me what you changed,
 and that I must start my Claude Code sessions again.
 ```
@@ -63,7 +63,7 @@ for file in $archive SHA256SUMS install.sh; do
   curl -fLO https://github.com/slothyrulez/bark/releases/latest/download/$file
 done
 sh install.sh        # put bark in ~/.local/bin
-bark setup           # show what it adds to Claude Code
+bark setup           # show what it would add
 bark setup --write   # add it
 ```
 

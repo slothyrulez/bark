@@ -20,6 +20,10 @@ pub static FILE: OnceLock<Result<String, String>> = OnceLock::new();
 /// the node that has the lock may do this. Without a file it goes on in silence, and `bark status` says
 /// why.
 pub fn log_to_file(folders: &Folders) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "it goes to `bark`, which hides it in a report and writes it out in the status"
+    )]
     let path = folders.log().display().to_string();
     let _ = FILE.set(match open(folders) {
         Ok(()) => Ok(path),

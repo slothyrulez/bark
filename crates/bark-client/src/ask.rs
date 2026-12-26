@@ -46,7 +46,7 @@ pub const fn state_fits(limits: &[Duration]) -> bool {
     all.as_nanos() <= STATE_WITHIN.as_nanos()
 }
 
-/// What a program printed, as far as it was kept, and whether it ended with 0.
+/// What a program printed, as far as it was kept, and how it ended.
 #[derive(Debug)]
 pub struct Answer {
     pub said: String,
@@ -54,6 +54,8 @@ pub struct Answer {
     /// for showing.
     pub aside: String,
     pub well: bool,
+    /// The number that it ended with. None if something ended it.
+    pub code: Option<i32>,
     /// It printed more than was kept. `said` is then only the start, and may end in the middle of a line.
     pub cut: bool,
     /// The same for `aside`: its last line, where many programs say what was wrong, may be gone.
@@ -132,6 +134,7 @@ pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Ans
         said,
         aside,
         well: ended.success(),
+        code: ended.code(),
         cut,
         aside_cut,
     })
