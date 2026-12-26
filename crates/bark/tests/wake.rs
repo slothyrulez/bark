@@ -424,7 +424,7 @@ fn a_session_that_was_not_woken_waits_again_and_one_whose_waking_is_off_waits_no
 }
 
 /// The extension asks its agent program, and that may hang. It has 10 seconds, and then it is ended with
-/// what it started. The session is as after one that could not wake it.
+/// what it started.
 #[test]
 fn a_wake_that_does_not_end_is_ended_with_what_it_started() {
     let place = Place::new();
@@ -437,17 +437,82 @@ fn a_wake_that_does_not_end_is_ended_with_what_it_started() {
     let started = Instant::now();
     sends(&mut api, "here", "1");
     poll_until("the extension to hang", || extension.hanging().is_some());
-    only_runs(&mut api, "here");
-    listens(&mut api, "here");
-    let took = started.elapsed();
-    // What it started is dead by now, but counts until the system has cleared it away.
     poll_until("the extension to be ended", || !extension.still_hangs());
+    let took = started.elapsed();
     let limits = Duration::from_secs(10)..Duration::from_secs(25);
     assert!(limits.contains(&took), "{took:?}");
-    // And it goes on: mail that comes later wakes it.
+}
+
+/// A session with mail whose extension was asked to wake it and said nothing in time. Until bark knows more, nobody is
+/// promised that a message wakes it.
+fn silently_woken(place: &Place, extension: &StandIn) -> (Server, Server, Instant) {
+    let mut here = woken_by(place, extension);
+    let mut api = other(place);
+    waits(&mut here, &mut api, Some(THREAD));
+    extension.hangs(true);
+    let sent = Instant::now();
+    sends(&mut api, "here", "1");
+    poll_until("the extension to hang", || extension.hanging().is_some());
+    poll_until("the extension to be ended", || !extension.still_hangs());
+    only_runs(&mut api, "here");
+    (here, api, sent)
+}
+
+/// Without the question whether it wakes.
+fn wakes(extension: &StandIn) -> usize {
+    extension.asked().len() - 1
+}
+
+/// The first `wake` has 10 seconds, and then it is a minute.
+const ONCE_MORE: Duration = Duration::from_secs(90);
+
+/// It may have told the session or not. If nothing comes from that for a minute, bark has it woken once more: else
+/// its mail would wait until more of it comes.
+#[test]
+fn a_silent_wake_is_repeated_when_the_session_calls_nothing() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let (_here, mut api, sent) = silently_woken(&place, &extension);
     extension.hangs(false);
+    poll_until_for("the session to be woken again", ONCE_MORE, || {
+        extension.woke() == ["0"]
+    });
+    assert!(sent.elapsed() >= NOT_YET);
+    assert_eq!(wakes(&extension), 2);
+    // It was woken, and has not listed yet.
+    only_runs(&mut api, "here");
+}
+
+/// As after one that could not wake it: only more mail does.
+#[test]
+fn a_wake_that_is_silent_twice_is_not_repeated_again() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let (_here, mut api, _) = silently_woken(&place, &extension);
+    poll_until_for("bark to give it up", ONCE_MORE, || {
+        sees(&mut api, "A message wakes: here.")
+    });
+    assert_eq!(wakes(&extension), 2);
+    extension.hangs(false);
+    std::thread::sleep(NEVER);
+    assert_eq!(wakes(&extension), 2);
     sends(&mut api, "here", "2");
-    asked(&extension, 3);
+    poll_until("the session to be woken", || extension.woke() == ["0"]);
+    assert_eq!(wakes(&extension), 3);
+}
+
+/// A session that was told calls a tool soon.
+#[test]
+fn a_silent_wake_is_not_repeated_when_the_session_calls_a_tool() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let (mut here, mut api, sent) = silently_woken(&place, &extension);
+    extension.hangs(false);
+    calls(&mut here, "inbox", &json!({}), Some(THREAD));
+    listens(&mut api, "here");
+    assert!(sent.elapsed() < NOT_YET);
+    std::thread::sleep(Duration::from_secs(75).saturating_sub(sent.elapsed()));
+    assert_eq!(wakes(&extension), 1);
 }
 
 /// What is started for a session does not outlive its server: not when the agent program closes it, and

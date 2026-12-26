@@ -241,13 +241,16 @@ a session that runs. `bark-codex` does, with `codex queue`, unless its user has 
   later makes bark ask again. After 3, bark does not ask any more.
 - **What it starts ends with it.** When `wake` ends, with 0 too, bark ends what it left running, as far as that has not left the
   extension's group of processes. So tell the session before you end, and leave that to no helper.
-- **Within 10 seconds.** Then bark ends the extension, and with it what the extension started, as for `state`. That is no 5: it
-  may have told the session already, so only mail that comes later makes bark ask again. bark also ends it when `bark mcp` ends
-  meanwhile, because the agent program closed it or ended it with a signal. The mail then wakes the session when it comes back,
-  so a session may be told twice. bark cannot end the extension when `bark mcp` is killed. So give the agent program a limit of
-  your own. And start it in the group of the extension: bark ends that group, and what runs in another one goes on. In Rust,
-  `tell` of `bark-client` does both. But when your own limit is over, it ends only the program that it started. If that is a
-  launcher, which starts the real one, the real one goes on: then end that too.
+- **Within 10 seconds.** Then bark ends the extension, and with it what the extension started, as for `state`. It may have told
+  the session already, or not. So bark waits a minute for a tool call of the session, and if none comes, it starts `wake` **once
+  more** for the same mail: telling a session twice must do no harm. For that minute `who` does not say that a message wakes the
+  session. If the second one says nothing either, only mail that comes later makes bark ask again.
+- **When `bark mcp` ends, bark ends the extension too,** because the agent program closed it or ended it with a signal. The mail
+  then wakes the session when it comes back, so here too it may be told twice.
+- **Give the agent program a limit of your own.** bark cannot end the extension when `bark mcp` is killed. And start it in the
+  group of the extension: bark ends that group, and what runs in another one goes on. In Rust, `tell` of `bark-client` does
+  both. But when your own limit is over, it ends only the program that it started. If that is a launcher, which starts the real
+  one, the real one goes on: then end that too.
 - **A `bark mcp` whose extension wakes ends on `HUP`, `INT` and `TERM`,** also when it was started with one of them ignored, as
   `nohup` does. Every other one leaves the signals as they were.
 

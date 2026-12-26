@@ -389,8 +389,8 @@ pub fn would_wake(name: &str, thread: Option<&str>, goes_on: &dyn Fn() -> bool) 
 /// Has the extension wake the session: there is mail for it. It gets no word of the mail.
 pub fn wake(name: &str, thread: Option<&str>, goes_on: &dyn Fn() -> bool) -> Woke {
     woke(name, &["wake"], thread, WAKE_PATIENCE, goes_on).unwrap_or_else(|why| match why {
-        // It may have told the session before bark ended it. "Not yet" would have it told again.
-        Unanswered::Silent => Woke::No,
+        // It may have told the session before bark ended it, or not.
+        Unanswered::Silent => Woke::Silent,
         // What did not start has told nobody. An update may be putting it there just now.
         Unanswered::Missing | Unanswered::Unstarted => Woke::NotYet,
     })

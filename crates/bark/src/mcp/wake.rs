@@ -240,6 +240,7 @@ async fn wakes_while_it_can(seen: &Arc<Seen>, session: &Arc<Mutex<Session>>, age
 /// Has the extension wake the session each time that mail has come. It ends with why that is over: it cannot for
 /// now, or not any more.
 async fn wakes(seen: &Seen, session: &Arc<Mutex<Session>>, agent: &AgentName) -> Woke {
+    let mut called = seen.called.subscribe();
     let mut waiter = Waiter {
         session: Arc::clone(session),
         node: None,
@@ -256,12 +257,25 @@ async fn wakes(seen: &Seen, session: &Arc<Mutex<Session>>, agent: &AgentName) ->
         };
         // Only a list from after this has that mail in it.
         waiter.listed.borrow_and_update();
+        called.borrow_and_update();
         // Held until the node has heard it: a server that ends waits for this, and one that ended in between
         // would have the session woken twice.
-        let _asking = seen.asking.lock().await;
+        let mut _asking = seen.asking.lock().await;
+        let mut woke = seen.asks(agent, extension::wake).await;
+        if woke == Some(Woke::Silent) {
+            // A server that ends does not wait for this.
+            drop(_asking);
+            // A session that was told calls a tool soon, to list its inbox. The sender is in `seen`, so only the
+            // time makes this fail.
+            let has_called = timeout(NOT_YET, called.changed()).await.is_ok();
+            _asking = seen.asking.lock().await;
+            if !has_called {
+                woke = seen.asks(agent, extension::wake).await;
+            }
+        }
         // Without `Heard`, the node tells the one that comes next about this mail: the next server, or this one
         // when the extension can wake again.
-        let woke = match seen.asks(agent, extension::wake).await {
+        let woke = match woke {
             Some(Woke::NotYet) => return Woke::NotYet,
             Some(woke) => woke,
             None => return Woke::Off,
@@ -269,7 +283,8 @@ async fn wakes(seen: &Seen, session: &Arc<Mutex<Session>>, agent: &AgentName) ->
         let _ = node.ask(&Request::Heard).await;
         match woke {
             Woke::Yes => waiter.knows = true,
-            // The node tells about this mail no more, so only later mail tries again.
+            // The node tells about this mail no more, so only later mail tries again. After a silence too: twice is
+            // enough, and each time may be a turn that the user pays for.
             Woke::No | Woke::NotYet | Woke::Silent => {}
             Woke::Off => return Woke::Off,
         }
