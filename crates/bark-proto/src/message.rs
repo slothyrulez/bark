@@ -148,17 +148,20 @@ impl SigningKey {
 }
 
 impl Message {
+    /// Itself, then what it passes on, down to the one that passes nothing on.
+    pub fn chain(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |it| it.forward.as_deref())
+    }
+
     /// The text of it and of all that it passes on, in bytes. Limits count this, or a chain could
     /// hold many times what they allow.
     pub fn bytes(&self) -> usize {
-        std::iter::successors(Some(self), |it| it.forward.as_deref())
-            .map(|it| it.text.as_str().len())
-            .sum()
+        self.chain().map(|it| it.text.as_str().len()).sum()
     }
 
     /// How many forwards deep it is: 0 passes nothing on.
     pub fn hops(&self) -> usize {
-        std::iter::successors(self.forward.as_deref(), |it| it.forward.as_deref()).count()
+        self.chain().skip(1).count()
     }
 
     /// Checks the signature against the machine the message names as its author's, and so each one
@@ -168,8 +171,7 @@ impl Message {
         if self.hops() > HOPS_MAX {
             return Err(Unverified::TooDeep);
         }
-        let chain: Vec<&Message> =
-            std::iter::successors(Some(&self), |it| it.forward.as_deref()).collect();
+        let chain: Vec<&Message> = self.chain().collect();
         for pair in chain.windows(2) {
             if pair[1].to_machine != pair[0].from_machine {
                 return Err(Unverified::NotTheirs);

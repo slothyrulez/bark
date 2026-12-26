@@ -948,8 +948,10 @@ impl Node {
                     ),
                     _ => (Notices::default(), Vec::new()),
                 };
-                let from = page.messages.iter().map(|it| it.message.from_machine);
+                // Also who wrote what they pass on.
+                let from = page.messages.iter().flat_map(|it| it.message.chain());
                 let named: Vec<_> = from
+                    .map(|it| it.from_machine)
                     .chain(notices.notices.iter().map(|it| it.to_machine))
                     .collect();
                 let paired = match named.iter().any(|machine| *machine != own) {

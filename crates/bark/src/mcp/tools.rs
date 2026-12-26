@@ -805,8 +805,7 @@ impl Machines {
 
     /// What a message passes on, as the reader sees it.
     fn hops(&self, message: &Message) -> Vec<OneHop> {
-        let chain = std::iter::successors(message.forward.as_deref(), |it| it.forward.as_deref());
-        chain.map(|hop| self.hop(hop)).collect()
+        message.chain().skip(1).map(|hop| self.hop(hop)).collect()
     }
 
     fn hop(&self, hop: &Message) -> OneHop {

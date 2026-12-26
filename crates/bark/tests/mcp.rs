@@ -1826,7 +1826,7 @@ fn a_forward_shows_who_wrote_it_to_whom_and_who_passed_it_on() {
 }
 
 /// A machine that is not paired with this one is named by its key, never by a name alone: anybody
-/// can make a key and sign as "boss" with it.
+/// can make a key and sign as "boss" with it. One that is paired is named as the user calls it.
 #[test]
 fn what_a_chain_holds_from_an_unknown_machine_is_not_verified() {
     let place = Place::new();

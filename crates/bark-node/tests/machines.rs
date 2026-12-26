@@ -1,7 +1,7 @@
 //! Two nodes that pair, inside the test's own process.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
@@ -186,8 +186,13 @@ async fn paired() -> (Computer, Computer) {
 
 /// `one` calls the other one laptop, and `other` calls this one desk.
 async fn pair(one: &Computer, other: &Computer) {
-    let (code, mut inviting) = one.invite("laptop").await;
-    let joined = other.join(&code, "desk").await;
+    pair_as(one, other, ["laptop", "desk"]).await;
+}
+
+/// With what `one` calls the other one, and then what `other` calls this one.
+async fn pair_as(one: &Computer, other: &Computer, [its, own]: [&str; 2]) {
+    let (code, mut inviting) = one.invite(its).await;
+    let joined = other.join(&code, own).await;
     assert!(matches!(joined, Reply::Paired { .. }), "{joined:?}");
     let invited = ask(&mut inviting, Request::Invited).await;
     assert!(matches!(invited, Reply::Paired { .. }), "{invited:?}");
@@ -1553,6 +1558,77 @@ async fn a_session_on_another_machine_is_named_with_the_label_of_its_machine() {
     let nowhere = "api on a machine that is not paired any more".to_owned();
     assert_eq!(unread(&one).await, [(nowhere, 1)]);
     assert_eq!(inbox_labels(&mut web).await, []);
+}
+
+/// The machines that wrote what is passed on are named too, however deep in the chain: without that, a
+/// reader is told that they are not paired.
+#[tokio::test]
+async fn the_authors_inside_a_forward_are_named_with_the_labels_of_their_machines() {
+    let (desk, laptop) = paired().await;
+    let phone = Computer::new().await;
+    pair_as(&phone, &desk, ["desk", "phone"]).await;
+    pair_as(&phone, &laptop, ["laptop", "phone"]).await;
+    let mut api = desk.session("/src/api").await;
+    let (mut ops, mut db) = (
+        laptop.session("/src/ops").await,
+        laptop.session("/src/db").await,
+    );
+    let mut web = phone.session("/src/web").await;
+    let known = |machine: MachineKey, label: &str| (machine, label.parse().unwrap());
+    let desk_key = desk.status().await.machine;
+    let laptop = known(laptop.status().await.machine, "laptop");
+    let desk = known(desk_key, "desk");
+    // What waits for web, passed on by the laptop, and whom web hears of by name.
+    let reads = async |web: &mut Client, sender: &mut Client, passed: Request| {
+        state(sender, &passed).await;
+        until_sent(sender, &passed, Sent::Delivered).await;
+        let got = arrived(web).await.remove(0);
+        assert!(got.clone().verify().is_ok());
+        let labels: HashSet<_> = inbox_labels(web).await.into_iter().collect();
+        (got, labels)
+    };
+    let ends = async |web: &mut Client, id: MessageId| {
+        let acked = ask(web, Request::Ack(vec![id])).await;
+        assert_eq!(acked, Reply::Acked(vec![Acked::Now]));
+    };
+
+    let first = MessageId::random();
+    state(&mut api, &send_to("ops@laptop", first, "the tests pass")).await;
+    arrived(&mut ops).await;
+    let both = HashSet::from([desk, laptop.clone()]);
+    let once = forward_to("web@phone", first, "see what api says");
+    let (got, named) = reads(&mut web, &mut ops, once).await;
+    assert_eq!(got.hops(), 1);
+    assert_eq!(named, both);
+    ends(&mut web, got.id).await;
+
+    // One deeper: the laptop is both around it and between.
+    state(&mut ops, &forward_to("db", first, "for you too")).await;
+    let held = arrived(&mut db).await.remove(0).id;
+    let twice = forward_to("web@phone", held, "this came to me");
+    let (got, named) = reads(&mut web, &mut db, twice).await;
+    assert_eq!(got.hops(), 2);
+    assert_eq!(named, both);
+
+    // An author whose machine is not paired any more has no name here, though its text is here still.
+    let unpair = Request::Unpair("desk".parse().unwrap());
+    let unpaired = ask(&mut phone.client().await, unpair).await;
+    assert_eq!(unpaired, Reply::Unpaired);
+    assert_eq!(inbox_labels(&mut web).await, [laptop.clone()]);
+    ends(&mut web, got.id).await;
+
+    // One that this machine wrote itself needs none.
+    let own = MessageId::random();
+    state(&mut web, &send_to("ops@laptop", own, "mine")).await;
+    let back = async {
+        while !arrived_now(&mut ops).await.iter().any(|it| it.id == own) {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(DEADLINE, back).await.expect("it did not arrive");
+    let back = forward_to("web@phone", own, "you wrote this");
+    let (_, named) = reads(&mut web, &mut ops, back).await;
+    assert_eq!(named, HashSet::from([laptop]));
 }
 
 /// The label may name another machine by now. The agent may know the label only from that listing.
