@@ -20,9 +20,31 @@ pub const ASK_SLACK: Duration = GRACE.saturating_add(Duration::from_millis(500))
 
 /// How long bark waits for an extension to say how its agent program is set up, which is `state`. For that
 /// the extension asks its agent program, each time with a patience of its own. All of them together, each
-/// with [`ASK_SLACK`], must be over before this: an extension of this repository checks its sum when it is
-/// built.
+/// with [`ASK_SLACK`], must be over within [`STATE_WITHIN`]: an extension of this repository checks that
+/// with [`state_fits`] when it is built.
 pub const STATE_PATIENCE: Duration = Duration::from_secs(10);
+
+/// How long an extension may take for `state` at most, as the page for extensions says: a second less than
+/// bark waits, for the start of the extension itself.
+pub const STATE_WITHIN: Duration = STATE_PATIENCE.saturating_sub(Duration::from_secs(1));
+
+/// How much of one file of its agent program an extension reads for `state`, in bytes. How long a file takes
+/// goes by what it holds, not by its length: more than this was seen to take longer than bark waits. What
+/// `setup` reads may be longer, since nobody waits there with a limit, and a file of the user that is
+/// refused is worse than a run that takes a while.
+pub const STATE_READS: u64 = 4 * 1024 * 1024;
+
+/// Whether the questions of `state` to the agent program, which have these limits of time, are over within
+/// [`STATE_WITHIN`], each with [`ASK_SLACK`]. What else `state` does, such as reading files, has what is left.
+pub const fn state_fits(limits: &[Duration]) -> bool {
+    let mut all = Duration::ZERO;
+    let mut next = 0;
+    while next < limits.len() {
+        all = all.saturating_add(limits[next]).saturating_add(ASK_SLACK);
+        next += 1;
+    }
+    all.as_nanos() <= STATE_WITHIN.as_nanos()
+}
 
 /// What a program printed, as far as it was kept, and whether it ended with 0.
 #[derive(Debug)]
@@ -34,6 +56,8 @@ pub struct Answer {
     pub well: bool,
     /// It printed more than was kept. `said` is then only the start, and may end in the middle of a line.
     pub cut: bool,
+    /// The same for `aside`: its last line, where many programs say what was wrong, may be gone.
+    pub aside_cut: bool,
 }
 
 impl Answer {
@@ -103,12 +127,13 @@ pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Ans
         kept.map(|kept| (String::from_utf8_lossy(&kept.0).into_owned(), kept.1))
             .unwrap_or_default()
     };
-    let ((said, cut), (aside, _)) = (text(said), text(aside));
+    let ((said, cut), (aside, aside_cut)) = (text(said), text(aside));
     Ok(Answer {
         said,
         aside,
         well: ended.success(),
         cut,
+        aside_cut,
     })
 }
 
