@@ -1614,7 +1614,7 @@ async fn the_authors_inside_a_forward_are_named_with_the_labels_of_their_machine
     let unpair = Request::Unpair("desk".parse().unwrap());
     let unpaired = ask(&mut phone.client().await, unpair).await;
     assert_eq!(unpaired, Reply::Unpaired);
-    assert_eq!(inbox_labels(&mut web).await, [laptop.clone()]);
+    assert_eq!(inbox_labels(&mut web).await, vec![laptop.clone()]);
     ends(&mut web, got.id).await;
 
     // One that this machine wrote itself needs none.
