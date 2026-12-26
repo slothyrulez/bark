@@ -76,16 +76,17 @@ pub struct Said {
     pub failed: Option<Box<dyn std::error::Error>>,
 }
 
-/// Whether Codex starts the server for new sessions, without which they are not woken. One that is open may still
-/// have the server from before.
-#[derive(Clone, Copy)]
+/// How bark's server stands in Codex, without which no session is woken.
+#[derive(Clone, Copy, PartialEq)]
 enum Serves {
-    Yes,
-    /// It is turned off in Codex.
+    /// It was there.
+    Already,
+    /// Setup has just added it.
+    New,
+    /// It is there, but turned off in Codex.
     Off,
-    Missing,
-    /// Another bark has the entry, and may wake as well.
-    Another,
+    /// `--write` would add it.
+    Planned,
 }
 
 impl Said {
@@ -190,15 +191,15 @@ pub fn remove(program: Option<&Path>, place: Option<&str>) -> Result<Said> {
 pub fn turn_off() -> Result<Said> {
     let switch = Switch::at(place()?.as_deref())?;
     let is_ours = switch.turn_off()?;
-    let mut said = Said::done(waking(&switch, Serves::Another));
+    let mut said = Said::done(waking(&switch.stands(), Serves::Already, &switch.shown()));
     if !is_ours {
         said.text.push_str("That file stays as it is.\n");
     }
     Ok(said)
 }
 
-/// Shows what bark needs in Codex, or adds it, and says what came of it. Then whether bark wakes a session, after
-/// it has turned that on if it was asked to: only when the server is there, which does it.
+/// Shows what bark needs in Codex, or adds it, and says what came of it. Then whether bark wakes a session. It turns
+/// that on where nobody has said yes or no, or with `wake`: only when the server is there, which does it.
 pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
     // Before all else: only Codex keeps its servers, so without it there is nothing to say or to do, whatever
     // else is wrong. Looked for once, and then started by this path.
@@ -220,15 +221,39 @@ pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
         return Err(format!("{} {why}, so nothing changed", switch.shown()).into());
     }
     let (mut said, serves) = serves(&agent, place, write, program)?;
-    let turned = if wake { switch.turn(true) } else { Ok(()) };
-    // A plan says nothing of waking that is off: `--write` does afterwards, and turns nothing on by itself.
-    let is_plan = !write && said.code == 0;
-    if !(is_plan && switch.stands() == Waking::Off) {
-        said.text.push_str(&waking(&switch, serves));
+    // Not for a server that somebody turned off: nothing would wake, and they may want nothing of bark now.
+    let by_itself = switch.is_unsaid() && serves != Serves::Off;
+    let file = switch.shown();
+    if !write {
+        if by_itself && serves == Serves::Already {
+            said = Said::done(
+                "bark is in Codex, and nobody has said yet whether it may wake a session. Nothing has changed \
+                yet.\n",
+            );
+        }
+        let stands = switch.stands();
+        let is_plan = said.code == 0;
+        if is_plan {
+            said.text.push('\n');
+        }
+        let will = is_plan && (by_itself || stands == Waking::On);
+        said.text.push_str(&match will {
+            true => will_wake(&file, folder(place)?.is_dir()),
+            false => waking(&stands, serves, &file),
+        });
+        return Ok(said);
     }
+    let turned = match wake {
+        true => switch.turn(true),
+        false if by_itself => switch.turn_on_if_unsaid(),
+        false => Ok(()),
+    };
+    let stands = switch.stands();
+    said.text.push_str(&waking(&stands, serves, &file));
     match turned {
         Err(error) => said.failed = Some(error),
-        Ok(()) if wake && matches!(serves, Serves::Yes) => said
+        // For a new server that is said already.
+        Ok(()) if (wake || by_itself) && (stands, serves) == (Waking::On, Serves::Already) => said
             .text
             .push_str("Sessions that are open now must be started again for that.\n"),
         Ok(()) => {}
@@ -236,11 +261,22 @@ pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
     Ok(said)
 }
 
+/// What a yes to the plan costs, and how to have it off. Where Codex has no folder yet there is no place for a no.
+fn will_wake(file: &str, has_folder: bool) -> String {
+    let when = match has_folder {
+        true => "now or later",
+        false => "once bark is in Codex",
+    };
+    format!(
+        "bark will then wake an idle Codex session when mail comes for it. Each time is a turn on your account. \
+        `bark-codex setup --write --no-wake` turns that off, {when}, in {file}.\n"
+    )
+}
+
 /// Whether bark wakes a session, and what is missing if it would.
-fn waking(switch: &Switch, serves: Serves) -> String {
-    let file = switch.shown();
-    match (switch.stands(), serves) {
-        (Waking::On, Serves::Yes) => {
+fn waking(stands: &Waking, serves: Serves, file: &str) -> String {
+    match (stands, serves) {
+        (Waking::On, Serves::Already | Serves::New | Serves::Planned) => {
             format!(
                 "bark wakes an idle Codex session when mail comes for it. Each time is a turn on your \
                 account. `bark-codex setup --write --no-wake` turns that off, in {file}.\n"
@@ -250,10 +286,6 @@ fn waking(switch: &Switch, serves: Serves) -> String {
             "Waking is turned on, in {file}. bark's server is turned off in Codex, so new sessions are not \
             woken.\n"
         ),
-        (Waking::On, Serves::Missing) => format!(
-            "Waking is turned on, in {file}. bark's server is not in Codex, so new sessions are not woken.\n"
-        ),
-        (Waking::On, Serves::Another) => format!("Waking is turned on, in {file}.\n"),
         (Waking::Off, _) => format!(
             "bark does not wake a Codex session: it sees its mail when it calls `inbox`. `bark-codex setup \
             --write --wake` turns that on, in {file}.\n"
@@ -278,7 +310,7 @@ fn serves(
     let replaced = match found()? {
         Server::Missing => None,
         Server::Current { enabled: true } => {
-            return Ok((same("bark is already in Codex.\n".into()), Serves::Yes));
+            return Ok((same("bark is already in Codex.\n".into()), Serves::Already));
         }
         Server::Current { enabled: false } => {
             // Codex reads more files than the user's, and any of them may say it.
@@ -317,11 +349,7 @@ fn serves(
     let add = add(program, place);
     if !write {
         let plan = plan(&add, replaced.as_deref(), &file);
-        let serves = match replaced {
-            Some(_) => Serves::Another,
-            None => Serves::Missing,
-        };
-        return Ok((Said::done(plan), serves));
+        return Ok((Said::done(plan), Serves::Planned));
     }
     codex(agent, &add)?;
     let now = found()?;
@@ -351,7 +379,7 @@ fn serves(
         must be started again.\n",
         replaced.unwrap_or_default()
     );
-    Ok((Said::done(said), Serves::Yes))
+    Ok((Said::done(said), Serves::New))
 }
 
 /// What the user's file has for the server `bark`, if anything, or why that cannot be said. No file has

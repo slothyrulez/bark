@@ -23,9 +23,9 @@ that, so there is no way back to 0.2.0.
   something to add in, such as one that you installed later
 - **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
   `--remove` takes it out again. It comes with the installer and `make install`
-- **bark can wake an idle Codex session.** That is off until `bark-codex setup --write --wake` turns it on, because each time is a
-  turn on your Codex account. A message then puts one line into the session, always the same, which sends it to its inbox.
-  `bark-codex setup --write --no-wake` turns it off at once
+- **bark wakes an idle Codex session.** `bark setup codex --write` turns that on. Each time is a turn on your Codex account:
+  the plan that `bark setup` shows says so. A message then puts one line into the session, always the same, which sends it to its inbox.
+  `bark-codex setup --write --no-wake` turns it off at once, and it stays off when setup runs again
 - **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark setup agy --write` has Antigravity add bark's server, and
   adds a hook that tells a window at each prompt how much mail is unread. `--remove` takes both out again. It comes with the
   installer and `make install`. bark does not wake an Antigravity window yet. `bark report` says which Antigravity is there,

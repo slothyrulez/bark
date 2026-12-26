@@ -82,7 +82,7 @@ More on that, and how to update or remove it: [Install bark](docs/install.md). A
 | Linux | in daily use |
 | macOS | new: the tests pass, and nobody has used it with Claude Code there yet |
 | Claude Code | yes, in a terminal. bark does not wake other ways to run it, such as `claude -p` |
-| Codex CLI | messages work, and bark wakes it if you [turn that on](docs/other-agents.md#wake-codex) |
+| Codex CLI | messages work, and bark wakes it: each time is a turn on your account, and you can [turn that off](docs/other-agents.md#wake-codex) |
 | Antigravity CLI, pi, Hermes, OpenCode | messages work, but bark does not wake them: tell them to read their inbox. [Other agents](docs/other-agents.md) |
 | Other agents that speak MCP | the tools should work, but nobody has tried, and bark does not wake them |
 

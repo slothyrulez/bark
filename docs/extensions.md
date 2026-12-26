@@ -75,7 +75,7 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
 
 | Exit code | What it means | What it prints |
 |---|---|---|
-| 0 | `--write` would change something | The plan, on stdout: what is missing, and nothing that is there |
+| 0 | `--write` would change something | The plan, on stdout: what is missing, and nothing that is there but what a yes would cost |
 | 3 | Nothing to do: all is there already | One sentence on stdout, such as `bark is already in Codex.` |
 | 4 | The extension does not find its agent program, and needs it for what is to be done | One sentence on stdout. It is no fault |
 | 1 | It cannot say, or `--write` would refuse | The reason on stderr, nothing on stdout |
@@ -108,6 +108,8 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
 - **Say in the plan what `--write` will complain about after it has written**, such as that Claude Code has all hooks turned
   off. And what it would replace.
 - **Not 2.** A program gives that for a command line that it does not know.
+- **Say in the plan what a yes costs the user**, such as that bark will wake sessions on their account, and how to have bark
+  without that. `bark-codex` does.
 - **Not how to have it done.** The plan ends with its last fact. bark adds the line with the command, `bark setup --write` or
   `bark setup codex --write`: it knows by which command somebody came, and says it once for all agent programs.
 - **The reason on stderr starts with `bark: `**, as bark starts a fault. When bark asks all extensions it leads the reason in
@@ -186,7 +188,7 @@ Waking: off
 
 A session of Claude Code is woken by a hook, which waits at the node while the session is idle. An agent program without such
 a hook does not hear from bark that mail has come. Its extension can tell it, if the agent program has a way to put a line into
-a session that runs. `bark-codex` does, with `codex queue`, when its user has turned that on.
+a session that runs. `bark-codex` does, with `codex queue`, unless its user has turned that off.
 
 - **bark asks once whether it does: `wake --ask`.** After the first tool call of a session, its `bark mcp` asks the extension
   of its agent program. With 0, `bark mcp` waits at the node for the mail of the session, and `who` tells other sessions that
@@ -202,7 +204,8 @@ a session that runs. `bark-codex` does, with `codex queue`, when its user has tu
   `bark mcp` meanwhile, bark does not end the extension: one that hangs then runs on.
 - **Any other answer is asked for once in each `bark mcp`.** A session that runs does not notice that waking was turned on later.
   The next one does.
-- **Let the user turn it on, and off again.** A session that is woken makes a turn, which its user pays for. Off holds at once,
+- **Wake nobody before the user has said yes, and let them turn it off.** A session that is woken makes a turn, which its user
+  pays for. The yes to a plan that says so is enough. A no stays when `setup --write` runs again. Off holds at once,
   also for sessions that are open: look at the switch each time that bark asks, and answer 3.
 - **`wake` says that there is mail, and no more.** It gets no word of a message: not who wrote, and not how many there are.
   What the extension puts into the session is a fixed sentence of its own, which sends the agent to its inbox. The agent may

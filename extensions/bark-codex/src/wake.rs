@@ -1,20 +1,22 @@
 //! Wakes a session of Codex: `codex queue` puts a line into it, as if its user had typed it. In an idle session
 //! that starts a turn, on the account of the user. So a switch says whether bark may do that.
 
-use std::fs;
-use std::io::{self, ErrorKind};
+use std::fs::{self, OpenOptions};
+use std::io::{self, ErrorKind, Read as _, Seek as _, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bark_client::{ASK_SLACK, Unanswered, WAKE_PATIENCE, is_uuid, shown, tell};
+use rustix::fs::OFlags;
 
 use crate::Result;
 use crate::setup;
 
-/// Whether bark wakes a session where nobody has said yes or no.
-const BY_ITSELF: bool = false;
 /// The one thing in the file.
 const KEY: &str = "wake";
+/// How long the file may be. bark writes a few lines.
+const LONGEST: u64 = 4096;
 
 /// What the session gets, always the same: nothing of a message is in it, and not who wrote one. It comes as the
 /// user's own words, so it says that it is not. And Codex may keep it for days: it is true then too.
@@ -33,6 +35,8 @@ const _: () = assert!(
 /// Whether bark may wake a session, in a file of its own next to the settings of Codex. Not among bark's: Codex
 /// hands on only a few variables to bark's server, so that would look for them in another place than `setup`
 /// wherever a variable names it. The place of Codex is in the entry of the server.
+///
+/// Without the file nobody has said anything, and bark wakes nobody. `setup --write` then turns it on.
 pub struct Switch(PathBuf);
 
 /// How it stands.
@@ -54,21 +58,24 @@ impl Switch {
     /// What the file holds, if it is there. Only one that bark may replace: it must not wake with a file that it
     /// cannot turn off. `Err` with the reason for any other, which is somebody's.
     fn holds(&self) -> std::result::Result<Option<toml::Table>, String> {
-        /// bark writes a few lines.
-        const LONGEST: u64 = 4096;
         if self.0.is_symlink() {
             return Err("is a link".into());
         }
         let all = setup::table(&self.0, LONGEST)?;
-        match all.iter().flat_map(toml::Table::keys).all(|key| key == KEY) {
+        match all.iter().all(is_barks) {
             true => Ok(all),
             false => Err("holds more than bark writes".into()),
         }
     }
 
+    /// Whether nobody has said yes or no.
+    pub fn is_unsaid(&self) -> bool {
+        matches!(self.holds(), Ok(None))
+    }
+
     pub fn stands(&self) -> Waking {
         let says = match self.holds() {
-            Ok(None) => Some(BY_ITSELF),
+            Ok(None) => Some(false),
             Ok(Some(all)) => all.get(KEY).and_then(toml::Value::as_bool),
             Err(why) => return Waking::Odd(why),
         };
@@ -84,8 +91,8 @@ impl Switch {
         self.holds().err()
     }
 
-    /// Turns it off, whatever else is wrong with Codex or with bark. `false` when the file is somebody's: it
-    /// stays, and wakes nobody either.
+    /// Turns it off, whatever else is wrong with Codex or with bark, and so that it stays off. `false` when the
+    /// file is somebody's: it stays, and wakes nobody either.
     pub fn turn_off(&self) -> Result<bool> {
         if self.stays().is_some() {
             return Ok(false);
@@ -93,43 +100,97 @@ impl Switch {
         let Err(error) = self.turn(false) else {
             return Ok(true);
         };
-        if self.stays().is_some() {
-            return Ok(false);
+        // On a full disk nothing can be written, but a file can be emptied, or at last deleted.
+        if !self.stays_off() {
+            let _ = self.overwrite();
         }
-        // On a full disk nothing can be written, but deleted. That turns it off only while it is off without a
-        // file.
-        if !BY_ITSELF {
+        if !self.stays_off() {
             let _ = self.delete();
         }
-        // It may be off all the same: without a folder of Codex, for one, and bark makes none.
-        match self.stands() {
-            Waking::Off => Ok(true),
-            _ => Err(self.and_is_on(error)),
+        match self.holds() {
+            Err(_) => Ok(false),
+            // Without a folder of Codex, for one: bark makes none.
+            Ok(None) => Err(format!(
+                "waking is off, but bark could not keep that: {error}. A later `bark setup codex --write` \
+                turns it on"
+            )
+            .into()),
+            Ok(Some(_)) if self.stays_off() => Ok(true),
+            Ok(Some(_)) => Err(self.and_is_on(error)),
         }
+    }
+
+    /// Whether it is off, and `setup --write` leaves it so.
+    fn stays_off(&self) -> bool {
+        !self.is_unsaid() && self.stands() != Waking::On
+    }
+
+    /// Turns it off in the file that is there, or in a new one. When that cannot be written to its end, less than a
+    /// yes is in it. Only for where no other file can take its place: a session may find it half written.
+    fn overwrite(&self) -> io::Result<()> {
+        let mut options = OpenOptions::new();
+        // Neither what a link leads to, nor waiting for whoever has the other end of a pipe.
+        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        options
+            .read(true)
+            .write(true)
+            .custom_flags(flags.bits() as i32);
+        let mut file = match options.open(&self.0) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                options.create_new(true).open(&self.0)
+            }
+            opened => opened,
+        }?;
+        // It may be somebody's since it was looked at. So this looks at what it has open, not at what has the name.
+        if !file.metadata()?.is_file() {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let mut text = String::new();
+        (&mut file).take(LONGEST + 1).read_to_string(&mut text)?;
+        let is_long = text.len() as u64 > LONGEST;
+        if is_long || !text.parse().is_ok_and(|all| is_barks(&all)) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        file.set_len(0)?;
+        file.rewind()?;
+        file.write_all(says(false).as_bytes())
     }
 
     /// Another file takes its place, so that a session that asks meanwhile finds one or the other. Not the place
     /// of one that is somebody's by now: Codex may have run since it was looked at.
     pub fn turn(&self, on: bool) -> Result<()> {
+        self.put(on, |new| match self.stays() {
+            Some(why) => Err(format!("{} {why}, so it stays", self.shown())),
+            None => fs::rename(new, &self.0).map_err(|error| self.failed("write", &error)),
+        })
+    }
+
+    /// Turns it on only where there is no file: whoever wrote one meanwhile has said something, and that stays.
+    pub fn turn_on_if_unsaid(&self) -> Result<()> {
+        self.put(true, |new| match fs::hard_link(new, &self.0) {
+            Err(error) if error.kind() != ErrorKind::AlreadyExists => {
+                Err(self.failed("write", &error))
+            }
+            _ => Ok(()),
+        })
+    }
+
+    /// Writes a new file next to it, which then gets its name.
+    fn put(
+        &self,
+        on: bool,
+        name: impl FnOnce(&Path) -> std::result::Result<(), String>,
+    ) -> Result<()> {
         // Two that run at the same time do not write into one file.
         let new = self
             .0
             .with_extension(format!("toml.new.{}", std::process::id()));
-        let text = format!(
-            "# Whether bark starts a turn in an idle session of Codex when mail comes for it.\n\
-            # `bark-codex setup --write` writes this, with `--wake` or with `--no-wake`.\n{KEY} = {on}\n"
-        );
-        let turned = match fs::write(&new, text) {
-            Err(error) => Err(self.failed("write", &error)),
-            Ok(()) => match self.stays() {
-                Some(why) => Err(format!("{} {why}, so it stays", self.shown())),
-                None => fs::rename(&new, &self.0).map_err(|error| self.failed("write", &error)),
-            },
-        };
-        if turned.is_err() {
-            let _ = fs::remove_file(&new);
-        }
-        Ok(turned?)
+        let put = fs::write(&new, says(on))
+            .map_err(|error| self.failed("write", &error))
+            .and_then(|()| name(&new));
+        // It is gone already where it took the place of the other.
+        let _ = fs::remove_file(&new);
+        Ok(put?)
     }
 
     /// For when bark goes out of Codex: turns it off and leaves no file, and says so, or why the file stays. Nothing
@@ -140,11 +201,6 @@ impl Switch {
             return Ok(Some(format!(
                 "{file} {why}, so it stays. bark wakes nobody with it.\n"
             )));
-        }
-        if BY_ITSELF {
-            // Without a file it would be on, and the server may stay.
-            self.turn_off()?;
-            return Ok(Some(format!("Waking is off, in {file}.\n")));
         }
         match self.delete() {
             Ok(true) => Ok(Some(format!("Waking is off: {file} is deleted.\n"))),
@@ -178,6 +234,19 @@ impl Switch {
     fn failed(&self, what: &str, error: &io::Error) -> String {
         format!("cannot {what} {}: {error}", self.shown())
     }
+}
+
+/// What bark writes into the file.
+fn says(on: bool) -> String {
+    format!(
+        "# Whether bark starts a turn in an idle session of Codex when mail comes for it.\n\
+        # `bark-codex setup --write` writes this. With `--no-wake` it turns it off, with `--wake` on again.\n{KEY} = {on}\n"
+    )
+}
+
+/// Whether nothing else is in it.
+fn is_barks(all: &toml::Table) -> bool {
+    all.keys().all(|key| key == KEY)
 }
 
 /// What came of it, when nothing was wrong.

@@ -1517,8 +1517,9 @@ fn the_real_parts_go_together() {
     assert_eq!(seen.status.code(), Some(0));
 
     // Codex's part also says whether bark wakes its sessions, as it did in the example.
-    let sleeps = example.lines().last().unwrap();
-    let all_in = format!("bark is already in Claude Code.\nbark is already in Codex.\n{sleeps}\n");
+    let wakes = example.lines().last().unwrap();
+    assert!(wakes.starts_with("bark wakes an idle Codex session"));
+    let all_in = format!("bark is already in Claude Code.\nbark is already in Codex.\n{wakes}\n");
     assert_eq!(works(&["--write"]), all_in);
 
     // Somebody installs Antigravity later.
@@ -1549,6 +1550,7 @@ fn the_real_parts_go_together() {
     let gone =
         "bark is not in Claude Code.\nbark is not in Codex.\nbark is no longer in Antigravity.";
     assert!(out.starts_with(gone), "{out}");
+    assert!(!home.path(".codex/bark.toml").exists());
     // And where there is none of them any more, nobody is told of a fault in one.
     for program in ["claude", "codex", "agy"] {
         fs::remove_file(home.path("bin").join(program)).unwrap();

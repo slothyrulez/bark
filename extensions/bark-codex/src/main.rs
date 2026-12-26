@@ -33,14 +33,15 @@ struct Cli {
 enum Command {
     /// Show what bark needs in Codex, and add it only when asked.
     Setup {
-        /// Add bark's server to Codex.
+        /// Add bark's server to Codex. bark then also starts a turn in an idle session when mail comes for it, on
+        /// your account, unless you have turned that off.
         #[arg(long)]
         write: bool,
         /// Take it out again.
         // All of them by name: clap asks no more for what an option requires once something excludes that.
         #[arg(long, conflicts_with_all = ["write", "wake", "no_wake"])]
         remove: bool,
-        /// Have bark start a turn in an idle session when mail comes for it, on your account. Off without it.
+        /// Turn waking on again after `--no-wake`: bark starts a turn in an idle session when mail comes for it.
         #[arg(long, requires = "write")]
         wake: bool,
         /// Turn that off again. This changes nothing else, and needs no Codex.
