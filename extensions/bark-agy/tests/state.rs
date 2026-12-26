@@ -103,8 +103,9 @@ impl User {
     }
 }
 
-/// The longest file of Antigravity that is read.
-const LONGEST: u64 = 64 * 1024 * 1024;
+/// The longest file of Antigravity that is read for a report, which waits only so long.
+const LONGEST: u64 = 8 * 1024 * 1024;
+const TOO_LONG: &str = "not looked at, the file is too long";
 
 /// A file of so many spaces.
 fn spaces(file: &Path, length: u64) {
@@ -319,7 +320,7 @@ fn a_file_that_never_ends_or_is_too_long_holds_up_nothing() {
         // More than Antigravity ever keeps there, and all of it spaces, which would be an empty file.
         spaces(&user.file(file), LONGEST + 1);
     }
-    assert_eq!(user.state(), stands("not understood", "not understood"));
+    assert_eq!(user.state(), stands(TOO_LONG, TOO_LONG));
     // One byte less is read, and is an empty file.
     for file in ["mcp_config.json", "hooks.json"] {
         spaces(&user.file(file), LONGEST);

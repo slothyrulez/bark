@@ -283,20 +283,21 @@ first three:
 | 4 | `agy` is not on the PATH, and the server is still to add, also where another server has its name, or it cannot tell what is to do. One sentence. That is no fault |
 | 1 | It cannot say, or `--write` would not do it. The reason is on stderr |
 
-When something stops it, it says what, and what you can do about it. That stops it without an option too, so that the plan it
-shows is one that `--write` carries out, as far as that can be seen without writing. `--write` and `--remove` end with 0, or
-with 1 and change nothing then. What stops it:
+When something stops it, it says what, and what you can do about it where the reason alone does not say that. That stops it
+without an option too, so that the plan it shows is one that `--write` carries out, as far as that can be seen without writing.
+`--write` and `--remove` end with 0, or with 1. What stops them here stops them before anything changes:
 
 - a server `bark` that starts no bark
 - anything under the name `bark` among the hooks that bark did not write
 - a server that starts another bark and has more than `agy mcp add` writes, such as an `env`, or that is turned off. `--remove`
   takes it out and says what it had
 - an `mcp_config.json` or a `hooks.json` that is no file, such as a pipe, or that is longer than 64 MiB. That stops `--remove`
-  too
+  too, but for an `mcp_config.json` that is too long: then it takes the hook out, says that a server of bark may still be
+  there and how you take it out, and ends with 1
 - a `hooks.json` that would be longer than that when it is written. It writes the file with a line for each part, which
   makes it longer than the same on one line. That stops `--remove` too
-- a folder that you cannot write into, where one of the two files is to change. Both are written anew beside the old file,
-  the hooks where the file really is if it is a link. That stops `--remove` too
+- a folder that you cannot write into, or that is a link to nothing, where one of the two files is to change. Both are
+  written anew beside the old file, the hooks where the file really is if it is a link. That stops `--remove` too
 - an `mcp_config.json` that is a link: `agy mcp` would put a file of its own in its place. That stops `--remove` too, when a
   server of bark is behind the link
 
@@ -312,8 +313,12 @@ that is no text: Antigravity leaves such an entry out. An entry of this bark wit
 
 `--write` replaces a server that starts another bark and has nothing more. It also replaces a hook of bark that is not as bark
 writes it now, such as one with another `timeout`. It says what it replaced. A server or a hook of bark that you turned off
-stays off. If the hook cannot be written after the server went in, it says so, and `bark setup agy --write` again finishes
-it.
+stays off.
+
+The server goes first, and Antigravity does that. Something may still fail after it, such as a `hooks.json` that is a mount
+point. Then `--write` and `--remove` end with 1 and say that the server is in or out and the hook is not, and how to go on.
+After Antigravity ran, `--write` looks at the hook again, also when it was there before: one that went is put in, and one that is
+now turned off stays off, and it says so.
 
 It writes `hooks.json` whole. Of a key that is there twice it keeps the last, and a number that is too long for a program comes
 back rounded. The bark that it names must be a file that you can run. It takes `agy` from the folders that the PATH names with
@@ -348,7 +353,8 @@ Hook: as `bark setup agy` makes it
 ```
 
 It asks `agy` for its version and nothing else, and reads the two files that `setup` writes to. Nothing that they hold is
-in it, and nothing that `agy` prints but the number of its version. It never fails and waits for no file. A link to this
+in it, and nothing that `agy` prints but the number of its version. It never fails and waits for no file. One that is longer
+than 8 MiB it does not look at, and says so. A link to this
 bark is this bark: it looks at the files behind the paths, where `setup` compares the paths as they are written.
 
 ## Tools

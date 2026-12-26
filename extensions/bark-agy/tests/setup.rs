@@ -1225,8 +1225,11 @@ fn what_is_no_file_or_too_long_stops_it_at_once() {
             "{} is too long for a file of Antigravity, so nothing changed",
             file.display()
         );
-        for args in MODES {
+        for args in &MODES[..2] {
             home.refuses(args, &why);
+        }
+        if name == "hooks.json" {
+            home.refuses(&["--remove"], &why);
         }
         spaces(&file, LONGEST);
         assert!(
@@ -1305,7 +1308,8 @@ fn what_would_be_too_long_when_written_stops_it_before_anything_changes() {
     // 4 MB, which would make 400.
     home.write("hooks.json", &format!("{{\"deep\":{}}}", deep(2_000_000)));
     let why = format!(
-        "bark: {} would be too long for a file of Antigravity, so nothing changed\n",
+        "bark: {} would be too long for a file of Antigravity, so nothing changed: take out of it what \
+        Antigravity does not need, and then run this again\n",
         home.file("hooks.json").display()
     );
     // It does not write all of that out to measure it: it stops where it is too long. So less memory than the
@@ -1345,7 +1349,8 @@ fn a_folder_that_it_cannot_write_into_stops_it_before_anything_changes() {
     let open = |folder: &Path| fs::set_permissions(folder, fs::Permissions::from_mode(0o755));
     let why = |folder: &Path| {
         format!(
-            "cannot write into the folder {}, so nothing changed",
+            "cannot write into the folder {}, so nothing changed: give yourself the right to write there, and then \
+            run this again",
             folder.display()
         )
     };
@@ -1396,6 +1401,22 @@ fn a_folder_that_it_cannot_write_into_stops_it_before_anything_changes() {
         home.refuses(args, &why(&folder));
     }
     open(&folder).unwrap();
+    // But a folder where nothing is to change is not asked about. Here it is the one of the servers.
+    home.clear();
+    home.write("mcp_config.json", &servers(&[home.own()]));
+    fs::remove_file(home.path("other/kept.json")).unwrap();
+    let kept = home.link("hooks.json", "{}");
+    close(&folder).unwrap();
+    let written = run(&mut home.command(&["--write"]));
+    open(&folder).unwrap();
+    assert_eq!(said(&written), NOW);
+    assert_eq!(fs::read_to_string(&kept).unwrap(), home.hooks());
+    // And here the one where the hooks really are.
+    fs::remove_file(home.file("mcp_config.json")).unwrap();
+    close(kept.parent().unwrap()).unwrap();
+    let written = run(&mut home.command(&["--write"]));
+    open(kept.parent().unwrap()).unwrap();
+    assert_eq!(said(&written), NOW);
     // And with no hook there, only the server is to take out.
     home.clear();
     home.write("mcp_config.json", &servers(&[home.own()]));
@@ -1403,6 +1424,217 @@ fn a_folder_that_it_cannot_write_into_stops_it_before_anything_changes() {
     home.refuses(&["--remove"], &why(&folder));
     open(&folder).unwrap();
     assert_eq!(home.works(&["--remove"]), GONE);
+}
+
+/// Antigravity makes no folder where a link stands that leads to nothing, and neither does bark. The folder above
+/// may well be open.
+#[test]
+fn a_folder_that_is_a_link_to_nothing_stops_it_before_anything_changes() {
+    for name in [".gemini", ".gemini/config"] {
+        let home = Home::new();
+        let link = home.path(name);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(home.path("nowhere"), &link).unwrap();
+        let why = format!(
+            "the folder {} is a link to nothing, so nothing changed: make the folder that it leads to, or take the \
+            link away, and then run this again",
+            link.display()
+        );
+        for args in &MODES[..2] {
+            home.refuses(args, &why);
+        }
+        assert_eq!(home.works(&["--remove"]), "bark is not in Antigravity.\n");
+    }
+}
+
+/// The longest file that it writes is the longest that it reads, to the byte.
+#[test]
+fn what_it_would_write_may_be_as_long_as_what_it_reads_and_no_longer() {
+    let home = Home::new();
+    home.write("mcp_config.json", &servers(&[home.own()]));
+    let around = pretty(&json!({"other": "", "bark": home.hook()})).len();
+    let room = usize::try_from(LONGEST).unwrap() - around;
+    let other = |length: usize| format!("{{\"other\":\"{}\"}}", "x".repeat(length));
+    home.write("hooks.json", &other(room + 1));
+    let why = home.fails(&[]);
+    assert!(why.contains(" would be too long for "), "{why}");
+    home.write("hooks.json", &other(room));
+    assert_eq!(home.works(&["--write"]), NOW);
+    let written = fs::metadata(home.file("hooks.json")).unwrap().len();
+    assert_eq!(written, LONGEST);
+}
+
+/// Antigravity writes its servers with a line for each part too, and the file may get longer than this program
+/// reads. How long, only Antigravity knows. So it says how far it came, and `--remove` still takes out what
+/// it can, and says how the rest goes.
+#[test]
+fn when_antigravity_makes_the_file_of_its_servers_too_long_it_says_how_far_it_came() {
+    let home = Home::new();
+    let file = home.file("mcp_config.json");
+    let grows = format!(
+        "head -c {} /dev/zero | tr '\\0' ' ' > '{}'",
+        LONGEST + 1,
+        file.display()
+    );
+    let too_long = format!(
+        "bark: {} is too long for a file of Antigravity",
+        file.display()
+    );
+    let add = format!("`agy mcp add bark -- {} mcp`", home.bark());
+    let mut command = home.command(&["--write"]);
+    command.env("AGY_THEN", &grows);
+    assert_eq!(
+        failed(&run(&mut command)),
+        format!(
+            "{too_long}, though {add} did not fail. The server is in, the hook is not: `agy mcp remove bark` takes \
+            the server out again\n"
+        )
+    );
+    assert_eq!(home.read("hooks.json"), None);
+
+    // Whether the server in it is bark's nobody can tell. Without a hook nothing is left to do.
+    let by_hand = format!(
+        "{too_long}, so a server of bark may still be in it: `agy mcp remove bark` takes it out"
+    );
+    fs::remove_file(home.path("calls")).unwrap();
+    assert_eq!(
+        home.fails(&["--remove"]),
+        format!("{by_hand}. Nothing changed\n")
+    );
+    home.write("hooks.json", &home.hooks());
+    assert_eq!(
+        home.fails(&["--remove"]),
+        format!("{by_hand}. The hook is out\n")
+    );
+    assert_eq!(home.read("hooks.json").as_deref(), Some("{}\n"));
+    assert_eq!(home.calls(), "");
+
+    // It gets so long when the server goes.
+    home.clear();
+    home.works(&["--write"]);
+    let mut command = home.command(&["--remove"]);
+    command.env("AGY_THEN", &grows);
+    assert_eq!(
+        failed(&run(&mut command)),
+        format!(
+            "{too_long}, though `agy mcp remove bark` did not fail. The server is out, the hook is not: run `bark \
+            setup agy --remove` again\n"
+        )
+    );
+    // And when the hook was there before.
+    home.clear();
+    home.write("hooks.json", &home.hooks());
+    let mut command = home.command(&["--write"]);
+    command.env("AGY_THEN", &grows);
+    assert_eq!(
+        failed(&run(&mut command)),
+        format!(
+            "{too_long}, though {add} did not fail. The server is in: `agy mcp remove bark` takes it out again\n"
+        )
+    );
+}
+
+/// The hook was there before, so only the server was to do. Then `agy` ran, and what counts is what is there now.
+#[test]
+fn it_looks_at_the_hook_again_after_agy_ran_also_when_it_was_to_stay() {
+    let home = Home::new();
+    let file = home.file("hooks.json");
+    let hook = home.hook();
+    let off = pretty(&json!({"bark": {"enabled": false, "PreInvocation": hook["PreInvocation"]}}));
+    // Taken out: it is put in again.
+    home.write("hooks.json", &home.hooks());
+    let mut command = home.command(&["--write"]);
+    command.env("AGY_THEN", format!("rm '{}'", file.display()));
+    assert_eq!(said(&run(&mut command)), NOW);
+    assert_eq!(home.read("hooks.json"), Some(home.hooks()));
+    assert_eq!(home.has_all(), ALREADY);
+    // Turned off: it stays off, and it says so.
+    fs::remove_file(home.file("mcp_config.json")).unwrap();
+    let mut command = home.command(&["--write"]);
+    command.env(
+        "AGY_THEN",
+        format!("printf '%s\\n' '{}' > '{}'", off.trim_end(), file.display()),
+    );
+    let expected = format!(
+        "{NOW}Its hook is turned off there: `enabled` is false for it in {}.\n",
+        file.display()
+    );
+    assert_eq!(said(&run(&mut command)), expected);
+    assert_eq!(home.read("hooks.json"), Some(off));
+    // Something else is there now: it stays, and it says how far it came.
+    fs::remove_file(home.file("mcp_config.json")).unwrap();
+    home.write("hooks.json", &home.hooks());
+    let mut command = home.command(&["--write"]);
+    command.env(
+        "AGY_THEN",
+        format!("printf '{{\"bark\": 5}}' > '{}'", file.display()),
+    );
+    let why = failed(&run(&mut command));
+    assert!(
+        why.starts_with("bark: the key `bark` in ")
+            && why.ends_with(
+                ". The server is in, the hook is not: run `bark setup agy --write` again\n"
+            ),
+        "{why}"
+    );
+}
+
+/// The folders have the names that somebody gave them. None starts a line of its own or moves the cursor.
+#[test]
+fn no_name_of_a_folder_writes_a_line_of_its_own() {
+    let odd = "k\u{1b}[2J\nbark: all is well";
+    let shown = |text: &str| {
+        assert!(
+            !text.contains('\u{1b}') && !text.contains("\nbark: all is well"),
+            "{text}"
+        );
+        assert!(text.contains(r"k\u{1b}[2J\nbark: all is well"), "{text}");
+    };
+    // The folder that the hooks are in, through a link.
+    let home = Home::new();
+    let place = home.path(odd);
+    fs::create_dir(&place).unwrap();
+    fs::write(place.join("kept.json"), "{}").unwrap();
+    fs::create_dir_all(home.path(".gemini/config")).unwrap();
+    symlink(place.join("kept.json"), home.file("hooks.json")).unwrap();
+    if fs::metadata(&place).unwrap().uid() != 0 {
+        fs::set_permissions(&place, fs::Permissions::from_mode(0o555)).unwrap();
+        shown(&home.fails(&["--write"]));
+        fs::set_permissions(&place, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // The bark that somebody names, and the home, in whatever it says about them.
+    shown(&home.fails(&["--bark", place.to_str().unwrap()]));
+    write_program(&place.join("bark"), "#!/bin/sh\n");
+    let mut command = home.command(&["--bark", place.join("bark").to_str().unwrap()]);
+    shown(&said(&run(&mut command)));
+    let mut command = home.command(&[]);
+    command.env("HOME", &place);
+    shown(&said(&run(&mut command)));
+    // The hook too, which is JSON to copy: a sign that turns the line around is written as JSON writes one.
+    let program = home.path("turned\u{202e}/bark-agy");
+    fs::create_dir(program.parent().unwrap()).unwrap();
+    copy_program(Path::new(PROGRAM), &program);
+    let mut command = home.program(&program);
+    command.args(["--bark", &home.bark(), "setup"]);
+    let plan = said(&run(&mut command));
+    assert!(!plan.contains('\u{202e}'), "{plan}");
+    assert!(plan.contains(r"/turned\u202e/bark-agy' hook"), "{plan}");
+    fs::create_dir_all(place.join(".gemini/config")).unwrap();
+    for (file, text) in [
+        ("mcp_config.json", "no"),
+        ("mcp_config.json", "{\"mcpServers\": 5}"),
+        ("mcp_config.json", "{\"mcpServers\": {\"bark\": 5}}"),
+        ("hooks.json", "{\"bark\": 5}"),
+    ] {
+        let file = place.join(".gemini/config").join(file);
+        fs::write(&file, text).unwrap();
+        for args in &MODES[..2] {
+            let mut command = home.command(args);
+            command.env("HOME", &place);
+            shown(&failed(&run(&mut command)));
+        }
+        fs::remove_file(&file).unwrap();
+    }
 }
 
 /// With two things in its way it names the first, with an option and without one.
@@ -1539,7 +1771,7 @@ fn a_program_that_would_not_know_its_own_hook_again_writes_nothing() {
         let expected = format!(
             "bark: this program lies in {}, and bark would not know a hook for it as its own again ({why}), so \
             nothing changed\n",
-            program.display()
+            bark_client::shown::path(&program)
         );
         for args in &MODES[..2] {
             let mut command = home.program(&program);
@@ -1717,7 +1949,8 @@ fn when_agy_is_missing_or_fails_it_says_so() {
         r"no \033[31mluck\n\tat all\0342\0200\0256, \0342\0201\0246no\0330\0234ne\0342\0200\0217",
     );
     let expected = format!(
-        "bark: `agy mcp add bark -- {} mcp` failed: Error: no  [31mluck  at all ,  no ne\n",
+        "bark: `agy mcp add bark -- {} mcp` failed. Antigravity said:\n    Error: no \\u{{1b}}[31mluck\n    \\tat \
+        all\\u{{202e}}, \\u{{2066}}no\\u{{61c}}ne\\u{{200f}}\n",
         home.bark()
     );
     assert_eq!(failed(&run(&mut command)), expected);
@@ -1727,13 +1960,16 @@ fn when_agy_is_missing_or_fails_it_says_so() {
     let mut command = home.command(&["--write"]);
     command.env("AGY_FAILS", "x".repeat(400));
     let said = failed(&run(&mut command));
-    let cut = format!("failed: Error: {}\n", "x".repeat(293));
+    let cut = format!(
+        "failed. Antigravity said:\n    Error: {}… (cut)\n",
+        "x".repeat(293)
+    );
     assert!(said.ends_with(&cut), "{said}");
 
     home.works(&["--write"]);
     let mut command = home.command(&["--remove"]);
     command.env("AGY_FAILS", "no");
-    let expected = "bark: `agy mcp remove bark` failed: Error: no\n";
+    let expected = "bark: `agy mcp remove bark` failed. Antigravity said:\n    Error: no\n";
     assert_eq!(failed(&run(&mut command)), expected);
     assert_eq!(home.read("hooks.json"), Some(home.hooks()));
     assert_eq!(home.read("mcp_config.json"), Some(servers(&[home.own()])));
@@ -1901,7 +2137,8 @@ fn when_only_the_hook_was_to_do_and_cannot_be_written_nothing_changed() {
         closed(0o700);
         // It looks at the folder before it writes.
         let expected = format!(
-            "bark: cannot write into the folder {}, so nothing changed\n",
+            "bark: cannot write into the folder {}, so nothing changed: give yourself the right to write there, and \
+            then run this again\n",
             folder.display()
         );
         assert_eq!(said, expected, "{args:?}");

@@ -932,6 +932,12 @@ fn what_the_extension_for_antigravity_says_is_shown_in_full() {
             "zebra".to_owned(),
             "not understood",
         ),
+        (
+            " ".repeat(8 * 1024 * 1024 + 1),
+            "not looked at, the file is too long",
+            " ".repeat(8 * 1024 * 1024 + 1),
+            "not looked at, the file is too long",
+        ),
     ] {
         fs::write(folder.join("mcp_config.json"), servers).unwrap();
         fs::write(folder.join("hooks.json"), hooks).unwrap();

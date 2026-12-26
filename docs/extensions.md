@@ -72,10 +72,11 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
 
 - **What is shown is what `--write` does.** Whatever `--write` would refuse before it changes anything, `setup` alone refuses
   too, with 1: an entry that somebody else made, a file that it cannot read. Nobody shall say yes to a plan that then fails.
-  `setup` alone refuses what it can see without writing. That a file cannot be written shows only when `--write` tries: so
-  `--write` tries whether it can write each file before it changes the first thing, and ends with 1 while nothing has changed.
-  It keeps nothing from that try: the agent program, or another setup, may write there meanwhile. And when it stops half way
-  after all, it reads how things stand and says what is done with what failed.
+  `setup` alone refuses what it can see without writing, such as a folder that the system says its user may not write into.
+  That a file cannot be written for another reason shows only when `--write` tries: so `--write` tries whether it can write
+  each file before it changes the first thing, and ends with 1 while nothing has changed. It keeps nothing from that try: the
+  agent program, or another setup, may write there meanwhile. And when it stops half way after all, it reads how things stand
+  and says what is done with what failed.
 - **3 also when somebody turned bark off there** and setup would not turn it on. The sentence says so.
 - **3 is about the files of the agent program.** `--write` may then still do something that fails, and end with 1: the one
   for Claude Code starts the node.
@@ -122,8 +123,10 @@ In bark's repository they are `bark_client::NOTHING_TO_DO` and `bark_client::NOT
   waits 10 seconds for `state` and 5 for `--version`. Then it ends the extension, and with it what the extension started,
   as far as that has not left the extension's group of processes.
 - **A limit for what it reads too.** Under the name of a settings file there may be a pipe, which never ends, or a link to
-  something without end. Read only what is a file, and only as much as the agent program would keep there: `bark-agy` reads
-  at most 64 MiB. Otherwise bark waits its 10 seconds, and the report says only that `state` does not answer.
+  something without end. Read only what is a file, and only as much as can be understood in the time: `bark-agy` reads at
+  most 8 MiB of each file for `state`, and says of a longer one that it did not look at it. How long JSON takes goes by the
+  number of its values, not by its length. `setup`, for which nobody waits with a limit, may read more: there it is 64 MiB.
+  Without a limit bark waits its 10 seconds, and the report says only that `state` does not answer.
 - **Asking changes nothing.** Ask the agent program in the way that leaves all as it is: Antigravity, for one, updates itself
   when it is started, unless a variable tells it not to. And ask it from a folder that is no project, such as `/`, so that no
   project's settings answer.
