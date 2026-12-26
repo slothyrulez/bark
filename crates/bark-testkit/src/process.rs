@@ -6,11 +6,11 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use crate::wait::INTERVAL;
+use crate::wait::{INTERVAL, LONG};
 
-/// How long a test waits for a process: for its end, for a line or for an answer. Long enough for one
-/// that has a pause of its own, on a busy machine.
-pub const LIMIT: Duration = Duration::from_secs(20);
+/// How long a test waits for a process: for its end, for a line or for an answer. A process has pauses
+/// of its own, so a mutation run does not shorten it.
+pub const LIMIT: Duration = LONG;
 
 /// Writes a program that the test starts later. Another process does it: whatever the tests beside it
 /// start at that moment would keep the file open, and Linux starts no file that somebody writes to.

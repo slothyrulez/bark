@@ -2,7 +2,7 @@
 //! up in it. With a `claude` and a home of its own.
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -398,8 +398,14 @@ fn a_claude_that_hangs_or_says_something_else_holds_up_nothing() {
         assert_eq!(state[0], format!("agent: {agent}"), "{does}");
         assert_eq!(state.len(), 3, "{state:?}");
     }
-    fs::write(user.path("bin/claude"), "").unwrap();
+    // It is there, and what is missing is the program that it is written for. Not an empty file: a Mac takes
+    // one for a script of the shell, and starts it.
+    write_program(&user.path("bin/claude"), "#!/nowhere/none\n");
     assert_eq!(user.state()[0], "agent: does not start");
+    // One that this user may not run is passed over, as the system does it.
+    let nobody = fs::Permissions::from_mode(0o600);
+    fs::set_permissions(user.path("bin/claude"), nobody).unwrap();
+    assert_eq!(user.state()[0], "agent: not found");
     fs::remove_file(user.path("bin/claude")).unwrap();
     assert_eq!(user.state()[0], "agent: not found");
 }

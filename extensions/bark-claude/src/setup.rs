@@ -337,8 +337,8 @@ fn agent() -> String {
     let mut claude = Command::new(claude);
     let said = match ask(claude.arg("--version"), AGENT, 1000) {
         Ok(answer) => answer,
-        Err(Unanswered::Missing) => return "not found".into(),
-        Err(Unanswered::Unstarted) => return "does not start".into(),
+        // It was found, so what is missing is the program that it is written for.
+        Err(Unanswered::Missing | Unanswered::Unstarted) => return "does not start".into(),
         Err(Unanswered::Silent) => return "does not answer".into(),
     };
     let version = |line: &str| {

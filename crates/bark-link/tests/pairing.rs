@@ -6,13 +6,15 @@ use std::time::Duration;
 
 use bark_link::{Ask, Code, JoinError, Link, LinkError, LinkSecret, PairingPort, Partner, join};
 use bark_proto::{ALPN, PAIRING_ALPN, PAIRING_MAX, PairingRequest, SigningKey};
+use bark_testkit::wait::{DEADLINE, LONG};
 use iroh::endpoint::{Connection, ConnectionError, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use rustls::NamedGroup;
 use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
-const SOON: Duration = Duration::from_secs(5);
+/// For what will come.
+const SOON: Duration = DEADLINE;
 const LINK_OF_ONE: &str = "127.0.0.1:4500";
 const LINK_OF_OTHER: &str = "127.0.0.1:4600";
 
@@ -332,7 +334,7 @@ async fn it_closes_by_itself_after_too_many_have_asked() {
             closed(&connection).await;
         }
     };
-    let (ask, _) = tokio::join!(timeout(SOON * 6, port.next()), timeout(SOON * 6, tries));
+    let (ask, _) = tokio::join!(timeout(LONG, port.next()), timeout(LONG, tries));
     assert!(ask.expect("in time").is_none());
 }
 
@@ -360,7 +362,9 @@ async fn only_so_many_addresses_reach_it() {
     let (joined, answered) = pair(&mut port).await;
     assert!(joined.is_ok() && answered);
     let late = joins(port.code());
-    let (joined, ask) = tokio::join!(timeout(SOON / 5, late), timeout(SOON, port.next()));
+    // No answer is what is right here, so this wait always runs to its end: short.
+    let nothing = Duration::from_secs(1);
+    let (joined, ask) = tokio::join!(timeout(nothing, late), timeout(SOON, port.next()));
     assert!(joined.is_err(), "{joined:?}");
     assert!(ask.expect("in time").is_none());
 }

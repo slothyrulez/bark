@@ -1497,9 +1497,13 @@ fn a_program_with_such_a_name_that_is_no_part_of_bark_is_asked_nothing() {
         assert!(why.contains("`bark-claude` is missing"), "{args:?}: {why}");
         assert!(why.contains("install.sh"), "{args:?}: {why}");
     }
-    // And where nothing with such a name lies, there is nothing to list.
+    // And where nothing with such a name lies, there is nothing to list. On the disk of a Mac two of these names
+    // are one file, so it may be gone with the first.
     for name in ["bark-zebra", "bark-Zebra", "bark-codex"] {
-        fs::remove_file(home.path("own").join(name)).unwrap();
+        let file = home.path("own").join(name);
+        if file.exists() {
+            fs::remove_file(file).unwrap();
+        }
     }
     let ran = run(&mut home.command(&program, &["zebra"]));
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");

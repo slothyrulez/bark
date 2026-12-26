@@ -1,5 +1,6 @@
 //! Two nodes that pair, inside the test's own process.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::{SocketAddr, UdpSocket};
@@ -18,7 +19,7 @@ use bark_proto::{
 };
 use bark_store::Store;
 use bark_testkit::network::own_address;
-use bark_testkit::wait::DEADLINE;
+use bark_testkit::wait::{DEADLINE, LONG};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -131,7 +132,7 @@ impl Computer {
 
 async fn ask(client: &mut Client, request: Request) -> Reply {
     // The node waits up to 10 seconds for another machine.
-    timeout(3 * DEADLINE, client.ask(&request))
+    timeout(LONG, client.ask(&request))
         .await
         .expect("no answer")
         .unwrap()
@@ -280,7 +281,7 @@ async fn a_code_works_once_and_only_whole() {
     let (label, mut asking) = ("desk".parse().unwrap(), third.client().await);
     let join = Request::Join { code, label };
     let joined = asking.ask(&join);
-    let said = why(timeout(3 * DEADLINE, joined).await.unwrap().unwrap());
+    let said = why(timeout(LONG, joined).await.unwrap().unwrap());
     assert!(said.contains("used or too old"), "{said}");
     assert_eq!(labels(&one.paired().await), ["laptop"]);
     assert_eq!(third.paired().await, []);
@@ -797,9 +798,7 @@ async fn a_message_that_expired_while_it_waited_never_arrives_and_its_sender_hea
             sleep(Duration::from_millis(20)).await;
         }
     };
-    timeout(3 * DEADLINE, so)
-        .await
-        .expect("they never connected");
+    timeout(LONG, so).await.expect("they never connected");
     sleep(Duration::from_millis(500)).await;
     assert_eq!(arrived_now(&mut web).await.len(), 0);
     for _ in 0..2 {
@@ -1114,14 +1113,19 @@ impl Peer {
             .await
             .unwrap();
         // The node dials it.
-        let connection = timeout(3 * DEADLINE, link.accept()).await.unwrap().unwrap();
-        Self {
+        let connection = timeout(LONG, link.accept()).await.unwrap().unwrap();
+        let mut peer = Self {
             link,
             connection,
             node_link: partner.link,
             signs,
             node: partner.machine,
-        }
+        };
+        // The node learns of it a moment later, and until then it asks this machine nothing. It answers once it
+        // knows.
+        peer.say(Frame::Who {}).await;
+        assert!(matches!(peer.hear().await, Frame::Sessions { .. }));
+        peer
     }
 
     async fn hear(&mut self) -> Frame {
@@ -1323,9 +1327,7 @@ async fn a_message_for_a_full_mailbox_goes_again_once_there_is_room() {
             sleep(Duration::from_millis(50)).await;
         }
     };
-    timeout(3 * DEADLINE, so)
-        .await
-        .expect("it was not offered again");
+    timeout(LONG, so).await.expect("it was not offered again");
 }
 
 #[tokio::test]
@@ -1358,7 +1360,7 @@ async fn a_message_that_a_full_mailbox_refused_waits_before_it_goes_again() {
     peer.say(Frame::Refused { id, reason }).await;
     let soon = timeout(Duration::from_secs(3), peer.connection.receive()).await;
     assert!(soon.is_err(), "it came again at once: {soon:?}");
-    let again = timeout(3 * DEADLINE, peer.connection.receive()).await;
+    let again = timeout(LONG, peer.connection.receive()).await;
     assert_eq!(id_of(&again.expect("it never came again").unwrap()), id);
 }
 
@@ -1769,6 +1771,35 @@ async fn a_machine_that_speaks_another_version_is_reported() {
     answers.abort();
 }
 
+/// Asks again and again while a machine keeps the node busy: until `over`, and twenty times more, for
+/// what the node still has to work off then. Fails as soon as the node held this session up: when three
+/// answers or more took over 200 ms, and they were a fifth of the time. One late answer says only how
+/// busy the computer is. And it is their time that counts, not their number: a node that serves nobody
+/// for a while gives one late answer, and many quick ones after it.
+///
+/// So this catches a node that waits for a machine: with 300 ms on each thing a machine does, it fails
+/// in a few seconds. It does not catch a node that only got slower: with 100 ms it passes. A lower mark
+/// than 200 ms would fail good code on a busy computer, where the middle answer takes 70 ms.
+async fn asks_until(over: &Cell<bool>, api: &mut Client, pause: Duration) {
+    let (began, mut late, mut waited) = (std::time::Instant::now(), 0, Duration::ZERO);
+    let mut after = 0;
+    while after < 20 {
+        let asked = std::time::Instant::now();
+        ask(api, Request::Inbox { after: 0 }).await;
+        if asked.elapsed() > Duration::from_millis(200) {
+            late += 1;
+            waited += asked.elapsed();
+        }
+        let whole = began.elapsed();
+        assert!(
+            late < 3 || waited * 5 < whole,
+            "the session waited {waited:?} of {whole:?} for {late} late answers"
+        );
+        after += usize::from(over.get());
+        sleep(pause).await;
+    }
+}
+
 /// Each new connection takes the place of the one before. Sessions here do not wait for that.
 #[tokio::test]
 async fn a_machine_that_connects_again_and_again_holds_up_nobody_here() {
@@ -1784,6 +1815,7 @@ async fn a_machine_that_connects_again_and_again_holds_up_nobody_here() {
     } = peer;
     // Its own dial stays only once the node's is closed: the two would cross otherwise.
     drop(connection);
+    let over = Cell::new(false);
     let flood = async {
         let mut last = None;
         let mut connected = 0;
@@ -1793,22 +1825,13 @@ async fn a_machine_that_connects_again_and_again_holds_up_nobody_here() {
                 connected += 1;
             }
         }
+        over.set(true);
         (connected, last)
     };
-    let asking = async {
-        let mut slowest = Duration::ZERO;
-        let mut api = one.session("/src/api").await;
-        for _ in 0..200 {
-            let started = std::time::Instant::now();
-            ask(&mut api, Request::Inbox { after: 0 }).await;
-            slowest = slowest.max(started.elapsed());
-            sleep(Duration::from_millis(5)).await;
-        }
-        slowest
-    };
-    let ((connected, last), slowest) = tokio::join!(flood, asking);
+    let mut api = one.session("/src/api").await;
+    let asking = asks_until(&over, &mut api, Duration::from_millis(5));
+    let ((connected, last), ()) = tokio::join!(flood, asking);
     assert!(connected > 90, "{connected}");
-    assert!(slowest < Duration::from_millis(200), "{slowest:?}");
     // It still works, on the last connection.
     let mut last = last.unwrap();
     last.send(&message).await.unwrap();
@@ -2189,6 +2212,7 @@ async fn a_machine_that_asks_again_and_again_who_is_there_holds_up_nobody_here()
         sessions: vec![("ghost".parse().unwrap(), Presence::Listening)],
         more: 0,
     };
+    let over = Cell::new(false);
     let flood = async {
         for _ in 0..500 {
             peer.say(unasked.clone()).await;
@@ -2196,19 +2220,10 @@ async fn a_machine_that_asks_again_and_again_who_is_there_holds_up_nobody_here()
             let heard = peer.hear().await;
             assert!(matches!(heard, Frame::Sessions { .. }), "{heard:?}");
         }
+        over.set(true);
     };
-    let serving = async {
-        let mut slowest = Duration::ZERO;
-        for _ in 0..100 {
-            let started = Instant::now();
-            ask(&mut api, Request::Inbox { after: 0 }).await;
-            slowest = slowest.max(started.elapsed());
-            sleep(Duration::from_millis(2)).await;
-        }
-        slowest
-    };
-    let ((), slowest) = tokio::join!(flood, serving);
-    assert!(slowest < Duration::from_millis(200), "{slowest:?}");
+    let asking = asks_until(&over, &mut api, Duration::from_millis(2));
+    tokio::join!(flood, asking);
     // What it said before is not taken for the answer.
     let asks = tokio::spawn(async move { elsewhere(&mut api).await });
     assert_eq!(peer.hear().await, Frame::Who {});

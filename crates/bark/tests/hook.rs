@@ -241,7 +241,10 @@ fn it_wakes_a_session_only_every_few_seconds() {
     api.send("3");
     let expected = "bark: 2 new from session api (2). The tool `inbox` lists them.\n";
     assert_eq!(end(second), (Some(2), String::new(), expected.into()));
-    assert!(woken.elapsed() > Duration::from_millis(2900));
+    // bark waits three seconds. With two or less between two turns Claude Code went deaf, with two and a
+    // half all came through: that is the border. The clock here starts when the test has seen the first
+    // hook end, which is late on a busy computer.
+    assert!(woken.elapsed() > Duration::from_millis(2500));
 }
 
 /// Its session would stay deaf when the reason is gone.

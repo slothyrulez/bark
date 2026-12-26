@@ -17,8 +17,8 @@ sh install.sh
 
 It checks that the archive is whole, tries the program, and puts it where you have a bark already, or in `~/.local/bin`.
 `--to FOLDER` puts it somewhere else. Next to `bark` it puts `bark-claude`, the part for Claude Code, which bark starts by
-itself, and `bark-codex`, the part for [Codex](other-agents.md#add-bark). It does not replace another program that has one of these
-names.
+itself, `bark-codex`, the part for [Codex](other-agents.md#add-bark), and `bark-agy`, the part for
+[Antigravity](other-agents.md#add-bark). It does not replace another program that has one of these names.
 Then [set it up](../README.md#start).
 
 **It does not prove who made the archive.** The checksum lies next to it, so it only shows that nothing broke on the way. Take
@@ -37,6 +37,8 @@ make install
 ```
 
 You need [Rust](https://rustup.rs) and a C compiler. The tools that `make doctor` names are only for working on bark.
+If you have [cargo-audit](https://crates.io/crates/cargo-audit), it first looks for known vulnerabilities in the libraries, and stops
+if there is one.
 
 ## Start with the computer
 
@@ -59,8 +61,11 @@ It starts when you log in and stops when you log out. To have it run from the st
 Run `make install` again, or the script **of the new release**: take `install.sh` with the archive each time. A script from
 before `bark-claude` existed installs only `bark`, and then no session is woken until you run the new one.
 
-The script updates the folder of the `bark` that your `PATH` finds. If that one is a link, name the folder of the real file
-with `--to`. A hard link to `bark` alone does not work, because bark looks for `bark-claude` next to its own file: link both.
+The script updates the folder of the `bark` that your `PATH` finds. If that one is a link, it follows the link and updates the
+folder of the real file, and the link stays. It does the same in a folder that you name with `--to`. It refuses a link that leads
+to nothing, in a circle, or to a file that is not named `bark`. It writes nothing beside the link: if a program of bark lies
+there that is not the new one, it names it, and you remove it. A hard link to `bark` alone does not work, because bark looks for
+`bark-claude` next to its own file: link both.
 
 An older release has fewer programs. The script leaves those that it does not bring: remove them yourself.
 
@@ -78,9 +83,10 @@ With the place of your bark, if it is another one:
 ```
 bark setup --remove          # out of Claude Code
 bark setup codex --remove    # out of Codex, if you put it there
+bark-agy setup --remove      # out of Antigravity, if you put it there
 bark service --remove        # if it runs as a service
 pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
-rm ~/.local/bin/bark ~/.local/bin/bark-claude ~/.local/bin/bark-codex
+rm ~/.local/bin/bark ~/.local/bin/bark-claude ~/.local/bin/bark-codex ~/.local/bin/bark-agy
 ```
 
 Your messages and keys stay in `~/.local/share/bark` and `~/.config/bark`. Remove those folders too if you want them gone. The

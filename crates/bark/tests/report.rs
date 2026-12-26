@@ -338,6 +338,12 @@ fn other_programs_get_the_same_as_json() {
     let process = json!({"pid": std::process::id(), "started": started});
     let queued = status["queued"][0].as_object_mut().unwrap();
     is_time(&queued.remove("since").unwrap());
+    let last_step = |status: &mut Value| {
+        let number = status.as_object_mut().unwrap().remove("last_step");
+        number.and_then(|it| it.as_i64()).unwrap()
+    };
+    let before = last_step(&mut status);
+    assert!(before > 0, "{before}");
     let expected = json!({
         "version": 1,
         "running": true,
@@ -349,9 +355,13 @@ fn other_programs_get_the_same_as_json() {
                 "process": process},
         ],
         "machines": [],
-        "queued": [{"to": "api", "messages": 2, "held_back": "mailbox_full"}],
+        "queued": [{"to": "api", "messages": 2, "held_back": "mailbox_full",
+            "senders": [{"mailbox": "1", "name": "web", "messages": 2}]}],
     });
     assert_eq!(status, expected);
+    // Nothing happened since.
+    let mut again = parsed(&works(&place, &["status", "--json"]));
+    assert_eq!(last_step(&mut again), before);
 
     let log = |args: &[&str]| {
         let log = parsed(&works(&place, &[&["log", "--json"], args].concat()));
@@ -393,6 +403,84 @@ fn other_programs_get_the_same_as_json() {
         {"step": "acknowledged"}]);
     assert_eq!(log(&[&first])[0]["steps"], steps);
     assert_eq!(log(&[&answer])[0]["in_reply_to"], *first);
+    // The first was listed and acknowledged, the next one moved up, and the answer went its way.
+    let mut after = parsed(&works(&place, &["status", "--json"]));
+    assert!(last_step(&mut after) >= before + 4, "{after}");
+}
+
+/// The number is asked for first. If it were newer than the rest, whoever waits for the next number would
+/// never see the step in between. A node of 0.2.0 does not know the request: then only the number is missing.
+#[test]
+fn the_number_of_the_last_step_is_read_first_and_an_older_node_has_none() {
+    for known in [true, false] {
+        let place = Place::new();
+        place.folders.prepare().unwrap();
+        let listener = UnixListener::bind(place.folders.socket()).unwrap();
+        let key = bark_proto::SigningKey::from_bytes(&[1; 32]).machine_key();
+        let node = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for _ in 0..4 {
+                let (mut client, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                let mut lines = BufReader::new(client.try_clone().unwrap());
+                lines.read_line(&mut request).unwrap();
+                let unknown = "not a request that this version of bark knows (column 11)";
+                let reply = match request.trim() {
+                    "\"last_step\"" if known => json!({"last_step": 12}),
+                    "\"last_step\"" => json!({"failed": unknown}),
+                    "\"status\"" => json!({"status": {"machine": key, "queues": [],
+                        "log": null, "history": null, "link": null,
+                        "mailboxes": [[{"name": "api", "unread": 0, "waiting": 0}, "away"]]}}),
+                    "\"processes\"" => json!({"processes": []}),
+                    _ => json!({"version": "9.9.9"}),
+                };
+                writeln!(client, "{reply}").unwrap();
+                asked.push(request.trim().to_owned());
+            }
+            asked
+        });
+        let said = parsed(&works(&place, &["status", "--json"]));
+        let mut expected = json!({"version": 1, "running": true, "node_version": "9.9.9",
+            "mailboxes": [{"name": "api", "state": "away", "unread": 0, "waiting": 0}],
+            "machines": [], "queued": []});
+        if known {
+            expected["last_step"] = json!(12);
+        }
+        assert_eq!(said, expected);
+        let asked = node.join().unwrap();
+        assert_eq!(asked[..2], ["\"last_step\"", "\"status\""], "{asked:?}");
+    }
+}
+
+/// So that a program can put the copies of one together.
+#[test]
+fn a_copy_of_a_message_to_everybody_says_which_one_it_is_of() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let listener = UnixListener::bind(place.folders.socket()).unwrap();
+    let key = bark_proto::SigningKey::from_bytes(&[1; 32]).machine_key();
+    let ids = [(); 3].map(|()| bark_proto::MessageId::random());
+    let track = |id, to: &str| {
+        json!({"id": id, "from": "web", "from_machine": key, "to": to, "to_machine": key,
+            "bytes": 5, "behind": null, "steps": [[1000, "queued"]]})
+    };
+    let mut copy = track(ids[0], "api");
+    copy["broadcast"] = json!(ids[2]);
+    let log = json!({"log": [copy, track(ids[1], "api")]});
+    let status = json!({"status": {"machine": key, "queues": [], "log": null, "history": null,
+        "link": null, "mailboxes": []}});
+    let node = std::thread::spawn(move || {
+        for reply in [&log, &status] {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(client.try_clone().unwrap());
+            lines.read_line(&mut String::new()).unwrap();
+            writeln!(client, "{reply}").unwrap();
+        }
+    });
+    let said = parsed(&works(&place, &["log", "--json"]));
+    assert_eq!(said["messages"][0]["broadcast"], json!(ids[2]));
+    assert_eq!(said["messages"][1].get("broadcast"), None);
+    node.join().unwrap();
 }
 
 /// It refuses fields that it does not know, so what it asks for must not get any.
@@ -582,13 +670,23 @@ async fn status_says_since_when_each_machine_is_paired() {
     let status = parsed(&works(&place, &["status", "--json"]));
     let machines = status["machines"].as_array().unwrap();
     assert_eq!(machines.len(), 3);
+    // A name can change, so each has the key that `bark peers` prints.
+    let peers = works(&place, &["peers"]);
     for machine in machines {
         assert_eq!(machine["connected"], false);
         is_time(&machine["paired_at"]);
+        let (name, key) = (machine["name"].as_str(), machine["key"].as_str());
+        let line = format!(
+            "  {}: not connected, at 192.0.2.7:7710, {}, paired",
+            name.unwrap(),
+            key.unwrap()
+        );
+        assert!(peers.contains(&line), "{line}\n{peers}");
     }
 }
 
-/// By the label that the user gave the machine, and by its key once it is not paired any more.
+/// By the label that the user gave the machine, and by its key once it is not paired any more. For other programs the
+/// key is always beside it, because a label can change.
 #[tokio::test]
 async fn the_log_names_a_session_on_another_machine_by_the_label_of_its_machine() {
     use bark_proto::{Draft, SigningKey, Text};
@@ -645,11 +743,29 @@ async fn the_log_names_a_session_on_another_machine_by_the_label_of_its_machine(
     let froms = [0, 1].map(|at| said["messages"][at]["from"].clone());
     let unpaired = format!("api@{}", machine(3).machine_key());
     assert_eq!(froms, [json!("api@laptop"), json!(unpaired)]);
-    for message in said["messages"].as_array().unwrap() {
+    let keys = [2, 3].map(|by| json!(machine(by).machine_key()));
+    for (message, key) in said["messages"].as_array().unwrap().iter().zip(keys) {
         assert_eq!(message["from_mailbox"], Value::Null);
         assert_eq!(message["to_mailbox"], "1");
         assert_eq!(message["steps"][0]["step"], "arrived");
+        assert_eq!(message["from_machine"], key);
+        // It came to this machine, which needs no key.
+        assert_eq!(message.get("to_machine"), None);
     }
+
+    let sent = id(&web.works("send", json!({"to": "api@laptop", "text": "hello"})));
+    let said = parsed(&works(&place, &["log", "--json", &sent]));
+    let message = &said["messages"][0];
+    assert_eq!(message["to"], "api@laptop");
+    assert_eq!(message["to_machine"], json!(machine(2).machine_key()));
+    assert_eq!(message.get("from_machine"), None);
+
+    works(&place, &["unpair", "laptop"]);
+    let said = parsed(&works(&place, &["log", "--json", &sent]));
+    let message = &said["messages"][0];
+    let unpaired = format!("api@{}", machine(2).machine_key());
+    assert_eq!(message["to"], json!(unpaired));
+    assert_eq!(message["to_machine"], json!(machine(2).machine_key()));
 }
 
 #[test]
@@ -677,7 +793,11 @@ fn each_mailbox_has_its_process_and_only_a_lost_machine_says_why() {
     );
     let processes = json!({"processes": [["api", api], ["web", web]]});
     let node = std::thread::spawn(move || {
-        for reply in [&status, &processes, &json!({"version": "9.9.9 (abcdef0)"})] {
+        let (last, version) = (
+            json!({"last_step": 3}),
+            json!({"version": "9.9.9 (abcdef0)"}),
+        );
+        for reply in [&last, &status, &processes, &version] {
             let (mut client, _) = listener.accept().unwrap();
             let mut lines = BufReader::new(client.try_clone().unwrap());
             lines.read_line(&mut String::new()).unwrap();
@@ -688,8 +808,8 @@ fn each_mailbox_has_its_process_and_only_a_lost_machine_says_why() {
     let of = |number: usize| said["mailboxes"][number].get("process");
     assert_eq!((of(0), of(1), of(2)), (Some(&api), None, Some(&web)));
     let machines = json!([
-        {"name": "attic", "connected": true},
-        {"name": "nook", "connected": false, "why": "it is asleep"},
+        {"name": "attic", "key": key(2), "connected": true},
+        {"name": "nook", "key": key(3), "connected": false, "why": "it is asleep"},
     ]);
     assert_eq!(said["machines"], machines);
     assert_eq!(said["node_version"], "9.9.9 (abcdef0)");
@@ -741,6 +861,40 @@ fn what_is_queued_names_the_machine_by_its_label() {
     ] {
         assert!(said.contains(line), "{line}\n{said}");
     }
+    node.join().unwrap();
+}
+
+/// A program that tells machines by their key can place a queue: the label may change.
+#[test]
+fn what_is_queued_for_another_machine_has_the_key_of_that_machine() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let listener = UnixListener::bind(place.folders.socket()).unwrap();
+    let key = |by: u8| bark_proto::SigningKey::from_bytes(&[by; 32]).machine_key();
+    let queue = |to: &str, by| json!({"to": to, "to_machine": key(by), "messages": 2, "since": 0, "held_back": null});
+    let status = json!({"status": {
+        "machine": key(1), "log": null, "history": null, "link": null, "mailboxes": [],
+        "queues": [queue("api", 1), queue("db", 2), queue("old", 3)],
+        "machines": [{"label": "laptop", "key": key(2), "address": "192.0.2.7:7710",
+            "is_connected": false, "why": null}],
+    }});
+    let node = std::thread::spawn(move || {
+        let (last, processes) = (json!({"last_step": 3}), json!({"processes": []}));
+        for reply in [&last, &status, &processes, &json!({"version": "9.9.9"})] {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(client.try_clone().unwrap());
+            lines.read_line(&mut String::new()).unwrap();
+            writeln!(client, "{reply}").unwrap();
+        }
+    });
+    let said = parsed(&works(&place, &["status", "--json"]));
+    let since = "1970-01-01T00:00:00.000Z";
+    let expected = json!([
+        {"to": "api", "messages": 2, "since": since},
+        {"to": "db@laptop", "to_machine": key(2), "messages": 2, "since": since},
+        {"to": format!("old@{}", key(3)), "to_machine": key(3), "messages": 2, "since": since},
+    ]);
+    assert_eq!(said["queued"], expected);
     node.join().unwrap();
 }
 
@@ -831,7 +985,7 @@ fn an_older_node_still_gives_json() {
     let node = std::thread::spawn(move || {
         let unknown = "not a request that this version of bark knows (column 11)";
         let unknown = json!({"failed": unknown});
-        for reply in [&status, &unknown, &unknown, &log, &status] {
+        for reply in [&unknown, &status, &unknown, &unknown, &log, &status] {
             let (mut client, _) = listener.accept().unwrap();
             let mut request = String::new();
             let mut lines = BufReader::new(client.try_clone().unwrap());
@@ -842,6 +996,7 @@ fn an_older_node_still_gives_json() {
     let said = parsed(&works(&place, &["status", "--json"]));
     let mailbox = json!({"name": "web", "state": "running", "unread": 0, "waiting": 0});
     assert_eq!(said["mailboxes"], json!([mailbox]));
+    assert_eq!(said.get("last_step"), None);
     let said = parsed(&works(&place, &["log", "--json"]));
     let steps = json!([{"at": "1970-01-01T00:00:00.000Z", "step": "queued"}]);
     let message = json!({"id": id, "from": "web", "to": "web", "bytes": 5, "steps": steps});

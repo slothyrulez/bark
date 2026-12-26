@@ -100,6 +100,14 @@ fn said(command: &mut Command) -> String {
     String::from_utf8(ran.stdout).unwrap()
 }
 
+/// It is there, and what is missing is the program that it is written for.
+#[test]
+fn a_codex_without_its_interpreter_does_not_start() {
+    let user = User::new();
+    write_program(&user.path("bin/codex"), "#!/nowhere/none\n");
+    assert_eq!(user.state(), "agent: does not start\n");
+}
+
 /// Every machine gets every extension, so this is the usual case.
 #[test]
 fn without_codex_it_says_so_and_nothing_else() {

@@ -186,6 +186,10 @@ async fn last_words(node: &mut Child, status: ExitStatus) -> io::Result<String> 
     })
 }
 
+/// How long the node that was faster may take until it answers. Whoever started the other one waits
+/// that long before it hears that none started.
+const OTHER_STARTS: Duration = Duration::from_secs(2);
+
 /// Starts a node and waits until it runs, for a program that does only this and then ends. So the
 /// node is no child of whoever wanted it: Claude Code ends its hooks with all their children. Nor does
 /// it keep their pipes: ssh and scripts wait until those are closed.
@@ -195,12 +199,20 @@ pub async fn launch(folders: &Folders, program: &Path) -> io::Result<ExitStatus>
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()?;
+    let mut gives_up = None;
     loop {
-        if let Some(status) = node.try_wait()? {
-            return Ok(status);
-        }
-        if Client::connect(folders).await.is_ok() {
+        let ended = node.try_wait()?;
+        // Another node may have been faster, so that this one ended. Then a node runs all the same. It
+        // may not listen yet: in a new place it makes its keys and its database first.
+        let other_runs = ended.is_some_and(|it| it.code() == Some(ALREADY_RUNNING.into()));
+        if (ended.is_none() || other_runs) && Client::connect(folders).await.is_ok() {
             return Ok(ExitStatus::default());
+        }
+        if let Some(status) = ended {
+            let until = *gives_up.get_or_insert_with(|| Instant::now() + OTHER_STARTS);
+            if !other_runs || Instant::now() >= until {
+                return Ok(status);
+            }
         }
         sleep(Duration::from_millis(10)).await;
     }
