@@ -1725,6 +1725,21 @@ fn a_switch_that_cannot_be_changed_is_said_with_what_was_done() {
     assert!(why.starts_with(&cannot("delete")), "{why}");
     assert!(why.ends_with(". Waking is still on\n"), "{why}");
     assert!(switch.exists());
+
+    // It is off already, so there is nothing that it cannot do. Only the file stays with `--remove`.
+    fs::write(&switch, "wake = false\n").unwrap();
+    let (code, said, why) = runs(&["--write", "--no-wake"], true);
+    assert_eq!((code, why.as_str()), (Some(0), ""));
+    assert!(
+        said.starts_with("bark does not wake a Codex session"),
+        "{said}"
+    );
+    let (code, _, why) = runs(&["--remove"], true);
+    assert_eq!(code, Some(1), "{why}");
+    assert!(
+        why.starts_with(&cannot("delete")) && !why.contains("still"),
+        "{why}"
+    );
 }
 
 /// A session asks for it at any time, and must not find half of it.

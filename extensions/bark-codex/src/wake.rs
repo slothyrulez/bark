@@ -88,10 +88,8 @@ impl Switch {
     /// Turns it off, whatever else is wrong with Codex or with bark. `false` when the file is somebody's: it
     /// stays, and wakes nobody either.
     pub fn turn_off(&self) -> Result<bool> {
-        // Without the folder there is no Codex, and bark makes none.
-        let has_folder = self.0.parent().is_some_and(Path::exists);
-        if self.stays().is_some() || self.stands() == Waking::Off && !has_folder {
-            return Ok(self.stays().is_none());
+        if self.stays().is_some() {
+            return Ok(false);
         }
         let Err(error) = self.turn(false) else {
             return Ok(true);
@@ -101,9 +99,13 @@ impl Switch {
         }
         // On a full disk nothing can be written, but deleted. That turns it off only while it is off without a
         // file.
-        match !BY_ITSELF && self.delete().is_ok() {
-            true => Ok(true),
-            false => Err(self.and_is_on(error)),
+        if !BY_ITSELF {
+            let _ = self.delete();
+        }
+        // It may be off all the same: without a folder of Codex, for one, and bark makes none.
+        match self.stands() {
+            Waking::Off => Ok(true),
+            _ => Err(self.and_is_on(error)),
         }
     }
 
