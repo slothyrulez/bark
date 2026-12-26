@@ -63,7 +63,11 @@ async fn it_leaves_a_node_for_other_folders_alone() {
     let _db = other.session("/src/db").await;
     other.kill();
     let empty = tempfile::tempdir().unwrap();
+    let odd = empty.path().join("odd\u{1b}[2J");
+    std::fs::create_dir(&odd).unwrap();
     for environment in [
+        ("BARK_DATA_DIR", odd.as_path()),
+        ("BARK_CONFIG_DIR", &odd),
         ("BARK_DATA_DIR", empty.path()),
         ("BARK_DATA_DIR", &other.folders.data),
         ("BARK_CONFIG_DIR", empty.path()),
@@ -72,6 +76,7 @@ async fn it_leaves_a_node_for_other_folders_alone() {
         let (worked, said) = restart_with(&place, &[environment]);
         assert!(!worked, "{said}");
         assert!(said.contains("so nothing changed"), "{said}");
+        assert!(!said.contains('\u{1b}'), "{said:?}");
         assert_eq!(place.the_node(), node, "{environment:?}");
     }
 }

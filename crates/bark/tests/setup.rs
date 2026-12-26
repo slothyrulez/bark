@@ -1345,6 +1345,27 @@ fn a_second_program_that_does_not_start_is_not_said_to_be_missing() {
     }
 }
 
+/// Where Claude Code has the older file for its servers, `claude mcp` changes that one. Setup reads the same one
+/// after it, so it sees what was done.
+#[test]
+fn it_goes_in_and_out_where_claude_code_has_its_older_file() {
+    let home = Home::with(SETTINGS);
+    let old = home.path("claude/.config.json");
+    fs::write(&old, "{\"numStartups\":3}\n").unwrap();
+    write_program(
+        &home.path("bin/claude"),
+        &CLAUDE.replace("/.claude.json", "/.config.json"),
+    );
+    home.works(&["--write"]);
+    assert!(fs::read_to_string(&old).unwrap().contains(BARK));
+    assert!(!home.servers().exists());
+    assert_eq!(home.works(&[]), "bark is already in Claude Code.\n");
+    let said = home.works(&["--remove"]);
+    assert!(said.contains("no longer in Claude Code"), "{said}");
+    assert_eq!(fs::read_to_string(&old).unwrap(), "{\"mcpServers\":{}}\n");
+    assert_eq!(home.read(), SETTINGS);
+}
+
 /// What it wrote about why it failed. On a busy computer bark first says that it waits for its other program.
 fn why(ran: Output) -> String {
     let said = String::from_utf8(ran.stderr).unwrap();

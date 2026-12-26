@@ -931,3 +931,143 @@ fn restart_asks_for_no_keys_that_systemd_has() {
     said(run(restart.env("CREDENTIALS_DIRECTORY", &credentials)));
     assert_ne!(home.place.the_node(), before);
 }
+
+/// `systemctl` and `loginctl` are taken from a part of the `PATH` that is a full path, and never from the folder
+/// where somebody stands: that may be the repository of somebody else.
+#[test]
+fn neither_program_is_taken_from_the_folder_where_somebody_stands() {
+    let home = Home::new();
+    let here = home.path("project");
+    fs::create_dir_all(here.join("sub")).unwrap();
+    let started = home.path("started");
+    let planted = format!("#!/bin/sh\necho \"$0\" >> '{}'\n", started.display());
+    for name in ["systemctl", "loginctl", "sub/systemctl", "sub/loginctl"] {
+        write_program(&here.join(name), &planted);
+    }
+    for part in ["", ".", "sub"] {
+        for args in [["service", "--write"], ["service", "--remove"]] {
+            let mut command = home.command(&args);
+            let path = format!("{part}:{}:/usr/bin:/bin", home.path("bin").display());
+            said(run(command.current_dir(&here).env("PATH", path)));
+            assert!(!started.exists(), "{part:?}: {:?}", fs::read(&started));
+        }
+    }
+    assert!(home.calls().contains("--user enable --now bark.service"));
+
+    // Without another one there is none.
+    let mut command = home.command(&["service", "--write"]);
+    let ran = run(command.current_dir(&here).env("PATH", ":.:sub"));
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let why = String::from_utf8(ran.stderr).unwrap();
+    assert_eq!(
+        why,
+        "bark: systemctl is missing: bark service needs systemd\n"
+    );
+    assert!(!started.exists());
+}
+
+/// Whoever starts bark without any `PATH` still has a systemd. The system looks in these two folders then, and bark
+/// did too, before it looked by itself. This asks the real one, if there is one, only how things stand, and with a
+/// place for its socket where there is none.
+#[test]
+fn without_a_path_systemd_is_found_where_the_system_looks() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let asks = |path: Option<&str>| {
+        let mut command = home.command(&["service"]);
+        command
+            .env("XDG_RUNTIME_DIR", home.root.path())
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        match path {
+            Some(path) => command.env("PATH", path),
+            None => command.env_remove("PATH"),
+        };
+        let ran = run(&mut command);
+        (
+            ran.status.code(),
+            String::from_utf8([ran.stdout, ran.stderr].concat()).unwrap(),
+        )
+    };
+    assert_eq!(asks(None), asks(Some("/usr/bin:/bin")));
+    // One that names nothing is not the same: it was set so.
+    let (code, said) = asks(Some(""));
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("systemctl is missing"), "{said}");
+}
+
+/// The unit is written to a new file first. What lies at that name already, such as a link that somebody made or
+/// the rest of a write that stopped, is not written through and not left.
+#[test]
+fn a_link_at_the_name_of_the_new_unit_is_not_followed() {
+    let home = Home::new();
+    let folder = home.unit().parent().unwrap().to_owned();
+    fs::create_dir_all(&folder).unwrap();
+    let (new, precious) = (folder.join("bark.service.new"), home.path("precious"));
+    fs::write(&precious, "precious").unwrap();
+    std::os::unix::fs::symlink(&precious, &new).unwrap();
+    home.works(&["service", "--write"]);
+    assert_eq!(fs::read_to_string(&precious).unwrap(), "precious");
+    assert!(!home.unit().is_symlink());
+    let unit = fs::read_to_string(home.unit()).unwrap();
+    assert!(unit.contains("ExecStart="), "{unit}");
+    assert!(!new.exists() && !new.is_symlink());
+
+    fs::remove_file(home.unit()).unwrap();
+    fs::write(&new, "half").unwrap();
+    home.works(&["service", "--write"]);
+    assert_eq!(fs::read_to_string(home.unit()).unwrap(), unit);
+    assert!(!new.exists());
+}
+
+/// A folder may have any name, and a unit may be of somebody else. Neither reaches the terminal as a code.
+#[test]
+fn what_a_terminal_does_not_show_is_written_out_in_paths() {
+    let home = Home::new();
+    let config = home.path("config\u{1b}[2J");
+    let ends = |args: &[&str]| {
+        let ran = run(home.command(args).env("XDG_CONFIG_HOME", &config));
+        let said = String::from_utf8([ran.stdout, ran.stderr].concat()).unwrap();
+        assert!(!said.contains('\u{1b}'), "{args:?}: {said:?}");
+        said
+    };
+    let written_out = r"/config\u{1b}[2J/systemd/user/bark.service";
+    let show = &["service"][..];
+    assert!(ends(show).contains(written_out));
+    ends(&["service", "--write"]);
+    assert!(ends(show).contains(written_out));
+    // Another program, then other folders.
+    let unit = config.join("systemd/user/bark.service");
+    let own = fs::read_to_string(&unit).unwrap();
+    let line = |start: &str| own.lines().find(|line| line.starts_with(start)).unwrap();
+    let program = own.replace(
+        line("ExecStart="),
+        "ExecStart=/old\u{1b}[2J/bark node --background",
+    );
+    fs::write(&unit, program).unwrap();
+    assert!(ends(show).contains(r"runs '/old\u{1b}[2J/bark' now."));
+    let data = line("Environment=\"BARK_DATA_DIR=");
+    let others = own.replace(data, "Environment=\"BARK_DATA_DIR=/old\u{1b}[2J\"");
+    fs::write(&unit, others).unwrap();
+    for args in [show, &["service", "--write"], &["service", "--remove"]] {
+        assert!(ends(args).contains(r"for other folders: '/old\u{1b}[2J'"));
+    }
+    fs::write(&unit, own).unwrap();
+
+    // Nor what systemd says, which repeats what files hold.
+    let systemctl = home.path("bin/systemctl");
+    let works = fs::read_to_string(&systemctl).unwrap();
+    write_program(
+        &systemctl,
+        "#!/bin/sh\nprintf 'no \\033[2J\\nmore\\n' >&2\nexit 1\n",
+    );
+    for args in [show, &["service", "--write"]] {
+        let said = ends(args);
+        let led_in = " failed. systemctl said:\n    no \\u{1b}[2J\n    more\n";
+        assert!(said.contains(led_in), "{args:?}: {said}");
+    }
+    write_program(&systemctl, "#!/bin/sh\nexit 1\n");
+    let silent = "`systemctl --user is-enabled bark.service` failed and gave no reason\n";
+    assert!(ends(show).contains(silent));
+    write_program(&systemctl, &works);
+    ends(&["service", "--remove"]);
+}

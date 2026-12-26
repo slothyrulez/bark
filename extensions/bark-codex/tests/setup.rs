@@ -1103,6 +1103,26 @@ fn a_codex_that_only_the_folder_where_this_runs_has_is_not_taken() {
     assert!(said.contains("PATH"), "{said}");
 }
 
+/// Such a home is meant from where somebody stands, and `codex` is started elsewhere.
+#[test]
+fn a_home_that_is_no_full_path_stays_the_same_one() {
+    let home = Home::new();
+    let name = home.root.path().file_name().unwrap();
+    let here = home.root.path().parent().unwrap();
+    let ran = |args: &[&str]| {
+        let mut command = home.command(args);
+        let said = told(args, &run(command.current_dir(here).env("HOME", name)));
+        assert!(!said.contains("not in Codex"), "{args:?}: {said}");
+        said
+    };
+    let file = home.path(".codex/config.toml").display().to_string();
+    assert!(ran(&[]).contains(&file));
+    ran(&["--write"]);
+    assert!(home.kept().is_some());
+    ran(&["--remove"]);
+    assert_eq!(home.kept(), None);
+}
+
 #[test]
 fn without_codex_it_says_that_codex_is_missing() {
     let home = Home::new();

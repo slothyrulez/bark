@@ -315,9 +315,7 @@ fn place() -> Result<Option<String>> {
 fn settings(place: Option<&str>) -> Result<PathBuf> {
     let folder = match place {
         Some(place) => PathBuf::from(place),
-        None => std::env::home_dir()
-            .ok_or("HOME is not set")?
-            .join(".codex"),
+        None => home().ok_or("HOME is not set")?.join(".codex"),
     };
     Ok(folder.join("config.toml"))
 }
@@ -361,11 +359,7 @@ pub fn state(program: Option<&Path>) -> String {
     let Ok(codex) = self::program() else {
         return "agent: not found\n".into();
     };
-    let asked = |args: &[&str]| {
-        let mut codex = Command::new(&codex);
-        // From the root, as `ran` does and for the same reason.
-        ask(codex.args(args).current_dir("/"), AGENT, MOST)
-    };
+    let asked = |args: &[&str]| ask(started(&codex).args(args), AGENT, MOST);
     let said = match asked(&["--version"]) {
         Ok(answer) => answer,
         // It was found, so what is missing is the program that it is written for.
@@ -499,18 +493,40 @@ fn program() -> Result<PathBuf> {
     Ok(found.ok_or(NotInstalled)?)
 }
 
+/// Starts the `codex` that was found, from the root, with the folders in full that it is told of: one that is no
+/// full path is meant from where somebody stands.
+///
+/// Codex lays the settings of a project over the user's: of the folder it runs in and those above it, if the user
+/// trusts them. But `add` and `remove` write only the user's. From the root no project is in the way, so setup sees
+/// what it changes. No option of Codex 0.180.0 turns that off. What is left are files that only an administrator
+/// writes, for the whole machine: setup does not handle them, and says so when Codex still answers otherwise after a
+/// change.
+fn started(agent: &Path) -> Command {
+    let mut codex = Command::new(agent);
+    codex.current_dir("/");
+    let own = std::env::var_os(PLACE).filter(|place| !place.is_empty());
+    for (name, folder) in [(PLACE, own.map(|own| whole(own.into()))), ("HOME", home())] {
+        if let Some(folder) = folder {
+            codex.env(name, folder);
+        }
+    }
+    codex
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::home_dir().map(whole)
+}
+
+fn whole(folder: PathBuf) -> PathBuf {
+    std::path::absolute(&folder).unwrap_or(folder)
+}
+
 /// However it ended.
 fn ran(agent: &Path, args: &[impl AsRef<str>]) -> Result<Output> {
-    let mut codex = Command::new(agent);
+    let mut codex = started(agent);
     codex
         .args(args.iter().map(AsRef::as_ref))
         .stdin(Stdio::null());
-    // Codex lays the settings of a project over the user's: of the folder it runs in and those above it, if
-    // the user trusts them. But `add` and `remove` write only the user's. From the root no project is in the
-    // way, so setup sees what it changes. No option of Codex 0.180.0 turns that off. What is left are files
-    // that only an administrator writes, for the whole machine: setup does not handle them, and says so when
-    // Codex still answers otherwise after a change.
-    codex.current_dir("/");
     let ran = codex.output().map_err(|error| {
         format!("`codex` does not start: {error}. Is Codex installed, and on the PATH?")
     })?;
