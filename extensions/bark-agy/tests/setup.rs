@@ -2859,19 +2859,25 @@ fn a_switch_that_is_somebody_elses_stays_and_nothing_is_turned_on() {
     let on = format!("wake = true\nwindows = \"{}\"\n", home.text("run/agy"));
     let more = format!("{on}mine = 1\n");
     type Change<'a> = &'a dyn Fn();
-    let cases: [(&str, Change); 4] = [
-        ("is a link", &|| {
+    // Whether it names a folder is said as it is, also of a file that bark leaves alone.
+    let cases: [(&str, &str, Change); 5] = [
+        ("is a link", "", &|| {
             home.link("bark.toml", &on);
         }),
-        ("is not a file", &|| {
+        ("is a link", ELSEWHERE, &|| {
+            home.link("bark.toml", "wake = true\n");
+        }),
+        ("is not a file", ELSEWHERE, &|| {
             fs::create_dir_all(home.file("bark.toml")).unwrap();
         }),
-        ("is not TOML", &|| home.write("bark.toml", "wake: yes")),
-        ("holds more than bark writes", &|| {
+        ("is not TOML", ELSEWHERE, &|| {
+            home.write("bark.toml", "wake: yes");
+        }),
+        ("holds more than bark writes", "", &|| {
             home.write("bark.toml", &more);
         }),
     ];
-    for (why, change) in cases {
+    for (why, elsewhere, change) in cases {
         home.clear();
         let _ = fs::remove_file(&kept);
         change();
@@ -2883,7 +2889,7 @@ fn a_switch_that_is_somebody_elses_stays_and_nothing_is_turned_on() {
         );
         let before = home.read("bark.toml");
         let off =
-            format!("{switch} {why}, so it stays. bark wakes nobody with it.\n{ELSEWHERE}{KEPT}");
+            format!("{switch} {why}, so it stays. bark wakes nobody with it.\n{elsewhere}{KEPT}");
         assert_eq!(home.works(&["--write", "--no-wake"]), off);
         assert_eq!(home.read("bark.toml"), before);
         assert_eq!(names(&windows), ["notes"]);
@@ -2891,6 +2897,12 @@ fn a_switch_that_is_somebody_elses_stays_and_nothing_is_turned_on() {
         let line = format!("bark does not wake an Antigravity window: {switch} {why}.\n");
         assert!(plan.ends_with(&line), "{plan}");
     }
+    // The folder that it names is cleared, wherever that is.
+    home.clear();
+    let there = home.windows("run2/agy");
+    home.write("bark.toml", &more.replace("run/agy", "run2/agy"));
+    home.works(&["--write", "--no-wake"]);
+    assert_eq!(names(&there), ["notes"]);
     // These are bark's own by their keys, so they are replaced and deleted.
     for text in [
         "",
@@ -3079,4 +3091,196 @@ fn the_options_for_waking_go_only_with_write_and_not_together() {
         home.fails(args);
         assert_eq!(home.all(), before, "{args:?}");
     }
+}
+
+/// A folder that still holds a token is not forgotten when waking is turned on where another one would be used.
+#[test]
+fn a_folder_that_the_switch_names_is_kept_or_cleared_when_waking_is_turned_on_again() {
+    let home = Home::new();
+    let there = home.windows("run/agy");
+    let names_it = |on: bool| {
+        let text = format!("wake = {on}\nwindows = \"{}\"\n", there.display());
+        home.write("bark.toml", &text);
+    };
+    let turns_on = || {
+        let mut on = home.command(&["--write", "--wake"]);
+        on.env("BARK_RUNTIME_DIR", home.path("run2"));
+        run(&mut on)
+    };
+    let mode = |mode| fs::set_permissions(&there, fs::Permissions::from_mode(mode)).unwrap();
+    names_it(false);
+    said(&turns_on());
+    assert!(
+        home.read("bark.toml")
+            .unwrap()
+            .contains(&home.text("run/agy"))
+    );
+    assert_eq!(names(&there).len(), 3);
+    // One that others can open is of no use to bark. So it is cleared, and the other one is taken.
+    mode(0o750);
+    said(&turns_on());
+    assert!(
+        home.read("bark.toml")
+            .unwrap()
+            .contains(&home.text("run2/agy"))
+    );
+    assert_eq!(names(&there), ["notes"]);
+
+    // What cannot be cleared stops it, and nothing goes in.
+    home.windows("run/agy");
+    home.clear();
+    names_it(false);
+    mode(0o550);
+    let why = failed(&turns_on());
+    mode(0o700);
+    let named = format!("bark: cannot delete {}", there.join("12-34").display());
+    assert!(why.contains(&named[6..]), "{why}");
+    assert_eq!(
+        (home.calls(), home.read("hooks.json")),
+        (String::new(), None)
+    );
+    fs::rename(&there, home.path("moved")).unwrap();
+    symlink(home.path("moved"), &there).unwrap();
+    let why = failed(&turns_on());
+    let named = format!(
+        "bark: {} is a link, so bark does not look into it. It may hold the token of a window, which is good until that \
+        window ends. Waking is not turned on before that is gone, so nothing changed\n",
+        there.display()
+    );
+    assert_eq!(why, named);
+    assert!(home.read("bark.toml").unwrap().contains("wake = false"));
+    assert_eq!(
+        (home.calls(), home.read("hooks.json")),
+        (String::new(), None)
+    );
+    assert_eq!(names(&home.path("moved")).len(), 3);
+
+    // One that is gone and cannot be made again holds nothing. So the other one is taken.
+    fs::write(home.path("file"), "").unwrap();
+    let gone = format!("wake = false\nwindows = \"{}\"\n", home.text("file/agy"));
+    home.write("bark.toml", &gone);
+    said(&turns_on());
+    assert!(
+        home.read("bark.toml")
+            .unwrap()
+            .contains(&home.text("run2/agy"))
+    );
+}
+
+/// Nobody hears that it is off without a word on a token that may be left.
+#[test]
+fn off_clears_a_folder_that_others_can_open_and_names_one_that_it_does_not_look_into() {
+    let home = Home::new();
+    let there = home.windows("there");
+    let on = format!("wake = true\nwindows = \"{}\"\n", there.display());
+    home.write("bark.toml", &on);
+    fs::set_permissions(&there, fs::Permissions::from_mode(0o750)).unwrap();
+    assert_eq!(home.works(&["--write", "--no-wake"]), home.deleted() + KEPT);
+    assert_eq!(names(&there), ["notes"]);
+
+    // A link, also with something behind it that only looks like another path.
+    let moved = home.windows("moved");
+    fs::remove_dir_all(&there).unwrap();
+    symlink(&moved, &there).unwrap();
+    for end in ["", "/", "/.", "//./"] {
+        home.write(
+            "bark.toml",
+            &on.replace("there\"", &format!("there{end}\"")),
+        );
+        // The second one is no more silent than the first.
+        for _ in 0..2 {
+            let ran = run(&mut home.command(&["--write", "--no-wake"]));
+            assert_eq!(ran.status.code(), Some(1), "{end}");
+            let left = format!(
+                "Waking is off, in {}. That file still says where the tokens are that are left.\n",
+                home.switch()
+            );
+            assert_eq!(String::from_utf8(ran.stdout).unwrap(), left, "{end}");
+            let why = format!(
+                "bark: {} is a link, so bark does not look into it. It may hold the token of a window, which is good \
+                until that window ends\n",
+                there.display()
+            );
+            assert_eq!(String::from_utf8(ran.stderr).unwrap(), why, "{end}");
+            assert!(home.read("bark.toml").unwrap().contains("\nwake = false\n"));
+        }
+    }
+    assert_eq!(names(&moved).len(), 3);
+    fs::remove_file(&there).unwrap();
+    assert_eq!(home.works(&["--write", "--no-wake"]), home.deleted());
+
+    // The same where bark itself would keep them now, without any file that names it.
+    fs::create_dir(home.path("run")).unwrap();
+    symlink(&moved, home.path("run/agy")).unwrap();
+    for _ in 0..2 {
+        let ran = run(&mut home.command(&["--write", "--no-wake"]));
+        assert_eq!(ran.status.code(), Some(1));
+        let why = String::from_utf8(ran.stderr).unwrap();
+        let named = format!("bark: {} is a link", home.text("run/agy"));
+        assert!(why.starts_with(&named), "{why}");
+    }
+    assert_eq!(names(&moved).len(), 3);
+}
+
+/// The server and the hook are not to go in when waking then cannot be turned on.
+#[test]
+fn a_folder_that_cannot_be_made_or_written_down_stops_it_before_anything_goes_in() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let home = Home::new();
+    fs::write(home.path("file"), "").unwrap();
+    let odd = home.path(".").join(std::ffi::OsStr::from_bytes(b"odd\xff"));
+    for runtime in [home.path("file/run"), odd] {
+        let mut on = home.command(&["--write", "--wake"]);
+        on.env("BARK_RUNTIME_DIR", runtime);
+        let why = failed(&run(&mut on));
+        assert!(why.ends_with(", so nothing changed\n"), "{why}");
+        assert_eq!(home.calls(), "");
+        assert_eq!(home.read("hooks.json"), None);
+        assert_eq!(home.read("bark.toml"), None);
+    }
+    // Nothing can be in a folder that is not even possible, so that is no fault when it is turned off.
+    let mut off = home.command(&["--write", "--no-wake"]);
+    off.env("BARK_RUNTIME_DIR", home.path("file/run"));
+    let is_off = format!("Waking is off: there is no {}.\n", home.switch());
+    assert_eq!(said(&run(&mut off)), is_off);
+}
+
+/// Antigravity runs in between, and so may somebody else.
+#[test]
+fn a_switch_that_became_somebody_elses_while_agy_ran_stays() {
+    let home = Home::new();
+    let mut on = home.command(&["--write", "--wake"]);
+    on.env("AGY_THEN", format!("echo 'mine = 1' > '{}'", home.switch()));
+    let ran = run(&mut on);
+    assert_eq!(ran.status.code(), Some(1));
+    let why = format!(
+        "bark: {} holds more than bark writes, so it stays. Waking is as it was before\n",
+        home.switch()
+    );
+    assert_eq!(String::from_utf8(ran.stderr).unwrap(), why);
+    assert_eq!(home.read("bark.toml").as_deref(), Some("mine = 1\n"));
+}
+
+/// Only the hook can ask the agent of a window.
+#[test]
+fn with_its_hook_turned_off_it_does_not_say_that_bark_asks_at_the_first_prompt() {
+    let home = Home::new();
+    home.works(&["--write"]);
+    let mut hook = home.hook();
+    hook["enabled"] = json!(false);
+    home.write("hooks.json", &pretty(&json!({"bark": hook})));
+    let on = home.works(&["--write", "--wake"]);
+    assert!(!on.contains("At its first prompt"), "{on}");
+    let says = "bark's hook is turned off, and only that can ask the agent of a window for what bark needs. So bark \
+        can wake no new window before you turn it on again.\n";
+    assert!(on.contains(says), "{on}");
+}
+
+#[test]
+fn without_an_agy_the_sentence_about_waking_begins_after_one_sign() {
+    let home = Home::new();
+    fs::remove_file(home.path("bin/agy")).unwrap();
+    let why = home.fails(&["--write", "--wake"]);
+    let end = "Is Antigravity installed? Waking is as it was before\n";
+    assert!(why.ends_with(end), "{why}");
 }

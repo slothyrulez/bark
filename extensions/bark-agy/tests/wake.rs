@@ -4,7 +4,7 @@
 mod window;
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -356,11 +356,14 @@ fn a_token_that_is_refused_is_deleted_and_asked_for_again_three_times_at_most() 
     fs::write(it.home("fails"), "").unwrap();
     for (time, end) in [(1, 5), (2, 5), (3, 1)] {
         it.ready();
-        assert_eq!(it.wake(""), end, "{time}");
+        // Also the last time: bark then asks whether it would, and hears no.
+        assert_eq!(it.wake(""), 5, "{time}");
         assert_eq!(it.calls().lines().count(), 2 * time);
         assert!(!fs::read_to_string(it.file()).unwrap().contains("zebra"));
         assert_eq!(it.wake("--ask"), end, "{time}");
     }
+    // Mail that came before bark asked.
+    assert_eq!(it.wake(""), 5);
     assert_eq!(it.hook(&turn()), NOTHING);
     // Nobody sees that in the window, so a report says it.
     let (_, said) = ended(it.with(it.place.program(Path::new(PROGRAM))).arg("state"));
@@ -447,6 +450,54 @@ fn without_an_agy_it_wakes_nobody_and_keeps_the_token() {
         assert_eq!(ended(&mut command), (1, missing.into()));
     }
     assert_eq!(it.kept()["server"]["token"], TOKEN);
+}
+
+/// The new file cannot be written, so the old one with the token goes: it is not to be tried again.
+#[test]
+fn a_refused_token_goes_also_when_nothing_can_be_written() {
+    let it = Woken::new();
+    it.ready();
+    fs::write(it.home("fails"), "").unwrap();
+    // Under this name it writes first. The number is that of `wake`, which started this.
+    let blocks = format!("mkdir '{}.bark-new.'\"$PPID\"\n", it.file().display());
+    fs::write(it.home("then"), blocks).unwrap();
+    assert_eq!(it.wake(""), 1);
+    assert!(!it.file().exists());
+}
+
+/// Somebody may have put one there that leads to the token of another window.
+#[test]
+fn the_file_of_a_window_is_no_link() {
+    let it = Woken::new();
+    it.ready();
+    fs::rename(it.file(), it.home("elsewhere")).unwrap();
+    symlink(it.home("elsewhere"), it.file()).unwrap();
+    assert_eq!(it.wake("--ask"), 5);
+    assert_eq!(it.wake(""), 5);
+    assert_eq!(it.calls(), "");
+}
+
+/// It deletes what many ended windows left, and meanwhile its user turns waking off.
+#[test]
+fn it_looks_at_the_switch_right_before_it_starts_agy() {
+    const LEFT: usize = 20_000;
+    let it = Woken::new();
+    it.ready();
+    let left = |number: usize| it.windows().join(format!("999999999-{number}"));
+    for number in 0..LEFT {
+        fs::write(left(number), "").unwrap();
+    }
+    let wake = it.below(1, "wake").spawn().unwrap();
+    let count = || fs::read_dir(it.windows()).unwrap().count();
+    while count() > LEFT {
+        std::thread::yield_now();
+    }
+    fs::remove_file(it.home(".gemini/config/bark.toml")).unwrap();
+    assert!(count() > 1, "it was too fast for this test");
+    let ran = output(wake);
+    says_no_secret(&ran);
+    assert_eq!(ran.status.code(), Some(3), "{ran:?}");
+    assert_eq!(it.calls(), "");
 }
 
 /// Of windows that have ended, and of runs that were ended while they wrote. Only what bark wrote goes.
@@ -670,4 +721,52 @@ fn its_memory_is_never_written_down() {
     assert_eq!(owner.uid(), 0);
     drop(asks);
     says_no_secret(&output(hook));
+    // And `here`, which waits until somebody reads what it says.
+    let (mut reads, mut writes) = std::io::pipe().unwrap();
+    let flags = rustix::fs::fcntl_getfl(&writes).unwrap();
+    rustix::fs::fcntl_setfl(&writes, flags | rustix::fs::OFlags::NONBLOCK).unwrap();
+    let mut filled = 0;
+    while let Ok(more) = writes.write(b" ") {
+        filled += more;
+    }
+    rustix::fs::fcntl_setfl(&writes, flags).unwrap();
+    let mut here = it.with(it.place.program(Path::new(PROGRAM)));
+    here.arg("here")
+        .envs(gives(ADDRESS, TOKEN, ROOT))
+        .stdout(writes);
+    let mut child = here.spawn().unwrap();
+    // It holds the other end of the pipe.
+    drop(here);
+    let file = format!("/proc/{}/environ", child.id());
+    poll_until("`here` to be closed", || {
+        fs::metadata(&file).is_ok_and(|its| its.uid() == 0)
+    });
+    assert!(child.try_wait().unwrap().is_none(), "it did not wait");
+    let mut said = String::new();
+    reads.read_to_string(&mut said).unwrap();
+    assert_eq!(&said[filled..], KEPT);
+    assert!(child.wait().unwrap().success());
+}
+
+/// The third refusal is the last. Then the others see at once that a message does not wake this window: bark asks
+/// once more whether it would, and hears no.
+#[test]
+fn after_the_last_refusal_nobody_is_told_any_more_that_a_message_wakes_the_window() {
+    let it = Woken::at(Place::with_node());
+    it.ready();
+    let mut kept = it.kept();
+    kept["refused"] = json!(2);
+    fs::write(it.file(), kept.to_string()).unwrap();
+    fs::write(it.home("fails"), "").unwrap();
+    let mut web = window::Server::start(it.with(it.place.mcp()));
+    assert_eq!(web.name(), "web");
+    let mut api = it.place.other();
+    let is_woken = |api: &mut window::Server| {
+        let all = api.call("who", &json!({}));
+        all.contains("A message wakes: web.")
+    };
+    poll_until("the window to wait for mail", || is_woken(&mut api));
+    api.send("web", "zebra crossing");
+    poll_until("the line to be refused", || it.kept()["refused"] == 3);
+    poll_until("the window to wait no more", || !is_woken(&mut api));
 }

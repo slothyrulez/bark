@@ -108,11 +108,17 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
             // Before the server and the hook, which are not to go in when this cannot.
             let windows = switch.can_turn_on();
             let windows = windows.map_err(|why| format!("{why}{NOTHING}"))?;
-            let not_on = |why| format!("{why}. Waking is as it was before");
+            let not_on = |why: String| {
+                let end = if why.ends_with('?') { "" } else { "." };
+                format!("{why}{end} Waking is as it was before")
+            };
             let (said, code) = set_up(change, bark).map_err(not_on)?;
             tell(&said);
             switch.turn_on(&windows).map_err(not_on)?;
-            Ok((switch.turned_on(&windows, &quoted(&own)), code))
+            let hooks = Files::locate().and_then(|files| Ok(read(&files.hooks, LONGEST)?));
+            let is_off = |all| matches!(Hook::of(&all), Hook::Own { off: true, .. });
+            let has_hook = !hooks.is_ok_and(is_off);
+            Ok((switch.turned_on(&windows, &quoted(&own), has_hook), code))
         }
         Change::Show | Change::Write => {
             let (said, code) = set_up(change, bark)?;

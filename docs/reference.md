@@ -319,7 +319,8 @@ among the hooks: it says so, and you take them out by hand if they shall go.
 A window that is open keeps bark's tools until it ends, and is no longer told of mail.
 
 Without an `agy`, `--remove` takes the hook out, names the file that the server is still in, or may still be in when it is too
-long, and ends with 1. When nothing of bark is in the two files it says so and ends with 4, which is no fault.
+long, and ends with 1. When nothing of bark is in the two files it says so and ends with 4, which is no fault. With a
+`bark.toml` there, as below, it ends with 0: that is deleted, or it is not bark's and is named.
 
 A server starts a bark when its command has the name `bark` and `mcp` is its only argument, with its keys spelled as Antigravity
 writes them. Antigravity reads `Command` as `command`, and goes to a `url` or a `serverUrl` in place of the command, so an entry
@@ -356,9 +357,12 @@ one file for each open window. Antigravity does not read it. `--write` without a
   only a folder with its full path that is yours, no link, and closed to others. With anything else it wakes nobody. A plain
   file with no other key it replaces and deletes. Whatever else is there stays, and setup says why
 - **Off holds at once.** A line that is on its way is not called back. `--no-wake` deletes the tokens in the folder that the
-  file names, and in the one that bark would use now. If the file names none that bark can use, it says that a token may be
-  left. A token that it cannot delete it names, and ends with 1; the file then stays, with `wake = false`, so that the next
-  `--no-wake` finds the token. `who` still says of an open window that a message wakes it, until the next message comes for it
+  file names, also in a file that it leaves alone and in a folder that others can open, and in the folder that bark would use
+  now. If the file names none, it says that a token may be left. It does not look into a folder that is a link or somebody
+  else's. That one it names, as a token that it cannot delete, and ends with 1. The file then stays, with `wake = false`, so
+  that the next `--no-wake` finds the place. `--wake` keeps the folder that the file names. One that it cannot use it clears
+  first, and when it cannot do that, it turns nothing on. `who` still says of an open window that a message wakes it, until the
+  next message comes for it
 
 If you allowed `bark-agy here` in Antigravity for good, `--remove` says where that stands. You take it out there.
 
@@ -391,10 +395,10 @@ Hook: as `bark setup agy` makes it
 Waking: off
 ```
 
-It asks `agy` for its version and nothing else, and reads the three files that `setup` writes to. Nothing that they hold is
-in it, and nothing that `agy` prints but the number of its version. It never fails and waits for no file. One that is longer
-than 4 MiB it does not look at, and says so. Where a server or a hook leads to this bark through a link it says so, `by another
-path`: `setup` compares the paths as they are written, and would replace it.
+It asks `agy` for its version and nothing else, and reads the three files that `setup` writes to, and those of the open windows
+when waking is on. Nothing that they hold is in it, and nothing that `agy` prints but the number of its version. It never fails
+and waits for no file. One that is longer than 4 MiB it does not look at, and says so. Where a server or a hook leads to this
+bark through a link it says so, `by another path`: `setup` compares the paths as they are written, and would replace it.
 
 ### `bark-agy here`
 
@@ -406,7 +410,8 @@ of what it keeps.
 ### `bark-agy wake`
 
 Tells a window of Antigravity that it has mail. bark starts it when mail comes; you do not need it. It ends with 3 when waking
-is turned off, and with 5 as long as it does not know how to reach the window.
+is turned off, and with 5 as long as it does not know how to reach the window. After the third token that did not work, `--ask`
+ends with 1, and `who` says no more that a message wakes the window.
 
 - `--ask` only says whether it would, and starts nothing
 - `--bark PATH` is the bark that asks, as for `state`
