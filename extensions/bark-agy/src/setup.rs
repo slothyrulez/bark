@@ -128,7 +128,13 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
             if code == NOT_INSTALLED {
                 return Ok((said, code));
             }
-            Ok((said + &waking(&switch()?), code))
+            // A part of the plan of its own.
+            let line = if change == Change::Show && code == 0 {
+                "\n"
+            } else {
+                ""
+            };
+            Ok((said + line + &waking(&switch()?), code))
         }
     }
 }
@@ -388,8 +394,10 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         return Ok(if has_agy {
             (format!("bark is not in Antigravity.\n{stays}"), 0)
         } else {
+            // bark does not show what is said with a 4.
+            let code = if stays.is_empty() { NOT_INSTALLED } else { 0 };
             let none = format!("{NO_AGY} Nothing of bark is in its settings.\n{stays}");
-            (none, NOT_INSTALLED)
+            (none, code)
         });
     }
     // Seen in an open window of Antigravity 1.6.4: the hook was gone at its next prompt, the server stayed.
@@ -828,7 +836,10 @@ impl<'a> Plan<'a> {
         if self.is_done() {
             return Ok((self.already(), NOTHING_TO_DO));
         }
-        let notes = self.notes();
+        let notes = match self.notes() {
+            notes if notes.is_empty() => notes,
+            notes => format!("\n{notes}"),
+        };
         let (servers, hooks) = (
             shown::path(&self.files.servers),
             shown::path(&self.files.hooks),
@@ -868,8 +879,7 @@ impl<'a> Plan<'a> {
         };
         let plan = format!(
             "bark needs a server and a hook in Antigravity. Nothing has changed yet.\n\n\
-            {server}\n{hook}\n\
-            `bark setup agy --write` adds what is missing, and `bark setup agy --remove` takes it out again.\n{notes}"
+            {server}\n{hook}{notes}"
         );
         Ok((plan, 0))
     }

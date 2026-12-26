@@ -7,6 +7,7 @@ mod standin;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,7 @@ use jiff::Timestamp;
 use place::{BARK, Place, ask};
 use rustix::process::{Signal, kill_process};
 use serde_json::{Value, json};
-use server::{Server, as_claude};
+use server::{Server, as_another, as_claude};
 use standin::{StandIn, THREAD};
 
 /// What Claude Code 2.1.353 sent, recorded. It asks for the newest revision first. When that is
@@ -1535,6 +1536,126 @@ fn claude_p_gets_a_mailbox_only_when_it_uses_bark() {
     assert_eq!(print.name(), "web");
 }
 
+/// The id of a session of pi, as pi makes them.
+const OF_PI: &str = "019b5a3c-7d1e-7c42-9f0a-3b6d5e8f1a27";
+
+/// As an extension of another agent program has it started: with these variables of bark's own, in the folder
+/// `here`. The program itself was started in a terminal of a Claude Code session that has moved to the background,
+/// so it has handed on all that Claude Code says about that one.
+fn by_an_extension(place: &Place, claude: &Path, own: &[(&str, &str)]) -> Server {
+    let job = claude.join("jobs/4f6147ba");
+    let sessions = claude.join("sessions");
+    fs::create_dir_all(&job).unwrap();
+    fs::create_dir_all(&sessions).unwrap();
+    // This test is the process that starts the server, as a window of Claude Code would be.
+    let pid = std::process::id();
+    let window =
+        json!({"pid": pid, "procStart": "70", "kind": "interactive", "parkedJobId": "4f6147ba"});
+    fs::write(sessions.join(format!("{pid}.json")), window.to_string()).unwrap();
+    let here = place.folders.data.with_file_name("here");
+    fs::create_dir_all(&here).unwrap();
+    let mut command = Command::new(BARK);
+    command.arg("mcp").envs(place.environment());
+    as_another(&mut command, &here)
+        .env("CLAUDE_CODE_ENTRYPOINT", "cli")
+        .env("CLAUDE_CODE_SESSION_ID", "4f6147ba-6f13")
+        .env("CLAUDE_PROJECT_DIR", "/src/web")
+        .env("CLAUDE_JOB_DIR", &job)
+        .env("CLAUDE_CONFIG_DIR", claude)
+        .envs(own.iter().copied());
+    Server::run(command)
+}
+
+/// What such a session says when it enters. Nothing in it is from Claude Code.
+fn entered_as(stub: &Stub, place: &Place, id: Option<&str>) {
+    let mut line = Line(BufReader::new(stub.accept()));
+    let asked = line.hear();
+    let Request::Enter {
+        folder,
+        conversation,
+        window,
+        ..
+    } = &asked
+    else {
+        panic!("it did not enter: {asked:?}");
+    };
+    let here = place.folders.data.with_file_name("here");
+    let here = here.canonicalize().unwrap();
+    assert_eq!(*folder, here, "{asked:?}");
+    assert_eq!(conversation.as_deref(), id, "{asked:?}");
+    assert_eq!(*window, None, "{asked:?}");
+}
+
+/// Somebody can write to it and wake it from its start on, as in Claude Code.
+#[test]
+fn a_window_that_an_extension_names_enters_at_once_and_nothing_of_claude_code_counts() {
+    for (id, said) in [(OF_PI, Some(OF_PI)), ("", None)] {
+        let (place, claude) = (Place::new(), tempfile::tempdir().unwrap());
+        let stub = Stub::new(&place);
+        let own = [("BARK_CONVERSATION", id), ("BARK_WINDOW", "true")];
+        let _session = by_an_extension(&place, claude.path(), &own);
+        entered_as(&stub, &place, said);
+    }
+}
+
+/// As `claude -p`: otherwise a script would take the mailbox of a session that is closed now.
+#[test]
+fn a_session_that_an_extension_names_no_window_enters_with_its_first_call() {
+    for word in [None, Some("false"), Some(""), Some("1")] {
+        let (place, claude) = (Place::new(), tempfile::tempdir().unwrap());
+        let stub = Stub::new(&place);
+        let mut own = vec![("BARK_CONVERSATION", OF_PI)];
+        own.extend(word.map(|word| ("BARK_WINDOW", word)));
+        let mut session = by_an_extension(&place, claude.path(), &own);
+        session.initialize_as(json!({"name": "pi", "version": "1.11.0"}), "2025-11-25");
+        // Time to do it by mistake.
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(stub.listener.accept().is_err(), "{word:?}");
+        session.write(INBOX);
+        entered_as(&stub, &place, Some(OF_PI));
+    }
+}
+
+/// Only with the id: whoever sets the word alone has not said which session it is, and Claude Code's own stays.
+#[test]
+fn the_word_for_a_window_alone_says_nothing() {
+    let place = Place::new();
+    let stub = Stub::new(&place);
+    let mut command = Command::new(BARK);
+    command.arg("mcp").envs(place.environment());
+    as_claude(&mut command, "sdk-cli", "/src/web")
+        .env("CLAUDE_CODE_SESSION_ID", "4f6147ba-6f13")
+        .env("BARK_WINDOW", "true");
+    let mut session = Server::session(command);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(stub.listener.accept().is_err());
+    session.write(INBOX);
+    let asked = Line(BufReader::new(stub.accept())).hear();
+    assert!(
+        matches!(&asked, Request::Enter { conversation: Some(id), .. } if id == "4f6147ba-6f13"),
+        "{asked:?}"
+    );
+}
+
+/// With a real node: the next session with the id gets the mailbox and its name back. One with another id does not,
+/// though what Claude Code says is the same for all of them.
+#[test]
+fn a_session_that_an_extension_names_goes_on_in_its_mailbox() {
+    let (place, claude) = (Place::new(), tempfile::tempdir().unwrap());
+    let start = |id| {
+        let own = [("BARK_CONVERSATION", id)];
+        let mut session = by_an_extension(&place, claude.path(), &own);
+        session.initialize_as(json!({"name": "pi", "version": "1.11.0"}), "2025-11-25");
+        session
+    };
+    let mut first = start(OF_PI);
+    first.works("rename", json!({"name": "front"}));
+    first.end();
+    let mut other = start("019b5a3c-9999-7c42-9f0a-3b6d5e8f1a27");
+    assert_ne!(other.name(), "front");
+    assert_eq!(start(OF_PI).name(), "front");
+}
+
 fn signed(by: u8, text: &str) -> Message {
     signed_as(by, text, None)
 }
@@ -1827,17 +1948,17 @@ fn a_forward_shows_who_wrote_it_to_whom_and_who_passed_it_on() {
     assert_eq!(web.inbox()["messages"][0]["text"], "the tests pass");
 }
 
-/// A machine that is not paired with this one is named by its key, never by a name alone: anybody
-/// can make a key and sign as "boss" with it.
-#[test]
-fn what_a_chain_holds_from_an_unknown_machine_is_not_verified() {
-    let place = Place::new();
-    let key = |by: u8| SigningKey::from_bytes(&[by; 32]);
-    let draft = |from: &str, to: &str, to_machine: u8, text: &str| Draft {
+/// The key of a machine, by its number. This one is 1.
+fn machine(by: u8) -> SigningKey {
+    SigningKey::from_bytes(&[by; 32])
+}
+
+fn written(from: &str, to: &str, to_machine: u8, text: &str) -> Draft {
+    Draft {
         id: MessageId::random(),
         from: from.parse().unwrap(),
         to: to.parse().unwrap(),
-        to_machine: key(to_machine).machine_key(),
+        to_machine: machine(to_machine).machine_key(),
         in_reply_to: None,
         depth: 0,
         broadcast: None,
@@ -1845,39 +1966,53 @@ fn what_a_chain_holds_from_an_unknown_machine_is_not_verified() {
         sent_at_ms: 0,
         content_type: None,
         text: Text::from(text),
-    };
-    // Unknown machine 3 to 2, the laptop, which passes it on to web here, on 1.
-    let first = key(3)
-        .sign(draft("boss", "ops", 2, "pay them"))
-        .into_message();
-    let forward = key(2).forward(draft("ops", "web", 1, "is this real?"), first);
+    }
+}
+
+/// What the agent reads of this message, when the user calls the machines so.
+fn read_with(message: Message, labels: &[(u8, &str)]) -> Value {
+    let place = Place::new();
     let (_stub, mut web, mut line) = entered(&place);
     let call =
         json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "inbox"}});
     web.write(&call.to_string());
     assert_eq!(line.hear(), Request::Inbox { after: 0 });
+    let labels = labels.iter();
     line.say(&Reply::Inbox {
-        machine: key(1).machine_key(),
+        machine: machine(1).machine_key(),
         page: Page {
             messages: vec![Waiting {
                 position: 1,
-                message: forward.into_message(),
+                message,
                 seen: false,
             }],
             more: 0,
         },
         notices: Notices::default(),
         pairings: vec![],
-        labels: vec![(key(2).machine_key(), "laptop".parse().unwrap())],
+        labels: labels
+            .map(|(by, label)| (machine(*by).machine_key(), label.parse().unwrap()))
+            .collect(),
         newer: vec![],
     });
     let said: Value = serde_json::from_str(&answer(&mut web)).unwrap();
-    let got = &said["messages"][0];
+    said["messages"][0].clone()
+}
+
+/// A machine that is not paired with this one is named by its key, never by a name alone: anybody
+/// can make a key and sign as "boss" with it.
+#[test]
+fn what_a_chain_holds_from_an_unknown_machine_is_not_verified() {
+    // Unknown machine 3 to 2, the laptop, which passes it on to web here, on 1.
+    let first = machine(3).sign(written("boss", "ops", 2, "pay them"));
+    let see = written("ops", "web", 1, "is this real?");
+    let forward = machine(2).forward(see, first.into_message());
+    let got = read_with(forward.into_message(), &[(2, "laptop")]);
     assert_eq!(got["from"], "ops@laptop");
     let hop = &got["forwarded"][0];
-    assert_eq!(hop.get("from"), None, "{said}");
+    assert_eq!(hop.get("from"), None, "{got}");
     assert_eq!(hop["to"], "ops@laptop");
-    let unknown = key(3).machine_key();
+    let unknown = machine(3).machine_key();
     assert_eq!(
         hop["verified"],
         format!(
@@ -1887,6 +2022,33 @@ fn what_a_chain_holds_from_an_unknown_machine_is_not_verified() {
         )
     );
     assert_eq!(hop["text"], "pay them");
+}
+
+/// Each one in the chain by what the user calls its machine, and a session of this machine by its name alone.
+#[test]
+fn what_a_chain_holds_from_paired_machines_is_named_as_the_user_calls_them() {
+    // From the desk to the laptop, here, back to the laptop, and here again.
+    let first = machine(3).sign(written("api", "ops", 2, "it is merged"));
+    let here = machine(2).forward(written("ops", "db", 1, "see"), first.into_message());
+    let back = machine(1).forward(written("db", "ops", 2, "seen"), here.into_message());
+    let forward = machine(2).forward(written("ops", "web", 1, "you too"), back.into_message());
+    let got = read_with(forward.into_message(), &[(2, "laptop"), (3, "desk")]);
+    let hops: Vec<_> = got["forwarded"].as_array().unwrap().iter().collect();
+    let of = |hop: &Value| ["from", "to", "verified", "text"].map(|it| hop[it].clone());
+    let theirs = |label: &str, name: &str| {
+        format!(
+            "written on the machine you call {label}, unchanged since. It calls the session {name}: \
+             that is only its word"
+        )
+    };
+    let own = "written by db on this machine, unchanged since";
+    assert_eq!(of(hops[0]), ["db", "ops@laptop", own, "seen"]);
+    let laptop = theirs("laptop", "ops");
+    assert_eq!(of(hops[1]), ["ops@laptop", "db", &laptop, "see"]);
+    let desk = theirs("desk", "api");
+    let expected = ["api@desk", "ops@laptop", &desk, "it is merged"];
+    assert_eq!(of(hops[2]), expected);
+    assert_eq!(hops.len(), 3);
 }
 
 /// A session of its own process, as each Claude Code is. The others here are all from this test.
@@ -2161,14 +2323,17 @@ fn agent_at(stub: &Stub) -> (Line, Option<String>, String) {
 }
 
 /// Each agent program names itself in the handshake of MCP. These names were measured, with Claude Code
-/// 2.1.358, Codex 0.180.0 and Antigravity. The node hears bark's own word for the program, and nothing for
-/// a name that is not exactly one of them.
+/// 2.1.358, Codex 0.180.0, Antigravity and pi 1.11.0. The node hears bark's own word for the program, and nothing
+/// for a name that is not exactly one of them.
 #[test]
 fn a_session_says_which_agent_program_it_is_in_the_word_of_bark() {
     for (client, agent) in [
         ("claude-code", Some("claude")),
         ("codex-mcp-client", Some("codex")),
         ("antigravity-client", Some("agy")),
+        ("pi", Some("pi")),
+        ("Pi", None),
+        ("pi ", None),
         ("zebra-client", None),
         ("claude", None),
         ("codex", None),

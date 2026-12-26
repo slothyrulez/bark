@@ -14,8 +14,19 @@ that, so there is no way back to 0.2.0.
 - **bark is two programs now**, `bark` and `bark-claude`, the part for Claude Code. The installer and `make install` put both in
   place. **Update with the `install.sh` of this release:** an older one installs only `bark`, and says nothing. If you copy
   bark by hand, copy both. What `bark setup` wrote stays as it is
+- **`bark setup` is for every agent program that bark knows and finds**, not only for Claude Code. It shows what each part
+  would add, under the name of its agent program if there is more than one, and says in one line where bark is already.
+  **`bark setup --write` now asks at a terminal**, once for all of them: `Add bark to Claude Code and Codex? [y/N]`, also
+  when Claude Code is the only one. Without a terminal, as in a script or when an agent runs it, it asks nothing and writes,
+  as before. So does `bark setup claude --write`, with the name. `bark setup --remove` takes bark out of all of them, and
+  ends with 1 if it is still in one, also in one whose program is gone. `bark status` names an agent program that setup has
+  something to add in, such as one that you installed later
 - **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
-  `--remove` takes it out again. It comes with the installer and `make install`. bark does not wake a Codex session yet
+  `--remove` takes it out again. It comes with the installer and `make install`
+- **bark wakes an idle Codex session.** `bark setup codex --write` turns that on. Each time is a turn on your Codex account: the
+  plan that `bark setup` shows says so. A message then puts one line into the session, always the same, which sends it to its
+  inbox. `bark-codex setup --write --no-wake` turns it off at once, and it stays off when setup runs again, also after a
+  `--remove`
 - **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark setup agy --write` has Antigravity add bark's server, and
   adds a hook that tells a window at each prompt how much mail is unread. `--remove` takes both out again. It comes with the
   installer and `make install`. `bark report` says which Antigravity is there, and how bark's server and its hook stand in it
@@ -23,10 +34,16 @@ that, so there is no way back to 0.2.0.
   is a turn on your account, and because bark then keeps a token of each open window on this computer. A message puts one line
   into the window, always the same, which sends it to its inbox. `bark-agy setup --write --no-wake` turns it off at once and
   deletes the tokens
+- **`bark-pi`, a program of its own, puts bark into pi.** `bark setup pi --write` writes one file that pi loads by itself, and
+  `--remove` takes it out again. With it, a session of pi that you go on with gets its mailbox back, and a window has one from its
+  start on. If you wrote bark into pi's `mcp.json`, setup has pi take that entry out: it would come before the file. It comes with
+  the installer and `make install`. bark does not wake a window of pi yet
 - **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
-  `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex or Antigravity gives
+  `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex, Antigravity or pi gives
   itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of
   another program shows nothing, and nothing of what such a program says is kept
+- **An extension can tell bark which session a server is for**, with `BARK_CONVERSATION` and `BARK_WINDOW`: then a session of its
+  agent program finds its mailbox again, and has it from its start on, as one of Claude Code
 - **`bark report` asks every `bark-<agent>` next to bark**, not only the one for Claude Code. Its lines have changed: `Claude Code:
   2.1.7` is now `bark-claude, agent program: 2.1.7`, and the part `Claude Code` is the part `bark-claude`. A program with such a
   name that is no part of bark gets only `--version`, and a file that everybody can write is not started. For `--version`,
@@ -41,6 +58,8 @@ that, so there is no way back to 0.2.0.
   file alone
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for. The inbox marks it
+- **A message that was passed on names the machine of its author.** If that was another one than the one that passed it on, the
+  text said that it is not paired with yours, also when it is. This is the work of the node, so it starts after `bark restart`
 - **`send` says that a delivered message is maybe not seen yet.** It is in the other mailbox. Agents took it for "the other one knows"
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
   that something may have been done, and to try again
@@ -101,8 +120,8 @@ that, so there is no way back to 0.2.0.
 - **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on
   and the next one shows the mail
 - **`bark setup` shows only what is missing, and says what `--write` would then say.** Where it needs `claude` and does not
-  find it, it says so in one line and ends well, also when Claude Code's files cannot be read: it showed what it would add, or
-  failed. With the server there it shows only the hooks, and `--write` renews them without a `claude`, as before. It says
+  find it, `bark setup claude` says so in one line and ends well, also when Claude Code's files cannot be read: it showed what
+  it would add, or failed. With the server there it shows only the hooks, and `--write` renews them without a `claude`, as before. It says
   that it would replace the server of another bark, and that all hooks are turned off, which only `--write` said. And it
   refuses at once what `--write` refused only after you had read the plan: a server `bark` of another bark with variables in
   its `env`
@@ -111,7 +130,9 @@ that, so there is no way back to 0.2.0.
   server: where they could not be written, the server was added and the hooks were not. When it stops half way, it says what
   is done by then. And its errors name the file
 - **`bark setup --remove` takes the hooks out also without a `claude`.** With the server still there, it took nothing out
-  then. Now it says that the server is still there, and ends with 1
+  then. Now it says that the server is still there and in which file, and ends with 1. The same for Codex without a `codex`
+- **`bark setup --remove` takes the hooks out also where somebody else has a server `bark`.** It stopped there with a fault, and
+  the hooks stayed. Now it names that server and its file, leaves it alone, and ends with 0
 - **`bark setup` starts only a `claude` that a full path on the `PATH` names.** With an empty part in the `PATH`, or one that
   is no full path, it started a `claude` that lay in the folder where you stood. The same for a program that `claude` starts
   by its name, such as `node`, and for `systemctl` and `loginctl` in `bark service`

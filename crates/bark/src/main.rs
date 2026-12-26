@@ -1,3 +1,5 @@
+#![deny(clippy::disallowed_methods)]
+
 mod agents;
 mod background;
 mod bug_report;
@@ -10,6 +12,8 @@ mod private;
 mod report;
 mod restart;
 mod service;
+mod setup;
+mod starter;
 mod words;
 
 use std::io::{self, Write as _};
@@ -106,10 +110,10 @@ enum Command {
     },
     /// Write a file that helps to find a bug, with nothing private in it. It is not sent anywhere.
     Report,
-    /// Show what bark needs in Claude Code, or in another agent program, and add it only when asked.
+    /// Show what bark needs in the agent programs on this computer, and add it only when asked.
     Setup {
-        /// The agent program, by the name of its part of bark without `bark-`, such as `codex`. Without one
-        /// it is Claude Code.
+        /// One agent program only, by the name of its part of bark without `bark-`, such as `codex`. Without
+        /// one it is every agent program that bark knows and finds.
         agent: Option<String>,
         /// Add it.
         #[arg(long)]
@@ -174,7 +178,14 @@ fn main() -> ExitCode {
             agent,
             write,
             remove,
-        } => setup(agent.as_deref(), write, remove),
+        } => setup::setup(
+            agent.as_deref(),
+            match (write, remove) {
+                (true, _) => setup::Does::Write,
+                (_, true) => setup::Does::Remove,
+                _ => setup::Does::Show,
+            },
+        ),
         Command::Service { write, remove } => service::service(match (write, remove) {
             (true, _) => Change::Write,
             (_, true) => Change::Remove,
@@ -190,23 +201,6 @@ fn main() -> ExitCode {
                 _ => ExitCode::FAILURE,
             }
         }
-    }
-}
-
-/// Hands `bark setup` over to the part of bark for one agent program.
-fn setup(
-    agent: Option<&str>,
-    write: bool,
-    remove: bool,
-) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let name = match agent {
-        Some(name) => extension::named(name)?,
-        None => claude::NAME,
-    };
-    match (write, remove) {
-        (true, _) => extension::run(name, &["setup", "--write"]),
-        (_, true) => extension::run(name, &["setup", "--remove"]),
-        _ => extension::shows(name),
     }
 }
 

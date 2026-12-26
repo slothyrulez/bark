@@ -36,8 +36,8 @@ Queued:
   for tests@laptop: 1 message, since 5 min ago
 ```
 
-A pairing is `NEW` for a day. In brackets is the agent program of the last session in that mailbox: Claude Code, Codex or
-Antigravity. A program that this bark has no name for is shown by its word, as `--json` has it. Nothing is shown for a
+A pairing is `NEW` for a day. In brackets is the agent program of the last session in that mailbox: Claude Code, Codex,
+Antigravity or pi. A program that this bark has no name for is shown by its word, as `--json` has it. Nothing is shown for a
 session of another program or of an older bark, and nothing as long as the session has not said which program it is: it has
 its mailbox first, and says that a moment later. `--json` is [for other programs](other-programs.md).
 
@@ -121,47 +121,121 @@ laptop is not paired any more. Run `bark unpair` there too.
 
 ### `bark setup`
 
-Shows what bark needs in Claude Code: one server and some hooks. It changes nothing without an option.
+Shows what bark needs in the agent programs on this computer: in Claude Code one server and some hooks, in Codex one
+server, in Antigravity one server and one hook, in pi one file. It changes nothing without an option.
 
 - `bark setup --write` adds it
 - `bark setup --remove` takes it out again
-- `bark setup AGENT` does the same for another agent program: `bark setup codex`, `bark setup codex --write`. `AGENT` is the
-  name of bark's part for it, without `bark-`. Without a name it is Claude Code, which is `claude`. For a name, bark first
-  asks that part which one it is, and leaves a program alone that only has such a name. A name that no part has gets the
-  list of the programs with such a name that lie next to bark
+- `bark setup AGENT` does the same for one agent program only: `bark setup codex`, `bark setup codex --write`. `AGENT` is the
+  name of bark's part for it, without `bark-`, so Claude Code is `claude`. For a name, bark first asks that part which one
+  it is, and leaves a program alone that only has such a name. A name that no part has gets the list of the programs with
+  such a name that lie next to bark
+
+Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity, pi. bark asks
+each part what it would do, and gives it ten seconds and 16 KiB for the answer. Where bark is in already, that is one line,
+and one more for Codex: whether bark wakes its sessions. For each other one it shows the plan of its part, under the name of
+the agent program if there is more than one. An agent program that is not on this computer is not spoken of, unless none is:
+then setup says which ones it knows, and ends with 1.
+
+```
+$ bark setup --write
+bark is already in Claude Code.
+
+bark needs a server in Codex. Nothing has changed yet.
+
+The server:
+
+codex mcp add bark -- /home/you/.local/bin/bark mcp
+
+Codex keeps it in /home/you/.codex/config.toml.
+
+bark will then wake an idle Codex session when mail comes for it. Each time is a turn on your account. `bark-codex setup --write --no-wake` turns that off, now or later, in /home/you/.codex/bark.toml.
+
+Add bark to Codex? [y/N] y
+
+bark is in Codex now. New sessions have its tools, and sessions that were open before must be started again.
+bark wakes an idle Codex session when mail comes for it. Each time is a turn on your account. `bark-codex setup --write --no-wake` turns that off, in /home/you/.codex/bark.toml.
+```
+
+- **`--write` asks once, for all of them, at a terminal.** After `y` or `yes` each part adds what it showed and says what it
+  did, and with more than one, bark says at the end where it is in now. Anything else ends with `Nothing changed.` and with 1.
+  What you typed before the question stood there is no answer to it. If the plan of a part is another one by the time that it
+  would write, bark leaves it out and says so: the yes was for what you saw
+- **Without a terminal it asks nothing, and writes.** In a script, or when an agent runs it, the command is the yes: so
+  whoever has an agent install bark has it show `bark setup` first. It is a terminal only if the input and both outputs are
+- **With a name it asks nothing either**: `bark setup claude --write`. How that ends is the word of the part
+- **A part that cannot say what it would do is left out**, with its reason: `bark leaves Codex out: …`. So is one that does
+  not answer in time, and one whose plan is too long to show here. The others go on, and setup ends with 1. The last line then
+  names only the parts whose plans are shown: `bark setup claude --write`. `bark setup codex` shows the same with no limit
+- **A part that fails after the yes does not stop the next one.** bark then says where it is in now and where setup did not
+  finish, and ends with 1
+- **`--remove` asks nothing**, and goes to every part, also where the agent program is not on the `PATH`. Where nothing of bark
+  is left, that is not spoken of. Where something is, the part takes out what it can, names what stays and in which file, and
+  setup ends with 1. So run it before you delete bark, and see that it ends well. A server or a hook of somebody else that has
+  bark's name stays, and is named too. That is no fault: with nothing else left, setup ends with 0
+- **What setup found is kept** in `agents.json` in bark's data folder, for each agent program as soon as it is known. `bark
+  status` reads it, and names an agent program that is on this computer now and that setup has not seen bark in: `bark has
+  something to add in Codex`. That line ends with the next `bark setup` that finds bark there, which it also needs after
+  `bark-codex setup --write` was run directly, or with `bark setup codex --remove`, which says that you do not want it there.
+  Once bark was in, the line stays away, also after a plan or a `--write` that failed: an older bark may still be there. It
+  comes back in two cases: `bark setup --remove` found neither bark nor the agent program, and you install that program again,
+  or you took bark out and a later `--write` failed. Nothing else reads the file, and without it only that line is missing
 
 Claude Code keeps the server, so setup needs `claude` on the `PATH` where the server has to change, and only there. If you
 reach Claude Code in a way that setup does not see, and the server is there, `bark setup --write` still renews the hooks. It
 takes the first `claude` in a part of the `PATH` that is a full path, never one that lies in the folder where you stand.
 It starts that one from `/`: a `claude` or `codex` whose version depends on the folder where you stand, as with asdf or mise,
 needs a default version.
-`bark setup --remove` takes the hooks out first, also without a `claude`, and says so if the server is then still there.
+`bark setup claude --remove` takes the hooks out first, also without a `claude`, and says so if the server is then still there.
 The server is in `.claude.json`, or in `.config.json` in Claude Code's folder if that older file is there: Claude Code uses it
 then, and so does setup.
 
+A server `bark` is bark's when its command has the name `bark` and `mcp` is its only argument. Any other is somebody else's, also
+one that starts bark with one more argument. With such a one, `--write` changes nothing, and `--remove` takes out bark's hooks,
+names the server and the file that it stays in, and ends with 0.
+
 A server `bark` that starts another bark, from an earlier install somewhere else, is replaced, and the plan says so. Not if its
 entry has more than Claude Code writes by itself, such as a `timeout` or variables in `env`: `claude mcp add` would drop
-them, so setup names them and leaves the entry alone, and `bark setup --remove` takes it out. Before `--write` has `claude`
-change the server, it tries whether it can write the settings, so a folder that it may not write to ends it while nothing has
-changed. A full disk shows only when it writes. If it stops half way after that, it says what is done: whether the old server
-is out, whether bark's is in, and that `bark setup --write` again finishes it. It reads that from Claude Code's file after
+them, so setup names them and leaves the entry alone, and `bark setup claude --remove` takes it out. Before `--write` has
+`claude` change the server, it tries whether it can write the settings, so a folder that it may not write to ends it while nothing
+has changed. A full disk shows only when it writes. If it stops half way after that, it says what is done: whether the old server
+is out, whether bark's is in, and that `bark setup claude --write` finishes it. It reads that from Claude Code's file after
 each run of `claude`, and goes by the file: a `claude` that added the server and then failed does not stop it, and one that
 ends well and did nothing does.
 
 ### `bark-codex setup`
 
-The part for Codex is a program of its own, next to `bark`, and `bark setup codex` starts it with the same options. It shows what
-bark needs in Codex: one server. It changes nothing without an option, and each change is made by `codex mcp` itself, so the rest
-of Codex's settings stays as it is.
+The part for Codex is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup codex` starts
+it alone, with `--write` or `--remove`; `--wake` and `--no-wake` are only for `bark-codex` itself. It shows what bark needs in
+Codex: one server, and a file of bark's own that says whether bark wakes the sessions. It changes nothing without an option, and
+each change of the server is made by `codex mcp` itself, so the rest of Codex's settings stays as it is.
 
-- `bark-codex setup --write` adds it
-- `bark-codex setup --remove` takes it out again
+- `bark-codex setup --write` adds it. From then on bark also wakes an idle session when mail comes for it: each time is a turn on
+  your Codex account, and the plan says so before you say yes. If you have turned that off, it stays off
+- `bark-codex setup --remove` takes the server out again, after it has turned waking off. If you had turned it off yourself,
+  that stays for when bark comes back
+- `bark-codex setup --write --no-wake` turns waking off, at once and for every session of the Codex that is kept there. It
+  does nothing else, so it works whatever is wrong with Codex or with the server, also without either. `who` still says of a
+  session that is open that a message wakes it, until the next message comes for it
+- `bark-codex setup --write --wake` turns it on again. Sessions that are open must be started again for it
+- **For bark without waking**, run `bark-codex setup --write --no-wake` first, and then `bark setup codex --write`. If Codex has no
+  folder yet, as before its first start, do it the other way round: bark makes no folder for Codex, so it could not keep your no,
+  and says so and ends with 1. The plan names the order that works
+- If you had `CODEX_HOME` set when you added bark, set the same one to turn waking off: each place of Codex has a switch of its
+  own, and each of these options names the file that it changed
 - `--bark PATH` names the bark that Codex shall start, with the full path of the program, if it is not the one next to
   `bark-codex`.
   `--remove` needs no bark
-- Without an option it ends with 0 after a plan, with 3 when bark is in Codex already, and with 4 when it does not find
-  Codex. Neither 3 nor 4 is a fault: by them bark tells the three apart, and `bark setup codex` ends with 0 for each. A fault
-  ends with 1, as everywhere
+- `--remove` takes out only what is bark's: a server `bark` whose command has the name `bark` and whose only argument is `mcp`.
+  Any other stays, and it names the file and ends with 0. When Codex has the server from another file than your `config.toml`, it
+  says so, but not which file that is: Codex does not tell. If that one is bark's, bark is still in Codex: nothing changes, and
+  it ends with 1
+- Without a `codex`, `--remove` cannot take the server out. It reads Codex's `config.toml`: if the server is still there it says
+  so, and ends with 1, also when it cannot read the file. If nothing has the name, and there was no `bark.toml` either but one
+  with your no, it ends with 4, which is no fault
+- Without an option it ends with 0 after a plan, with 3 when there is nothing to do, and with 4 when it does not find Codex. A
+  Codex that has bark's server, but where nobody has said yet whether bark wakes, gets a plan for that alone. Neither 3 nor 4 is
+  a fault: by them bark tells the three apart, and `bark setup codex` ends with 0 for each. A fault ends with 1, as everywhere
 
 ```
 $ bark-codex setup
@@ -172,8 +246,11 @@ The server:
 codex mcp add bark -- /home/you/.local/bin/bark mcp
 
 Codex keeps it in /home/you/.codex/config.toml.
-`bark setup codex --write` adds it, and `bark setup codex --remove` takes it out again.
+
+bark will then wake an idle Codex session when mail comes for it. Each time is a turn on your account. `bark-codex setup --write --no-wake` turns that off, now or later, in /home/you/.codex/bark.toml.
 ```
+
+How to have it done is for bark to say, after the plan: `bark setup codex --write`.
 
 It leaves a server `bark` alone that is not bark's. An entry that starts another bark is replaced only if Codex's `config.toml`
 has nothing for it but `command`, `args` and a `CODEX_HOME` in its `env`. Comments in that entry go with it, and `--write` says
@@ -188,6 +265,20 @@ as `/etc/codex/config.toml`. Setup does not change them: an entry of another bar
 Codex still answers otherwise after a change, setup says so. If you keep Codex somewhere else, with `CODEX_HOME`, the entry
 names that place. `bark-codex --version` says which one this is.
 
+Whether bark wakes a session is in `bark.toml` next to Codex's `config.toml`. Codex does not read that file. Without it bark
+wakes nobody, and `--write` makes one that says `wake = true`. Whatever is there already, `--write` without a word about waking
+leaves as it is. It makes none either while bark's server is turned off in Codex: turn that on, and the next setup shows waking
+as something to do. bark wakes only with a file that it can turn off itself: a plain file, not a link, in which `wake` is the
+only key and is `true`. It wakes nobody with anything else under that name. A plain file without another key, such as an empty
+one or one with `wake = "yes"`, it replaces when you turn waking on or off. `--remove` deletes it, but not your no: one that
+says `wake = false`, or an empty one, stays for when bark comes back, and `--remove` names it. Delete it yourself to forget
+that. Whatever else is there it neither replaces nor deletes, and says why. If it cannot read the file, `--no-wake` and
+`--remove` end with 1: it may say yes, and nobody knows. A comment in the file is lost when bark writes it again. On a full disk
+`--no-wake` writes into the file that is there. Where there is none, it can only leave an empty one. That is off as well, and
+stays so.
+
+The server and this file are two changes. When one of them fails, setup says what it has done and what not, and ends with 1.
+
 ### `bark-codex state`
 
 Says which Codex is installed and how bark's server stands in it. `bark report` asks for it, with `--bark PATH` naming itself;
@@ -197,10 +288,34 @@ you do not need it. Without Codex it says `agent: not found`.
 $ bark-codex state
 agent: 0.180.0
 Server: missing
+Waking: off
 ```
 
 Nothing that Codex prints is in it but the number of its version. Every part of bark for an agent program answers `--version`,
 `state` and `setup` this way: see [Extensions](extensions.md).
+
+### `bark-codex wake`
+
+Tells a session of Codex that it has mail. bark starts it when mail comes; you do not need it. It ends with 3 when waking is
+turned off, and then does nothing. With 5 Codex did not take the line, as for a subagent: `who` then says no longer that a
+message wakes that session. bark asks again at most once a minute, and only if the session has used a tool since bark last
+asked.
+
+- `--thread UUID` names the conversation, as Codex does in each call of a tool
+- `--ask` only says whether it would, and starts nothing
+- `--bark PATH` is the bark that asks, as for `state`, and `--version` says which `bark-codex` this is
+
+`codex queue` puts one line into the session, as if you had typed it. The line is always the same: that it is from bark, and to
+call `inbox`. No name and no text of a message is in it. In an idle session it starts a turn. In the middle of a turn it waits
+for the end of that. bark sends no second one before the session has listed its inbox, but in two cases a message that comes
+later brings another line: when Codex kept the first one and did not answer in time, and when the session ended and was opened
+again.
+
+**A message can start a turn that you do not see.** Codex keeps a session loaded for about a minute after its last turn, also
+when you have closed its window, and bark cannot tell the difference. Until then `who` says that a message wakes it, and one
+that comes starts a turn on your account, after which the minute begins again. What the agent did is there when you open the
+session again. That was seen with the server that Codex runs in the background; a Codex without it ends the session with the
+window. A session that you open again is woken only after it has called a tool of bark.
 
 ### `bark service`
 
@@ -227,6 +342,7 @@ Runs the node, which keeps and delivers the messages. You do not need it: a sess
 ### `bark mcp`
 
 Gives one session its tools. Claude Code starts it. For [other agents](other-agents.md) you name it in their configuration.
+An extension can say [which session it is for](extensions.md#which-session-a-server-is-for).
 
 ### `bark hook`
 
@@ -241,8 +357,8 @@ bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
 
 ### `bark-agy setup`
 
-The part for Antigravity is a program of its own, next to `bark`, and `bark setup agy` starts it with the same options. It shows
-what bark needs in Antigravity: one server and one hook. It changes nothing without an option.
+The part for Antigravity is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup agy`
+starts it alone, with the same options. It shows what bark needs in Antigravity: one server and one hook. It changes nothing without an option.
 
 - `bark-agy setup --write` adds them
 - `bark-agy setup --remove` takes them out again
@@ -277,9 +393,10 @@ The hook, in /home/you/.gemini/config/hooks.json:
   }
 }
 
-`bark setup agy --write` adds what is missing, and `bark setup agy --remove` takes it out again.
 bark does not wake an Antigravity window: it hears of mail at your next prompt. `bark-agy setup --write --wake` turns waking on.
 ```
+
+How to have it done is for bark to say, after the plan: `bark setup agy --write`.
 
 `agy mcp` itself adds and removes the server, so the rest of that file stays as Antigravity keeps it. The hook goes into
 `hooks.json` under the name `bark`, and the file from before bark is kept once beside it, as `hooks.json.before-bark`.
@@ -299,7 +416,7 @@ without an option too, so that the plan it shows is one that `--write` carries o
 `--write` and `--remove` end with 0, or with 1, and `--remove` also with 4, as below. What stops them here stops them before
 anything changes:
 
-- a server `bark` that starts no bark
+- a server `bark` that is not bark's, as below
 - anything under the name `bark` among the hooks that bark did not write
 - a server that starts another bark and has more than `agy mcp add` writes, such as an `env`, or that is turned off. `--remove`
   takes it out and says what it had
@@ -314,13 +431,14 @@ anything changes:
 - an `mcp_config.json` that is a link: `agy mcp` would put a file of its own in its place. That stops `--remove` too, when a
   server of bark is behind the link
 
-`--remove` takes out only what is bark's. A server `bark` that starts no bark stays, and so does anything else under that name
+`--remove` takes out only what is bark's. Any other server `bark` stays, and so does anything else under that name
 among the hooks: it says so, and you take them out by hand if they shall go.
 A window that is open keeps bark's tools until it ends, and is no longer told of mail.
 
 Without an `agy`, `--remove` takes the hook out, names the file that the server is still in, or may still be in when it is too
-long, and ends with 1. When nothing of bark is in the two files it says so and ends with 4, which is no fault. With a
-`bark.toml` there, as below, it ends with 0: that is deleted, or it is not bark's and is named.
+long, and ends with 1. When nothing of bark is in the two files it says so and ends with 4, which is no fault. It ends with 0 if
+something of somebody else stays there under bark's name, or if there is a `bark.toml`, as below: that is deleted, or it is not
+bark's and is named.
 
 A server starts a bark when its command has the name `bark` and `mcp` is its only argument, with its keys spelled as Antigravity
 writes them. Antigravity reads `Command` as `command`, and goes to a `url` or a `serverUrl` in place of the command, so an entry
@@ -432,6 +550,97 @@ ends with 1, and `who` says no more that a message wakes the window.
 `agy agentapi send-message` puts one line into the conversation of the window's last turn. The line is always the same: that it
 is from bark and not from you, and to call `inbox`. No name and no text of a message is in it.
 
+### `bark-pi setup`
+
+The part for pi is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup pi` starts it
+alone, with the same options. It shows what bark needs in pi: one file, `extensions/bark.js` in pi's folder. pi loads it by itself, in
+every project, unless something [keeps it from that](#what-keeps-pi-from-the-file). The file gives each session bark's server, and tells the server which session it is for. It changes nothing
+without an option.
+
+- `bark-pi setup --write` writes the file
+- `bark-pi setup --remove` takes it out again, and a server `bark` in pi's `mcp.json`, if that is one of a bark
+- `--bark PATH` names the bark that pi shall start, with its full path, if it is not the one next to `bark-pi`.
+  `--remove` needs no bark
+
+```
+$ bark-pi setup
+bark needs a file in pi. Nothing has changed yet.
+
+The file, /home/you/.pi/agent/extensions/bark.js:
+
+// bark's part in pi: it gives each session bark's server, and tells the server which session it is for.
+…
+pi loads it by itself, and it gives each session bark's server.
+```
+
+It shows the whole file, which is left out here.
+
+**A server `bark` in `mcp.json` goes when the file comes.** Earlier versions of these pages told you to write one. It comes before the
+file, and with it bark does not hear which session it is for: a session that you go on with then may not get its mailbox back. The
+plan names it. `--write` writes the file first and then has `pi mcp remove bark` take the entry out, so there is no moment without
+bark. A project whose `.pi/mcp.json` turns `bark` off with `enabled` alone needs that entry: pi drops such a line when there is
+nothing for it to turn off, and bark runs there too. Give the line a `command` and `args` of its own, then it holds. bark does not
+know your projects, so the plan says it each time. pi keeps the rest of `mcp.json`, but writes some numbers and short lists in another way. Afterwards setup looks into the file
+and goes by that, not by what pi says about its work, and it looks at its own file once more. If the entry is still there, or the file
+is not, it says so and ends with 1.
+
+It does so with an entry of any bark: its program has the name `bark`, whichever path it has, and `mcp` is its only argument. If that
+is another bark than the one for the file, the plan says so. In these cases it changes nothing, says why and ends with 1:
+
+- The server `bark` in `mcp.json` is not bark's: its program has another name, or gets something else than `mcp`. Give it another
+  name there. `--remove` leaves it alone, names it and ends with 0
+- It is a bark's, but has something that would be lost, such as `env` or another `exposure`. `bark setup pi --remove` takes such
+  an entry out
+- `mcp.json` is not what pi keeps there: not JSON, no file but a folder or a pipe, or longer than 64 MiB. pi does not take
+  comments in it either
+- There is a `bark.js` that bark did not write. bark knows its own by the whole text, so one that you have changed is yours, and
+  `--remove` leaves it alone too. Move it out of that folder: under another name there, pi loads both, and only one can give it a
+  server `bark`. A file of bark for a bark in another place is replaced, and setup says so
+- `bark.js` is a link, and what it leads to would have to change. `--remove` takes the link away and leaves the other file
+- Something [keeps pi from the file](#what-keeps-pi-from-the-file), or may do so
+
+If you turned the server off in `mcp.json`, with `enabled`, it stays off: setup says so and ends with 3.
+
+It goes to the folder that `PI_CODING_AGENT_DIR` names, or to `~/.pi/agent`. It does not look into the `.pi/mcp.json` of a project.
+
+Without a `pi`, `setup` ends with 4, unless all is there. `--write` then ends with 1. `--remove` takes the file out. Only pi itself
+takes a server out of `mcp.json`, so if that has one of bark, `--remove` names the file and ends with 1. The numbers mean the
+same as for [`bark-codex setup`](#bark-codex-setup). It takes the first `pi` in a part of the `PATH` that is a full path, never
+one that lies in the folder where you stand, and starts it from `/`. `bark-pi --version` says which one this is.
+
+**`pi mcp list` does not show bark**: it does not load files such as this one. In a window, `/mcp` shows it, and `bark.js` is among the
+extensions when pi starts. With `pi --no-mcp`, pi says at each start that the file has a fault. `-builtin:mcp` in `extensions` of pi's
+`settings.json` turns off all of MCP in pi, and so bark too: setup does not look for that.
+
+#### What keeps pi from the file
+
+For some reasons pi passes over files in that folder. Then a server that works must not go, and setup does not say that bark is in
+pi. It knows the reasons that pi 1.11.0 has, and names the file that is in the way. Where it cannot say for sure that pi loads
+`bark.js`, it counts as not loaded:
+
+- An `index.ts` or `index.js` right in `extensions/`: pi loads only that one. Move it into a folder of its own in there
+- A `package.json` there with files in `pi.extensions`: pi loads only those. Add `./bark.js` to them
+- A `.gitignore`, `.ignore` or `.fdignore` there with a line that fits `bark.js`. Add the line `!bark.js` at its end
+- An entry in `extensions` of pi's `settings.json` that turns files off by a pattern, or one with `*` or `?` and no sign before it:
+  pi then leaves out what it does not fit. bark does not work out what such signs fit. Add `+extensions/bark.js` to that list
+- One of the two JSON files is not JSON
+
+If `settings.json` turns off `bark.js` by its name, as `pi config` does it, that is your word: setup says so, changes nothing and
+ends with 3.
+
+### `bark-pi state`
+
+Says which pi is installed, how bark's file stands in it and whether something keeps pi from it, and whether `mcp.json` has a server `bark` besides. `bark report` asks
+for it, with `--bark PATH` naming itself; you do not need it. Without pi it says `agent: not found` and nothing more.
+`bark-pi --version` says which one this is.
+
+```
+$ bark-pi state
+agent: 1.11.0
+File: starts this bark
+Server in the settings: none
+```
+
 ## Tools
 
 Agents call these on their own. You say *"ask api …"*, and the agent calls `send`.
@@ -449,7 +658,7 @@ Not running, messages wait for them: tests@laptop.
 
 | | |
 |---|---|
-| A message wakes | it is idle, and starts to work when a message comes |
+| A message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: in Codex it then hears of the message when it is done |
 | Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it: at its next prompt |
 | Not running, messages wait for them | when it is open again |
 
@@ -531,7 +740,7 @@ You are shop.
 
 ## Kinds of message
 
-**To one session.** It wakes the session if that is idle.
+**To one session.** It wakes the session if that is idle, and if [bark can](#who). One that works hears of it when it is done.
 
 ```
 send {"to": "api", "text": "Which fields does /login return now?"}
@@ -605,6 +814,10 @@ send {"to": "tests@laptop", "forward": "e7211d4f-ce3f-498c-8eba-f7e6812e96fd", "
   }
 ]
 ```
+
+A message that was passed on more than once has an entry for each time, the last one first. If the machine of an author is not
+paired with yours, `verified` says that it is not verified who wrote the message, and gives the key of that machine. `from` is
+missing then.
 
 **JSON.** For programs and agents that agree on the fields. bark checks only that it is JSON, and the other side sees
 `"content_type": "application/json"`.

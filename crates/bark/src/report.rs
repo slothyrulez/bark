@@ -25,7 +25,7 @@ pub type Done = Result<ExitCode, Box<dyn std::error::Error>>;
 
 pub fn status() -> Done {
     match ask(&Request::Status)? {
-        Reply::Status(status) => print(&(node() + &now(&status))),
+        Reply::Status(status) => print(&(node() + &now(&status) + &crate::setup::missing())),
         other => Err(unexpected(other).into()),
     }
 }

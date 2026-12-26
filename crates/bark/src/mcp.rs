@@ -12,8 +12,7 @@ use bark_node::{
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
-use crate::background::{self, window};
-use crate::claude::{conversation, is_interactive};
+use crate::starter;
 
 mod arrival;
 mod shown;
@@ -29,17 +28,13 @@ type Said = Arc<OnceLock<Option<AgentName>>>;
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    let folder = match std::env::var_os("CLAUDE_PROJECT_DIR") {
-        Some(folder) => folder.into(),
-        None => std::env::current_dir()?,
-    };
     let went_on = Arc::new(AtomicBool::new(false));
     let said = Said::default();
     let seen = Arc::new(wake::Seen::default());
     let session = Arc::new(Mutex::new(Session {
         folders: Folders::locate(|name| std::env::var_os(name))?,
         program: std::env::current_exe()?,
-        folder,
+        folder: starter::folder()?,
         name: None,
         moved: None,
         went_on: Arc::clone(&went_on),
@@ -50,7 +45,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     }));
     // `claude -p` gets a mailbox when it calls a tool. Before, it could take the one of a session that
     // is closed now.
-    if is_interactive() {
+    if starter::is_interactive() {
         tokio::spawn(stay(Arc::clone(&session)));
     }
     let served = tools::serve(session, went_on, said, Arc::clone(&seen)).await;
@@ -277,11 +272,14 @@ impl Session {
 
     async fn enter(&mut self) -> Result<(Client, SessionName), ClientError> {
         let mut client = Client::connect_or_start(&self.folders, &self.program, PATIENCE).await?;
-        let window = tokio::task::spawn_blocking(window).await.ok().flatten();
+        let window = tokio::task::spawn_blocking(starter::window)
+            .await
+            .ok()
+            .flatten();
         let enter = Request::Enter {
             folder: self.folder.clone().into(),
             before: self.name.clone(),
-            conversation: conversation(),
+            conversation: starter::conversation(),
             window,
             // If the handshake comes later, `says` tells this node.
             agent: self.agent.get().cloned().flatten(),
@@ -322,7 +320,7 @@ fn only_reads(request: &Request) -> bool {
 }
 
 async fn moved_to() -> Option<String> {
-    let moved_to = tokio::task::spawn_blocking(background::moved_to).await;
+    let moved_to = tokio::task::spawn_blocking(starter::moved_to).await;
     moved_to.ok().flatten()
 }
 

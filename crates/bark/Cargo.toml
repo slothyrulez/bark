@@ -14,7 +14,8 @@ bark-node.workspace = true
 clap.workspace = true
 jiff.workspace = true
 rmcp.workspace = true
-rustix.workspace = true
+# `termios` for the one question of `bark setup`: what was typed before it is dropped.
+rustix = { workspace = true, features = ["termios"] }
 serde.workspace = true
 # JSON comes out in the order in which it was written.
 serde_json = { workspace = true, features = ["preserve_order"] }

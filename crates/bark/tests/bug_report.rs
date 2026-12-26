@@ -940,7 +940,7 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
         has(&report, "bark-codex, agent program: 0.180.0");
         holds(
             &report,
-            &format!("== bark-codex\n\nServer: {stands}\n\n== "),
+            &format!("== bark-codex\n\nServer: {stands}\nWaking: off\n\n== "),
         );
     }
 }
@@ -1074,6 +1074,139 @@ fn what_the_extension_for_antigravity_says_is_shown_in_full() {
     let report = user.report_of(user.command(&user.bark()).env_remove("HOME").arg("report"));
     has(&report, "bark-agy, agent program: 1.6.4");
     holds(&report, "== bark-agy\n\nSettings: not found\n\n== ");
+}
+
+/// The extension for pi as Cargo built it, with a `pi` and the files of the test: bark knows its name and every word
+/// of its sentences, so nothing of them is hidden.
+#[test]
+fn what_the_extension_for_pi_says_is_shown_in_full() {
+    let user = User::with(&["pi"]);
+    let report = user.report();
+    has(&report, "bark-pi, agent program: not found");
+    assert!(!report.contains("== bark-pi"), "{report}");
+
+    process::write_program(&user.path("bin/pi"), "#!/bin/sh\necho 1.11.0\n");
+    let folder = user.path("zebra-home/.pi/agent");
+    fs::create_dir_all(folder.join("extensions")).unwrap();
+    let bark = user.bark();
+    let link = user.path("zebra-home/bark");
+    std::os::unix::fs::symlink(&bark, &link).unwrap();
+    let script = |bark: &str| {
+        include_str!("../../../extensions/bark-pi/src/bark.js").replace("/the/path/of/bark", bark)
+    };
+    let server = |command: &str, on: bool| {
+        let entry =
+            json!({"command": command, "args": ["mcp"], "enabled": on, "env": {"TOKEN": "zebra"}});
+        json!({"mcpServers": {"bark": entry}}).to_string()
+    };
+    let (this, link) = (bark.to_str().unwrap(), link.to_str().unwrap());
+    for (file, file_stands, servers, server_stands) in [
+        (script(this), "starts this bark", "{}".to_owned(), "none"),
+        (
+            script(link),
+            "starts this bark, by another path",
+            server(this, true),
+            "starts this bark",
+        ),
+        (
+            script("/home/zebra/bark"),
+            "starts another bark than this one",
+            server(this, false),
+            "starts this bark, turned off",
+        ),
+        (
+            "zebra".to_owned(),
+            "another file has the name",
+            server(link, false),
+            "starts this bark, by another path, turned off",
+        ),
+        (
+            script(this),
+            "starts this bark",
+            server("/home/zebra/bark", true),
+            "starts another bark than this one",
+        ),
+        (
+            script(this),
+            "starts this bark",
+            server("/home/zebra/other", true),
+            "another server has the name",
+        ),
+        (
+            script(this),
+            "starts this bark",
+            "zebra".to_owned(),
+            "not understood",
+        ),
+        (
+            script(this),
+            "starts this bark",
+            " ".repeat(4 * 1024 * 1024 + 1),
+            "not looked at, the file is too long",
+        ),
+    ] {
+        fs::write(folder.join("extensions/bark.js"), file).unwrap();
+        fs::write(folder.join("mcp.json"), servers).unwrap();
+        let report = user.report();
+        has(&report, "bark-pi, agent program: 1.11.0");
+        holds(
+            &report,
+            &format!(
+                "== bark-pi\n\nFile: {file_stands}\nServer in the settings: {server_stands}\n\n== "
+            ),
+        );
+    }
+    // What keeps pi from the file, with it and without it.
+    let off = r#"{"extensions": ["-extensions/bark.js"]}"#;
+    for (name, text, how) in [
+        ("settings.json", off, "turned off in the settings"),
+        ("settings.json", "zebra", "and the settings may turn it off"),
+        (
+            "extensions/index.ts",
+            "",
+            "and pi takes another file in its place",
+        ),
+        (
+            "extensions/package.json",
+            "zebra",
+            "and pi may take another file in its place",
+        ),
+        (
+            "extensions/.gitignore",
+            "*",
+            "and another file there turns it off",
+        ),
+        (
+            "extensions/.gitignore",
+            "z[e]bra",
+            "and another file there may turn it off",
+        ),
+    ] {
+        let path = folder.join(name);
+        fs::write(&path, text).unwrap();
+        for (is_there, stands) in [(true, "starts this bark"), (false, "missing")] {
+            match is_there {
+                true => fs::write(folder.join("extensions/bark.js"), script(this)).unwrap(),
+                false => fs::remove_file(folder.join("extensions/bark.js")).unwrap(),
+            }
+            let report = user.report();
+            holds(&report, &format!("== bark-pi\n\nFile: {stands}, {how}\n"));
+        }
+        fs::remove_file(path).unwrap();
+    }
+    let report = user.report();
+    holds(&report, "== bark-pi\n\nFile: missing\n");
+    let report = user.report_of(user.command(&user.bark()).env_remove("HOME").arg("report"));
+    holds(&report, "== bark-pi\n\nSettings: not found\n\n== ");
+
+    // The sentences for what the test cannot well make: a stand-in says them.
+    let user = User::with(&[]);
+    let said = "File: starts this bark, with an older text\nFile: cannot be read\n";
+    user.beside(
+        "bark-pi",
+        &with_any_bark(&format!("printf 'agent: 1.11.0\n{said}'")),
+    );
+    holds(&user.report(), &format!("== bark-pi\n\n{said}"));
 }
 
 /// On a Mac, bark is started through a link, and its extensions lie next to the real file. bark is named by the

@@ -1,7 +1,7 @@
 # Extensions
 
 bark passes messages. What it has to know about one agent program, such as Claude Code or Codex, is in a program of its own: an
-extension. `bark-claude`, `bark-codex` and `bark-agy` come with bark. This page says what bark expects of one, for whoever
+extension. `bark-claude`, `bark-codex`, `bark-agy` and `bark-pi` come with bark. This page says what bark expects of one, for whoever
 writes another.
 
 ## Where it lies and what it is called
@@ -16,8 +16,8 @@ writes another.
 
 bark starts an extension with `--bark` and the full path of the bark that asks before the command:
 `bark-<agent> --bark /home/you/.local/bin/bark state`. Only `--version` comes without it. Where bark asks and the extension
-answers, which is `--version`, `state` and `setup` alone, the extension gets nothing to read from. A hook, `setup --write` and
-`setup --remove` take bark's place, and have what bark had.
+answers, which is `--version`, `state` and every `setup`, the extension gets nothing to read from. A hook takes bark's place,
+and has what bark had.
 
 That path is the one by which bark knows itself: on Linux the real file, on a Mac the link that it was started through. bark
 starts the extension in the folder that its user is in, which may be a project with settings of its own for the agent program.
@@ -28,14 +28,22 @@ starts the extension in the folder that its user is in, which may be a project w
 | `state` | First `agent: ` and the version of the agent program. Then sentences of its own about how bark is set up there | 0, also when the agent program is not installed |
 | `setup` | What bark needs in the agent program, or that nothing is missing. It changes nothing | 0, 3 or 4, or 1 with the reason on stderr: see below |
 | `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
-| `setup --remove` | What it took out, or that there was nothing | 0, or 4 where the agent program is missing and nothing of bark is in its settings, or 1 with the reason on stderr |
-| `wake --ask` | Nothing that bark reads | 0 if it wakes sessions, 3 if it would but its user turned that off, anything else if it does not |
-| `wake` | Nothing that bark reads | 0 if the session was told that it has mail, 3 if its user turned that off, anything else if it could not |
+| `setup --remove` | What it took out, or that there was nothing | 0 or 4, or 1 with the reason on stderr: see below |
+| `wake --ask` | Nothing that bark reads | 0 if it wakes sessions, 3 if it would but its user turned that off, 5 if not yet, anything else if it does not |
+| `wake` | Nothing that bark reads | 0 if the session was told that it has mail, 3 if its user turned that off, 5 if it cannot for now, anything else if it could not |
 
 An extension may have more commands. `bark setup <agent>` starts `bark-<agent> --bark … setup`, with `--write` or `--remove` if
-it has one, after it has asked that file for `--version`. `bark setup` without a name and `bark hook` start `bark-claude`,
-without asking first. For `bark hook`, and for `setup` with `--write` or `--remove`, the extension takes bark's place as the same
-process, so what Claude Code writes to a hook and the hook's exit code pass as they are. `setup` alone runs as a child of bark.
+it has one, after it has asked that file for `--version`. `bark hook` starts `bark-claude`, without asking first, and there the
+extension takes bark's place as the same process, so what Claude Code writes to a hook and the hook's exit code pass as they
+are. Every `setup` runs as a child of bark, which has something to do afterwards: it keeps what setup found, for `bark status`.
+
+`bark setup` without a name asks every extension that bark has a name of an agent program for, after `--version`: first
+`setup` alone, with ten seconds and 16 KiB for what it prints, and what it prints is kept and shown together with the
+others. A plan that is longer, or later, leaves that extension out. Then, after one yes for all, `setup --write` of each that
+showed a plan, with its outputs as they are. At a terminal the yes may come late, so bark asks `setup` alone again right before
+each `--write`, and starts it only if the plan is still the same. After a `setup --write` that ended with a fault, bark asks
+`setup` alone once more, to know how things stand. `bark setup --remove` asks nothing first: it goes to every extension of this
+bark, without a limit of time, and shows what each says when it is done, except after a 4.
 
 ## `--version` comes first
 
@@ -67,7 +75,7 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
 
 | Exit code | What it means | What it prints |
 |---|---|---|
-| 0 | `--write` would change something | The plan, on stdout: what is missing, and nothing that is there |
+| 0 | `--write` would change something | The plan, on stdout: what is missing, and nothing that is there but what a yes would cost |
 | 3 | Nothing to do: all is there already | One sentence on stdout, such as `bark is already in Codex.` |
 | 4 | The extension does not find its agent program, and needs it for what is to be done | One sentence on stdout. It is no fault |
 | 1 | It cannot say, or `--write` would refuse | The reason on stderr, nothing on stdout |
@@ -91,8 +99,6 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
   it. `bark-claude` needs `claude` only when the server has to change: where the server is there, it shows a plan for the
   hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold.
 - **`--write` never ends with 4.** Without an agent program that it needs it ends with 1, before it changes anything.
-- **`--remove` looks into the files also without the agent program.** Nothing of bark in them: one sentence, and 4. Otherwise it
-  takes out what it can without the program, and ends with 1 if something is left, with what that is and in which file.
 - **4 says what was looked for**, such as that `codex` is not on the PATH, and not that the agent program is not installed:
   somebody may start theirs in another way.
 - **Look for the agent program once, and start the file that was found.** `bark_client::on_path` gives it: the first file
@@ -102,10 +108,37 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
 - **Say in the plan what `--write` will complain about after it has written**, such as that Claude Code has all hooks turned
   off. And what it would replace.
 - **Not 2.** A program gives that for a command line that it does not know.
+- **Say in the plan what a yes costs the user**, such as that bark will wake sessions on their account, and how to have bark
+  without that. `bark-codex` does.
+- **Not how to have it done.** The plan ends with its last fact. bark adds the line with the command, `bark setup --write` or
+  `bark setup codex --write`: it knows by which command somebody came, and says it once for all agent programs.
+- **The reason on stderr starts with `bark: `**, as bark starts a fault. When bark asks all extensions it leads the reason in
+  with `bark leaves Codex out: ` in place of that.
 - **`bark setup` itself ends with 0** for 0, 3 and 4. The numbers are for bark. An extension that something ended before it
   was done gives 1, and bark says which program that was.
 
 In bark's repository they are `bark_client::NOTHING_TO_DO` and `bark_client::NOT_INSTALLED`.
+
+## `setup --remove`
+
+Somebody who deletes bark runs this first, perhaps from a shell that does not find the agent program, or after they deleted that.
+So an extension without its agent program still looks into the files that it can read:
+
+| Exit code | What it means | What it prints |
+|---|---|---|
+| 0 | bark is out, or was not there | One sentence on stdout |
+| 4 | Nothing of bark is there, and the agent program is not found | One sentence on stdout. It is no fault, and `bark setup --remove` does not show it |
+| 1 | Something of bark is still there, or it cannot say | The reason on stderr, with what is left and in which file |
+
+- **It takes out what is bark's, and names the rest with its file**: a server or a hook of somebody else that has bark's name or
+  runs bark stays, and does not keep bark's own from going out. That is the same with and without the agent program, and also
+  when bark's own cannot go. Where the agent program does not tell from which file it has something, as Codex, it says that it is
+  from another file than the usual one.
+- **It has the agent program take out only what it has seen to be bark's.** `codex mcp remove bark` takes out whatever has that
+  name, so `bark-codex` first looks whose it is in the file that this changes.
+- **It takes out what it can without the agent program**, such as hooks, before it says that the rest is still there.
+- **0 and not 4 if something of somebody else stays that runs bark or has its name**, such as a hook with a longer command. The
+  sentence names it: after a 4 nobody would read it.
 
 ## `state`
 
@@ -148,13 +181,32 @@ An example, from `bark-codex`:
 $ bark-codex state
 agent: 0.180.0
 Server: missing
+Waking: off
 ```
+
+## Which session a server is for
+
+`bark mcp` gives one session its tools and its mailbox. A session that goes on later is to find its mailbox again, so bark has to
+know which one it is. Claude Code says that by itself. For another agent program its extension can have two variables set, only for
+the server and not for the agent program itself:
+
+| Variable | What it says |
+|---|---|
+| `BARK_CONVERSATION` | The id of the session, at most 100 bytes, the same when somebody goes on with that session. Empty, if you cannot tell |
+| `BARK_WINDOW` | `true`, if somebody sits in a window of this session. Then it has its mailbox at once. With anything else, or without it, it gets one with the first call of a tool, so that a script does not take the mailbox of a session that is closed for now |
+
+- **With `BARK_CONVERSATION`, also an empty one, nothing counts that Claude Code says.** An agent program that somebody starts in
+  a terminal of Claude Code has the variables of that session, and hands them on to its servers. `BARK_WINDOW` alone does nothing.
+- **It is a hint and proves nothing.** Every program can set it. A session gets only a mailbox that no other one uses.
+- **Look at the id before you hand it on.** Some agent programs read it from a file that somebody else may have written, or run
+  what a variable of a server starts with.
 
 ## `wake`
 
 A session of Claude Code is woken by a hook, which waits at the node while the session is idle. An agent program without such
 a hook does not hear from bark that mail has come. Its extension can tell it, if the agent program has a way to put a line into
-a session that runs. `bark-agy` does, with `agy agentapi`, when its user has turned that on.
+a session that runs. `bark-codex` does, with `codex queue`, unless its user has turned that off. `bark-agy` does, with
+`agy agentapi`, when its user has turned that on.
 
 - **bark asks once whether it does: `wake --ask`.** After the first tool call of a session, its `bark mcp` asks the extension
   of its agent program. With 0, `bark mcp` waits at the node for the mail of the session, and `who` tells other sessions that
@@ -162,17 +214,25 @@ a session that runs. `bark-agy` does, with `agy agentapi`, when its user has tur
   its user turned that off.
 - **5 is "not yet: ask again".** For an extension that needs something from the session before it can wake it, as `bark-agy`
   needs to know how to reach the window. bark asks again after a later tool call, at most once a minute. `wake` may end with it
-  too, when what it needs is gone. Then `who` says no longer that a message wakes the session, bark asks `--ask` again in the
-  same way, not sooner, and when that ends with 0, the mail that came wakes the session. Do not end so if you never wake: bark
-  would start you again for as long as the session works.
+  too, when what it needs is gone. Then `who` says no longer that a message wakes the session, and bark asks `--ask` again when a
+  minute is over. For that it needs a tool call since it asked the last time, and one from before the `wake` counts too. When
+  `--ask` then ends with 0, the mail that came wakes the session. Do not end so if you never wake: bark would start you again for
+  as long as the session works.
+- **A `wake` that does not start counts as 5.** An update may have taken the file away for a moment. Nobody was told, so bark
+  asks again in the same way. If the file still does not start then, bark asks no more in this `bark mcp`.
 - **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds, as for
   `--version` before it. No answer by then counts as 5, because the computer may only have been busy. When a signal ends
   `bark mcp` meanwhile, bark does not end the extension: one that hangs then runs on.
 - **Any other answer is asked for once in each `bark mcp`.** A session that runs does not notice that waking was turned on later.
   The next one does.
+- **Wake nobody before the user has said yes, and let them turn it off.** A session that is woken makes a turn, which its user
+  pays for. The yes to a plan that says so is enough. A no stays when `setup --write` runs again. Off holds at once,
+  also for sessions that are open: look at the switch each time that bark asks, and answer 3.
+- **The session may be at work when `wake` comes.** bark does not know whether it is idle.
 - **`wake` says that there is mail, and no more.** It gets no word of a message: not who wrote, and not how many there are.
   What the extension puts into the session is a fixed sentence of its own, which sends the agent to its inbox. The agent may
-  read it days later, or when the inbox is empty again: the sentence must be true then too.
+  read it days later, or when the inbox is empty again: the sentence must be true then too. Where it comes as the user's own
+  words, it says that they are not.
 - **`--thread <id>` names the conversation**, for an agent program whose tool calls say in `_meta` from which one they come,
   as those of Codex do with `threadId`. It has the form of a UUID, and comes with `wake --ask` and with `wake`. When a call
   named none, or two calls named different ones, bark does not know which conversation to wake: it does not ask the extension,
@@ -180,11 +240,15 @@ a session that runs. `bark-agy` does, with `agy agentapi`, when its user has tur
 - **0 means that the session was told.** Then bark does not ask again before the session has listed its inbox: until then it
   knows that there is mail. After any other end but 3 and 5, the mail that came stays in the inbox, and only mail that comes
   later makes bark ask again. After 3, bark does not ask any more.
+- **What it starts ends with it.** When `wake` ends, with 0 too, bark ends what it left running, as far as that has not left the
+  extension's group of processes. So tell the session before you end, and leave that to no helper.
 - **Within 10 seconds.** Then bark ends the extension, and with it what the extension started, as for `state`. That is no 5: it
   may have told the session already, so only mail that comes later makes bark ask again. bark also ends it when `bark mcp` ends
   meanwhile, because the agent program closed it or ended it with a signal. The mail then wakes the session when it comes back,
   so a session may be told twice. bark cannot end the extension when `bark mcp` is killed. So give the agent program a limit of
-  your own.
+  your own. And start it in the group of the extension: bark ends that group, and what runs in another one goes on. In Rust,
+  `tell` of `bark-client` does both. But when your own limit is over, it ends only the program that it started. If that is a
+  launcher, which starts the real one, the real one goes on: then end that too.
 - **A `bark mcp` whose extension wakes ends on `HUP`, `INT` and `TERM`,** also when it was started with one of them ignored, as
   `nohup` does. Every other one leaves the signals as they were.
 

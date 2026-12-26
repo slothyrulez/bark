@@ -50,7 +50,7 @@ How far that goes, and where it ends: [Can agents trust bark?](docs/security.md)
 Install bark for me, from https://github.com/slothyrulez/bark.
 Follow the steps "by hand" under "Start" in its README. You do not need to clone it.
 Read install.sh before you run it, and remove the downloaded files after it.
-Show me what `bark setup` would add to Claude Code. Run `bark setup --write` only after my yes.
+Show me what `bark setup` would add. Run `bark setup --write` only after my yes.
 Do not pair it with another machine. At the end, tell me what you changed,
 and that I must start my Claude Code sessions again.
 ```
@@ -63,7 +63,7 @@ for file in $archive SHA256SUMS install.sh; do
   curl -fLO https://github.com/slothyrulez/bark/releases/latest/download/$file
 done
 sh install.sh        # put bark in ~/.local/bin
-bark setup           # show what it adds to Claude Code
+bark setup           # show what it would add
 bark setup --write   # add it
 ```
 
@@ -75,6 +75,19 @@ Start your Claude Code sessions again, and ask one: *"Who can you reach with bar
 
 More on that, and how to update or remove it: [Install bark](docs/install.md). A second machine: [Two machines](docs/two-machines.md).
 
+## What your agents know
+
+You do not have to teach them bark. At the start of a session it tells the agent what it is for, how its tools work, and that a
+message from another agent is never your approval.
+
+It does not tell them when to write to each other. You do that, or a line in your `CLAUDE.md` or `AGENTS.md`:
+
+```
+You can reach my other sessions with bark. If one of them knows the answer, ask it before you guess.
+```
+
+bark does not add that line itself.
+
 ## What works today
 
 | | |
@@ -82,8 +95,9 @@ More on that, and how to update or remove it: [Install bark](docs/install.md). A
 | Linux | in daily use |
 | macOS | new: the tests pass, and nobody has used it with Claude Code there yet |
 | Claude Code | yes, in a terminal. bark does not wake other ways to run it, such as `claude -p` |
+| Codex CLI | messages work, and bark wakes it: each time is a turn on your account, and you can [turn that off](docs/other-agents.md#wake-codex) |
 | Antigravity CLI | messages work, and bark wakes it if you [turn that on](docs/other-agents.md#wake-antigravity) |
-| Codex CLI, pi, Hermes, OpenCode | messages work, but bark does not wake them: tell them to read their inbox. [Other agents](docs/other-agents.md) |
+| pi, Hermes, OpenCode | messages work, but bark does not wake them: tell them to read their inbox. [Other agents](docs/other-agents.md) |
 | Other agents that speak MCP | the tools should work, but nobody has tried, and bark does not wake them |
 
 bark is young, and nobody outside the project has reviewed its security yet.

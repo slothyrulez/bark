@@ -1,6 +1,8 @@
 //! What bark needs in Antigravity: its entry among the servers there, and a hook that tells a window about
 //! unread mail.
 
+#![deny(clippy::disallowed_methods)]
+
 mod hook;
 mod setup;
 mod wake;

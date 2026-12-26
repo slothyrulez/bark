@@ -9,7 +9,6 @@ pub struct Agent {
     /// What people call it.
     pub name: &'static str,
     /// The file that starts it, as it is found on the PATH.
-    #[expect(dead_code, reason = "for the setup of all agent programs")]
     pub program: &'static str,
     /// What it calls itself in the handshake of MCP.
     pub client: &'static str,
@@ -19,8 +18,8 @@ pub struct Agent {
 }
 
 /// Only those whose handshake somebody measured, and that have a program that knows them: Claude Code
-/// 2.1.358, Codex 0.180.0 and Antigravity.
-pub const AGENTS: [Agent; 3] = [
+/// 2.1.358, Codex 0.180.0, Antigravity and pi 1.11.0.
+pub const AGENTS: [Agent; 4] = [
     Agent {
         word: "claude",
         name: "Claude Code",
@@ -43,6 +42,13 @@ pub const AGENTS: [Agent; 3] = [
         // Its calls may name one, but a window goes on in another conversation after `/new`, and then `bark mcp`
         // would not know which to wake for as long as it runs. The part for Antigravity knows the one of the last
         // turn from its hook.
+        thread: None,
+    },
+    Agent {
+        word: "pi",
+        name: "pi",
+        program: "pi",
+        client: "pi",
         thread: None,
     },
 ];

@@ -397,8 +397,7 @@ fn without_an_option_it_shows_what_it_would_do_and_changes_nothing() {
         "bark needs a server and a hook in Antigravity. Nothing has changed yet.\n\n\
         The server:\n\nagy mcp add bark -- {bark} mcp\n\n\
         Antigravity keeps it in {servers}.\n\n\
-        The hook, in {hooks}:\n\n{hook:#}\n\n\
-        `bark setup agy --write` adds what is missing, and `bark setup agy --remove` takes it out again.\n{NOT_WOKEN}",
+        The hook, in {hooks}:\n\n{hook:#}\n\n{NOT_WOKEN}",
         bark = home.bark(),
         servers = home.file("mcp_config.json").display(),
         hooks = home.file("hooks.json").display(),
@@ -862,11 +861,11 @@ fn its_own_entry_stays_as_it_is_with_whatever_somebody_set_for_it() {
 
     home.write("mcp_config.json", &servers(&[]));
     let there = format!(
-        "\n\nThe hook is there already, in {}.\n\n`bark setup agy --write` adds",
+        "\n\nThe hook is there already, in {}.\n\n{NOT_WOKEN}",
         home.file("hooks.json").display()
     );
     let plan = home.shows();
-    assert!(plan.contains(&there), "{plan}");
+    assert!(plan.ends_with(&there), "{plan}");
 }
 
 /// Antigravity leaves out an entry over a value of the wrong kind in many of its keys, and which those are changes
@@ -943,7 +942,7 @@ fn a_server_that_is_turned_off_stays_off_and_it_says_so() {
     home.write("mcp_config.json", &servers(std::slice::from_ref(&off)));
     let plan = home.works(&[]);
     assert!(
-        plan.ends_with(&format!("again.\n{SERVER_OFF}{NOT_WOKEN}")),
+        plan.ends_with(&format!("\n}}\n\n{SERVER_OFF}\n{NOT_WOKEN}")),
         "{plan}"
     );
     assert_eq!(
@@ -1022,9 +1021,9 @@ fn a_hook_of_bark_that_is_not_as_it_writes_it_now_is_replaced_and_it_says_so() {
         home.write("hooks.json", &pretty(&json!({"bark": old, "lint": {}})));
         let plan = home.shows();
         let replaces = format!(
-            "\n}}\n\nIt would replace a hook of bark {why} that is there now.\n\n`bark setup agy --write` adds"
+            "\n}}\n\nIt would replace a hook of bark {why} that is there now.\n\n{NOT_WOKEN}"
         );
-        assert!(plan.contains(&replaces), "{plan}");
+        assert!(plan.ends_with(&replaces), "{plan}");
         let replaced =
             format!("{NOW}It replaced a hook of bark {why} that was there.\n{NOT_WOKEN}");
         assert_eq!(home.works(&["--write"]), replaced);
@@ -2073,11 +2072,11 @@ fn without_agy_remove_takes_out_the_hook_and_names_what_stays() {
     let home = Home::new();
     fs::remove_file(home.path("bin/agy")).unwrap();
     let nothing = "bark finds no Antigravity: `agy` is not on the PATH. Nothing of bark is in its settings.\n";
-    let absent = |more: &str| {
+    let absent = |code: i32, more: &str| {
         let before = home.all();
         let ran = run(&mut home.command(&["--remove"]));
         assert!(
-            ran.status.code() == Some(4) && ran.stderr.is_empty(),
+            ran.status.code() == Some(code) && ran.stderr.is_empty(),
             "{ran:?}"
         );
         assert_eq!(
@@ -2086,21 +2085,35 @@ fn without_agy_remove_takes_out_the_hook_and_names_what_stays() {
         );
         assert_eq!(home.all(), before);
     };
-    absent("");
+    absent(4, "");
     home.write("mcp_config.json", &servers(&[zeta()]));
     home.write("hooks.json", "{\"lint\": {}}");
-    absent("");
-    // What is somebody else's under bark's name stays, and is said, as with an `agy`.
+    absent(4, "");
+    // What is somebody else's under bark's name stays, and is said, as with an `agy`. Not with 4: bark does not
+    // show what is said with that.
     home.write("hooks.json", "{\"bark\": 5}");
-    absent(&format!(
-        "The key `bark` in {} holds something that bark did not write (it is not an object) and stays: take it out \
+    absent(
+        0,
+        &format!(
+            "The key `bark` in {} holds something that bark did not write (it is not an object) and stays: take it out \
         by hand if it shall go.\n",
-        home.file("hooks.json").display()
-    ));
+            home.file("hooks.json").display()
+        ),
+    );
+    home.write("hooks.json", "{}");
+    home.write("mcp_config.json", &servers(&["    \"bark\": 5".to_owned()]));
+    absent(
+        0,
+        &format!(
+            "The server `bark` in {} is not bark's (it is not an object) and stays: take it out by hand if it shall go.\n",
+            home.file("mcp_config.json").display()
+        ),
+    );
+    home.write("mcp_config.json", &servers(&[zeta()]));
     // The hook alone goes without one, and then nothing is left.
     home.write("hooks.json", &home.hooks());
     assert_eq!(home.works(&["--remove"]), GONE);
-    absent("");
+    absent(4, "");
 
     let stays = format!(
         "bark: `agy` is not on the PATH, and only Antigravity takes a server out: the one of bark is still in {}. \

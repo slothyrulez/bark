@@ -323,6 +323,7 @@ dependencies = [
  "bark-client",
  "bark-testkit",
  "clap",
+ "rustix 1.1.6",
  "serde_json",
  "tempfile",
  "toml",
@@ -369,6 +370,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bark-pi"
+version = "0.2.0"
+dependencies = [
+ "bark-client",
+ "bark-testkit",
+ "clap",
+ "rustix 1.1.6",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bark-proto"
 version = "0.2.0"
 dependencies = [
@@ -406,6 +419,7 @@ dependencies = [
 name = "bark-testkit"
 version = "0.2.0"
 dependencies = [
+ "rustix 1.1.6",
  "tempfile",
 ]
 
