@@ -25,22 +25,34 @@ that, so there is no way back to 0.2.0.
   that waited there. Now a mailbox waits for its own session: the one that goes on with the same conversation, also with one from
   before a `/clear`. A new session gets a new mailbox, so there are more names such as `web-2`. With `rename`, a new session can
   still take over the name and the mail of a closed one. After `claude --continue`, and after `/resume` in a running session, the session goes
-  to the mailbox of that conversation. Codex and Antigravity are recognised by their conversation too. For programs that do not
-  name it, the next session of the same program gets the mailbox, as before
+  to the mailbox of that conversation. Codex, Antigravity and pi are recognised by their conversation too, and in Codex a new
+  conversation in the same window gets a mailbox of its own. For programs that do not name it, the next session of the same
+  program gets the mailbox, as before
 - **A window keeps its mailbox when its agent program starts bark's server again**, also one with a chosen name
 - **An answer goes to the session that asked**, also if its mailbox was renamed long ago and another session has the old name.
   Before, the name decided alone. The machine that asked needs this version for it
-- **A mailbox no longer counts as in use after a restart of the computer** because another process has the number of the old one
+- **A mailbox no longer counts as in use after a restart of the computer** because another process has the number of the old one.
+  That holds for mailboxes that a session has used since the update
 - **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
-  `--remove` takes it out again. It comes with the installer and `make install`. bark does not wake a Codex session yet
+  `--remove` takes it out again. It comes with the installer and `make install`
+- **bark wakes an idle Codex session.** `bark setup codex --write` turns that on. Each time is a turn on your Codex account: the
+  plan that `bark setup` shows says so. A message then puts one line into the session, always the same, which sends it to its
+  inbox. `bark-codex setup --write --no-wake` turns it off at once, and it stays off when setup runs again, also after a
+  `--remove`
 - **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark setup agy --write` has Antigravity add bark's server, and
   adds a hook that tells a window at each prompt how much mail is unread. `--remove` takes both out again. It comes with the
   installer and `make install`. bark does not wake an Antigravity window yet. `bark report` says which Antigravity is there,
   and how bark's server and its hook stand in it
+- **`bark-pi`, a program of its own, puts bark into pi.** `bark setup pi --write` writes one file that pi loads by itself, and
+  `--remove` takes it out again. With it, a session of pi that you go on with gets its mailbox back, and a window has one from its
+  start on. If you wrote bark into pi's `mcp.json`, setup has pi take that entry out: it would come before the file. It comes with
+  the installer and `make install`. bark does not wake a window of pi yet
 - **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
-  `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex or Antigravity gives
+  `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex, Antigravity or pi gives
   itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of
   another program shows nothing, and nothing of what such a program says is kept
+- **An extension can tell bark which session a server is for**, with `BARK_CONVERSATION` and `BARK_WINDOW`: then a session of its
+  agent program finds its mailbox again, and has it from its start on, as one of Claude Code
 - **`bark report` asks every `bark-<agent>` next to bark**, not only the one for Claude Code. Its lines have changed: `Claude Code:
   2.1.7` is now `bark-claude, agent program: 2.1.7`, and the part `Claude Code` is the part `bark-claude`. A program with such a
   name that is no part of bark gets only `--version`, and a file that everybody can write is not started. For `--version`,

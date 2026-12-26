@@ -21,7 +21,7 @@ const BARK: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/only-claude/bark");
 /// What setup says where it finds none of the agent programs that it knows. Only then is one that is missing
 /// spoken of.
 const NONE: &str =
-    "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity\n";
+    "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi\n";
 
 /// Does to `.claude.json` what the real one does, and notes how it was called.
 const CLAUDE: &str = r#"#!/bin/sh
@@ -1472,16 +1472,18 @@ esac
 "#;
 
 /// The real parts together. The reference shows how that looks for Claude Code with bark, Codex without, and no
-/// Antigravity, so its example is what comes here.
+/// Antigravity and no pi, so its example is what comes here.
 #[test]
 fn the_real_parts_go_together() {
-    let bark = place::only("every-part", &["claude", "codex", "agy"]).join("bark");
+    let bark = place::only("every-part", &["claude", "codex", "agy", "pi"]).join("bark");
     let home = Home::with(SETTINGS);
     write_program(&home.path("bin/codex"), CODEX_KEEPS);
     fs::create_dir(home.path(".codex")).unwrap();
     let setup = |args: &[&str]| {
         let mut command = home.command(&bark, args);
-        command.env_remove("CODEX_HOME");
+        command
+            .env_remove("CODEX_HOME")
+            .env_remove("PI_CODING_AGENT_DIR");
         command
     };
     let works = |args: &[&str]| said(run(&mut setup(args)));
@@ -1516,7 +1518,10 @@ fn the_real_parts_go_together() {
     assert_eq!(seen.terminal, example);
     assert_eq!(seen.status.code(), Some(0));
 
-    let all_in = "bark is already in Claude Code.\nbark is already in Codex.\n";
+    // Codex's part also says whether bark wakes its sessions, as it did in the example.
+    let wakes = example.lines().last().unwrap();
+    assert!(wakes.starts_with("bark wakes an idle Codex session"));
+    let all_in = format!("bark is already in Claude Code.\nbark is already in Codex.\n{wakes}\n");
     assert_eq!(works(&["--write"]), all_in);
 
     // Somebody installs Antigravity later.
@@ -1533,6 +1538,19 @@ fn the_real_parts_go_together() {
     let all_in = format!("{all_in}bark is already in Antigravity.\n");
     assert_eq!(works(&[]), all_in);
 
+    // And pi, whose part writes a file of its own and needs the program only to know that it is there.
+    write_program(&home.path("bin/pi"), "#!/bin/sh\nexit 1\n");
+    let plan = alone("pi");
+    assert!(plan.starts_with("bark needs a file in pi."), "{plan}");
+    assert_eq!(works(&[]), format!("{all_in}\n{plan}\n\n{last}"));
+    let wrote = works(&["--write"]);
+    let now = format!("{all_in}\nbark is in pi now.");
+    assert!(wrote.starts_with(&now), "{wrote}");
+    let script = fs::read_to_string(home.path(".pi/agent/extensions/bark.js")).unwrap();
+    assert!(script.contains(bark.to_str().unwrap()), "{script}");
+    let all_in = format!("{all_in}bark is already in pi.\n");
+    assert_eq!(works(&[]), all_in);
+
     // Without its program, the part takes out its hook and says what stays. The others are out all the same.
     fs::rename(home.path("bin/agy"), home.path("agy")).unwrap();
     let ran = run(&mut setup(&["--remove"]));
@@ -1546,15 +1564,17 @@ fn the_real_parts_go_together() {
     let out = works(&["--remove"]);
     let gone =
         "bark is not in Claude Code.\nbark is not in Codex.\nbark is no longer in Antigravity.";
+    assert!(!home.path(".pi/agent/extensions/bark.js").exists());
     assert!(out.starts_with(gone), "{out}");
+    assert!(!home.path(".codex/bark.toml").exists());
     // And where there is none of them any more, nobody is told of a fault in one.
-    for program in ["claude", "codex", "agy"] {
+    for program in ["claude", "codex", "agy", "pi"] {
         fs::remove_file(home.path("bin").join(program)).unwrap();
     }
     let none = why(run(&mut setup(&["--remove"])));
     assert_eq!(
         none,
-        "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity"
+        "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi"
     );
 }
 

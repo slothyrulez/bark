@@ -24,6 +24,7 @@ use tokio::sync::Mutex;
 
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
+use super::wake::Seen;
 use super::{Failure, News, RECONNECT, Said, Session, Unheard, failed, only_reads};
 use crate::agents;
 use crate::words::{self, ago};
@@ -59,11 +60,13 @@ pub async fn serve(
     session: Arc<Mutex<Session>>,
     news: News,
     agent: Said,
+    wake: Arc<Seen>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = Server {
         session,
         news,
         agent,
+        wake,
     };
     let server = server.serve(rmcp::transport::stdio()).await?;
     server.waiting().await?;
@@ -75,6 +78,8 @@ struct Server {
     news: News,
     /// Which agent program the first handshake was from.
     agent: Said,
+    /// Hears of each call, for the one that wakes the session when mail comes.
+    wake: Arc<Seen>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -211,11 +216,19 @@ impl Server {
     /// A cancelled call that has not reached the node does nothing any more. One that the node is
     /// already working on is finished, so the session keeps its connection and its mailbox.
     async fn ask(&self, request: &Request, context: &RequestContext<RoleServer>) -> Asked {
-        let mut session = self.session.lock().await;
-        if let Some(conversation) = self.conversation(context) {
-            session.is_in(conversation);
+        self.wake.called(&self.agent, &context.meta);
+        let asked = {
+            let mut session = self.session.lock().await;
+            if let Some(conversation) = self.conversation(context) {
+                session.is_in(conversation);
+            }
+            session.call(request, || context.ct.is_cancelled()).await
+        };
+        // Only now: mail that came before this list must not wake the session after it.
+        if let Ok(Reply::Inbox { .. }) = asked {
+            self.wake.listed();
         }
-        let asked = session.call(request, || context.ct.is_cancelled()).await;
+        self.wake.start(&self.session, &self.agent, &context.id);
         match asked {
             Ok(Reply::Rejected(reason)) => Err(format!("Nothing was done: {reason}.")),
             // A part of it may have been done before.
@@ -248,12 +261,9 @@ impl Server {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
         };
-        let Unheard { went_on, went_to } = std::mem::take(&mut *self.news.unheard());
+        let Unheard { went_on, named } = std::mem::take(&mut *self.news.unheard());
         let went_on = went_on.then(|| WENT_ON.to_owned());
-        for news in went_on
-            .into_iter()
-            .chain(went_to.as_ref().map(bark_node::went_to))
-        {
+        for news in went_on.into_iter().chain(named) {
             // The agent sees both parts in one line otherwise.
             result.content.push(ContentBlock::text(format!("\n{news}")));
         }

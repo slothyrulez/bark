@@ -5,7 +5,9 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use bark_client::{ASK_SLACK, STATE_PATIENCE, STATE_WITHIN, Unanswered, ask, state_fits};
+use bark_client::{
+    ASK_SLACK, STATE_PATIENCE, STATE_WITHIN, Unanswered, ask, ask_while, state_fits, tell,
+};
 
 const SOON: Duration = Duration::from_secs(20);
 const MOST: usize = 16 * 1024;
@@ -61,6 +63,10 @@ fn it_gives_what_the_program_printed_and_whether_it_ended_well() {
     assert_eq!(answer.aside, "aside\n");
     let answer = ask(&mut sh("echo one; exit 3"), SOON, MOST).unwrap();
     assert_eq!((answer.said.as_str(), answer.well), ("one\n", false));
+    // With what it ended, for a program that says more with that than yes and no.
+    assert_eq!(answer.code, Some(3));
+    let answer = ask(&mut sh("kill -TERM $$"), SOON, MOST).unwrap();
+    assert_eq!((answer.well, answer.code), (false, None));
     // Nobody types an answer.
     let answer = ask(&mut sh("cat; echo end"), SOON, MOST).unwrap();
     assert_eq!(answer.said, "end\n");
@@ -180,6 +186,28 @@ fn an_answer_says_whether_it_was_cut_and_gives_only_whole_lines() {
     assert_eq!(lines("echo one; echo zebra >&2", 4), ("one".into(), false));
 }
 
+/// Whoever asks may end before the program does. Then the program is ended as when its time is over, with
+/// its children, and long before that.
+#[test]
+fn a_program_is_ended_when_whoever_asks_goes_on_no_more() {
+    let folder = tempfile::tempdir().unwrap();
+    let note = folder.path().join("child");
+    let hangs = format!("sleep 61 & echo $! > '{}'; wait", note.display());
+    let started = Instant::now();
+    let goes_on = || !note.exists() || started.elapsed() < Duration::from_millis(500);
+    let answer = ask_while(&mut sh(&hangs), Duration::from_secs(60), MOST, &goes_on);
+    assert_eq!(answer.err(), Some(Unanswered::Silent));
+    assert!(started.elapsed() < ENDED, "{:?}", started.elapsed());
+    gone(&note);
+    // One that is not asked to go on at all is started and ended at once.
+    let started = Instant::now();
+    let answer = ask_while(&mut sh("sleep 61"), Duration::from_secs(60), MOST, &|| {
+        false
+    });
+    assert_eq!(answer.err(), Some(Unanswered::Silent));
+    assert!(started.elapsed() < ENDED, "{:?}", started.elapsed());
+}
+
 /// What it wrote about errors is kept to the same length, and it is the start that is kept. Whoever tells
 /// failures apart by the last line of it must know that this line may be gone.
 #[test]
@@ -243,4 +271,22 @@ fn the_answer_comes_at_the_latest_so_long_after_the_patience() {
     assert_eq!(answer.unwrap_err(), Unanswered::Silent);
     assert!(took >= patience, "{took:?}");
     assert!(took <= patience + ASK_SLACK, "{took:?}");
+}
+
+/// For a program that only does something. It stays in the group of whoever starts it, and so it ends with it.
+#[test]
+fn a_program_that_is_told_to_do_something_stays_in_the_group() {
+    let does = |does: &str| tell(&mut sh(does), SOON).unwrap().code();
+    assert_eq!((does("exit 0"), does("exit 3")), (Some(0), Some(3)));
+    assert_eq!(does("kill -9 $$"), None);
+    let same = "[ \"$(ps -o pgid= -p $$ | tr -d ' ')\" = \"$(ps -o pgid= -p $PPID | tr -d ' ')\" ]";
+    assert_eq!(does(same), Some(0));
+    // It reads nothing, and nobody waits for what it prints.
+    assert_eq!(does("cat; echo zebra; echo zebra >&2"), Some(0));
+    let started = Instant::now();
+    let hangs = tell(&mut sh("exec sleep 61"), Duration::from_millis(300));
+    assert_eq!(hangs.err(), Some(Unanswered::Silent));
+    assert!(started.elapsed() < ENDED, "{:?}", started.elapsed());
+    let missing = tell(&mut Command::new("/nowhere/none"), SOON);
+    assert_eq!(missing.err(), Some(Unanswered::Missing));
 }

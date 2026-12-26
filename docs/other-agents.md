@@ -1,6 +1,6 @@
 # Other agents
 
-bark's tools work in other agents that speak MCP. `bark setup` puts bark into Claude Code, Codex and Antigravity,
+bark's tools work in other agents that speak MCP. `bark setup` puts bark into Claude Code, Codex, Antigravity and pi,
 where it finds them. To the others you add it yourself.
 
 These each sent a message to a Claude Code session, and read and acknowledged its answer, on Linux:
@@ -15,17 +15,23 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 
 ## What is different
 
-- **bark does not wake them.** A message waits until the agent looks. Tell it: *"Read your bark inbox."*
+- **bark does not wake them**, except for [Codex](#wake-codex). A message waits until the agent looks. Tell it:
+  *"Read your bark inbox."*
   With `bark-agy`, an Antigravity window is told at each prompt how much mail is unread.
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
-  with: *"Who can you reach with bark?"*
+  with: *"Who can you reach with bark?"* With `bark-pi`, a window of pi has its mailbox from its start on.
 - **Use one Hermes session at a time.** All of them share one mailbox, because Hermes starts bark once for all.
 - **Use one OpenCode session in each folder.** OpenCode starts bark once for each folder, so its sessions in one folder share a
   mailbox.
 - In Codex, Antigravity and pi, each session has its own.
-- **When you go on with an old conversation, Codex and Antigravity get its mailbox back,** with the mail that waits there. pi,
-  Hermes and OpenCode do not tell bark which conversation it is: the next session of that program in the same folder gets the
-  mailbox, unless its name was chosen. Another window of pi keeps its own one while it is open.
+- **In Codex, a new conversation in the same window is a new session,** with a mailbox of its own, for example after `/new`. This
+  is only so in Codex. Go back to the old conversation, and the agent has the old mailbox again. An agent that wants the old
+  name takes it with `rename`.
+- **When you go on with an old conversation, Codex, Antigravity and pi with `bark-pi` get its mailbox back,** with the mail that
+  waits there. Hermes, OpenCode and pi without `bark-pi` do not tell bark which conversation it is: the next session of the same
+  program in that folder gets the mailbox, unless its name was chosen. A name that looks like one of bark's own, such as `web-9` in the
+  folder `web`, does not count as chosen. bark cannot tell Hermes from OpenCode, so there it may also be the next session of the
+  other one.
 
 ## Add bark
 
@@ -59,24 +65,20 @@ bark setup agy --write
 It has Antigravity add the bark that lies next to it, and adds a hook that says at each prompt how much mail is unread.
 [`bark setup agy`](reference.md#bark-agy-setup) alone shows both and changes nothing.
 
-For the others, with the place of your bark, if it is another one than `~/.local/bin/bark`.
-
 **pi**
 
-In `~/.pi/agent/mcp.json`, with the full path:
-
-```json
-{
-  "mcpServers": {
-    "bark": {
-      "command": "/home/you/.local/bin/bark",
-      "args": ["mcp"]
-    }
-  }
-}
+```
+bark setup pi --write
 ```
 
-`pi mcp list` shows whether pi read it.
+It writes one small file, `~/.pi/agent/extensions/bark.js`, which pi loads by itself. [`bark setup pi`](reference.md#bark-pi-setup)
+alone shows the file and changes nothing. In a window that is open, `/reload` brings bark in, and `/mcp` shows it.
+`pi mcp list` does not.
+
+With the file, a session that you go on with gets its mailbox back. If you wrote bark into pi's `mcp.json` before, as this page
+said, bark's setup has pi take that out.
+
+For the others, with the place of your bark, if it is another one than `~/.local/bin/bark`.
 
 **Hermes**
 
@@ -92,7 +94,21 @@ opencode mcp add --global bark -- ~/.local/bin/bark mcp
 
 It writes that to `~/.config/opencode/opencode.json`.
 
+## Wake Codex
+
+Once `bark setup codex --write` has added bark, a message starts a turn in an idle session of Codex, as in Claude Code. **Each one
+is a turn on your Codex account.** Start the sessions that are open again. A session is woken only after it has called one of
+bark's tools: before that it has no mailbox.
+
+```
+bark-codex setup --write --no-wake
+```
+
+That turns it off at once, whatever else is wrong, and it stays off when you run setup again, also if you took bark out in
+between. `--wake` in its place turns it on again. To have bark in Codex and never be woken, run this first, and then
+`bark setup codex --write`.
+
 ## Take it out
 
-`bark setup codex --remove`, `bark setup agy --remove` or `hermes mcp remove bark`. For pi, delete the entry in its file. For
+`bark setup codex --remove`, `bark setup agy --remove`, `bark setup pi --remove` or `hermes mcp remove bark`. For
 OpenCode, delete the entry `bark` under `mcp.servers` in `~/.config/opencode/opencode.json`.

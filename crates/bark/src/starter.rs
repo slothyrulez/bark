@@ -1,0 +1,55 @@
+//! What the program that starts `bark mcp` says about its session, in the environment. Claude Code says it in
+//! variables of its own. The extension of another agent program, which has the program start bark, says it in two of
+//! bark's.
+//!
+//! None of it proves anything: whoever starts bark can say what they like. It is a hint which mailbox is meant, and
+//! the node gives a session only a mailbox that nobody uses.
+
+use std::path::PathBuf;
+
+use bark_node::Process;
+
+use crate::{background, claude};
+
+/// The id of the session, which stays the same when somebody goes on with it. Empty, if the extension cannot tell.
+const CONVERSATION: &str = "BARK_CONVERSATION";
+/// `true` in a window in which somebody sits.
+const WINDOW: &str = "BARK_WINDOW";
+
+/// Whether an extension says which session this is. Then nothing of Claude Code counts: an agent program that was
+/// started in a terminal of Claude Code has all its variables, and hands them on.
+fn is_named() -> bool {
+    std::env::var_os(CONVERSATION).is_some()
+}
+
+/// The id of the session, if it has one.
+pub fn conversation() -> Option<String> {
+    if is_named() {
+        let id = std::env::var(CONVERSATION).ok();
+        return id.filter(|id| !id.is_empty());
+    }
+    claude::conversation()
+}
+
+/// Whether somebody uses this session, and not a script.
+pub fn is_interactive() -> bool {
+    if is_named() {
+        return std::env::var_os(WINDOW).is_some_and(|word| word == "true");
+    }
+    claude::is_interactive()
+}
+
+/// Where the session works.
+pub fn folder() -> std::io::Result<PathBuf> {
+    let project = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|_| !is_named());
+    project.map_or_else(std::env::current_dir, |folder| Ok(folder.into()))
+}
+
+/// See `background`: only sessions of Claude Code move there.
+pub fn window() -> Option<Process> {
+    (!is_named()).then(background::window).flatten()
+}
+
+pub fn moved_to() -> Option<String> {
+    (!is_named()).then(background::moved_to).flatten()
+}

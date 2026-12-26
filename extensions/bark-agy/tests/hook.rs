@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::net::UnixListener;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -106,10 +107,12 @@ impl Place {
         place
     }
 
-    /// In the foreground, as a service would run it.
+    /// In the foreground, as a service would run it. In a process group of its own, because a test may stop it: a
+    /// Mac may send a hangup to everything in the group of a stopped process, and that would be the test too.
     fn start(&mut self) {
         let mut node = self.program(bark());
         node.arg("node")
+            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
