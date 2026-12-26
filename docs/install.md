@@ -17,8 +17,8 @@ sh install.sh
 
 It checks that the archive is whole, tries the program, and puts it where you have a bark already, or in `~/.local/bin`.
 `--to FOLDER` puts it somewhere else. Next to `bark` it puts `bark-claude`, the part for Claude Code, which bark starts by
-itself, `bark-codex`, the part for [Codex](other-agents.md#add-bark), and `bark-agy`, the part for
-[Antigravity](other-agents.md#add-bark). It does not replace another program that has one of these names.
+itself, `bark-codex`, the part for [Codex](other-agents.md#add-bark), `bark-agy`, the part for
+[Antigravity](other-agents.md#add-bark), and `bark-pi`, the part for [pi](other-agents.md#add-bark). It does not replace another program that has one of these names.
 Then [set it up](../README.md#start).
 
 **It does not prove who made the archive.** The checksum lies next to it, so it only shows that nothing broke on the way. Take
@@ -81,10 +81,10 @@ Update all paired machines together if the release says that the link has change
 With the place of your bark, if it is another one:
 
 ```
-bark setup --remove          # out of Claude Code, Codex and Antigravity
+bark setup --remove          # out of Claude Code, Codex, Antigravity and pi
 bark service --remove        # if it runs as a service
 pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
-rm ~/.local/bin/bark ~/.local/bin/bark-claude ~/.local/bin/bark-codex ~/.local/bin/bark-agy
+rm ~/.local/bin/bark ~/.local/bin/bark-claude ~/.local/bin/bark-codex ~/.local/bin/bark-agy ~/.local/bin/bark-pi
 ```
 
 If the first line says that something of bark is still there, mend that before you delete the programs: nothing else takes it

@@ -1,7 +1,7 @@
 # Extensions
 
 bark passes messages. What it has to know about one agent program, such as Claude Code or Codex, is in a program of its own: an
-extension. `bark-claude`, `bark-codex` and `bark-agy` come with bark. This page says what bark expects of one, for whoever
+extension. `bark-claude`, `bark-codex`, `bark-agy` and `bark-pi` come with bark. This page says what bark expects of one, for whoever
 writes another.
 
 ## Where it lies and what it is called

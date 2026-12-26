@@ -1,6 +1,6 @@
 # Other agents
 
-bark's tools work in other agents that speak MCP. `bark setup` puts bark into Claude Code, Codex and Antigravity,
+bark's tools work in other agents that speak MCP. `bark setup` puts bark into Claude Code, Codex, Antigravity and pi,
 where it finds them. To the others you add it yourself.
 
 These each sent a message to a Claude Code session, and read and acknowledged its answer, on Linux:
@@ -18,7 +18,7 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 - **bark does not wake them.** A message waits until the agent looks. Tell it: *"Read your bark inbox."*
   With `bark-agy`, an Antigravity window is told at each prompt how much mail is unread.
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
-  with: *"Who can you reach with bark?"*
+  with: *"Who can you reach with bark?"* With `bark-pi`, a window of pi has its mailbox from its start on.
 - **Use one Hermes session at a time.** All of them share one mailbox, because Hermes starts bark once for all.
 - **Use one OpenCode session in each folder.** OpenCode starts bark once for each folder, so its sessions in one folder share a
   mailbox.
@@ -56,24 +56,20 @@ bark setup agy --write
 It has Antigravity add the bark that lies next to it, and adds a hook that says at each prompt how much mail is unread.
 [`bark setup agy`](reference.md#bark-agy-setup) alone shows both and changes nothing.
 
-For the others, with the place of your bark, if it is another one than `~/.local/bin/bark`.
-
 **pi**
 
-In `~/.pi/agent/mcp.json`, with the full path:
-
-```json
-{
-  "mcpServers": {
-    "bark": {
-      "command": "/home/you/.local/bin/bark",
-      "args": ["mcp"]
-    }
-  }
-}
+```
+bark setup pi --write
 ```
 
-`pi mcp list` shows whether pi read it.
+It writes one small file, `~/.pi/agent/extensions/bark.js`, which pi loads by itself. [`bark setup pi`](reference.md#bark-pi-setup)
+alone shows the file and changes nothing. In a window that is open, `/reload` brings bark in, and `/mcp` shows it.
+`pi mcp list` does not.
+
+With the file, a session that you go on with gets its mailbox back. If you wrote bark into pi's `mcp.json` before, as this page
+said, bark's setup has pi take that out.
+
+For the others, with the place of your bark, if it is another one than `~/.local/bin/bark`.
 
 **Hermes**
 
@@ -91,5 +87,5 @@ It writes that to `~/.config/opencode/opencode.json`.
 
 ## Take it out
 
-`bark setup codex --remove`, `bark setup agy --remove` or `hermes mcp remove bark`. For pi, delete the entry in its file. For
+`bark setup codex --remove`, `bark setup agy --remove`, `bark setup pi --remove` or `hermes mcp remove bark`. For
 OpenCode, delete the entry `bark` under `mcp.servers` in `~/.config/opencode/opencode.json`.
