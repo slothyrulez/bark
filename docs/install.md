@@ -87,8 +87,8 @@ pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
 rm ~/.local/bin/bark ~/.local/bin/bark-claude ~/.local/bin/bark-codex ~/.local/bin/bark-agy
 ```
 
-If the first line ends with a fault, something of bark is still in an agent program, and it says where. Mend that before you
-delete the programs: nothing else takes it out.
+If the first line says that something of bark is still there, mend that before you delete the programs: nothing else takes it
+out.
 
 Your messages and keys stay in `~/.local/share/bark` and `~/.config/bark`. Remove those folders too if you want them gone. The
 pairings are gone with them.
