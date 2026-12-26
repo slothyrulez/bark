@@ -61,8 +61,8 @@ for file in $archive SHA256SUMS install.sh; do
   curl -fLO https://github.com/slothyrulez/bark/releases/latest/download/$file
 done
 sh install.sh        # put bark in ~/.local/bin
-bark setup           # show what it adds to Claude Code, and to Codex and Antigravity if you have them
-bark setup --write   # add it, after your yes
+bark setup           # show what it would add
+bark setup --write   # add it
 ```
 
 If your shell does not find `bark`, write `~/.local/bin/bark`, or add that folder to your `PATH`.
