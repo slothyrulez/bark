@@ -15,8 +15,8 @@ pub struct Agent {
 }
 
 /// Only those whose handshake somebody measured, and that have a program that knows them: Claude Code
-/// 2.1.358, Codex 0.180.0 and Antigravity.
-pub const AGENTS: [Agent; 3] = [
+/// 2.1.358, Codex 0.180.0, Antigravity and pi 1.11.0.
+pub const AGENTS: [Agent; 4] = [
     Agent {
         word: "claude",
         name: "Claude Code",
@@ -34,6 +34,12 @@ pub const AGENTS: [Agent; 3] = [
         name: "Antigravity",
         program: "agy",
         client: "antigravity-client",
+    },
+    Agent {
+        word: "pi",
+        name: "pi",
+        program: "pi",
+        client: "pi",
     },
 ];
 

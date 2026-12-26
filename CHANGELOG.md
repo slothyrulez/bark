@@ -28,9 +28,11 @@ that, so there is no way back to 0.2.0.
   installer and `make install`. bark does not wake an Antigravity window yet. `bark report` says which Antigravity is there,
   and how bark's server and its hook stand in it
 - **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
-  `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex or Antigravity gives
+  `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex, Antigravity or pi gives
   itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of
   another program shows nothing, and nothing of what such a program says is kept
+- **An extension can tell bark which session a server is for**, with `BARK_CONVERSATION` and `BARK_WINDOW`: then a session of its
+  agent program finds its mailbox again, and has it from its start on, as one of Claude Code
 - **`bark report` asks every `bark-<agent>` next to bark**, not only the one for Claude Code. Its lines have changed: `Claude Code:
   2.1.7` is now `bark-claude, agent program: 2.1.7`, and the part `Claude Code` is the part `bark-claude`. A program with such a
   name that is no part of bark gets only `--version`, and a file that everybody can write is not started. For `--version`,

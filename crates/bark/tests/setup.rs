@@ -21,7 +21,7 @@ const BARK: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/only-claude/bark");
 /// What setup says where it finds none of the agent programs that it knows. Only then is one that is missing
 /// spoken of.
 const NONE: &str =
-    "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity\n";
+    "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi\n";
 
 /// Does to `.claude.json` what the real one does, and notes how it was called.
 const CLAUDE: &str = r#"#!/bin/sh
@@ -1554,7 +1554,7 @@ fn the_real_parts_go_together() {
     let none = why(run(&mut setup(&["--remove"])));
     assert_eq!(
         none,
-        "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity"
+        "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi"
     );
 }
 

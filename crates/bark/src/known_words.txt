@@ -312,6 +312,7 @@ passes
 path
 peer
 permission
+pi
 pipe
 place
 plain
@@ -383,6 +384,7 @@ speak
 standard
 start
 started
+starter
 starts
 stat
 state

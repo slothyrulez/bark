@@ -36,8 +36,8 @@ Queued:
   for tests@laptop: 1 message, since 5 min ago
 ```
 
-A pairing is `NEW` for a day. In brackets is the agent program of the last session in that mailbox: Claude Code, Codex or
-Antigravity. A program that this bark has no name for is shown by its word, as `--json` has it. Nothing is shown for a
+A pairing is `NEW` for a day. In brackets is the agent program of the last session in that mailbox: Claude Code, Codex,
+Antigravity or pi. A program that this bark has no name for is shown by its word, as `--json` has it. Nothing is shown for a
 session of another program or of an older bark, and nothing as long as the session has not said which program it is: it has
 its mailbox first, and says that a moment later. `--json` is [for other programs](other-programs.md).
 
@@ -131,7 +131,7 @@ server, in Antigravity one server and one hook. It changes nothing without an op
   it is, and leaves a program alone that only has such a name. A name that no part has gets the list of the programs with
   such a name that lie next to bark
 
-Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity. bark asks
+Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity, pi. bark asks
 each part what it would do, and gives it ten seconds and 16 KiB for the answer. Where bark is in already, that is one line.
 For each other one it shows the plan of its part, under the name of the agent program if there is more than one. An agent
 program that is not on this computer is not spoken of, unless none is: then setup says which ones it knows, and ends with 1.
@@ -286,6 +286,7 @@ Runs the node, which keeps and delivers the messages. You do not need it: a sess
 ### `bark mcp`
 
 Gives one session its tools. Claude Code starts it. For [other agents](other-agents.md) you name it in their configuration.
+An extension can say [which session it is for](extensions.md#which-session-a-server-is-for).
 
 ### `bark hook`
 

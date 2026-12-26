@@ -657,7 +657,8 @@ fn with_no_agent_program_at_all_it_says_which_ones_it_knows() {
     for word in ["claude", "codex", "agy"] {
         parts.is_not_found(word);
     }
-    let none = "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity\n";
+    let none =
+        "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi\n";
     for args in [&[][..], &["--write"], &["--remove"]] {
         let seen = parts.at_terminal(args, None);
         assert_eq!(seen.terminal, none, "{args:?}");

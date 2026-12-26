@@ -18,6 +18,8 @@ pub fn as_claude<'a>(command: &'a mut Command, entry: &str, folder: &str) -> &'a
         .env("CLAUDE_PROJECT_DIR", folder)
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDE_JOB_DIR")
+        .env_remove("BARK_CONVERSATION")
+        .env_remove("BARK_WINDOW")
 }
 
 /// As an agent program that is not Claude Code starts it: in the folder where it works, with nothing of
@@ -28,6 +30,8 @@ pub fn as_another<'a>(command: &'a mut Command, folder: &Path) -> &'a mut Comman
         .env_remove("CLAUDE_PROJECT_DIR")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDE_JOB_DIR")
+        .env_remove("BARK_CONVERSATION")
+        .env_remove("BARK_WINDOW")
         .current_dir(folder)
 }
 
