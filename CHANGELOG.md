@@ -116,6 +116,8 @@ that, so there is no way back to 0.2.0.
   is done by then. And its errors name the file
 - **`bark setup --remove` takes the hooks out also without a `claude`.** With the server still there, it took nothing out
   then. Now it says that the server is still there and in which file, and ends with 1. The same for Codex without a `codex`
+- **`bark setup --remove` takes the hooks out also where somebody else has a server `bark`.** It stopped there with a fault, and
+  the hooks stayed. Now it names that server and its file, leaves it alone, and ends with 0
 - **`bark setup` starts only a `claude` that a full path on the `PATH` names.** With an empty part in the `PATH`, or one that
   is no full path, it started a `claude` that lay in the folder where you stood. The same for a program that `claude` starts
   by its name, such as `node`, and for `systemctl` and `loginctl` in `bark service`

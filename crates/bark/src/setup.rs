@@ -14,7 +14,7 @@ use crate::agents::{AGENTS, Agent};
 use crate::extension::{self, Look};
 use crate::report::Done;
 pub use record::Stands;
-use record::{absent, kept, looked, set};
+use record::{absent, failed, kept, looked, set};
 
 /// What somebody asked of `bark setup`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,12 +73,13 @@ fn adds(setup: &str) -> String {
 /// all, or half, or nothing: so it is asked once more how it stands now.
 fn writes(part: &str) -> (Result<u8, Box<dyn std::error::Error>>, bool) {
     let ended = extension::waits(part, &["setup", "--write"]);
-    let stands = match ended {
-        Ok(0) => Some(Stands::In),
-        _ => extension::looks(part).stands(),
-    };
+    if let Ok(0) = ended {
+        set(part, Stands::In);
+        return (ended, true);
+    }
+    let stands = extension::looks(part).stands();
     if let Some(stands) = stands {
-        set(part, stands);
+        failed(part, stands);
     }
     (ended, stands == Some(Stands::In))
 }
@@ -283,7 +284,9 @@ fn write(
         if titles {
             tell(&format!("== {}\n\n", agent.name));
         }
-        // The yes was for what was shown, and that may be a while ago.
+        // The yes was for what was shown, and that may be a while ago. Nothing is to be mended where the plan is
+        // another one now, and the command that writes would write what nobody has seen.
+        let mut mends = true;
         let stays = match asks.then(|| extension::looks(agent.word)) {
             Some(Look::In(line)) => {
                 looked(agent.word, Stands::In);
@@ -292,7 +295,12 @@ fn write(
                 None
             }
             Some(Look::Plan(now)) if now != *plan => {
-                Some("its plan has changed since it was shown, so nothing changed there".to_owned())
+                mends = false;
+                Some(format!(
+                    "its plan has changed since it was shown, so nothing changed there. `bark setup {}` shows \
+                    the new one",
+                    agent.word
+                ))
             }
             Some(Look::NotFound) => Some(format!(
                 "`{}` is not on the PATH any more, so nothing changed there",
@@ -307,7 +315,7 @@ fn write(
                 }
                 match is_in {
                     true => came.added.push(agent.name),
-                    false => came.failed.push(*agent),
+                    false => came.failed.push((agent, mends)),
                 }
                 if is_in && !well {
                     came.odd.push(agent.name);
@@ -317,7 +325,7 @@ fn write(
         };
         if let Some(why) = stays {
             leaves(agent, &why);
-            came.failed.push(*agent);
+            came.failed.push((agent, mends));
         }
         if titles {
             tell("\n");
@@ -346,30 +354,38 @@ struct Came {
     added: Vec<&'static str>,
     /// Those of them whose part ended with a fault all the same, as when the node did not start.
     odd: Vec<&'static str>,
-    failed: Vec<&'static Agent>,
+    /// Where setup did not come to its end, and whether the same plan can be tried again. How much of bark is
+    /// there, nobody knows: a plan may be for all of it, or only renew what an older bark left.
+    failed: Vec<(&'static Agent, bool)>,
 }
 
 impl Came {
-    /// Where bark is in now and where not, and where to read why.
+    /// Where bark is in now and where setup did not finish, and where to read why.
     fn said(&self) -> String {
-        let added = list(self.added.iter().copied());
-        let names = list(self.failed.iter().map(|agent| agent.name));
-        let why = reasons(self.failed.len());
-        let how = match self.failed.as_slice() {
-            [one] => format!("`bark setup {} --write` adds it", one.word),
-            _ => "`bark setup --write` adds them".into(),
+        let mut said = Vec::new();
+        if !self.added.is_empty() {
+            let added = list(self.added.iter().copied());
+            said.push(format!("bark is in {added} now."));
+        }
+        if !self.failed.is_empty() {
+            let names = list(self.failed.iter().map(|(agent, _)| agent.name));
+            let why = reasons(self.failed.len());
+            said.push(format!("Setup could not finish in {names}: {why}."));
+        }
+        let mends: Vec<_> = self.failed.iter().filter(|(_, mends)| *mends).collect();
+        let how = match mends.as_slice() {
+            [] => None,
+            [(one, _)] => Some(format!("bark setup {}", one.word)),
+            _ => Some("bark setup".into()),
         };
-        let mended = format!("{why}. When that is mended, {how}.");
-        let mut said = match (self.added.is_empty(), self.failed.is_empty()) {
-            (_, true) => format!("bark is in {added} now."),
-            (true, false) => format!("bark is not in {names}: {mended}"),
-            (false, false) => format!("bark is in {added} now, but not in {names}: {mended}"),
-        };
+        if let Some(how) = how {
+            said.push(format!("When that is mended, `{how} --write` finishes it."));
+        }
         if !self.odd.is_empty() {
             let (odd, why) = (list(self.odd.iter().copied()), reasons(self.odd.len()));
-            said += &format!(" In {odd} not all went well: {why}.");
+            said.push(format!("In {odd} not all went well: {why}."));
         }
-        said
+        said.join(" ")
     }
 }
 

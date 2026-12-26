@@ -58,6 +58,8 @@ enum Server {
         own: Vec<String>,
     },
     Current,
+    /// Somebody else's: it starts no bark.
+    Other,
 }
 
 /// How bark stands in Claude Code. Both files are read before anything changes.
@@ -82,6 +84,13 @@ fn stands(change: Change, program: &Path) -> Result<Stands<'_>> {
     }
     // By the text: `setup` writes the path that it was given, and says so when another one is there.
     let server = server(&servers, program)?;
+    if server == Server::Other && change != Change::Remove {
+        return Err(format!(
+            "{} has another server with the name bark, so nothing changed",
+            path(&servers)
+        )
+        .into());
+    }
     let hooks = match change {
         Change::Remove => Vec::new(),
         _ => hooks(program),
@@ -125,9 +134,11 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
         hooks,
         same,
     } = stands?;
+    // `--remove` takes out only what is bark's.
+    let is_out = |server: &Server| matches!(server, Server::Missing | Server::Other);
     let done = same
         && match change {
-            Change::Remove => server == Server::Missing,
+            Change::Remove => is_out(&server),
             _ => server == Server::Current,
         };
     // Also when it only shows: nobody shall say yes to what `--write` then refuses.
@@ -148,8 +159,18 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
         )
         .into());
     }
-    let similar = similar(&settings)?;
-    let say = |text: &str| say(&format!("{text}{similar}"));
+    // What stays of somebody else, that has bark's name or runs bark.
+    let mut others = similar(&settings)?;
+    if server == Server::Other {
+        let file = path(&servers);
+        others.insert_str(
+            0,
+            &format!(
+                "The server `bark` in {file} is not bark's and stays: take it out by hand if it shall go.\n"
+            ),
+        );
+    }
+    let say = |text: &str| say(&format!("{text}{others}"));
     // `--write` says it after it has put bark there. Whoever only asks hears it before.
     let off = || read(&settings).map(|all| all.is_some_and(|all| is_off(&all)));
     match (change, done) {
@@ -175,7 +196,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
         }
         // Nothing of bark is there, and no Claude Code. bark asks every part, and is told so with a number. Not
         // where there is something to say: bark keeps quiet about the others.
-        (Change::Remove, true) if claude.is_none() && similar.is_empty() => {
+        (Change::Remove, true) if claude.is_none() && others.is_empty() => {
             say("bark is not in Claude Code, and `claude` is not on the PATH.\n")
                 .map(|_| NOT_INSTALLED.into())
         }
@@ -183,7 +204,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
         (Change::Remove, false) => {
             // First what needs no Claude Code: whoever took that away must still get rid of the hooks.
             write(&settings, &hooks)?;
-            if server != Server::Missing {
+            if !is_out(&server) {
                 // Half of it is done by now, and whoever reads why the rest failed must know that.
                 let half = format!("bark has no hooks in {} now", path(&settings));
                 let file = path(&servers);
@@ -196,7 +217,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
                 let ran = run(&claude, &REMOVE);
                 // Whether the server is out is read from the file, whatever `claude` said.
                 let still = match self::server(&servers, program) {
-                    Ok(Server::Missing) => None,
+                    Ok(server) if is_out(&server) => None,
                     Ok(_) => Some(format!("{half}, but its server is still in {file}")),
                     Err(why) => Some(format!(
                         "{half}, and bark cannot tell whether its server is still there: {}",
@@ -342,6 +363,7 @@ pub fn state(program: &Path) -> Vec<String> {
         }
         Ok(Server::Old { .. }) => "starts another bark than this one",
         Ok(Server::Current) => "starts this bark",
+        Ok(Server::Other) => "another server has the name",
         Err(Unread::TooLong) => TOO_LONG,
         Err(Unread::Other(_)) => "not understood",
     };
@@ -553,11 +575,7 @@ fn server_in(all: &Object, file: &Path, program: &str) -> Result<Server> {
                 }
             })
         }
-        _ => Err(format!(
-            "{} has another server with the name bark, so nothing changed",
-            path(file)
-        )
-        .into()),
+        _ => Ok(Server::Other),
     }
 }
 
@@ -873,6 +891,7 @@ fn left(now: Result<Server>, servers: &Path, replaced: Option<&str>, out: bool) 
             format!("one that starts {command} is there, not bark's")
         }
         Ok(Server::Current) => "bark's is in it".to_owned(),
+        Ok(Server::Other) => "another server has the name bark".to_owned(),
         Err(why) => format!(
             "bark cannot tell how its server stands: {}",
             bare(why.as_ref())

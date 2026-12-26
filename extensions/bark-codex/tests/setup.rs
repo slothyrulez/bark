@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -200,6 +201,14 @@ fn why(ran: &Output) -> String {
 fn printed(transport: &str, enabled: bool) -> String {
     format!(
         r#"{{"name":"bark","enabled":{enabled},"disabled_reason":null,"transport":{transport},{PLAIN}}}"#
+    )
+}
+
+/// What `--remove` says of a server of somebody else that has bark's name in this file.
+fn not_barks(file: &Path) -> String {
+    format!(
+        "The server `bark` in {} is not bark's and stays: take it out by hand if it shall go.\n",
+        file.display()
     )
 }
 
@@ -837,7 +846,7 @@ fn another_server_with_the_name_is_left_alone() {
     ] {
         let home = Home::with(&transport);
         let before = home.kept();
-        for args in ALL {
+        for args in [&[][..], &["--write"]] {
             let why = home.fails(args);
             assert!(
                 why.contains("another server with the name bark"),
@@ -845,9 +854,54 @@ fn another_server_with_the_name_is_left_alone() {
             );
             assert!(why.contains("nothing changed"), "{why}");
         }
+        // `--remove` takes out what is bark's, and names what stays: that is no fault. Nothing in the file says whose
+        // it is, so it is of another one.
+        let config = home.path(".codex/config.toml");
+        let elsewhere = format!(
+            "bark is not in Codex.\nThe server `bark` that Codex has from another file than {} is not bark's and \
+            stays.\n",
+            config.display()
+        );
+        assert_eq!(home.works(&["--remove"]), elsewhere, "{transport}");
+        home.write("[mcp_servers.bark]\nurl = \"https://example.invalid/mcp\"\n");
+        let named = format!("bark is not in Codex.\n{}", not_barks(&config));
+        assert_eq!(home.works(&["--remove"]), named, "{transport}");
+        // It cannot say.
+        home.write("no");
+        let why = home.fails(&["--remove"]);
+        let unknown = format!(
+            "bark: {} is not TOML, so bark cannot tell whether its server is in Codex\n",
+            config.display()
+        );
+        assert_eq!(why, unknown);
         assert_eq!(home.kept(), before);
-        assert_eq!(home.calls(), GET.repeat(3), "{transport}");
+        assert_eq!(home.calls(), GET.repeat(5), "{transport}");
     }
+}
+
+/// A file of the whole machine may lay another server over bark's. bark's own still goes out of the user's file.
+#[test]
+fn it_takes_its_own_server_out_from_under_another_one() {
+    let other = printed(&stdio("/usr/bin/dog", "[]", "null"), true);
+    let codex = |removes: &str| {
+        format!(
+            "#!/bin/sh\ncase $2 in\nget) cat <<END\n{other}\nEND\n;;\nremove) {removes} ;;\n*) exit 9 ;;\nesac\n"
+        )
+    };
+    let home = Home::with_codex(&codex("echo > \"$HOME/.codex/config.toml\""));
+    home.write(&entry(OLD, ""));
+    let config = home.path(".codex/config.toml");
+    let gone = format!(
+        "bark is no longer in Codex. Sessions that are open now keep it until they end.\n\
+        The server `bark` that Codex has from another file than {} is not bark's and stays.\n",
+        config.display()
+    );
+    assert_eq!(home.works(&["--remove"]), gone);
+
+    let home = Home::with_codex(&codex(":"));
+    home.write(&entry(OLD, ""));
+    let why = home.fails(&["--remove"]);
+    assert!(why.contains("is still in Codex"), "{why}");
 }
 
 #[test]
@@ -1165,28 +1219,64 @@ fn without_codex_it_says_what_is_left_of_bark() {
         format!("bark: {file} is not TOML, so bark cannot tell whether its server is in Codex: ");
     assert!(why.starts_with(&unknown), "{why}");
 
-    // Nothing of bark: no such server, one of somebody else, no file, no folder.
+    // Nothing of bark: no such server, no file, no folder. One of somebody else that has its name is said, and not
+    // with 4: bark does not show what is said with that.
     let nothing = format!(
         "bark is not in Codex: {file} has nothing of bark, and `codex` is not on the PATH.\n"
     );
-    let no_fault = || {
+    let no_fault = |code: i32, more: &str| {
         let ran = run(&mut home.command(&["--remove"]));
         assert!(ran.stderr.is_empty(), "{ran:?}");
         let said = String::from_utf8(ran.stdout).unwrap();
-        assert_eq!((ran.status.code(), said), (Some(4), nothing.clone()));
+        let expected = format!("{nothing}{more}");
+        assert_eq!((ran.status.code(), said), (Some(code), expected));
     };
+    fs::write(&config, "model = \"o\"\n").unwrap();
+    no_fault(4, "");
     for other in [
-        "model = \"o\"\n",
+        "[mcp_servers]\nbark = 5\n",
+        "[mcp_servers.bark]\nurl = \"https://example.invalid/mcp\"\n",
         "[mcp_servers.bark]\ncommand = \"dog\"\nargs = [\"mcp\"]\n",
         "[mcp_servers.bark]\ncommand = \"/bin/bark\"\nargs = [\"at\", \"cats\"]\n",
     ] {
         fs::write(&config, other).unwrap();
-        no_fault();
+        no_fault(0, &not_barks(&config));
+        assert_eq!(fs::read_to_string(&config).unwrap(), other);
     }
     fs::remove_file(&config).unwrap();
-    no_fault();
+    no_fault(4, "");
+    // A link to nothing: something was meant to be there, and it may have bark.
+    symlink(home.path("away.toml"), &config).unwrap();
+    let why = home.fails(&["--remove"]);
+    let unknown = format!("bark: {file} cannot be read (");
+    assert!(why.starts_with(&unknown), "{why}");
+    assert!(
+        why.contains("bark cannot tell whether its server is in Codex"),
+        "{why}"
+    );
     fs::remove_dir_all(home.path(".codex")).unwrap();
-    no_fault();
+    no_fault(4, "");
+}
+
+/// A Codex that is kept somewhere else has its file there, and the usual place says nothing about it.
+#[test]
+fn without_codex_it_looks_where_that_codex_is_kept() {
+    let home = Home::new();
+    home.works(&["--write"]);
+    fs::remove_file(home.path("bin/codex")).unwrap();
+    let remove = || {
+        let mut command = home.command(&["--remove"]);
+        run(command.env("CODEX_HOME", home.path("other")))
+    };
+    let ran = remove();
+    assert_eq!(ran.status.code(), Some(4), "{ran:?}");
+    let config = home.path("other/config.toml");
+    let named = config.display().to_string();
+    assert!(String::from_utf8(ran.stdout).unwrap().contains(&named));
+    fs::rename(home.path(".codex/config.toml"), &config).unwrap();
+    let why = why(&remove());
+    let left = format!("bark: bark's server is still in {named}: ");
+    assert!(why.starts_with(&left), "{why}");
 }
 
 /// It would not know its own entry again.

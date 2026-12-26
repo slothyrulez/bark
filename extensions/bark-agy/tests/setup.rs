@@ -2069,6 +2069,16 @@ fn without_agy_remove_takes_out_the_hook_and_names_what_stays() {
             home.file("hooks.json").display()
         ),
     );
+    home.write("hooks.json", "{}");
+    home.write("mcp_config.json", &servers(&["    \"bark\": 5".to_owned()]));
+    absent(
+        0,
+        &format!(
+            "The server `bark` in {} is not bark's (it is not an object) and stays: take it out by hand if it shall go.\n",
+            home.file("mcp_config.json").display()
+        ),
+    );
+    home.write("mcp_config.json", &servers(&[zeta()]));
     // The hook alone goes without one, and then nothing is left.
     home.write("hooks.json", &home.hooks());
     assert_eq!(home.works(&["--remove"]), GONE);

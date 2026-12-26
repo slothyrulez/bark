@@ -483,8 +483,8 @@ fn a_part_that_fails_after_the_yes_does_not_stop_the_others() {
     let (shown, faults, code) = parts.run(&["--write"]);
     let expected = format!(
         "== Claude Code\n\n{}\n== Codex\n\n\n== Antigravity\n\n{}\n\
-        bark is in Claude Code and Antigravity now, but not in Codex: its reason is above. When that is \
-        mended, `bark setup codex --write` adds it.\n",
+        bark is in Claude Code and Antigravity now. Setup could not finish in Codex: its reason is above. When \
+        that is mended, `bark setup codex --write` finishes it.\n",
         added("claude"),
         added("agy")
     );
@@ -504,8 +504,8 @@ fn a_part_that_fails_after_the_yes_does_not_stop_the_others() {
         parts.does(word, "write", "");
     }
     let (shown, _, code) = parts.run(&["--write"]);
-    let sum = "bark is not in Claude Code, Codex and Antigravity: their reasons are above. When that is \
-        mended, `bark setup --write` adds them.\n";
+    let sum = "Setup could not finish in Claude Code, Codex and Antigravity: their reasons are above. When that \
+        is mended, `bark setup --write` finishes it.\n";
     assert!(shown.ends_with(&format!("\n\n{sum}")), "{shown}");
     assert_eq!(code, Some(1));
 
@@ -814,7 +814,7 @@ fn by_name_it_is_one_part_and_no_question() {
     parts.does("codex", "write", "");
     let (_, faults, code) = parts.run(&["codex", "--write"]);
     assert_eq!((faults.as_str(), code), ("bark: no\n", Some(7)));
-    assert_eq!(parts.kept(), record(&[("codex", "not_in")]));
+    assert_eq!(parts.kept(), record(&[("codex", "in")]));
     assert_eq!(parts.calls("codex")[3..], ["write", "plan"]);
     parts.says("codex", "remove", 0, &removed("codex"), "");
     let (shown, _, code) = parts.run(&["codex", "--remove"]);
@@ -893,7 +893,7 @@ fn what_it_learned_is_kept_for_the_status() {
     assert_eq!(parts.kept(), all_in);
 
     // A look never takes away that bark is in: it may be from a shell that does not find the agent program, or the
-    // plan may only renew something. A `--write` that failed does.
+    // plan may only renew something. Neither does a `--write` that failed: an older bark may still be there.
     for code in [0, 4] {
         parts.says("codex", "plan", code, &plan("codex"), "");
         parts.run(&[]);
@@ -903,8 +903,15 @@ fn what_it_learned_is_kept_for_the_status() {
     parts.says("codex", "plan", 0, &plan("codex"), "");
     parts.says("codex", "write", 1, "", "bark: no\n");
     parts.does("codex", "write", "");
-    parts.run(&["--write"]);
-    assert_eq!(parts.kept()["agents"]["codex"], "not_in");
+    for args in [&["--write"][..], &["codex", "--write"]] {
+        parts.run(args);
+        assert_eq!(parts.kept(), all_in);
+    }
+    // But who took it out, and then has it added, wants it: `bark status` is to say that it is missing.
+    let not_wanted = record(&[("codex", "not_wanted")]).to_string();
+    fs::write(parts.record(), not_wanted).unwrap();
+    parts.run(&["codex", "--write"]);
+    assert_eq!(parts.kept(), record(&[("codex", "not_in")]));
     parts.is_new("codex");
     parts.run(&["--write"]);
     assert_eq!(parts.kept(), all_in);
@@ -1010,9 +1017,8 @@ fn a_plan_that_changed_after_the_yes_is_not_carried_out() {
     let (_, after) = seen.terminal.split_once("[y/N] y\n\n").unwrap();
     let expected = format!(
         "== Claude Code\n\n{}\n== Codex\n\nbark leaves Codex out: its plan has changed since it was shown, so \
-        nothing changed there\n\n== Antigravity\n\n{}\n\
-        bark is in Claude Code and Antigravity now, but not in Codex: its reason is above. When that is mended, \
-        `bark setup codex --write` adds it.\n",
+        nothing changed there. `bark setup codex` shows the new one\n\n== Antigravity\n\n{}\n\
+        bark is in Claude Code and Antigravity now. Setup could not finish in Codex: its reason is above.\n",
         added("claude"),
         is_in("agy")
     );
@@ -1023,6 +1029,16 @@ fn a_plan_that_changed_after_the_yes_is_not_carried_out() {
     }
     let all = record(&[("claude", "in"), ("codex", "not_in"), ("agy", "in")]);
     assert_eq!(parts.kept(), all);
+
+    // Beside one that failed: only that one is to be mended, and written without a look.
+    let parts = all_new();
+    let more = "echo 'more' >> \"$dir/../codex/plan.out\"\n";
+    parts.does("claude", "write", more);
+    parts.says("claude", "write", 1, "", "bark: no\n");
+    let seen = parts.at_terminal(&["--write"], Some("y\n"));
+    let sum = "\n\nbark is in Antigravity now. Setup could not finish in Claude Code and Codex: their reasons are \
+        above. When that is mended, `bark setup claude --write` finishes it.\n";
+    assert!(seen.terminal.ends_with(sum), "{seen:?}");
 
     // Or it cannot say any more what it would do.
     let parts = only_claude();
@@ -1112,8 +1128,8 @@ fn the_sum_points_at_a_fault_also_where_bark_is_in() {
     let ended = "echo 'bark: no' > \"$dir/plan.err\"\necho 1 > \"$dir/plan.code\"\nkill -KILL $$\n";
     parts.does("codex", "write", ended);
     let (shown, faults, code) = parts.run(&["--write"]);
-    let sum = "bark is in Claude Code and Antigravity now, but not in Codex: its reason is above. When that is \
-        mended, `bark setup codex --write` adds it. In Claude Code and Antigravity not all went well: their \
+    let sum = "bark is in Claude Code and Antigravity now. Setup could not finish in Codex: its reason is above. \
+        When that is mended, `bark setup codex --write` finishes it. In Claude Code and Antigravity not all went well: their \
         reasons are above.\n";
     assert!(shown.ends_with(&format!("\n\n{sum}")), "{shown}");
     let by_signal = "bark: `bark-codex` was ended before it was done, by signal 9\n";

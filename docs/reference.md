@@ -164,16 +164,19 @@ bark cannot wake a Codex session yet: it sees its mail when it calls `inbox`.
 - **A part that cannot say what it would do is left out**, with its reason: `bark leaves Codex out: …`. So is one that does
   not answer in time, and one whose plan is too long to show here. The others go on, and setup ends with 1. The last line then
   names only the parts whose plans are shown: `bark setup claude --write`. `bark setup codex` shows the same with no limit
-- **A part that fails after the yes does not stop the next one.** bark then says where it is in and where not, and ends with 1
+- **A part that fails after the yes does not stop the next one.** bark then says where it is in now and where setup did not
+  finish, and ends with 1
 - **`--remove` asks nothing**, and goes to every part, also where the agent program is not on the `PATH`. Where nothing of bark
   is left, that is not spoken of. Where something is, the part takes out what it can, names what stays and in which file, and
-  setup ends with 1. So run it before you delete bark, and see that it ends well
+  setup ends with 1. So run it before you delete bark, and see that it ends well. A server or a hook of somebody else that has
+  bark's name stays, and is named too. That is no fault: with nothing else left, setup ends with 0
 - **What setup found is kept** in `agents.json` in bark's data folder, for each agent program as soon as it is known. `bark
   status` reads it, and names an agent program that is on this computer now and that setup has not seen bark in: `bark has
   something to add in Codex`. That line ends with the next `bark setup` that finds bark there, which it also needs after
   `bark-codex setup --write` was run directly, or with `bark setup codex --remove`, which says that you do not want it there.
-  Once bark was in, only `--remove` or a `--write` that failed brings the line back. Nothing else reads the file, and without
-  it only that line is missing
+  Once bark was in, the line stays away, also after a plan or a `--write` that failed: an older bark may still be there. It
+  comes back in two cases: `bark setup --remove` found neither bark nor the agent program, and you install that program again,
+  or you took bark out and a later `--write` failed. Nothing else reads the file, and without it only that line is missing
 
 Claude Code keeps the server, so setup needs `claude` on the `PATH` where the server has to change, and only there. If you
 reach Claude Code in a way that setup does not see, and the server is there, `bark setup --write` still renews the hooks. It
@@ -183,6 +186,9 @@ needs a default version.
 `bark setup claude --remove` takes the hooks out first, also without a `claude`, and says so if the server is then still there.
 The server is in `.claude.json`, or in `.config.json` in Claude Code's folder if that older file is there: Claude Code uses it
 then, and so does setup.
+
+A server `bark` that starts no bark is somebody else's. With one, `--write` changes nothing, and `--remove` takes out bark's
+hooks, names the server and the file that it stays in, and ends with 0.
 
 A server `bark` that starts another bark, from an earlier install somewhere else, is replaced, and the plan says so. Not if its
 entry has more than Claude Code writes by itself, such as a `timeout` or variables in `env`: `claude mcp add` would drop
@@ -204,8 +210,10 @@ change is made by `codex mcp` itself, so the rest of Codex's settings stays as i
 - `--bark PATH` names the bark that Codex shall start, with the full path of the program, if it is not the one next to
   `bark-codex`.
   `--remove` needs no bark
+- `--remove` takes out only what is bark's. A server `bark` that starts no bark stays: it names the file, or says that Codex has
+  it from another file, and ends with 0
 - Without a `codex`, `--remove` cannot take the server out. It reads Codex's `config.toml`: if the server is still there it says
-  so, and ends with 1. If not, it ends with 4, which is no fault
+  so, and ends with 1, also when it cannot read the file. If nothing has the name, it ends with 4, which is no fault
 - Without an option it ends with 0 after a plan, with 3 when bark is in Codex already, and with 4 when it does not find
   Codex. Neither 3 nor 4 is a fault: by them bark tells the three apart, and `bark setup codex` ends with 0 for each. A fault
   ends with 1, as everywhere

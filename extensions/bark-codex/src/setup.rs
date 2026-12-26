@@ -51,6 +51,17 @@ enum Server {
     Current {
         enabled: bool,
     },
+    /// Somebody else's: it starts no bark.
+    Other,
+}
+
+/// What the user's own file has under the name `bark`.
+#[derive(PartialEq)]
+enum Holds {
+    Nothing,
+    /// The same entry that `codex mcp get` shows as bark's, of whichever bark.
+    Barks,
+    Other,
 }
 
 /// What setup says, and the number that it ends with. The number tells bark which of the answers that are no fault
@@ -78,57 +89,73 @@ pub fn remove(program: Option<&Path>) -> Result<Said> {
         checked(program).map_err(why)?;
     }
     let place = place()?;
+    let settings = settings(place.as_deref())?;
+    let file = path(&settings);
+    let held = || {
+        holds(&settings).map_err(|why| {
+            format!("{file} {why}, so bark cannot tell whether its server is in Codex")
+        })
+    };
+    // It names what stays. Nobody hears of it otherwise, and whoever deletes bark wants to be done with it.
+    let other = format!(
+        "The server `bark` in {file} is not bark's and stays: take it out by hand if it shall go.\n"
+    );
     let Some(agent) = self::program() else {
-        return without(&settings(place.as_deref())?);
+        // Only Codex takes its server out. Without it, whoever wants to be rid of bark must hear what is left, and
+        // where: the user's own file says it.
+        let none = format!("bark is not in Codex: {file} has nothing of bark, and {ABSENT}.\n");
+        return match held().map_err(|why| format!("{why}: {ABSENT}"))? {
+            Holds::Barks => Err(format!(
+                "bark's server is still in {file}: bark finds no Codex to take it out, {ABSENT}"
+            )
+            .into()),
+            // bark does not show what is said with this number.
+            Holds::Nothing => Ok(Said {
+                text: none,
+                code: NOT_INSTALLED,
+            }),
+            Holds::Other => Ok(Said::done(none + &other)),
+        };
+    };
+    // Codex answers with somebody else's. The user's own file may have it, or not: then another file does.
+    let named = |held: &Holds| match held {
+        Holds::Other => other.clone(),
+        _ => format!(
+            "The server `bark` that Codex has from another file than {file} is not bark's and stays.\n"
+        ),
     };
     let found = || server(&agent, None, place.as_deref());
-    if found()? == Server::Missing {
-        return Ok(Said::done("bark is not in Codex.\n"));
+    match found()? {
+        Server::Missing => return Ok(Said::done("bark is not in Codex.\n")),
+        // One from another file may lie over bark's own, and that one still goes.
+        Server::Other => match held()? {
+            Holds::Barks => {}
+            held => {
+                return Ok(Said::done(format!(
+                    "bark is not in Codex.\n{}",
+                    named(&held)
+                )));
+            }
+        },
+        Server::Old { .. } | Server::Current { .. } => {}
     }
     codex(&agent, &REMOVE)?;
-    if found()? != Server::Missing {
+    let stays = match (found()?, holds(&settings)) {
+        (Server::Missing, _) => String::new(),
+        (Server::Other, Ok(held)) if held != Holds::Barks => named(&held),
         // Another file is named for it only when the user's is seen to have none.
-        let settings = settings(place.as_deref())?;
-        if left(&settings) != Ok(None) {
-            return Err(still("in", &REMOVE));
+        (Server::Old { .. } | Server::Current { .. }, Ok(Holds::Nothing)) => {
+            return Err(format!(
+                "{file} has none now, but Codex still has a server `bark`: from another file, which setup \
+                does not change"
+            )
+            .into());
         }
-        let file = path(&settings);
-        return Err(format!(
-            "{file} has none now, but Codex still has a server `bark`: from another file, which setup \
-            does not change"
-        )
-        .into());
-    }
-    Ok(Said::done(
-        "bark is no longer in Codex. Sessions that are open now keep it until they end.\n",
-    ))
-}
-
-/// Only Codex takes its server out. Where it is not on the PATH, whoever wants to be rid of bark must hear what is
-/// left, and where: the user's own file says it.
-fn without(settings: &Path) -> Result<Said> {
-    let file = path(settings);
-    let entry = left(settings).map_err(|why| {
-        format!("{file} {why}, so bark cannot tell whether its server is in Codex: {ABSENT}")
-    })?;
-    // The same entry that Codex would have been asked to take out, and no other.
-    let own = |entry: toml::Table| {
-        let command = entry.get("command").and_then(toml::Value::as_str);
-        let args = entry.get("args").and_then(toml::Value::as_array);
-        command
-            .zip(args)
-            .is_some_and(|(command, args)| is_own(command, args.iter().map(toml::Value::as_str)))
+        _ => return Err(still("in", &REMOVE)),
     };
-    if entry.is_some_and(own) {
-        return Err(format!(
-            "bark's server is still in {file}: bark finds no Codex to take it out, {ABSENT}"
-        )
-        .into());
-    }
-    Ok(Said {
-        text: format!("bark is not in Codex: {file} has nothing of bark, and {ABSENT}.\n"),
-        code: NOT_INSTALLED,
-    })
+    Ok(Said::done(format!(
+        "bark is no longer in Codex. Sessions that are open now keep it until they end.\n{stays}"
+    )))
 }
 
 /// Shows what bark needs in Codex, or adds it, and says what came of it.
@@ -165,7 +192,7 @@ pub fn setup(write: bool, program: &Path) -> Result<Said> {
         Server::Current { enabled: false } => {
             // Codex reads more files than the user's, and any of them may say it.
             let off = toml::Value::Boolean(false);
-            let off = |entry: &toml::Table| entry.get("enabled") == Some(&off);
+            let off = |entry: &toml::Value| entry.get("enabled") == Some(&off);
             // Setup does not turn it on: somebody turned it off.
             return Ok(same(match entry(&settings) {
                 Ok(Some(entry)) if off(&entry) => format!(
@@ -193,6 +220,7 @@ pub fn setup(write: bool, program: &Path) -> Result<Said> {
             }
             Some(command)
         }
+        Server::Other => return Err(OTHER.into()),
     };
     let add = add(program, place);
     if !write {
@@ -234,7 +262,7 @@ pub fn setup(write: bool, program: &Path) -> Result<Said> {
 ///
 /// Only a file is read, and only as far as such a file is ever long: a pipe under that name would never end,
 /// and a start of a file is not what it holds.
-fn entry(settings: &Path) -> std::result::Result<Option<toml::Table>, String> {
+fn entry(settings: &Path) -> std::result::Result<Option<toml::Value>, String> {
     let text = match read_file(settings, LONGEST) {
         Ok(Some(text)) => text,
         Ok(None) => return Ok(None),
@@ -247,15 +275,22 @@ fn entry(settings: &Path) -> std::result::Result<Option<toml::Table>, String> {
     let entry = file
         .get("mcp_servers")
         .and_then(|servers| servers.get("bark"));
-    Ok(entry.and_then(toml::Value::as_table).cloned())
+    Ok(entry.cloned())
 }
 
-/// The same, where a link that leads to nothing is as no file.
-fn left(settings: &Path) -> std::result::Result<Option<toml::Table>, String> {
-    match entry(settings) {
-        Err(_) if matches!(settings.try_exists(), Ok(false)) => Ok(None),
-        entry => entry,
-    }
+fn holds(settings: &Path) -> std::result::Result<Holds, String> {
+    let is_barks = |entry: &toml::Value| {
+        let command = entry.get("command").and_then(toml::Value::as_str);
+        let args = entry.get("args").and_then(toml::Value::as_array);
+        command
+            .zip(args)
+            .is_some_and(|(command, args)| is_own(command, args.iter().map(toml::Value::as_str)))
+    };
+    Ok(match entry(settings)? {
+        None => Holds::Nothing,
+        Some(entry) if is_barks(&entry) => Holds::Barks,
+        Some(_) => Holds::Other,
+    })
 }
 
 /// Whether an entry with this command and these arguments is bark's, of whichever bark.
@@ -264,7 +299,7 @@ fn is_own<'a>(command: &str, args: impl Iterator<Item = Option<&'a str>>) -> boo
 }
 
 /// Whether an entry of the file starts this program.
-fn starts(entry: &toml::Table, command: &str) -> bool {
+fn starts(entry: &toml::Value, command: &str) -> bool {
     entry.get("command").and_then(toml::Value::as_str) == Some(command)
 }
 
@@ -300,7 +335,8 @@ fn stays(settings: &Path, command: &str) -> Option<String> {
             .is_none_or(|env| env.keys().any(|name| name != PLACE)),
         _ => true,
     };
-    let mut names: Vec<_> = entry.iter().filter(own).map(|(name, _)| name).collect();
+    let entry = entry.as_table().into_iter().flatten();
+    let mut names: Vec<_> = entry.filter(own).map(|(name, _)| name).collect();
     // Not as the file has them, nor as this program was built.
     names.sort_unstable();
     (!names.is_empty()).then(|| {
@@ -464,7 +500,7 @@ fn stands(answer: std::result::Result<Answer, Unanswered>, program: Option<&str>
                 _ => "starts another bark than this one",
             }
         }
-        Err(error) if error.to_string() == OTHER => "another server has the name",
+        Ok(Server::Other) => "another server has the name",
         Err(_) => "not understood",
     }
 }
@@ -498,7 +534,7 @@ fn understood(answer: &str, place: Option<&str>, program: Option<&str>) -> Resul
     let transport = server.get("transport").and_then(Value::as_object);
     let transport = transport.ok_or_else(|| odd("no `transport`"))?;
     if transport.get("type") != Some(&"stdio".into()) {
-        return Err(OTHER.into());
+        return Ok(Server::Other);
     }
     let command = transport.get("command").and_then(Value::as_str);
     let command = command.ok_or_else(|| odd("no `command`"))?;
@@ -517,7 +553,7 @@ fn understood(answer: &str, place: Option<&str>, program: Option<&str>) -> Resul
         Some(_) => return Err(odd("an `env` that is no table").into()),
     };
     if !is_own(command, args.iter().map(Value::as_str)) {
-        return Err(OTHER.into());
+        return Ok(Server::Other);
     }
     Ok(if Some(command) == program && names == place {
         Server::Current { enabled }

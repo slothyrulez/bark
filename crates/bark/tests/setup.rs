@@ -337,14 +337,39 @@ fn a_server_of_somebody_else_with_its_name_is_left_alone() {
         let home = Home::with(SETTINGS);
         let server = json!({"mcpServers": {"bark": theirs}});
         fs::write(home.path("claude/.claude.json"), server.to_string()).unwrap();
-        for args in [&["--write"][..], &["--remove"]] {
-            let why = home.fails(args);
-            assert!(why.contains("another server"), "{why}");
-        }
-        assert_eq!(
-            (home.read(), home.calls()),
-            (SETTINGS.into(), String::new())
+        let why = home.fails(&["--write"]);
+        assert!(why.contains("another server"), "{why}");
+        // `--remove` takes out what is bark's, and names what stays.
+        let stays = format!(
+            "The server `bark` in {} is not bark's and stays: take it out by hand if it shall go.\n",
+            home.path("claude/.claude.json").display()
         );
+        let not_in = format!("bark is not in Claude Code.\n{stays}");
+        assert_eq!(home.works(&["--remove"]), not_in);
+        assert_eq!(home.read(), SETTINGS);
+
+        // The hooks of bark, from before somebody took its name for theirs.
+        fs::remove_file(home.path("claude/.claude.json")).unwrap();
+        home.works(&["claude", "--write"]);
+        assert_ne!(home.read(), SETTINGS);
+        fs::write(home.path("claude/.claude.json"), server.to_string()).unwrap();
+        let calls = home.calls();
+        let gone = home.works(&["--remove"]);
+        let first = "bark is no longer in Claude Code. Sessions that are open now keep it until they end.\n";
+        assert_eq!(gone, format!("{first}{stays}"));
+        assert_eq!(home.read(), SETTINGS);
+
+        // Also without a `claude`, and that is not the 4 of nothing at all: bark shows it.
+        fs::remove_file(home.path("bin/claude")).unwrap();
+        assert_eq!(home.part(&["--remove"]).status.code(), Some(0));
+        assert_eq!(home.works(&["--remove"]), not_in);
+        assert_eq!(
+            home.calls(),
+            calls,
+            "`claude` takes out whatever has the name"
+        );
+        let kept = fs::read_to_string(home.path("claude/.claude.json")).unwrap();
+        assert_eq!(kept, server.to_string());
     }
 }
 
@@ -924,10 +949,14 @@ fn what_is_done_is_said_when_it_stops_half_way() {
     assert_eq!(written(&home), with_hooks(SETTINGS));
 
     // It took the old one out and left what bark cannot read, or what is not bark's. Then something did change.
-    for leaves in [
-        "{",
-        r#"{"mcpServers":[]}"#,
-        r#"{"mcpServers":{"bark":{"command":"x"}}}"#,
+    let unknown = "bark cannot tell how its server stands: ";
+    for (leaves, stands_now) in [
+        ("{", unknown),
+        (r#"{"mcpServers":[]}"#, unknown),
+        (
+            r#"{"mcpServers":{"bark":{"command":"x"}}}"#,
+            "another server has the name bark. ",
+        ),
     ] {
         let breaks = format!(
             "if [ \"$2\" = add ]; then echo '{leaves}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"; exit 1; fi\n"
@@ -938,8 +967,7 @@ fn what_is_done_is_said_when_it_stops_half_way() {
             why.starts_with("bark: the server that started /old/bark is out of "),
             "{why}"
         );
-        let cannot = " now, and bark cannot tell how its server stands: ";
-        assert!(why.contains(cannot), "{why}");
+        assert!(why.contains(&format!(" now, and {stands_now}")), "{why}");
         assert!(why.contains(". `claude mcp add "), "{why}");
         assert!(!why.contains("nothing changed"), "{why}");
         assert_eq!(home.read(), SETTINGS);
