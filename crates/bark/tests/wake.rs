@@ -297,6 +297,22 @@ fn a_session_without_an_extension_is_not_woken_and_works() {
     assert_eq!(here.inbox()["messages"][0]["text"], "1");
 }
 
+/// None at all is an answer too: bark does not look for it again and again.
+#[test]
+fn an_extension_that_comes_later_is_not_asked_by_a_session_that_runs() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let lies = extension.bark().with_file_name("bark-codex");
+    let away = lies.with_file_name("away");
+    std::fs::rename(&lies, &away).unwrap();
+    let mut here = woken_by(&place, &extension);
+    std::thread::sleep(NOT_YET + NEVER_YET);
+    std::fs::rename(&away, &lies).unwrap();
+    calls(&mut here, "who", &json!({}), Some(THREAD));
+    std::thread::sleep(NEVER_YET);
+    assert_eq!(extension.versions(), 0);
+}
+
 #[test]
 fn a_session_that_was_not_woken_waits_again_and_one_whose_waking_is_off_waits_no_more() {
     let place = Place::new();
