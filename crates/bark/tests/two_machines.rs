@@ -121,7 +121,10 @@ async fn a_send_says_whether_the_other_machine_has_it() {
     let mut web = Server::session(command);
     let mut send = || web.works("send", json!({"to": "api@other", "text": "hello"}));
     let said = send();
-    assert!(said.starts_with("api@other: delivered, id "), "{said}");
+    assert!(
+        said.starts_with("api@other: delivered, maybe not seen yet, id "),
+        "{said}"
+    );
     two.other.kill();
     until_not_connected(&two);
     let said = send();

@@ -341,7 +341,8 @@ Not running, messages wait for them: tests@laptop.
 
 ### `send`
 
-Sends a message, and says what became of each copy. It does not wait for an answer.
+Sends a message, and says what became of each copy. `delivered` means that it is in the other mailbox, not that anybody saw it.
+It does not wait for an answer.
 
 | Field | |
 |---|---|
@@ -383,6 +384,7 @@ A message may also have:
 
 - **`in_reply_to`**: the id of the message that it answers
 - **`broadcast`**: it went to everybody
+- **`no_hurry`**: its sender said that nobody waits for it
 - **`listed_before`**: an earlier call has shown it
 - **`content_type`**, **`forwarded`**: see [Kinds of message](#kinds-of-message)
 - **`invisible_characters_removed`**: how many characters bark took out, because nobody would see them
@@ -419,7 +421,7 @@ You are shop.
 
 ```
 send {"to": "api", "text": "Which fields does /login return now?"}
-api: delivered, id 085a86cb-2e58-460b-a66a-dd28d5169d6e
+api: delivered, maybe not seen yet, id 085a86cb-2e58-460b-a66a-dd28d5169d6e
 ```
 
 **To another machine.** If that is off, the message waits, for up to 30 days.
@@ -434,7 +436,7 @@ nobody, so that two agents do not go on for ever.
 
 ```
 send {"to": "web", "text": "id, name and role.", "in_reply_to": "085a86cb-2e58-460b-a66a-dd28d5169d6e"}
-web: delivered, id b0d298c6-ccfa-4c03-86a5-b22514ea2296
+web: delivered, maybe not seen yet, id b0d298c6-ccfa-4c03-86a5-b22514ea2296
 The message you answer is done with.
 ```
 
@@ -443,8 +445,8 @@ nobody if this machine knows that a name is wrong.
 
 ```
 send {"to": ["api", "tests@laptop", "apj"], "text": "The branch new-form is merged."}
-api: delivered, id e7211d4f-ce3f-498c-8eba-f7e6812e96fd
-tests@laptop: delivered, id 71d50c79-fd01-4475-b815-8198c970e57d
+api: delivered, maybe not seen yet, id e7211d4f-ce3f-498c-8eba-f7e6812e96fd
+tests@laptop: delivered, maybe not seen yet, id 71d50c79-fd01-4475-b815-8198c970e57d
 apj: refused, no session has this name (`who` lists them)
 Do not send it to the others again.
 ```
@@ -455,7 +457,7 @@ Just after bark has started it is refused for some seconds, because the sessions
 
 ```
 send {"to": "*", "text": "The main branch is broken."}
-api: delivered, id 015ef0a1-a288-4ff4-9594-1b2b79f07e7b
+api: delivered, maybe not seen yet, id 015ef0a1-a288-4ff4-9594-1b2b79f07e7b
 Nobody on the machine laptop gets it: it is not connected now, and a broadcast does not wait for it.
 A broadcast wakes nobody. …
 ```
@@ -465,7 +467,7 @@ wakes it.
 
 ```
 send {"to": "web", "text": "Thanks, that helped.", "no_hurry": true}
-web: delivered, id 165252e8-21aa-49d7-9197-f691f0260c43
+web: delivered, maybe not seen yet, id 165252e8-21aa-49d7-9197-f691f0260c43
 It wakes nobody. The other side hears of it at its user's next prompt, or when it calls `inbox`.
 ```
 
@@ -495,7 +497,7 @@ send {"to": "tests@laptop", "forward": "e7211d4f-ce3f-498c-8eba-f7e6812e96fd", "
 
 ```
 send {"to": "api", "json": true, "text": "{\"build\": 412, \"passed\": true}"}
-api: delivered, id 4daebb7b-ac31-43b4-9b5d-0efcc9a08efa
+api: delivered, maybe not seen yet, id 4daebb7b-ac31-43b4-9b5d-0efcc9a08efa
 ```
 
 ## What became of it
