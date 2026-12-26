@@ -46,6 +46,10 @@ const _: () = assert!(
 /// call of the model, and an Antigravity that has changed refuses all of them.
 const REFUSALS: u8 = 3;
 
+/// The options with which `agy` runs without a window, for a script. With one or two dashes, and the value after
+/// a `=` or on its own. `--output-format` alone still opens a window, in 1.6.4.
+const WITHOUT_A_WINDOW: [&str; 4] = ["p", "print", "prompt", "input-format"];
+
 /// Of the switch and of the file of a window. bark writes a few lines.
 const LONGEST: u64 = 16 * 1024;
 
@@ -205,7 +209,8 @@ impl Switch {
             format!(
                 "bark wakes an idle Antigravity window now when mail comes for it. Each time is a turn on your \
                 account.\nStart windows that are open again. At its first prompt, bark asks the agent of each window \
-                to run `{program} here`, and Antigravity asks you whether it may.\nThat gives bark the token"
+                to run `{program} here`, and Antigravity asks you whether it may. If you say no, it ends that turn: type \
+                your prompt again, and bark does not ask again.\nThat gives bark the token"
             )
         } else {
             format!(
@@ -670,6 +675,9 @@ pub fn asks(window: Option<Process>, conversation: Option<&str>) -> Option<Strin
     leaves_no_core();
     windows.clean();
     let (window, conversation) = (window?, conversation.filter(|its| is_uuid(its))?);
+    if !has_somebody(window) {
+        return None;
+    }
     // The path of this program in the form that `setup` gives it, and nothing that comes from elsewhere.
     let program = setup::own_path()?;
     let mut its = windows.load(window).unwrap_or_default();
@@ -689,6 +697,25 @@ pub fn asks(window: Option<Process>, conversation: Option<&str>) -> Option<Strin
             quoted(&program)
         )
     })
+}
+
+/// Whether somebody can answer when Antigravity asks for a permission. Without anybody, `agy -p` refuses the
+/// command, prints no answer at all and ends with 0. So where bark cannot tell, it says no: better a window that is
+/// not woken than a script without its answer. The output says nothing: a window has its log there.
+fn has_somebody(window: Process) -> bool {
+    let is_for_a_script = |argument: &OsString| {
+        let argument = argument.to_string_lossy();
+        let Some(option) = argument.strip_prefix('-') else {
+            return false;
+        };
+        let option = option.strip_prefix('-').unwrap_or(option);
+        let name = option.split_once('=').map_or(option, |(name, _)| name);
+        WITHOUT_A_WINDOW.contains(&name)
+    };
+    window.reads_a_terminal()
+        && window
+            .arguments()
+            .is_some_and(|all| !all.iter().skip(1).any(is_for_a_script))
 }
 
 /// `bark-agy here`, which the agent of a window runs in its own shell. It keeps the way into the server of that

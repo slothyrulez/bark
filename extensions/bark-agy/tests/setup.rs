@@ -2766,7 +2766,8 @@ impl Home {
         format!(
             "bark wakes an idle Antigravity window now when mail comes for it. Each time is a turn on your account.\n\
             Start windows that are open again. At its first prompt, bark asks the agent of each window to run \
-            `{} here`, and Antigravity asks you whether it may.\n\
+            `{} here`, and Antigravity asks you whether it may. If you say no, it ends that turn: type your prompt \
+            again, and bark does not ask again.\n\
             That gives bark the token of the local server of that window. Whoever has it can do with the window what \
             you can, until the window ends. bark keeps it in {}, where only your user can read it.\n\
             `bark-agy setup --write --no-wake` turns this off, deletes the tokens and {}.\n",

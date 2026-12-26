@@ -21,4 +21,5 @@ toml.workspace = true
 
 [dev-dependencies]
 bark-testkit.workspace = true
+rustix = { workspace = true, features = ["pty"] }
 tempfile.workspace = true

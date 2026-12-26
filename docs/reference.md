@@ -351,8 +351,14 @@ one file for each open window. Antigravity does not read it. `--write` without a
   only, and what an ended window left there goes the next time that bark looks. The token goes to `agy` in its environment, and
   nowhere else: bark never prints it, and does not send it to the node or into a message
 - **How bark gets it:** Antigravity gives it only to commands that the agent runs. So the hook asks the agent of a window once
-  to run `bark-agy here`, which needs the hook. When `agy` cannot hand a line over with that token, bark deletes it, and asks
-  for another at the next prompt. It asks three times at most in one window. Then `bark-agy state` says so
+  to run `bark-agy here`, which needs the hook. That is at the first prompt of the window, and Antigravity asks you whether the
+  agent may. If you say no, Antigravity ends the whole turn, so your prompt gets no answer: type it again. bark does not ask
+  that window again. An agent may also pass over the request, and then a message does not wake the window. Tell it to run
+  `bark-agy here` if you want that. When `agy` cannot hand a line over with the token, bark deletes it, and asks for another at
+  the next prompt. It asks three times at most in one window. Then `bark-agy state` says so
+- **Where nobody can answer, bark does not ask:** `agy` with `-p`, `--print`, `--prompt` or `--input-format`, or with something
+  else than a terminal for its input, as `agy acp` in an editor. `agy -p` would refuse the command and print no answer. A Mac
+  does not tell bark about the terminal, so there only the options count. A message does not wake such a run
 - **What bark wakes with:** only a file that it can turn off itself, a plain one and no link, with no key but these two, and
   only a folder with its full path that is named `agy`, yours, no link, closed to others, and open to you. With anything else
   it wakes nobody. A plain file with no other key it replaces and deletes. Whatever else is there stays, and setup says why
@@ -383,7 +389,7 @@ bark: 2 unread, 1 listed before, not acknowledged. The tool `inbox` lists them.
 
 A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. The hook speaks
 only for the window right above it: its command starts with `exec`, so that no shell stays between them. When waking is turned
-on, it also asks the agent once to run `bark-agy here`. It wakes no window and starts no node. Antigravity takes one JSON
+on, it also asks the agent of a window once to run `bark-agy here`. It wakes no window and starts no node. Antigravity takes one JSON
 object from a hook and nothing else, so it always answers with one and never fails: with the empty one when there is nothing to
 say, and whatever goes wrong. It finds the node as `bark mcp` does, from the same variables: one that only the server's entry
 in `mcp_config.json` names does not reach the hook.

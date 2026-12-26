@@ -1,6 +1,8 @@
 //! Which Claude Code session a client belongs to. The kernel says which process is on the other side
 //! of the socket, and its parents lead to the session.
 
+use std::ffi::OsString;
+
 use serde::{Deserialize, Serialize};
 
 /// One run of a program. The system uses a pid again, but not with the same start time.
@@ -41,6 +43,32 @@ impl Process {
     pub fn runs(self) -> bool {
         look(self.pid).is_some_and(|(now, _)| now == self)
     }
+
+    /// What it was started with, the name of the program first. Nothing when that cannot be read, as in the first
+    /// moment of a program.
+    pub fn arguments(self) -> Option<Vec<OsString>> {
+        let arguments = arguments(self.pid)?;
+        // Read first: by now the pid may be somebody else's.
+        (self.runs() && !arguments.is_empty()).then_some(arguments)
+    }
+
+    /// Whether its input is a terminal, so that somebody may sit there. On a Mac bark cannot see that, and this
+    /// says yes.
+    pub fn reads_a_terminal(self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let input = std::fs::read_link(format!("/proc/{}/fd/0", self.pid));
+            let is_one = |name: &[u8]| {
+                ["/dev/pts/", "/dev/tty", "/dev/console"]
+                    .iter()
+                    .any(|terminal| name.starts_with(terminal.as_bytes()))
+            };
+            input.is_ok_and(|input| is_one(input.as_os_str().as_bytes()))
+        }
+        #[cfg(target_os = "macos")]
+        true
+    }
 }
 
 /// Whether that process started this one, also through others, and still runs.
@@ -63,6 +91,26 @@ fn look(pid: i32) -> Option<(Process, i32)> {
     let parent = fields.next()?.parse().ok()?;
     let started = fields.nth(17)?.parse().ok()?;
     Some((Process { pid, started }, parent))
+}
+
+#[cfg(target_os = "linux")]
+fn arguments(pid: i32) -> Option<Vec<OsString>> {
+    use std::os::unix::ffi::OsStringExt as _;
+    let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    // Each of them ends with a zero.
+    let line = line.strip_suffix(&[0])?;
+    let each = line.split(|byte| *byte == 0);
+    Some(each.map(|it| OsString::from_vec(it.into())).collect())
+}
+
+#[cfg(target_os = "macos")]
+fn arguments(pid: i32) -> Option<Vec<OsString>> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let id = Pid::from_u32(pid.try_into().ok()?);
+    let mut system = System::new().ok()?;
+    let its_arguments = ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always);
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[id]), true, its_arguments);
+    Some(system.process(id)?.cmd().to_vec())
 }
 
 /// A process that is there, and its parent.

@@ -5,15 +5,19 @@ mod window;
 
 use std::fs::{self, Permissions};
 use std::io::{Read as _, Write as _};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use bark_client::Process;
 use bark_testkit::process::{output, run, write_program};
 use bark_testkit::wait::{poll_until, poll_until_for};
+use rustix::fs::{Mode, OFlags, open};
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::{Value, json};
 use window::{NOTHING, PROGRAM, Place, ROOT, given, input, tells, turn};
 
@@ -55,6 +59,7 @@ impl Woken {
     }
 
     fn at(place: Place) -> Self {
+        in_a_terminal();
         let it = Self { place };
         fs::create_dir(it.home("bin")).unwrap();
         fs::create_dir_all(it.home(".gemini/config")).unwrap();
@@ -93,6 +98,11 @@ impl Woken {
     fn kept(&self) -> Value {
         let text = fs::read(self.file()).unwrap_or_default();
         serde_json::from_slice(&text).unwrap_or(Value::Null)
+    }
+
+    /// Of how many windows it keeps something.
+    fn noted(&self) -> usize {
+        fs::read_dir(self.windows()).map_or(0, Iterator::count)
     }
 
     /// How `agy` was called.
@@ -137,6 +147,27 @@ impl Woken {
         window::answered(&ran)
     }
 
+    /// What the hook answers to a window that is another process than this test, with these arguments and this
+    /// input.
+    #[track_caller]
+    fn hook_of(&self, args: &[&str], input: Stdio) -> String {
+        let turn = self.home("turn");
+        fs::write(&turn, window::turn()).unwrap();
+        // In a shell of its own: without that, `dash` takes the file for its own input meanwhile.
+        let mut window = self.with(self.place.program(Path::new("sh")));
+        window
+            .args([
+                "-c",
+                "(exec \"$0\" hook < \"$HOME/turn\"); exit $?",
+                PROGRAM,
+            ])
+            .args(args)
+            .stdin(input)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        window::answered(&output(window.spawn().unwrap()))
+    }
+
     /// The command of the agent, as Antigravity starts it.
     fn here_with(&self, given: &[(&str, &str)]) -> Command {
         let mut command = self.below(1, "here");
@@ -165,6 +196,25 @@ impl Woken {
     fn brought(&self, conversation: &str, address: &str) -> String {
         format!("[agentapi][send-message][{conversation}][{LINE}]\n{address}|{TOKEN}|1|/|0\n")
     }
+}
+
+/// The other side of a new terminal. It is one as long as this side is open, so that stays open.
+fn terminal() -> OwnedFd {
+    let own = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&own).unwrap();
+    unlockpt(&own).unwrap();
+    let name = ptsname(&own, Vec::new()).unwrap();
+    let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let other = open(name.as_c_str(), flags, Mode::empty()).unwrap();
+    std::mem::forget(own);
+    other
+}
+
+/// This test stands for a window, and that has a terminal for its input. What Antigravity 1.6.4 has for its output
+/// is a file.
+fn in_a_terminal() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| rustix::stdio::dup2_stdin(terminal()).unwrap());
 }
 
 fn gives<'a>(address: &'a str, token: &'a str, conversation: &'a str) -> [(&'a str, &'a str); 3] {
@@ -266,6 +316,62 @@ fn the_hook_asks_only_at_the_start_of_a_turn_of_the_user_and_only_when_waking_is
 }
 
 /// The agent may run it unasked, a person may, and it may be told anything.
+/// `agy -p` cannot ask its user whether the agent may run a command. It refuses that, and then prints no answer at
+/// all to the script that waits for one.
+#[test]
+fn a_run_without_a_window_is_not_asked() {
+    let it = Woken::new();
+    let runs: [&[&str]; 11] = [
+        &["-p", "What is 9 plus 5?"],
+        &["--print", "What is 9 plus 5?"],
+        &["--prompt", "What is 9 plus 5?"],
+        &["-print", "What is 9 plus 5?"],
+        &["-prompt", "What is 9 plus 5?"],
+        &["-p=What is 9 plus 5?"],
+        &["--print=What is 9 plus 5?"],
+        &["--prompt=a=b"],
+        &["--model", "some", "--continue", "-p", "hello"],
+        &["--input-format", "stream-json"],
+        &["--input-format=stream-json"],
+    ];
+    for args in runs {
+        assert_eq!(it.hook_of(args, terminal().into()), NOTHING, "{args:?}");
+        // Nothing is noted either: `bark-agy here` would take that for a window that was asked.
+        assert_eq!(it.noted(), 0, "{args:?}");
+    }
+}
+
+#[test]
+fn a_window_is_asked_whatever_else_it_is_started_with() {
+    let it = Woken::new();
+    let windows: [&[&str]; 9] = [
+        &[],
+        &["-i", "What is 9 plus 5?"],
+        &["--prompt-interactive", "print it"],
+        &["--prompt-interactive=-p"],
+        &["--print-timeout", "5m"],
+        &["--output-format", "json"],
+        &["--project", "print"],
+        &["p", "prompt"],
+        &["-c", "--sandbox"],
+    ];
+    for args in windows {
+        assert_eq!(it.hook_of(args, terminal().into()), asks(), "{args:?}");
+    }
+}
+
+/// As in `agy acp`, which an editor starts, or in a script that writes the prompt to it.
+#[cfg(target_os = "linux")]
+#[test]
+fn whoever_has_no_terminal_for_its_input_is_not_asked() {
+    let it = Woken::new();
+    let file = fs::File::create_new(it.home("some")).unwrap();
+    for input in [Stdio::null(), Stdio::piped(), file.into()] {
+        assert_eq!(it.hook_of(&[], input), NOTHING);
+        assert_eq!(it.noted(), 0);
+    }
+}
+
 #[test]
 fn here_keeps_only_what_was_asked_for_and_only_the_way_to_this_computer() {
     let it = Woken::new();
