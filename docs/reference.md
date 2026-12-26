@@ -641,8 +641,8 @@ says something that is no time.
 A message may also have:
 
 - **`in_reply_to`**: the id of the message that it answers
-- **`your_message`**: the first 80 characters of that one, if your session sent it. bark's tools keep them for the last 100
-  messages of the session, only in memory, so they are gone when its server starts again
+- **`your_message`**: the first 80 characters of that one, if your session sent it and it has a text. bark's tools keep them for
+  the last 100 messages of the session, only in memory, so they are gone when its server starts again
 - **`broadcast`**: it went to everybody
 - **`no_hurry`**: its sender said that nobody waits for it
 - **`listed_before`**: an earlier call has shown it
