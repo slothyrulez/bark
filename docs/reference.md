@@ -438,7 +438,7 @@ A window that is open keeps bark's tools until it ends, and is no longer told of
 Without an `agy`, `--remove` takes the hook out, names the file that the server is still in, or may still be in when it is too
 long, and ends with 1. When nothing of bark is in the two files it says so and ends with 4, which is no fault. It ends with 0 if
 something of somebody else stays there under bark's name, or if there is a `bark.toml`, as below: that is deleted, or it is not
-bark's and is named.
+bark's and is named. It also ends with 0 if you allowed `bark-agy here` in Antigravity for good, and names that.
 
 A server starts a bark when its command has the name `bark` and `mcp` is its only argument, with its keys spelled as Antigravity
 writes them. Antigravity reads `Command` as `command`, and goes to a `url` or a `serverUrl` in place of the command, so an entry

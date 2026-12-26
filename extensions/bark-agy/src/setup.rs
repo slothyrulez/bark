@@ -93,13 +93,14 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
                 (Err(why), Some(failed)) => return Err(format!("{failed}. {why}")),
                 (rest, _) => rest?,
             };
+            let has_more = off.is_news || allowed.is_some();
             let said = said + &allowed.unwrap_or_default();
             if let Some(failed) = off.failed {
                 tell(&said);
                 return Err(failed);
             }
-            // It took something out, so this is no more the case in which there was nothing.
-            Ok((said, if off.is_news { 0 } else { code }))
+            // bark shows nothing of what comes with a 4, and here is more to say than that there was nothing.
+            Ok((said, if has_more { 0 } else { code }))
         }
         Change::WriteAndWake => {
             let switch = switch()?;

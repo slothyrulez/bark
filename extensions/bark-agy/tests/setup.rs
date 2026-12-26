@@ -3096,6 +3096,13 @@ fn remove_names_the_command_that_the_user_allowed_for_waking() {
     }
     fs::write(&settings, "broken").unwrap();
     assert_eq!(home.works(&["--remove"]), NOT);
+    // Also without an Antigravity and with nothing else to take out. bark shows nothing of what comes with a 4.
+    fs::remove_file(home.path("bin/agy")).unwrap();
+    let ran = run(&mut home.command(&["--remove"]));
+    assert_eq!(ran.status.code(), Some(4));
+    allows(&format!("command({program} here)"));
+    let said = home.works(&["--remove"]);
+    assert!(said.ends_with(&named), "{said}");
 }
 
 #[test]

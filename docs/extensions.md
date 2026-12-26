@@ -137,8 +137,8 @@ So an extension without its agent program still looks into the files that it can
 - **It has the agent program take out only what it has seen to be bark's.** `codex mcp remove bark` takes out whatever has that
   name, so `bark-codex` first looks whose it is in the file that this changes.
 - **It takes out what it can without the agent program**, such as hooks, before it says that the rest is still there.
-- **0 and not 4 if something of somebody else stays that runs bark or has its name**, such as a hook with a longer command. The
-  sentence names it: after a 4 nobody would read it.
+- **0 and not 4 if something of somebody else stays that runs bark or has its name**, such as a hook with a longer command, or
+  a permission that the user gave to a command of bark. The sentence names it: after a 4 nobody would read it.
 
 ## `state`
 
