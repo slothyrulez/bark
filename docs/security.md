@@ -26,7 +26,10 @@ steps, in which each one is tied to the one before it. `bark log --check` looks 
 one. It does not find
 
 - a change by a program that runs as your user and makes everything fit again, or that empties all of it
-- another size of a message, another message that it answers, or another reason why one ran out: the history does not have these
+- what the history does not have of a message: its size, the message that it answers, whether it went to everybody, why it ran out,
+  until when it can wait, when it was last tried again, and in which mailbox it lies. Whoever sets the end of its time to an
+  earlier one makes it run out, and that is then a true step
 - a time in `bark log` that is too early. bark itself sets times back that your clock wrote while it was ahead
 - a message that somebody put in or took out, where the history has no step left that would show it. It drops its steps after
-  30 days, and a clock that was wrong can hide more
+  30 days, and the messages with them. Steps that a wrong clock wrote may stay for up to 60 days
+- a message that was gone already when you updated from bark 0.2.0. That one forgot some too early after a wrong clock

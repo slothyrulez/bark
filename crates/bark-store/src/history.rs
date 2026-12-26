@@ -1,6 +1,8 @@
 //! Every step of every message, in rows that are only added. Each row has the hash of the one before
 //! in its own, so a row that is changed, removed or put in shows.
 
+use std::collections::HashSet;
+
 use bark_proto::{Break, Checked, MachineKey, Step, Why};
 use turso::{Connection, IntoParams, Row};
 
@@ -112,7 +114,7 @@ impl Store {
                 why,
                 message: None,
             }),
-            None => differs(&self.connection, own, self.now(), &ends, &of_messages).await?,
+            None => differs(&self.connection, own, &ends, &of_messages).await?,
         };
         Ok(Checked {
             steps,
@@ -221,6 +223,8 @@ pub struct Ends {
     cut_hash: Hash,
     last: i64,
     last_hash: Hash,
+    /// An older bark forgot messages before their steps. Those have no step after this one.
+    pub gap: i64,
     /// Whether all of it was there, as bark writes it.
     is_whole: bool,
 }
@@ -228,7 +232,7 @@ pub struct Ends {
 impl Ends {
     /// Whatever somebody made of it, messages must go on. A check sees that it does not fit.
     async fn read(connection: &Connection) -> Result<Self, StoreError> {
-        let sql = "SELECT cut, cut_at, last, cut_hash, last_hash FROM history_ends";
+        let sql = "SELECT cut, cut_at, last, cut_hash, last_hash, gap FROM history_ends";
         let mut rows = connection.query(sql, ()).await?;
         let Some(row) = rows.next().await? else {
             return Ok(Self::default());
@@ -237,26 +241,30 @@ impl Ends {
         let position = |column| number(column).filter(|it| (0..TOO_MANY).contains(it));
         let (cut, cut_at, last) = (position(0), number(1), position(2));
         let (cut_hash, last_hash) = (hash_in(&row, 3), hash_in(&row, 4));
+        let gap = position(5);
+        let are_numbers = cut.and(cut_at).and(last).and(gap).is_some();
         Ok(Self {
-            is_whole: cut.and(cut_at).and(last).is_some() && cut_hash.and(last_hash).is_some(),
+            is_whole: are_numbers && cut_hash.and(last_hash).is_some(),
             cut: cut.unwrap_or_default(),
             cut_at: cut_at.unwrap_or_default(),
             last: last.unwrap_or_default(),
             cut_hash: cut_hash.unwrap_or_default(),
             last_hash: last_hash.unwrap_or_default(),
+            gap: gap.unwrap_or_default(),
         })
     }
 
     /// Also if somebody has deleted it.
     async fn write(&self, connection: &Connection) -> Result<(), StoreError> {
         let sql = "INSERT OR REPLACE INTO history_ends
-            (one, cut, cut_at, cut_hash, last, last_hash) VALUES (1, ?1, ?2, ?3, ?4, ?5)";
+            (one, cut, cut_at, cut_hash, last, last_hash, gap) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)";
         let row = (
             self.cut,
             self.cut_at,
             self.cut_hash.to_vec(),
             self.last,
             self.last_hash.to_vec(),
+            self.gap,
         );
         connection.execute(sql, row).await?;
         Ok(())
@@ -406,4 +414,64 @@ pub async fn cut(connection: &Connection, now: i64, old: i64) -> Result<(), Stor
     connection.execute(sql, (position, TOO_MANY, old)).await?;
     (ends.cut, ends.cut_at, ends.cut_hash) = (position, latest, hash);
     ends.write(connection).await
+}
+
+/// Deletes the messages that ended at `old` or before, but none that the history still has a step of: a check
+/// compares the two. So it comes after [`cut`]. If the clock was never wrong, both go at the same moment.
+pub async fn forget(connection: &Connection, old: i64) -> Result<(), StoreError> {
+    // One in a mailbox never before the sender's machine knows the end: it would send the message again, as new.
+    let tables = [
+        ("outbox", "to_machine", "ended_at <= ?1"),
+        ("inbox", "from_machine", "confirmed = 1 AND ended_at <= ?1"),
+    ];
+    let mut noted = None;
+    for (table, machine, are_old) in tables {
+        let sql = format!("SELECT position, {machine}, id FROM {table} WHERE {are_old}");
+        let mut rows = connection.query(sql, (old,)).await?;
+        let mut found: Vec<(i64, Option<Key>)> = Vec::new();
+        while let Some(row) = rows.next().await? {
+            found.push((row.get(0)?, key_in(&row, 1)));
+        }
+        drop(rows);
+        if found.is_empty() {
+            continue;
+        }
+        if noted.is_none() {
+            noted = Some(all_noted(connection).await?);
+        }
+        let stays = |key: &Option<Key>| {
+            let noted = noted.as_ref();
+            key.as_ref()
+                .is_some_and(|key| noted.is_some_and(|noted| noted.contains(key)))
+        };
+        if !found.iter().any(|(_, key)| stays(key)) {
+            let sql = format!("DELETE FROM {table} WHERE {are_old}");
+            connection.execute(sql, (old,)).await?;
+            continue;
+        }
+        let sql = format!("DELETE FROM {table} WHERE position = ?1");
+        for (position, _) in found.iter().filter(|(_, key)| !stays(key)) {
+            connection.execute(sql.as_str(), (*position,)).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The other machine of a message, and its id.
+type Key = (String, String);
+
+/// `None` if somebody put something else in it.
+fn key_in(row: &Row, first: usize) -> Option<Key> {
+    Some((row.get(first).ok()?, row.get(first + 1).ok()?))
+}
+
+/// The messages with a step in the history, whichever way they went: one between two sessions here has steps of both.
+async fn all_noted(connection: &Connection) -> Result<HashSet<Key>, StoreError> {
+    let sql = "SELECT machine, id FROM history";
+    let mut rows = connection.query(sql, ()).await?;
+    let mut noted = HashSet::new();
+    while let Some(row) = rows.next().await? {
+        noted.extend(key_in(&row, 0));
+    }
+    Ok(noted)
 }

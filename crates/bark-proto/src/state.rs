@@ -244,7 +244,7 @@ pub struct Checked {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Break {
-    /// The number of the row.
+    /// The number of the row. 0 and [`Why::Changed`] is for a message whose id is none.
     pub position: i64,
     pub why: Why,
     /// The history fits by itself, but `bark log` shows something else of this message. An older node does not look, and
@@ -274,6 +274,9 @@ impl fmt::Display for Break {
                 Why::Changed | Why::Last => "is not in `bark log` as the history has it",
             };
             return write!(f, "message {message} {what}");
+        }
+        if (self.position, self.why) == (0, Why::Changed) {
+            return f.write_str("a message in `bark log` has an id that is none");
         }
         let what = match self.why {
             Why::Changed => "was changed, or does not follow from the one before",
