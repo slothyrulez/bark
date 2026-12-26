@@ -2313,15 +2313,15 @@ async fn a_process_waits_only_for_the_one_mailbox_that_it_has() {
     let node = start(&folders(&root));
     let wait = Request::WaitForMail;
     // It has none.
-    let why = refused(node.client().await.ask(&wait).await.unwrap());
+    let why = refused(in_time(node.client().await.ask(&wait)).await.unwrap());
     assert_eq!(why, "no session of this process has a mailbox");
     // On the connection that has the mailbox, a wait would hold up the session's tools.
     let (mut web, _) = node.session("/src/web").await;
-    let why = refused(web.ask(&wait).await.unwrap());
+    let why = refused(in_time(web.ask(&wait)).await.unwrap());
     assert_eq!(why, "it has a mailbox already");
     // It has two.
     let (mut api, _) = node.session("/src/api").await;
-    let why = refused(node.client().await.ask(&wait).await.unwrap());
+    let why = refused(in_time(node.client().await.ask(&wait)).await.unwrap());
     assert_eq!(
         why,
         "the sessions of this process have more than one mailbox"
