@@ -29,14 +29,17 @@ Log of the node: /home/you/.local/share/bark/node.log
 History: 26 steps since 2026-12-24 10:18:03, whole when checked just now
 
 Mailboxes:
-  api: a message wakes it, 0 unread, 1 waiting for an acknowledgement
-  web: running
+  api (Claude Code): a message wakes it, 0 unread, 1 waiting for an acknowledgement
+  web (Codex): running
 
 Queued:
   for tests@laptop: 1 message, since 5 min ago
 ```
 
-A pairing is `NEW` for a day. `--json` is [for other programs](other-programs.md).
+A pairing is `NEW` for a day. In brackets is the agent program of the last session in that mailbox: Claude Code, Codex or
+Antigravity. A program that this bark has no name for is shown by its word, as `--json` has it. Nothing is shown for a
+session of another program or of an older bark, and nothing as long as the session has not said which program it is: it has
+its mailbox first, and says that a moment later. `--json` is [for other programs](other-programs.md).
 
 ### `bark log`
 

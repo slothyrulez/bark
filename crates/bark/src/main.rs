@@ -1,3 +1,4 @@
+mod agents;
 mod background;
 mod bug_report;
 mod claude;

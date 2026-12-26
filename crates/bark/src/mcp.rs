@@ -1,12 +1,13 @@
 //! The MCP server of one session. It keeps nothing but a connection to the node.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bark_node::{
-    Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName, unexpected,
+    AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
+    unexpected,
 };
 use tokio::sync::Mutex;
 use tokio::time::sleep;
@@ -21,6 +22,10 @@ mod tools;
 /// How long the node may take to start.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// What the first handshake of a session said about its agent program: bark's word for it, or `None` for a
+/// program that bark does not know. Empty before the handshake. A later handshake changes nothing.
+type Said = Arc<OnceLock<Option<AgentName>>>;
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let folder = match std::env::var_os("CLAUDE_PROJECT_DIR") {
@@ -28,6 +33,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         None => std::env::current_dir()?,
     };
     let went_on = Arc::new(AtomicBool::new(false));
+    let said = Said::default();
     let session = Arc::new(Mutex::new(Session {
         folders: Folders::locate(|name| std::env::var_os(name))?,
         program: std::env::current_exe()?,
@@ -35,6 +41,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         name: None,
         moved: None,
         went_on: Arc::clone(&went_on),
+        agent: Arc::clone(&said),
         used_after: None,
         client: None,
     }));
@@ -43,11 +50,14 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if is_interactive() {
         tokio::spawn(stay(Arc::clone(&session)));
     }
-    tools::serve(session, went_on).await
+    tools::serve(session, went_on, said).await
 }
 
 /// Keeps the session in its mailbox, before it calls a tool and after the node was started again.
 /// Otherwise nothing could wake it. If this fails, the next call tells why.
+///
+/// It does not wait for the handshake, which may come seconds later: until it has entered, nobody can
+/// wake the session or write to it, and a message to everybody passes it by.
 async fn stay(session: Arc<Mutex<Session>>) {
     loop {
         // Nobody works here any more, and other sessions would write to nobody.
@@ -134,6 +144,8 @@ struct Session {
     /// It moved to the background, and the agent does not know yet. Shared, because `Session` is locked while
     /// the node is asked, and an answer that is ready must not wait for the next one.
     went_on: Arc<AtomicBool>,
+    /// Shared, because the handshake does not wait for `Session` either.
+    agent: Said,
     /// The job to which its session had moved when it last got a mailbox. So somebody uses it again.
     used_after: Option<String>,
     client: Option<Client>,
@@ -224,6 +236,20 @@ impl Session {
         Ok(reply)
     }
 
+    /// The first handshake has come. A session that entered before it has a mailbox that does not say
+    /// yet which agent program it is: the node hears it now, over the connection that has the mailbox.
+    /// Whatever the node answers: an older one says that it does not know the request, and reads on.
+    /// Without a connection there is nothing to do, since the session says it when it enters.
+    async fn says(&mut self) {
+        let Some(agent) = self.agent.get().cloned().flatten() else {
+            return;
+        };
+        let Some(client) = self.client.take() else {
+            return;
+        };
+        let _ = self.ask_over(client, &Request::Agent(agent)).await;
+    }
+
     async fn enter(&mut self) -> Result<(Client, SessionName), ClientError> {
         let mut client = Client::connect_or_start(&self.folders, &self.program, PATIENCE).await?;
         let window = tokio::task::spawn_blocking(window).await.ok().flatten();
@@ -232,6 +258,8 @@ impl Session {
             before: self.name.clone(),
             conversation: conversation(),
             window,
+            // If the handshake comes later, `says` tells this node.
+            agent: self.agent.get().cloned().flatten(),
         };
         let name = match client.ask(&enter).await? {
             Reply::Entered(name) => name,
