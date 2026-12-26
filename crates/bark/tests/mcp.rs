@@ -212,7 +212,9 @@ fn two_sessions_hold_a_conversation() {
     let order = json!({"to": ["web", "web"], "text": question, "json": true});
     let said = api.works("send", order);
     assert_eq!(said.lines().count(), 1, "one copy: {said}");
-    let id = said.strip_prefix("web: delivered, id ").unwrap();
+    let id = said
+        .strip_prefix("web: delivered, maybe not seen yet, id ")
+        .unwrap();
     let mut inbox = web.inbox();
     just_now(&mut inbox["messages"][0]);
     assert_eq!(
@@ -653,7 +655,11 @@ fn a_send_to_another_machine_waits_a_moment_for_what_that_says() {
     let full = Refusal::MailboxFull;
     let unknown = Some(Refusal::UnknownRecipient.into());
     let cases = [
-        (true, Some(Step::Delivered), "delivered, id ID"),
+        (
+            true,
+            Some(Step::Delivered),
+            "delivered, maybe not seen yet, id ID",
+        ),
         (
             true,
             Some(Step::HeldBack(full)),
@@ -670,7 +676,11 @@ fn a_send_to_another_machine_waits_a_moment_for_what_that_says() {
             None,
             "waits, because desk is not connected now. bark sends it when desk is back, id ID",
         ),
-        (false, Some(Step::Delivered), "delivered, id ID"),
+        (
+            false,
+            Some(Step::Delivered),
+            "delivered, maybe not seen yet, id ID",
+        ),
     ];
     for (is_connected, then, expected) in cases {
         let place = Place::new();
@@ -931,9 +941,9 @@ fn a_broadcast_says_who_gets_it_and_that_it_wakes_nobody() {
             .into(),
     });
     let expected = format!(
-        "api: delivered, id {}\n\
+        "api: delivered, maybe not seen yet, id {}\n\
          db: waits, its mailbox is full, bark keeps trying, id {}\n\
-         api@laptop: delivered, id {}\n\
+         api@laptop: delivered, maybe not seen yet, id {}\n\
          Nobody on the machine nook gets it: it is not connected now, and a broadcast does not wait \
          for it.\n\
          Nobody on the machine desk gets it: it did not say in time which sessions it has.\n\
@@ -1643,6 +1653,42 @@ fn inbox_with(place: &Place, messages: Vec<Message>, pairings: Vec<PairingNews>)
     serde_json::from_str(&answer(&mut web)).unwrap()
 }
 
+/// Whoever directs many sessions reads first what somebody waits for.
+#[test]
+fn the_inbox_marks_only_a_message_that_was_sent_in_no_hurry() {
+    let sent = |no_hurry| Draft {
+        id: MessageId::random(),
+        from: "api".parse().unwrap(),
+        to: "web".parse().unwrap(),
+        to_machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
+        in_reply_to: None,
+        depth: 0,
+        broadcast: None,
+        no_hurry,
+        sent_at_ms: 0,
+        content_type: None,
+        text: Text::from("done"),
+    };
+    let key = SigningKey::from_bytes(&[1; 32]);
+    let messages = [true, false].map(|no_hurry| key.sign(sent(no_hurry)).into_message());
+    let inbox = inbox_with(&Place::new(), messages.into(), vec![]);
+    assert_eq!(inbox["messages"][0]["no_hurry"], true, "{inbox}");
+    let other = inbox["messages"][1].as_object().unwrap();
+    assert!(!other.contains_key("no_hurry"), "{inbox}");
+}
+
+/// Otherwise an agent takes "delivered" for "the other one knows".
+#[test]
+fn send_says_that_delivered_is_not_seen() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    let tools = web.ask("tools/list", json!({}))["result"]["tools"].take();
+    let mut tools = tools.as_array().unwrap().iter();
+    let send = tools.find(|tool| tool["name"] == "send").unwrap();
+    let about = send["description"].as_str().unwrap();
+    assert!(about.contains("not that anybody saw it"), "{about}");
+}
+
 /// The time is only that machine's word, and a wrong one must not hide the message.
 #[test]
 fn the_inbox_shows_when_a_message_was_sent_if_that_can_be_a_time() {
@@ -1742,7 +1788,7 @@ fn a_forward_shows_who_wrote_it_to_whom_and_who_passed_it_on() {
     let mut db = Server::ready(&place, "/src/db");
     let said = api.works("send", json!({"to": "web", "text": "the tests pass"}));
     let id = said
-        .strip_prefix("web: delivered, id ")
+        .strip_prefix("web: delivered, maybe not seen yet, id ")
         .unwrap()
         .to_string();
     web.inbox();
@@ -2065,7 +2111,7 @@ fn a_wrong_name_in_a_list_is_named_and_the_others_get_theirs() {
     let lines: Vec<_> = said.lines().collect();
     let expected = [
         "webb: refused, no session has this name (`who` lists them)",
-        "web: delivered, id ",
+        "web: delivered, maybe not seen yet, id ",
         "web@nowhere: refused, no session has this name (`who` lists them)",
         "\"We b\": refused, ",
         "Do not send it to the others again.",
