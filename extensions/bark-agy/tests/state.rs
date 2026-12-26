@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use bark_client::{ASK_SLACK, STATE_PATIENCE};
+use bark_client::{ASK_SLACK, STATE_PATIENCE, STATE_READS};
 use bark_testkit::process::{copy_program, run, write_program};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -104,7 +104,7 @@ impl User {
 }
 
 /// The longest file of Antigravity that is read for a report, which waits only so long.
-const LONGEST: u64 = 8 * 1024 * 1024;
+const LONGEST: u64 = STATE_READS;
 const TOO_LONG: &str = "not looked at, the file is too long";
 
 /// A file of so many spaces.
@@ -461,12 +461,44 @@ fn a_link_to_this_bark_is_this_bark_and_a_copy_is_not() {
     // The entry names the link, and bark asks by the real file.
     user.serves(&server(user.text("links/bark")));
     user.hooks(&User::hook(&user.text("links/bark-agy")));
-    assert_eq!(user.state(), stands("starts this bark", AS_MADE));
+    let by_link = "starts this bark, by another path";
+    let made_by_link = format!("{AS_MADE}, by another path");
+    assert_eq!(user.state(), stands(by_link, &made_by_link));
+    // Turned off comes last.
+    let mut off = User::hook(&user.text("links/bark-agy"));
+    off["enabled"] = json!(false);
+    user.hooks(&off);
+    let mut server_off = server(user.text("links/bark"));
+    server_off["disabled"] = json!(true);
+    user.serves(&server_off);
+    assert_eq!(
+        user.state(),
+        stands(
+            &format!("{by_link}, turned off"),
+            &format!("{made_by_link}, turned off")
+        )
+    );
+    user.hooks(&User::hook(&user.text("links/bark-agy")));
     // The other way round.
     user.serves(&server(user.text("bin/bark")));
     let mut command = user.command();
     command.args(["--bark", &user.text("links/bark")]);
-    assert_eq!(said(&mut command), stands("starts this bark", AS_MADE));
+    assert_eq!(said(&mut command), stands(by_link, &made_by_link));
+    // A second name of the file is another bark: what lies beside it is not what lies beside this one.
+    fs::create_dir(user.path("seconds")).unwrap();
+    for program in ["bark", "bark-agy"] {
+        fs::hard_link(
+            user.path("bin").join(program),
+            user.path("seconds").join(program),
+        )
+        .unwrap();
+    }
+    user.serves(&server(user.text("seconds/bark")));
+    user.hooks(&User::hook(&user.text("seconds/bark-agy")));
+    assert_eq!(
+        user.state(),
+        stands("starts another bark than this one", NOT_AS_MADE)
+    );
     // The same name and the same bytes somewhere else are another program: it may be an older one tomorrow.
     fs::create_dir(user.path("copies")).unwrap();
     for program in ["bark", "bark-agy"] {

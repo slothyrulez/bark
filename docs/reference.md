@@ -294,7 +294,8 @@ without an option too, so that the plan it shows is one that `--write` carries o
   takes it out and says what it had
 - an `mcp_config.json` or a `hooks.json` that is no file, such as a pipe, or that is longer than 64 MiB. That stops `--remove`
   too, but for an `mcp_config.json` that is too long: then it takes the hook out, says that a server of bark may still be
-  there and how you take it out, and ends with 1
+  there and how you look and take it out, and ends with 1
+- one of the two files that is a link to nothing. That stops `--remove` too
 - a `hooks.json` that would be longer than that when it is written. It writes the file with a line for each part, which
   makes it longer than the same on one line. That stops `--remove` too
 - a folder that you cannot write into, or that is a link to nothing, where one of the two files is to change. Both are
@@ -305,6 +306,9 @@ without an option too, so that the plan it shows is one that `--write` carries o
 `--remove` takes out only what is bark's. A server `bark` that starts no bark stays, and so does anything else under that name
 among the hooks: it says so, and you take them out by hand if they shall go.
 A window that is open keeps bark's tools until it ends, and is no longer told of mail.
+
+Without an `agy`, `--remove` takes the hook out, names the file that the server is still in, and ends with 1. When nothing of bark
+is in the two files it says so and ends with 4, which is no fault.
 
 A server starts a bark when its command has the name `bark` and `mcp` is its only argument, with its keys spelled as Antigravity
 writes them. Antigravity reads `Command` as `command`, and goes to a `url` or a `serverUrl` in place of the command, so an entry
@@ -317,9 +321,10 @@ writes it now, such as one with another `timeout`. It says what it replaced. A s
 stays off.
 
 The server goes first, and Antigravity does that. Something may still fail after it, such as a `hooks.json` that is a mount
-point. Then `--write` and `--remove` end with 1 and say that the server is in or out and the hook is not, and how to go on.
-After Antigravity ran, `--write` looks at the hook again, also when it was there before: one that went is put in, and one that is
-now turned off stays off, and it says so.
+point. Then `--write` and `--remove` end with 1 and say that the server is in or out and the hook is not, how to go on, and what
+the server was or had that is gone now. They look at the file also when Antigravity itself says that it failed. After Antigravity
+ran, `--write` looks at the hook again, also when it was there before: one that went is put in, and one that is now turned off
+stays off, and it says so.
 
 It writes `hooks.json` whole. Of a key that is there twice it keeps the last, and a number that is too long for a program comes
 back rounded. The bark that it names must be a file that you can run. It takes `agy` from the folders that the PATH names with
@@ -355,8 +360,8 @@ Hook: as `bark setup agy` makes it
 
 It asks `agy` for its version and nothing else, and reads the two files that `setup` writes to. Nothing that they hold is
 in it, and nothing that `agy` prints but the number of its version. It never fails and waits for no file. One that is longer
-than 8 MiB it does not look at, and says so. A link to this
-bark is this bark: it looks at the files behind the paths, where `setup` compares the paths as they are written.
+than 4 MiB it does not look at, and says so. Where a server or a hook leads to this bark through a link it says so, `by another
+path`: `setup` compares the paths as they are written, and would replace it.
 
 ## Tools
 

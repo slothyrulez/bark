@@ -970,20 +970,32 @@ fn what_the_extension_for_antigravity_says_is_shown_in_full() {
         let hook = json!({"type": "command", "command": command, "timeout": 5});
         json!({"bark": {"enabled": on, "PreInvocation": [hook]}}).to_string()
     };
-    let (bark, own) = (bark.to_str().unwrap(), own.to_str().unwrap());
+    let link = |program: &str| {
+        let link = user.path("zebra-home").join(program);
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(bark.with_file_name(program), &link).unwrap();
+        link.to_str().unwrap().to_owned()
+    };
+    let (this, own) = (bark.to_str().unwrap(), own.to_str().unwrap());
     for (servers, server_stands, hooks, hook_stands) in [
         ("{}".to_owned(), "missing", "{}".to_owned(), "missing"),
         (
-            server(bark, false),
+            server(this, false),
             "starts this bark",
             hook(own, true),
             "as `bark setup agy` makes it",
         ),
         (
-            server(bark, true),
+            server(this, true),
             "starts this bark, turned off",
             hook(own, false),
             "as `bark setup agy` makes it, turned off",
+        ),
+        (
+            server(&link("bark"), false),
+            "starts this bark, by another path",
+            hook(&link("bark-agy"), false),
+            "as `bark setup agy` makes it, by another path, turned off",
         ),
         (
             server("/home/zebra/bark", false),
@@ -992,7 +1004,7 @@ fn what_the_extension_for_antigravity_says_is_shown_in_full() {
             "not as `bark setup agy` makes it",
         ),
         (
-            server(bark, false),
+            server(this, false),
             "starts this bark",
             hook("/home/zebra/bark-agy", false),
             "not as `bark setup agy` makes it, turned off",
@@ -1010,9 +1022,9 @@ fn what_the_extension_for_antigravity_says_is_shown_in_full() {
             "not understood",
         ),
         (
-            " ".repeat(8 * 1024 * 1024 + 1),
+            " ".repeat(4 * 1024 * 1024 + 1),
             "not looked at, the file is too long",
-            " ".repeat(8 * 1024 * 1024 + 1),
+            " ".repeat(4 * 1024 * 1024 + 1),
             "not looked at, the file is too long",
         ),
     ] {

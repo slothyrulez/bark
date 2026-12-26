@@ -28,7 +28,7 @@ starts the extension in the folder that its user is in, which may be a project w
 | `state` | First `agent: ` and the version of the agent program. Then sentences of its own about how bark is set up there | 0, also when the agent program is not installed |
 | `setup` | What bark needs in the agent program, or that nothing is missing. It changes nothing | 0, 3 or 4, or 1 with the reason on stderr: see below |
 | `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
-| `setup --remove` | What it took out, or that there was nothing | 0, or 1 with the reason on stderr |
+| `setup --remove` | What it took out, or that there was nothing | 0, or 4 where the agent program is missing and nothing of bark is in its settings, or 1 with the reason on stderr |
 
 An extension may have more commands. `bark setup <agent>` starts `bark-<agent> --bark … setup`, with `--write` or `--remove` if
 it has one, after it has asked that file for `--version`. `bark setup` without a name and `bark hook` start `bark-claude`,
@@ -88,8 +88,9 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
   bark, it says 4 first of all, whatever else is wrong. Started by hand without `--bark`, it first looks for the bark beside
   it. `bark-claude` needs `claude` only when the server has to change: where the server is there, it shows a plan for the
   hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold.
-- **4 only here.** `--write` without an agent program that it needs ends with 1, before it changes anything. `--remove` takes
-  out what it can without it, and ends with 1 if something is left.
+- **`--write` never ends with 4.** Without an agent program that it needs it ends with 1, before it changes anything.
+- **`--remove` looks into the files also without the agent program.** Nothing of bark in them: one sentence, and 4. Otherwise it
+  takes out what it can without the program, and ends with 1 if something is left, with what that is and in which file.
 - **4 says what was looked for**, such as that `codex` is not on the PATH, and not that the agent program is not installed:
   somebody may start theirs in another way.
 - **Look for the agent program once, and start the file that was found.** `bark_client::on_path` gives it: the first file

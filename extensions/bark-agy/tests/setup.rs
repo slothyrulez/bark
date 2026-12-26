@@ -94,6 +94,7 @@ esac
 }
 # What a test has happen while `agy` runs.
 [ -z "$AGY_THEN" ] || eval "$AGY_THEN"
+[ -z "$AGY_ENDS_BADLY" ] || { echo "Error: late" >&2; exit 1; }
 case "$what" in
 add) echo "Added MCP server \"$name\" (stdio)" ;;
 remove) echo "Removed MCP server \"$name\"" ;;
@@ -462,10 +463,9 @@ fn remove_takes_both_out_and_keeps_what_is_not_barks() {
 }
 
 #[test]
-fn remove_needs_no_bark_and_no_agy_when_nothing_is_there() {
+fn remove_needs_no_bark() {
     let home = Home::new();
     fs::remove_file(home.path("bin/bark")).unwrap();
-    fs::remove_file(home.path("bin/agy")).unwrap();
     let before = home.all();
     assert_eq!(home.works(&["--remove"]), NOT);
     assert_eq!(home.all(), before);
@@ -1170,21 +1170,19 @@ fn a_file_that_it_cannot_read_stops_it_before_anything_changes() {
     }
 
     // A link to nothing is not a missing file.
-    home.clear();
-    fs::create_dir_all(home.path(".gemini/config")).unwrap();
-    symlink(home.path("other/missing.json"), home.file("hooks.json")).unwrap();
-    let starts = format!(
-        "bark: {} cannot be read: ",
-        home.file("hooks.json").display()
-    );
-    for args in MODES {
-        let said = home.fails(args);
-        assert!(
-            said.starts_with(&starts) && said.ends_with(", so nothing changed\n"),
-            "{said}"
+    for name in ["mcp_config.json", "hooks.json"] {
+        home.clear();
+        fs::create_dir_all(home.path(".gemini/config")).unwrap();
+        symlink(home.path("other/missing.json"), home.file(name)).unwrap();
+        let why = format!(
+            "{} is a link to nothing, so nothing changed",
+            home.file(name).display()
         );
+        for args in MODES {
+            home.refuses(args, &why);
+        }
+        assert_eq!(home.calls(), "");
     }
-    assert_eq!(home.calls(), "");
 }
 
 /// A pipe under the name of a file never ends, and neither does a link to one. And what is longer than anything
@@ -1494,7 +1492,8 @@ fn when_antigravity_makes_the_file_of_its_servers_too_long_it_says_how_far_it_ca
 
     // Whether the server in it is bark's nobody can tell. Without a hook nothing is left to do.
     let by_hand = format!(
-        "{too_long}, so a server of bark may still be in it: `agy mcp remove bark` takes it out"
+        "{too_long}, so a server of bark may still be in it: look at the server `bark` there, and if it is \
+        bark's, `agy mcp remove bark` takes it out"
     );
     fs::remove_file(home.path("calls")).unwrap();
     assert_eq!(
@@ -1507,6 +1506,31 @@ fn when_antigravity_makes_the_file_of_its_servers_too_long_it_says_how_far_it_ca
         format!("{by_hand}. The hook is out\n")
     );
     assert_eq!(home.read("hooks.json").as_deref(), Some("{}\n"));
+    // A hook of somebody else stays, and that is said here too.
+    home.write("hooks.json", "{\"bark\": 5}");
+    assert_eq!(
+        home.fails(&["--remove"]),
+        format!(
+            "{by_hand}. Nothing changed. The key `bark` in {} holds something that bark did not write (it is not \
+            an object) and stays: take it out by hand if it shall go.\n",
+            home.file("hooks.json").display()
+        )
+    );
+    // Where the file is a link, Antigravity would put a file in its place.
+    let kept = home.path("other/kept.json");
+    fs::rename(&file, &kept).unwrap();
+    symlink(&kept, &file).unwrap();
+    fs::remove_file(home.file("hooks.json")).unwrap();
+    assert_eq!(
+        home.fails(&["--remove"]),
+        format!(
+            "{too_long}, so a server of bark may still be in it. {} is a link, and `agy mcp remove` would put a file \
+            of its own in its place: look at the server `bark` there, and if it is bark's, run `agy mcp remove bark` \
+            yourself if the link may go, or take the server out of the file behind the link by hand, and then run \
+            this again. Nothing changed\n",
+            file.display()
+        )
+    );
     assert_eq!(home.calls(), "");
 
     // It gets so long when the server goes.
@@ -1529,7 +1553,7 @@ fn when_antigravity_makes_the_file_of_its_servers_too_long_it_says_how_far_it_ca
     assert_eq!(
         failed(&run(&mut command)),
         format!(
-            "{too_long}, though {add} did not fail. The server is in: `agy mcp remove bark` takes it out again\n"
+            "{too_long}, though {add} did not fail. The server is in, and so is the hook: `agy mcp remove bark` takes the server out again\n"
         )
     );
 }
@@ -1572,9 +1596,9 @@ fn it_looks_at_the_hook_again_after_agy_ran_also_when_it_was_to_stay() {
     let why = failed(&run(&mut command));
     assert!(
         why.starts_with("bark: the key `bark` in ")
-            && why.ends_with(
-                ". The server is in, the hook is not: run `bark setup agy --write` again\n"
-            ),
+            && why.ends_with(&format!(
+                ". The server is in, the hook is not: {TAKE_OUT}\n"
+            )),
         "{why}"
     );
 }
@@ -1786,6 +1810,10 @@ fn a_program_that_would_not_know_its_own_hook_again_writes_nothing() {
     }
 }
 
+/// The way out of a hook under bark's name that is somebody else's.
+const TAKE_OUT: &str = "take that key out of the file by hand, or give it another name there, and then run this \
+    again";
+
 const NO_AGY: &str = "bark finds no Antigravity: `agy` is not on the PATH.\n";
 
 /// bark asks every extension what it would do, and reads how `setup` ends without an option: 0 with a plan, 3 when
@@ -1950,7 +1978,7 @@ fn when_agy_is_missing_or_fails_it_says_so() {
     );
     let expected = format!(
         "bark: `agy mcp add bark -- {} mcp` failed. Antigravity said:\n    Error: no \\u{{1b}}[31mluck\n    \\tat \
-        all\\u{{202e}}, \\u{{2066}}no\\u{{61c}}ne\\u{{200f}}\n",
+        all\\u{{202e}}, \\u{{2066}}no\\u{{61c}}ne\\u{{200f}}\nThe server is not in\n",
         home.bark()
     );
     assert_eq!(failed(&run(&mut command)), expected);
@@ -1961,7 +1989,7 @@ fn when_agy_is_missing_or_fails_it_says_so() {
     command.env("AGY_FAILS", "x".repeat(400));
     let said = failed(&run(&mut command));
     let cut = format!(
-        "failed. Antigravity said:\n    Error: {}… (cut)\n",
+        "failed. Antigravity said:\n    Error: {}… (cut)\nThe server is not in\n",
         "x".repeat(293)
     );
     assert!(said.ends_with(&cut), "{said}");
@@ -1969,10 +1997,216 @@ fn when_agy_is_missing_or_fails_it_says_so() {
     home.works(&["--write"]);
     let mut command = home.command(&["--remove"]);
     command.env("AGY_FAILS", "no");
-    let expected = "bark: `agy mcp remove bark` failed. Antigravity said:\n    Error: no\n";
+    let expected = "bark: `agy mcp remove bark` failed. Antigravity said:\n    Error: no\nThe server is still in, \
+        and so is the hook\n";
     assert_eq!(failed(&run(&mut command)), expected);
     assert_eq!(home.read("hooks.json"), Some(home.hooks()));
     assert_eq!(home.read("mcp_config.json"), Some(servers(&[home.own()])));
+}
+
+/// Antigravity may do its work and then fail over something else. What counts is what is in the files.
+#[test]
+fn when_agy_fails_after_its_work_it_says_how_far_it_came() {
+    let home = Home::new();
+    let run_with = |args: &[&str], then: &str| {
+        let mut command = home.command(args);
+        command.env("AGY_ENDS_BADLY", "1").env("AGY_THEN", then);
+        failed(&run(&mut command))
+    };
+    let add = format!(
+        "bark: `agy mcp add bark -- {} mcp` failed. Antigravity said:\n    Error: late\n",
+        home.bark()
+    );
+    let remove = "bark: `agy mcp remove bark` failed. Antigravity said:\n    Error: late\n";
+    let in_and_not = "The server is in, the hook is not: run `bark setup agy --write` again";
+    let out_and_not = "The server is out, the hook is not: run `bark setup agy --remove` again";
+    let was = "It replaced the server `bark` that was there, which started another bark";
+
+    assert_eq!(run_with(&["--write"], ""), format!("{add}{in_and_not}\n"));
+    assert_eq!(home.read("hooks.json"), None);
+    assert_eq!(home.works(&["--write"]), NOW);
+    // The next run could not tell what was replaced: it finds this bark there.
+    home.clear();
+    let old = servers(&[entry("bark", OLD, false, "")]);
+    home.write("mcp_config.json", &old);
+    assert_eq!(
+        run_with(&["--write"], ""),
+        format!("{add}{in_and_not}. {was}\n")
+    );
+    // It took the old one out and did not get to the new one.
+    home.write("mcp_config.json", &old);
+    let empty = format!(
+        "printf '{{}}' > '{}'",
+        home.file("mcp_config.json").display()
+    );
+    assert_eq!(
+        run_with(&["--write"], &empty),
+        format!(
+            "{add}The server is not in, and the one that was there, which started another bark, is gone\n"
+        )
+    );
+    // The hook was there before.
+    home.clear();
+    home.write("hooks.json", &home.hooks());
+    assert_eq!(
+        run_with(&["--write"], ""),
+        format!("{add}The server is in, and so is the hook\n")
+    );
+    // Nobody can tell.
+    fs::remove_file(home.file("mcp_config.json")).unwrap();
+    let odd = format!("printf no > '{}'", home.file("mcp_config.json").display());
+    assert_eq!(
+        run_with(&["--write"], &odd),
+        format!(
+            "{add}{} is not the JSON that Antigravity keeps there, at line 1, so bark cannot tell whether the server \
+            is in\n",
+            home.file("mcp_config.json").display()
+        )
+    );
+
+    // Taking it out. What the server had is said now or never, and never what is in it.
+    home.clear();
+    let with_env = entry(
+        "bark",
+        &home.bark(),
+        false,
+        ",\n      \"env\": {\n        \"TOKEN\": \"SECRET\"\n      }",
+    );
+    home.write("mcp_config.json", &servers(std::slice::from_ref(&with_env)));
+    home.write("hooks.json", &home.hooks());
+    assert_eq!(
+        run_with(&["--remove"], ""),
+        format!("{remove}{out_and_not}. The server had `env`, which bark does not write\n")
+    );
+    assert_eq!(home.read("hooks.json"), Some(home.hooks()));
+    assert_eq!(home.works(&["--remove"]), GONE);
+    home.clear();
+    home.write("mcp_config.json", &servers(&[home.own()]));
+    assert_eq!(
+        run_with(&["--remove"], ""),
+        format!("{remove}The server is out\n")
+    );
+}
+
+/// `bark setup --remove` may ask every extension, also where its agent program is gone. What Antigravity left behind
+/// is looked at all the same, and what needs no `agy` is taken out.
+#[test]
+fn without_agy_remove_takes_out_the_hook_and_names_what_stays() {
+    let home = Home::new();
+    fs::remove_file(home.path("bin/agy")).unwrap();
+    let nothing = "bark finds no Antigravity: `agy` is not on the PATH. Nothing of bark is in its settings.\n";
+    let absent = |more: &str| {
+        let before = home.all();
+        let ran = run(&mut home.command(&["--remove"]));
+        assert!(
+            ran.status.code() == Some(4) && ran.stderr.is_empty(),
+            "{ran:?}"
+        );
+        assert_eq!(
+            String::from_utf8(ran.stdout).unwrap(),
+            format!("{nothing}{more}")
+        );
+        assert_eq!(home.all(), before);
+    };
+    absent("");
+    home.write("mcp_config.json", &servers(&[zeta()]));
+    home.write("hooks.json", "{\"lint\": {}}");
+    absent("");
+    // What is somebody else's under bark's name stays, and is said, as with an `agy`.
+    home.write("hooks.json", "{\"bark\": 5}");
+    absent(&format!(
+        "The key `bark` in {} holds something that bark did not write (it is not an object) and stays: take it out \
+        by hand if it shall go.\n",
+        home.file("hooks.json").display()
+    ));
+    // The hook alone goes without one, and then nothing is left.
+    home.write("hooks.json", &home.hooks());
+    assert_eq!(home.works(&["--remove"]), GONE);
+    absent("");
+
+    let stays = format!(
+        "bark: `agy` is not on the PATH, and only Antigravity takes a server out: the one of bark is still in {}. \
+        Take it out there by hand, or run this again where there is an `agy`",
+        home.file("mcp_config.json").display()
+    );
+    let with_server = servers(&[home.own()]);
+    home.write("mcp_config.json", &with_server);
+    assert_eq!(
+        home.fails(&["--remove"]),
+        format!("{stays}. Nothing changed\n")
+    );
+    home.write("hooks.json", &home.hooks());
+    assert_eq!(
+        home.fails(&["--remove"]),
+        format!("{stays}. The hook is out\n")
+    );
+    assert_eq!(home.read("hooks.json").as_deref(), Some("{}\n"));
+    assert_eq!(home.read("mcp_config.json"), Some(with_server));
+    // What cannot be read may hold anything.
+    home.write("mcp_config.json", "no");
+    let why = home.fails(&["--remove"]);
+    assert!(why.ends_with(" at line 1, so nothing changed\n"), "{why}");
+}
+
+/// The second run finds nothing to tell any more, so what went is said also when the hook then fails.
+#[test]
+fn when_the_hook_fails_it_says_what_became_of_the_server_that_was_there() {
+    let home = Home::new();
+    let odd = format!("printf nope > '{}'", home.file("hooks.json").display());
+    home.write(
+        "mcp_config.json",
+        &servers(&[entry("bark", OLD, false, "")]),
+    );
+    let mut command = home.command(&["--write"]);
+    command.env("AGY_THEN", &odd);
+    let why = failed(&run(&mut command));
+    assert!(
+        why.ends_with(
+            " again. It replaced the server `bark` that was there, which started another bark\n"
+        ),
+        "{why}"
+    );
+    home.clear();
+    let with_env = entry(
+        "bark",
+        &home.bark(),
+        false,
+        ",\n      \"env\": {\n        \"TOKEN\": \"SECRET\"\n      }",
+    );
+    home.write("mcp_config.json", &servers(&[with_env]));
+    home.write("hooks.json", &home.hooks());
+    let mut command = home.command(&["--remove"]);
+    command.env("AGY_THEN", &odd);
+    let why = failed(&run(&mut command));
+    assert!(
+        why.ends_with(" again. The server had `env`, which bark does not write\n")
+            && !why.contains("SECRET"),
+        "{why}"
+    );
+}
+
+/// A line for a shell is one only as long as nothing in it had to be written out.
+#[test]
+fn it_says_when_a_command_that_it_shows_cannot_be_typed() {
+    let home = Home::new();
+    assert!(!home.shows().contains("not to be typed"));
+    let folder = home.path("other/\u{1f415}");
+    fs::create_dir(&folder).unwrap();
+    write_program(&folder.join("bark"), "#!/bin/sh\n");
+    let bark = folder.join("bark");
+    let args = ["--bark", bark.to_str().unwrap()];
+    let plan = home.works(&args);
+    let expected = "The server, with what a terminal would not show written out, so not to be typed as it stands:\n\n\
+        agy mcp add bark -- ";
+    assert!(plan.contains(expected), "{plan}");
+    // Also where it is the way out of something that stops it.
+    let kept = home.link("mcp_config.json", &servers(&[]));
+    let why = home.fails(&args);
+    assert!(
+        why.contains(" mcp` (with what a terminal would not show written out, so not to be typed as it stands) yourself if"),
+        "{why}"
+    );
+    assert_eq!(fs::read_to_string(kept).unwrap(), servers(&[]));
 }
 
 #[test]
@@ -2052,7 +2286,7 @@ fn when_the_hook_fails_after_the_server_it_says_how_far_it_came() {
     );
     let expected = format!(
         "bark: the key `bark` in {} holds something that bark did not write (it has more than `enabled` and \
-        `PreInvocation`). The server is in, the hook is not: run `bark setup agy --write` again\n",
+        `PreInvocation`). The server is in, the hook is not: {TAKE_OUT}\n",
         file.display()
     );
     assert_eq!(failed(&run(&mut command)), expected);
