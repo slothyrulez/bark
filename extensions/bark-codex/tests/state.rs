@@ -165,7 +165,7 @@ fn it_says_the_version_of_codex_and_how_the_server_of_bark_stands() {
     let nowhere = said(user.command().env("CODEX_HOME", "other"));
     assert_eq!(
         nowhere,
-        "agent: 0.180.0\nServer: not understood\nWaking: off\n"
+        "agent: 0.180.0\nServer: not understood\nWaking: not understood\n"
     );
 }
 
