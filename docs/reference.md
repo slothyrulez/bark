@@ -121,14 +121,54 @@ laptop is not paired any more. Run `bark unpair` there too.
 
 ### `bark setup`
 
-Shows what bark needs in Claude Code: one server and some hooks. It changes nothing without an option.
+Shows what bark needs in the agent programs on this computer: in Claude Code one server and some hooks, in Codex one
+server. It changes nothing without an option.
 
 - `bark setup --write` adds it
 - `bark setup --remove` takes it out again
-- `bark setup AGENT` does the same for another agent program: `bark setup codex`, `bark setup codex --write`. `AGENT` is the
-  name of bark's part for it, without `bark-`. Without a name it is Claude Code, which is `claude`. For a name, bark first
-  asks that part which one it is, and leaves a program alone that only has such a name. A name that no part has gets the
-  list of the programs with such a name that lie next to bark
+- `bark setup AGENT` does the same for one agent program only: `bark setup codex`, `bark setup codex --write`. `AGENT` is the
+  name of bark's part for it, without `bark-`, so Claude Code is `claude`. For a name, bark first asks that part which one
+  it is, and leaves a program alone that only has such a name. A name that no part has gets the list of the programs with
+  such a name that lie next to bark
+
+Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity. bark asks
+each part what it would do, and gives it ten seconds and 16 KiB for the answer. Where bark is in already, that is one line.
+For each other one it shows the plan of its part, under the name of the agent program if there is more than one. An agent
+program that is not on this computer is not spoken of, unless none is: then setup says which ones it knows, and ends with 1.
+
+```
+$ bark setup --write
+bark is already in Claude Code.
+
+bark needs a server in Codex. Nothing has changed yet.
+
+The server:
+
+codex mcp add bark -- /home/you/.local/bin/bark mcp
+
+Codex keeps it in /home/you/.codex/config.toml.
+
+Add bark to Codex? [y/N] y
+
+bark is in Codex now. New sessions have its tools, and sessions that were open before must be started again.
+bark cannot wake a Codex session yet: it sees its mail when it calls `inbox`.
+```
+
+- **`--write` asks once, for all of them, at a terminal.** After `y` or `yes` each part adds what it showed and says what it
+  did, and with more than one, bark says at the end where it is in now. Anything else ends with `Nothing changed.` and with 1
+- **Without a terminal it asks nothing, and writes.** In a script, or when an agent runs it, the command is the yes: so
+  whoever has an agent install bark has it show `bark setup` first. It is a terminal only if the input and both outputs are
+- **With a name it asks nothing either**: `bark setup claude --write`. How that ends is the word of the part
+- **A part that cannot say what it would do is left out**, with its reason: `bark leaves Codex out: …`. So is one that does
+  not answer in time, and one whose plan is too long to show here. The others go on, and setup ends with 1. `bark setup codex`
+  shows the same with no limit
+- **A part that fails after the yes does not stop the next one.** bark then says where it is in and where not, and ends with 1
+- **`--remove` asks nothing**, and goes to each part whose agent program it finds. So if `claude` is gone and its settings
+  still have bark's hooks, `bark setup claude --remove` takes them out
+- **What setup found is kept** in `agents.json` in bark's data folder, each time. `bark status` reads it, and names an agent
+  program that is on this computer now and that bark was not in: `bark is not in Codex yet`. That line ends when bark is in,
+  or after `bark setup codex --remove`, which says that you do not want it there. Nothing else reads the file, and without it
+  only that line is missing
 
 Claude Code keeps the server, so setup needs `claude` on the `PATH` where the server has to change, and only there. If you
 reach Claude Code in a way that setup does not see, and the server is there, `bark setup --write` still renews the hooks. It
@@ -146,7 +186,8 @@ ends well and did nothing does.
 
 ### `bark-codex setup`
 
-The part for Codex is a program of its own, next to `bark`, and `bark setup codex` starts it with the same options. It shows what
+The part for Codex is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup codex` starts
+it alone, with the same options. It shows what
 bark needs in Codex: one server. It changes nothing without an option, and each change is made by `codex mcp` itself, so the rest
 of Codex's settings stays as it is.
 
@@ -168,8 +209,9 @@ The server:
 codex mcp add bark -- /home/you/.local/bin/bark mcp
 
 Codex keeps it in /home/you/.codex/config.toml.
-`bark setup codex --write` adds it, and `bark setup codex --remove` takes it out again.
 ```
+
+How to have it done is for bark to say, after the plan: `bark setup codex --write`.
 
 It leaves a server `bark` alone that is not bark's. An entry that starts another bark is replaced only if Codex's `config.toml`
 has nothing for it but `command`, `args` and a `CODEX_HOME` in its `env`. Comments in that entry go with it, and `--write` says

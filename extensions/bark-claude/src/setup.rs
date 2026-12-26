@@ -366,7 +366,10 @@ fn plan(
         let hooks = shown::json(&format!("{:#}", json!({ "hooks": hooks })));
         plan += &format!("The hooks, in {}:\n\n{hooks}\n\n", path(settings));
     }
-    plan + "`bark setup --write` adds what is missing, and `bark setup --remove` takes it out again.\n"
+    // How to have it done is for bark to say: it knows by which command somebody came here, and says it once for
+    // all agent programs.
+    plan.truncate(plan.trim_end().len());
+    plan + "\n"
 }
 
 /// What `claude` gets to add the server.

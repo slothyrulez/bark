@@ -15,8 +15,8 @@ extension. `bark-claude` and `bark-codex` come with bark. This page says what ba
 
 bark starts an extension with `--bark` and the full path of the bark that asks before the command:
 `bark-<agent> --bark /home/you/.local/bin/bark state`. Only `--version` comes without it. Where bark asks and the extension
-answers, which is `--version`, `state` and `setup` alone, the extension gets nothing to read from. A hook, `setup --write` and
-`setup --remove` take bark's place, and have what bark had.
+answers, which is `--version`, `state` and every `setup`, the extension gets nothing to read from. A hook takes bark's place,
+and has what bark had.
 
 | Command | What it prints | Exit code |
 |---|---|---|
@@ -27,9 +27,15 @@ answers, which is `--version`, `state` and `setup` alone, the extension gets not
 | `setup --remove` | What it took out, or that there was nothing | 0, or 1 with the reason on stderr |
 
 An extension may have more commands. `bark setup <agent>` starts `bark-<agent> --bark … setup`, with `--write` or `--remove` if
-it has one, after it has asked that file for `--version`. `bark setup` without a name and `bark hook` start `bark-claude`,
-without asking first. For `bark hook`, and for `setup` with `--write` or `--remove`, the extension takes bark's place as the same
-process, so what Claude Code writes to a hook and the hook's exit code pass as they are. `setup` alone runs as a child of bark.
+it has one, after it has asked that file for `--version`. `bark hook` starts `bark-claude`, without asking first, and there the
+extension takes bark's place as the same process, so what Claude Code writes to a hook and the hook's exit code pass as they
+are. Every `setup` runs as a child of bark, which has something to do afterwards: it keeps what setup found, for `bark status`.
+
+`bark setup` without a name asks every extension that bark has a name of an agent program for, after `--version`: first
+`setup` alone, with ten seconds and 16 KiB for what it prints, and what it prints is kept and shown together with the
+others. A plan that is longer, or later, leaves that extension out. Then, after one yes for all, `setup --write` of each that
+showed a plan, with its outputs as they are. After a `setup --write` that ended with a fault, bark asks `setup` alone once
+more, to know how things stand. `bark setup --remove` goes to each one that did not say 4.
 
 ## `--version` comes first
 
@@ -90,6 +96,10 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
 - **Say in the plan what `--write` will complain about after it has written**, such as that Claude Code has all hooks turned
   off. And what it would replace.
 - **Not 2.** A program gives that for a command line that it does not know.
+- **Not how to have it done.** The plan ends with its last fact. bark adds the line with the command, `bark setup --write` or
+  `bark setup codex --write`: it knows by which command somebody came, and says it once for all agent programs.
+- **The reason on stderr starts with `bark: `**, as bark starts a fault. When bark asks all extensions it leads the reason in
+  with `bark leaves Codex out: ` in place of that.
 - **`bark setup` itself ends with 0** for 0, 3 and 4. The numbers are for bark. An extension that something ended before it
   was done gives 1, and bark says which program that was.
 

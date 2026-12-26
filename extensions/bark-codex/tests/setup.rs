@@ -227,14 +227,19 @@ fn it_shows_what_it_would_add_and_changes_nothing() {
         &format!("codex mcp add bark -- {} mcp", home.bark()),
         &home.path(".codex/config.toml").display().to_string(),
         "Nothing has changed yet",
-        "--write",
-        "--remove",
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
-    // What bark's user types: `setup --write` alone, after `bark`, would be Claude Code's.
-    let last = "\n`bark setup codex --write` adds it, and `bark setup codex --remove` takes it out again.\n";
-    assert!(shown.ends_with(last), "{shown}");
+    // How to have it done is bark's to say, which knows by which command somebody came here.
+    let last = format!(
+        "\nCodex keeps it in {}.\n",
+        home.path(".codex/config.toml").display()
+    );
+    assert!(shown.ends_with(&last), "{shown}");
+    assert!(
+        !shown.contains("--write") && !shown.contains("--remove"),
+        "{shown}"
+    );
     assert_eq!(home.calls(), GET);
     assert_eq!(home.kept(), None);
 }

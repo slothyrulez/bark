@@ -550,6 +550,9 @@ fn showing_ends_with_a_number_for_what_writing_would_do() {
     let (code, plan) = shows(&user);
     assert_eq!(code, Some(0), "{plan}");
     assert!(plan.contains("Nothing has changed yet"), "{plan}");
+    // It ends with its last fact, and one line end. How to have it done is for bark to say.
+    assert!(plan.ends_with("}\n") && !plan.ends_with("\n\n"), "{plan}");
+    assert!(!plan.contains("--write"), "{plan}");
 
     // Half of it is there: the plan too.
     let server = json!({"mcpServers": {"bark": {"type": "stdio", "command": BARK, "args": ["mcp"], "env": {}}}});

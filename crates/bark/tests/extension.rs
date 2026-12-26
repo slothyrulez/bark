@@ -21,8 +21,8 @@ exit 7
 "#;
 
 /// Claude Code knows a hook by its process, and takes what it prints and how it ends as the hook's answer. And
-/// the settings files that exist name these commands. Only `setup` alone is a child: of how that ends, bark
-/// keeps two numbers to itself. And it gets nothing to read: it is asked, and answers.
+/// the settings files that exist name these commands. `setup` is a child, in each form: the tests of setup say
+/// how.
 #[test]
 fn the_extension_of_claude_code_takes_the_place_of_bark_with_all_that_bark_got() {
     let folder = tempfile::tempdir().unwrap();
@@ -31,13 +31,7 @@ fn the_extension_of_claude_code_takes_the_place_of_bark_with_all_that_bark_got()
     copy_program(BARK.as_ref(), &bark);
     write_program(&folder.join("bark-claude"), NOTES);
     let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
-    for args in [
-        &["hook", "wait"][..],
-        &["hook", "unread"],
-        &["setup"],
-        &["setup", "--write"],
-        &["setup", "--remove"],
-    ] {
+    for args in [&["hook", "wait"][..], &["hook", "unread"]] {
         let mut command = Command::new(&bark);
         command.args(args).stdin(Stdio::piped());
         let mut child = command
@@ -54,13 +48,8 @@ fn the_extension_of_claude_code_takes_the_place_of_bark_with_all_that_bark_got()
         let got: Vec<_> = got.iter().chain(args).copied().collect();
         assert_eq!(read("args").lines().collect::<Vec<_>>(), got);
         // The same process, not a child of it.
-        let same = read("pid").trim() == pid.to_string();
-        assert_eq!(same, args != ["setup"], "{args:?}");
-        let given = match args {
-            ["setup"] => "",
-            _ => "{\"session_id\":\"one\"}\n",
-        };
-        assert_eq!(read("stdin"), given, "{args:?}");
+        assert_eq!(read("pid").trim(), pid.to_string(), "{args:?}");
+        assert_eq!(read("stdin"), "{\"session_id\":\"one\"}\n", "{args:?}");
         assert_eq!(ran.status.code(), Some(7), "{args:?}");
         assert_eq!(ran.stdout, b"to stdout\n", "{args:?}");
         assert_eq!(ran.stderr, b"to stderr\n", "{args:?}");

@@ -258,8 +258,7 @@ fn plan(add: &[String], replaced: Option<&str>, file: &str) -> String {
     format!(
         "bark needs a server in Codex. Nothing has changed yet.\n\n\
         {server}\n\ncodex {}\n\n\
-        Codex keeps it in {file}.\n{}\
-        `bark setup codex --write` adds it, and `bark setup codex --remove` takes it out again.\n",
+        Codex keeps it in {file}.\n{}",
         shown::command(add),
         replaced.unwrap_or_default(),
     )

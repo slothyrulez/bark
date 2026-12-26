@@ -8,9 +8,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use bark_testkit::process::{copy_program, run, write_program};
-use place::{BARK, Place};
+use place::Place;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+/// A bark with its part for Claude Code next to it, and no other: `bark setup` without a name asks every part that
+/// is there, and the tests here are about Claude Code. Next to the bark that Cargo built lie all parts, and one of
+/// them would look for its agent program on the computer of whoever runs the tests.
+const BARK: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/only-claude/bark");
+
+/// What setup says where it finds none of the agent programs that it knows. Only then is one that is missing
+/// spoken of.
+const NONE: &str =
+    "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity\n";
 
 /// Does to `.claude.json` what the real one does, and notes how it was called.
 const CLAUDE: &str = r#"#!/bin/sh
@@ -57,7 +67,7 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
-        place::extension("claude");
+        place::only("only-claude", &["claude"]);
         let home = Self {
             place: Place::new(),
             root: tempfile::tempdir().unwrap(),
@@ -170,10 +180,13 @@ fn it_shows_what_it_would_add_and_changes_nothing() {
         &format!("{BARK} hook wait"),
         &format!("{BARK} hook unread"),
         "SessionStart",
-        "bark setup --write",
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
+    // How to have it done is said once, at the end, by bark and not by its part.
+    let last = "\n\n`bark setup --write` adds what is missing, and `bark setup --remove` takes it out again.\n";
+    assert!(shown.ends_with(last), "{shown}");
+    assert_eq!(shown.matches("--write").count(), 1, "{shown}");
     assert_eq!(home.read(), SETTINGS);
     assert_eq!(fs::read_dir(home.path("claude")).unwrap().count(), 1);
     assert!(home.place.nodes().is_empty());
@@ -338,7 +351,9 @@ fn a_server_of_somebody_else_with_its_name_is_left_alone() {
 fn without_claude_nothing_changes() {
     let home = Home::with(SETTINGS);
     fs::remove_file(home.path("bin/claude")).unwrap();
-    let why = home.fails(&["--write"]);
+    // Claude Code is the only agent program whose part is here, so there is none at all.
+    assert_eq!(home.fails(&["--write"]), NONE);
+    let why = home.fails(&["claude", "--write"]);
     let missing = "bark: bark finds no Claude Code to add its server to: `claude` is not on the PATH, so nothing \
         changed\n";
     assert_eq!(why, missing);
@@ -478,7 +493,10 @@ fn without_claude_its_hooks_are_still_taken_out() {
     home.works(&["--write"]);
     fs::remove_file(home.servers()).unwrap();
     fs::remove_file(home.path("bin/claude")).unwrap();
-    let said = home.works(&["--remove"]);
+    // Without a name, setup goes only to the agent programs that it finds. By its name the part is asked.
+    assert_eq!(home.fails(&["--remove"]), NONE);
+    assert_ne!(home.read(), SETTINGS);
+    let said = home.works(&["claude", "--remove"]);
     assert!(said.contains("no longer in Claude Code"), "{said}");
     assert_eq!(home.read(), SETTINGS);
 
@@ -1136,10 +1154,17 @@ fn an_old_server_with_variables_is_not_replaced() {
         ),
     ] {
         fs::write(home.servers(), entry(more)).unwrap();
-        for (args, changed) in [(&[][..], ""), (&["--write"], ", so nothing changed")] {
+        // Without a name, setup asks the part first what it would do, and the part cannot say.
+        let out = "bark leaves Claude Code out";
+        for (args, lead, changed) in [
+            (&[][..], out, ""),
+            (&["--write"], out, ""),
+            (&["claude"], "bark", ""),
+            (&["claude", "--write"], "bark", ", so nothing changed"),
+        ] {
             let why = home.fails(args);
             let left = format!(
-                "bark: the server `bark` in {} starts /old/bark, and it is left alone{changed}: somebody set \
+                "{lead}: the server `bark` in {} starts /old/bark, and it is left alone{changed}: somebody set \
                 {named} for it, which `claude mcp add` would drop. `bark setup --remove` takes it out\n",
                 home.servers().display()
             );
@@ -1285,10 +1310,12 @@ fn showing_ends_well_whatever_it_would_do() {
     assert_eq!(ends(&[]), same);
     fs::remove_file(home.servers()).unwrap();
     let absent = "bark finds no Claude Code: `claude` is not on the PATH.\n";
-    assert_eq!(ends(&[]), (Some(0), absent.to_owned()));
+    assert_eq!(ends(&["claude"]), (Some(0), absent.to_owned()));
     // Nor is a file that cannot be read a fault of somebody who has no Claude Code.
     fs::write(home.settings(), "[").unwrap();
-    assert_eq!(ends(&[]), (Some(0), absent.to_owned()));
+    assert_eq!(ends(&["claude"]), (Some(0), absent.to_owned()));
+    // Without a name there is nothing that setup could do then, and that is one.
+    assert_eq!(home.fails(&[]), NONE);
 
     // With one, what it cannot do is a fault, as always.
     write_program(&home.path("bin/claude"), CLAUDE);
@@ -1337,11 +1364,8 @@ fn a_second_program_that_does_not_start_is_not_said_to_be_missing() {
         let ran = run(&mut home.command(&program, args));
         assert_eq!(ran.status.code(), Some(1), "{ran:?}");
         let why = why(ran);
-        assert!(
-            why.ends_with("/own/bark-claude does not start: Permission denied (os error 13)"),
-            "{why}"
-        );
-        assert!(!why.contains("missing"), "{why}");
+        let left = "bark leaves Claude Code out: `bark-claude` is left alone: does not start";
+        assert_eq!(why, left);
     }
 }
 
@@ -1363,16 +1387,18 @@ exit 1
 /// Each agent program has its part of bark, and its name on the command line is that part's without `bark-`.
 #[test]
 fn one_agent_program_is_set_up_by_its_name() {
-    place::extension("codex");
+    // A bark of its own, with both parts. Its `codex` comes first on the PATH, and what Codex keeps is in this home.
+    let both = place::only("claude-and-codex", &["claude", "codex"]).join("bark");
+    let both = both.to_str().unwrap();
     let home = Home::with(SETTINGS);
     write_program(&home.path("bin/codex"), CODEX);
     let codex = |args: &[&str]| {
-        let mut command = home.command(Path::new(BARK), args);
+        let mut command = home.command(Path::new(both), args);
         run(command.env_remove("CODEX_HOME"))
     };
     let shown = said(codex(&["codex"]));
     assert!(shown.contains("bark needs a server in Codex"), "{shown}");
-    let add = format!("codex mcp add bark -- {BARK} mcp");
+    let add = format!("codex mcp add bark -- {both} mcp");
     assert!(shown.contains(&add), "{shown}");
     // Before the option or after it.
     for args in [["codex", "--remove"], ["--remove", "codex"]] {
@@ -1383,11 +1409,11 @@ fn one_agent_program_is_set_up_by_its_name() {
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
     let why = why(ran);
     assert!(why.starts_with("bark: `codex mcp add bark -- "), "{why}");
+    // After that fault bark asks the part once more how it stands, for what it keeps of it.
     let calls = fs::read_to_string(home.path("codex-calls")).unwrap();
-    assert_eq!(
-        calls.lines().last(),
-        Some(add.strip_prefix("codex ").unwrap())
-    );
+    let calls: Vec<_> = calls.lines().rev().take(2).collect();
+    let add = add.strip_prefix("codex ").unwrap();
+    assert_eq!(calls, ["mcp get bark --json", add]);
 
     // Nothing of it went to Claude Code.
     assert_eq!(
@@ -1395,7 +1421,10 @@ fn one_agent_program_is_set_up_by_its_name() {
         (SETTINGS.into(), String::new())
     );
     // Which has a name too, and without one it is still meant.
-    assert_eq!(home.works(&["claude"]), home.works(&[]));
+    let named = home
+        .works(&["claude"])
+        .replace("`bark setup claude --", "`bark setup --");
+    assert_eq!(named, home.works(&[]));
     home.works(&["claude", "--write"]);
     assert!(home.works(&[]).contains("already in Claude Code"));
     assert!(

@@ -24,7 +24,7 @@ pub const ASK_SLACK: Duration = GRACE.saturating_add(Duration::from_millis(500))
 /// built.
 pub const STATE_PATIENCE: Duration = Duration::from_secs(10);
 
-/// What a program printed, as far as it was kept, and whether it ended with 0.
+/// What a program printed, as far as it was kept, and how it ended.
 #[derive(Debug)]
 pub struct Answer {
     pub said: String,
@@ -32,6 +32,8 @@ pub struct Answer {
     /// for showing.
     pub aside: String,
     pub well: bool,
+    /// The number that it ended with. None if something ended it.
+    pub code: Option<i32>,
     /// It printed more than was kept. `said` is then only the start, and may end in the middle of a line.
     pub cut: bool,
 }
@@ -108,6 +110,7 @@ pub fn ask(command: &mut Command, patience: Duration, most: usize) -> Result<Ans
         said,
         aside,
         well: ended.success(),
+        code: ended.code(),
         cut,
     })
 }

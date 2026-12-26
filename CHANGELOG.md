@@ -14,6 +14,12 @@ that, so there is no way back to 0.2.0.
 - **bark is two programs now**, `bark` and `bark-claude`, the part for Claude Code. The installer and `make install` put both in
   place. **Update with the `install.sh` of this release:** an older one installs only `bark`, and says nothing. If you copy
   bark by hand, copy both. What `bark setup` wrote stays as it is
+- **`bark setup` is for every agent program that bark knows and finds**, not only for Claude Code. It shows what each part
+  would add, under the name of its agent program if there is more than one, and says in one line where bark is already.
+  **`bark setup --write` now asks at a terminal**, once for all of them: `Add bark to Claude Code and Codex? [y/N]`, also
+  when Claude Code is the only one. Without a terminal, as in a script or when an agent runs it, it asks nothing and writes,
+  as before. So does `bark setup claude --write`, with the name. `bark setup --remove` takes bark out of all of them. `bark
+  status` names an agent program that bark is not in yet, such as one that you installed later
 - **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
   `--remove` takes it out again. It comes with the installer and `make install`. bark does not wake a Codex session yet
 - **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark-agy setup --write` has Antigravity add bark's server, and

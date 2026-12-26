@@ -35,6 +35,9 @@ const UNSAID: [&str; 4] = [
     "says nothing",
 ];
 
+/// How long an extension may take to say what its `setup` would do, when bark asks all of them.
+const PLAN: Duration = Duration::from_secs(10);
+
 /// Runs it in place of this process. A hook is known by its process, and what the agent program writes to it
 /// and its exit code must arrive as they are.
 pub fn run(name: &str, args: &[&str]) -> Result<ExitCode, Box<dyn Error>> {
@@ -69,12 +72,12 @@ pub fn named(name: &str) -> Result<&str, Box<dyn Error>> {
     Ok(name)
 }
 
-/// Has it show what its `setup` would do, and waits for it. It is asked and answers, so it gets nothing to read.
-/// Which of three it is that are no fault, the extension says with how it ends. That is for bark: `bark setup`
-/// ends with 0 for each of them.
-pub fn shows(name: &str) -> Result<ExitCode, Box<dyn Error>> {
+/// Starts its `setup` and waits for it: what it says goes where the words of bark go, and the number that it
+/// ended with is its word. It is asked and answers, so it gets nothing to read. bark waits, and is not replaced
+/// by it, because it has something to do afterwards.
+pub fn waits(name: &str, args: &[&str]) -> Result<u8, Box<dyn Error>> {
     let mut program = with_bark(name)?;
-    let ended = program.arg("setup").stdin(Stdio::null()).status();
+    let ended = program.args(args).stdin(Stdio::null()).status();
     let ended = ended.map_err(|error| unstarted(name, &program, &error))?;
     let Some(code) = ended.code() else {
         // Something ended it. What it had shown until then is nothing that anybody could say yes to.
@@ -82,22 +85,89 @@ pub fn shows(name: &str) -> Result<ExitCode, Box<dyn Error>> {
         let signal = signal.unwrap_or_default();
         return Err(format!("`bark-{name}` was ended before it was done{signal}").into());
     };
-    Ok(match u8::try_from(code) {
-        Ok(NOTHING_TO_DO | NOT_INSTALLED) => ExitCode::SUCCESS,
-        Ok(code) => code.into(),
-        Err(_) => ExitCode::FAILURE,
+    Ok(u8::try_from(code).unwrap_or(1))
+}
+
+/// What an extension said when bark asked what its `setup` would do.
+pub enum Look {
+    /// What it would do, as it shows it.
+    Plan(String),
+    /// Nothing, because all is there: its line about that.
+    In(String),
+    /// Its agent program is not on this computer.
+    NotFound,
+    /// It could not say, and why.
+    Cannot(String),
+}
+
+/// Asks an extension, which [`version`] has shown to be one, what its `setup` would do. For when bark asks all
+/// of them and shows the answers together: so each has a limit of time and of length, and what it says is kept
+/// and not shown here. Which of three it is that are no fault, the extension says with how it ends.
+pub fn looks(name: &str) -> Look {
+    let asked = format!("`bark-{name} setup`");
+    let cannot = |why: &str| Look::Cannot(format!("`bark-{name}` {why}"));
+    let Ok(mut program) = with_bark(name) else {
+        return cannot("does not start");
+    };
+    let answer = match slowly(name, program.arg("setup"), PLAN) {
+        Ok(answer) => answer,
+        Err(Unanswered::Silent) => {
+            let seconds = PLAN.as_secs();
+            return Look::Cannot(format!("{asked} did not answer within {seconds} seconds"));
+        }
+        Err(why) => return cannot(unanswered(why)),
+    };
+    let code = answer.code.and_then(|code| u8::try_from(code).ok());
+    Look::Cannot(match code {
+        Some(0) if answer.cut => format!(
+            "its plan is longer than bark shows here. `bark setup {name}` shows it, and `bark setup {name} \
+            --write` adds it"
+        ),
+        Some(0) if answer.said.trim().is_empty() => format!("{asked} showed nothing"),
+        Some(0) => return Look::Plan(answer.said),
+        Some(NOTHING_TO_DO) => return Look::In(answer.said),
+        Some(NOT_INSTALLED) => return Look::NotFound,
+        // Its own reason, which it starts as bark starts a fault. What leads it in here says whose it is.
+        _ => match answer.aside.trim_end() {
+            "" => match answer.code {
+                Some(code) => format!("{asked} ended with {code} and gave no reason"),
+                None => format!("{asked} was ended before it was done"),
+            },
+            why => why.strip_prefix("bark: ").unwrap_or(why).into(),
+        },
     })
 }
 
-fn unstarted(name: &str, program: &Command, error: &std::io::Error) -> Box<dyn Error> {
+/// Whether the extension for this agent program lies next to bark and is one of this bark, for when bark goes
+/// through all that it knows. `None` if there is none and need not be: only the one for Claude Code comes with
+/// every bark.
+pub fn part(name: &str) -> Option<Result<(), String>> {
+    let lies = file(name).is_ok_and(|file| file.exists());
+    if !lies && name != crate::claude::NAME {
+        return None;
+    }
+    Some(match (lies, file(name)) {
+        (false, Ok(file)) => Err(missing(name, &file)),
+        _ => version(name)
+            .map(|_| ())
+            .map_err(|why| format!("`bark-{name}` is left alone: {why}")),
+    })
+}
+
+fn missing(name: &str, file: &Path) -> String {
     // The folder has the name that somebody gave it.
-    let file = bark_node::shown::path(Path::new(program.get_program()));
+    let file = bark_node::shown::path(file);
+    format!(
+        "the program `bark-{name}` is missing: {file}. It comes with bark and belongs next to it. Install bark \
+        again, with the `install.sh` of the same release or with `make install`"
+    )
+}
+
+fn unstarted(name: &str, program: &Command, error: &std::io::Error) -> Box<dyn Error> {
+    let file = Path::new(program.get_program());
     match error.kind() {
-        ErrorKind::NotFound => format!(
-            "the program `bark-{name}` is missing: {file}. It comes with bark and belongs next to it. \
-            Install bark again, with the `install.sh` of the same release or with `make install`"
-        ),
-        _ => format!("{file} does not start: {error}"),
+        ErrorKind::NotFound => missing(name, file),
+        _ => format!("{} does not start: {error}", bark_node::shown::path(file)),
     }
     .into()
 }
