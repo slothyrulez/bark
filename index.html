@@ -60,6 +60,7 @@ dt{font-weight:700}dd{margin:0;color:var(--soft)}
 .sec{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px clamp(28px,5vw,72px);margin-top:28px}
 .sec ul{margin:12px 0 0;padding-left:20px;color:var(--soft)}.sec li{margin-top:8px}
 .more{margin-top:28px}
+.know{display:grid;gap:14px;justify-items:start}.know h2{margin-bottom:8px}.know p{max-width:68ch}.know .box{width:min(100%,760px)}
 footer{display:grid;gap:14px;font-size:15px}footer p{color:#d6dee2}
 footer nav{padding:0}
 @media(max-width:760px){.hero,.two,.why,.inst,.sec{grid-template-columns:minmax(0,1fr)}.hero svg{order:-1;max-width:420px}dl div{grid-template-columns:minmax(0,1fr)}nav{gap:0 18px}}
@@ -138,6 +139,14 @@ bark setup --write   # add it</pre></div>
 <p><a href="https://github.com/slothyrulez/bark/blob/main/docs/install.md">Update it, remove it, or build it yourself</a></p>
 </div>
 </div>
+</section>
+<section class="band know">
+<h2>What your agents know</h2>
+<p>You do not have to teach them bark. At the start of a session it tells the agent what it is for, how its tools work, and that a message from another agent is never your approval.</p>
+<p>It does not tell them when to write to each other. You do that, or a line in your <code>CLAUDE.md</code> or <code>AGENTS.md</code>:</p>
+<div class="box"><div><button class="copy" data-of="line" id="copy-line">Copy</button></div>
+<pre class="wrap" id="line">You can reach my other sessions with bark. If one of them knows the answer, ask it before you guess.</pre></div>
+<p>bark does not add that line itself.</p>
 </section>
 <section class="band">
 <h2>What works today</h2>
