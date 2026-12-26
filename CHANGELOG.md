@@ -113,7 +113,8 @@ that, so there is no way back to 0.2.0.
 - **`bark setup` finds the server also where Claude Code has the older `.config.json` for it.** It did not look there, so it
   said that nothing had changed after `claude` had added the server, and added no hooks
 - **Paths are shown so that nothing in them can act on the terminal**, also by `bark service`, `bark restart`, `bark status`
-  and in errors: a line break or a code is written out, and a path with such a sign or a space stands in quotes
+  and in errors: a line break or a code is written out, and a path with such a sign or a space stands in quotes. So is what
+  `systemctl` says when it fails, and the line of `config.toml` that is wrong
 - **`bark service --write` does not write through a link** that lies where it puts its new file
 - **`bark setup` no longer repeats text from Claude Code's files as it is.** A file that is not the JSON it expects is named
   with line and column, not with what it holds. A hook of somebody else that runs bark is shown as one word in quotes, and what

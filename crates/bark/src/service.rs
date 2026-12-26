@@ -556,9 +556,11 @@ fn lingers() -> bool {
 }
 
 /// A program of systemd, by its full path. By its name alone, the system would also take one from the folder where
-/// somebody stands, if the PATH has a part that is no full path.
+/// somebody stands, if the PATH has a part that is no full path. Without any PATH, from where the system looks then:
+/// some start bark so, and their node must still be found to be a service.
 fn tool(name: &str) -> Option<Command> {
-    on_path(name, std::env::var_os("PATH").as_deref()).map(Command::new)
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    on_path(name, Some(&path)).map(Command::new)
 }
 
 fn systemctl(args: &[&str]) -> Result<()> {
@@ -575,18 +577,23 @@ fn state(question: &str, until: Option<Instant>) -> Result<String> {
         .map(str::trim)
     {
         Some(state) if !state.is_empty() => Ok(state.to_owned()),
-        _ => {
-            let why = String::from_utf8_lossy(&ran.stderr);
-            Err(format!("systemctl --user {question} {UNIT} failed: {}", why.trim()).into())
-        }
+        _ => Err(failed(&[question, UNIT], &ran).into()),
+    }
+}
+
+/// systemd repeats what files hold, so its words are led in and moved in.
+fn failed(args: &[&str], ran: &Output) -> String {
+    let asked = format!("`systemctl --user {}` failed", args.join(" "));
+    match shown::moved_in(&String::from_utf8_lossy(&ran.stderr)) {
+        said if said.is_empty() => format!("{asked} and gave no reason"),
+        said => format!("{asked}. systemctl said:{said}"),
     }
 }
 
 fn output(args: &[&str], until: Option<Instant>) -> Result<String> {
     let ran = ran(args, until)?;
     if !ran.status.success() {
-        let why = String::from_utf8_lossy(&ran.stderr);
-        return Err(format!("systemctl --user {} failed: {}", args.join(" "), why.trim()).into());
+        return Err(failed(args, &ran).into());
     }
     Ok(String::from_utf8_lossy(&ran.stdout).into())
 }

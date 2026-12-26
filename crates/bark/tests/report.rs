@@ -1162,8 +1162,19 @@ fn what_a_terminal_does_not_show_is_written_out_in_the_paths_of_bark() {
     holds(&status, "The log of the last one: '/");
     holds(&status, log);
 
-    fs::write(config.join("config.toml"), "zebra = [").unwrap();
-    holds(&says(&["node"]), r"/odd\u{1b}[2J/config/config.toml'");
+    // One that others can read is not used.
+    fs::set_permissions(place.folders.log(), fs::Permissions::from_mode(0o644)).unwrap();
+    says(&["start-node"]);
+    let status = says(&["status"]);
+    holds(&status, "The node has no log: /");
+    holds(&status, r"/odd\u{1b}[2J/data/node.log: ");
+    place.kill();
+
+    // What is wrong with the file repeats what it holds.
+    fs::write(config.join("config.toml"), "zebra = \u{1b}[2J").unwrap();
+    let wrong = says(&["node"]);
+    holds(&wrong, r"/odd\u{1b}[2J/config/config.toml':");
+    holds(&wrong, "\n    1 | zebra = \\u{1b}[2J\n");
     fs::remove_file(config.join("config.toml")).unwrap();
     fs::set_permissions(&data, fs::Permissions::from_mode(0o770)).unwrap();
     let open = says(&["node"]);

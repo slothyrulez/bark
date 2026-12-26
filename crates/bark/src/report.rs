@@ -197,7 +197,11 @@ fn now(status: &Status) -> String {
     lines.extend(machines(status));
     match &status.log {
         Some(Ok(path)) => lines.push(format!("Log of the node: {}", shown::path(Path::new(path)))),
-        Some(Err(why)) => lines.push(format!("The node has no log: {why}")),
+        // It names the file, and may be from an older node, which does not write anything out.
+        Some(Err(why)) => lines.push(format!(
+            "The node has no log: {}",
+            shown::visible(why, true)
+        )),
         None => {}
     }
     lines.extend(status.history.as_ref().map(history));

@@ -966,6 +966,35 @@ fn neither_program_is_taken_from_the_folder_where_somebody_stands() {
     assert!(!started.exists());
 }
 
+/// Whoever starts bark without any `PATH` still has a systemd. The system looks in these two folders then, and bark
+/// did too, before it looked by itself. This asks the real one, if there is one, only how things stand, and with a
+/// place for its socket where there is none.
+#[test]
+fn without_a_path_systemd_is_found_where_the_system_looks() {
+    let home = Home::new();
+    home.works(&["service", "--write"]);
+    let asks = |path: Option<&str>| {
+        let mut command = home.command(&["service"]);
+        command
+            .env("XDG_RUNTIME_DIR", home.root.path())
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        match path {
+            Some(path) => command.env("PATH", path),
+            None => command.env_remove("PATH"),
+        };
+        let ran = run(&mut command);
+        (
+            ran.status.code(),
+            String::from_utf8([ran.stdout, ran.stderr].concat()).unwrap(),
+        )
+    };
+    assert_eq!(asks(None), asks(Some("/usr/bin:/bin")));
+    // One that names nothing is not the same: it was set so.
+    let (code, said) = asks(Some(""));
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("systemctl is missing"), "{said}");
+}
+
 /// The unit is written to a new file first. What lies at that name already, such as a link that somebody made or
 /// the rest of a write that stopped, is not written through and not left.
 #[test]
@@ -1023,5 +1052,22 @@ fn what_a_terminal_does_not_show_is_written_out_in_paths() {
         assert!(ends(args).contains(r"for other folders: '/old\u{1b}[2J'"));
     }
     fs::write(&unit, own).unwrap();
+
+    // Nor what systemd says, which repeats what files hold.
+    let systemctl = home.path("bin/systemctl");
+    let works = fs::read_to_string(&systemctl).unwrap();
+    write_program(
+        &systemctl,
+        "#!/bin/sh\nprintf 'no \\033[2J\\nmore\\n' >&2\nexit 1\n",
+    );
+    for args in [show, &["service", "--write"]] {
+        let said = ends(args);
+        let led_in = " failed. systemctl said:\n    no \\u{1b}[2J\n    more\n";
+        assert!(said.contains(led_in), "{args:?}: {said}");
+    }
+    write_program(&systemctl, "#!/bin/sh\nexit 1\n");
+    let silent = "`systemctl --user is-enabled bark.service` failed and gave no reason\n";
+    assert!(ends(show).contains(silent));
+    write_program(&systemctl, &works);
     ends(&["service", "--remove"]);
 }
