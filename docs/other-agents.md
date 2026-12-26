@@ -15,7 +15,8 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 
 ## What is different
 
-- **bark does not wake them.** A message waits until the agent looks. Tell it: *"Read your bark inbox."*
+- **bark does not wake them**, except for [Codex](#wake-codex). A message waits until the agent looks. Tell it:
+  *"Read your bark inbox."*
   With `bark-agy`, an Antigravity window is told at each prompt how much mail is unread.
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
   with: *"Who can you reach with bark?"*
@@ -88,6 +89,20 @@ opencode mcp add --global bark -- ~/.local/bin/bark mcp
 ```
 
 It writes that to `~/.config/opencode/opencode.json`.
+
+## Wake Codex
+
+Once `bark setup codex --write` has added bark, a message starts a turn in an idle session of Codex, as in Claude Code. **Each one
+is a turn on your Codex account.** Start the sessions that are open again. A session is woken only after it has called one of
+bark's tools: before that it has no mailbox.
+
+```
+bark-codex setup --write --no-wake
+```
+
+That turns it off at once, whatever else is wrong, and it stays off when you run setup again, also if you took bark out in
+between. `--wake` in its place turns it on again. To have bark in Codex and never be woken, run this first, and then
+`bark setup codex --write`.
 
 ## Take it out
 
