@@ -11,9 +11,9 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use bark_testkit::process::{LIMIT, ended_within, run};
+use bark_testkit::process::{LIMIT, ended_within, run, write_program};
 use bark_testkit::wait::{poll_until, poll_until_for};
-use place::{BARK, Place, extension};
+use place::{BARK, Place, beside, extension};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
 use server::{Server, listens, nothing_wakes, only_runs, sees};
@@ -225,6 +225,44 @@ fn an_extension_that_can_wake_no_more_for_now_is_asked_again_too() {
     let ask = extension.got("wake --ask", Some(THREAD));
     let wake = extension.got("wake", Some(THREAD));
     assert_eq!(asked(&extension, 4)[2..], [ask, wake]);
+}
+
+/// The real part for Codex, with a Codex that refuses the line, as it does for a subagent. Nobody shall wait for a
+/// session that no message wakes.
+#[test]
+fn a_session_that_codex_refuses_to_wake_is_not_said_to_wake() {
+    let place = Place::new();
+    let home = tempfile::tempdir().unwrap();
+    write_program(
+        &home.path().join("codex"),
+        "#!/bin/sh\necho \"$1\" >> \"$CODEX_HOME/calls\"\nexit 1\n",
+    );
+    std::fs::write(home.path().join("bark.toml"), "wake = true\n").unwrap();
+    let mut command = Command::new(place::only("with-codex", &["codex"]).join("bark"));
+    command.arg("mcp").envs(place.environment());
+    command.env("CODEX_HOME", home.path());
+    command.env("PATH", format!("{}:/usr/bin:/bin", home.path().display()));
+    let folder = home.path().join("here");
+    std::fs::create_dir(&folder).unwrap();
+    server::as_another(&mut command, &folder);
+    let mut here = Server::run(command);
+    here.initialize_as(json!({"name": CODEX, "version": "0.180.0"}), "2025-11-25");
+    calls(&mut here, "who", &json!({}), Some(THREAD));
+    let mut api = other(&place);
+    waits(&mut here, &mut api, Some(THREAD));
+    sends(&mut api, "here", "1");
+    poll_until("codex to be asked", || {
+        std::fs::read_to_string(home.path().join("calls")).is_ok_and(|calls| calls == "queue\n")
+    });
+    // For a moment that is so after any wake.
+    std::thread::sleep(NEVER_YET);
+    only_runs(&mut api, "here");
+    // It still has the message. And a session that was woken would wait for mail again once it has listed, so
+    // that a message is said to wake it.
+    let listed = calls(&mut here, "inbox", &json!({}), Some(THREAD));
+    assert!(listed.contains("\"text\":\"1\""), "{listed}");
+    std::thread::sleep(NEVER);
+    only_runs(&mut api, "here");
 }
 
 /// After it said that it wakes, an update may take its file away for a moment, or leave one that cannot be started.
@@ -632,11 +670,11 @@ fn another_process_cannot_wait_for_the_mail_of_a_session() {
     only_runs(&mut api, "web");
 }
 
-/// Every session asks the extension of its agent program whether it wakes. Those of this bark do not yet:
-/// they say so at once, each in the way of a question that it does not know, and do nothing for it.
+/// Every session asks the extension of its agent program whether it wakes. None of this bark's does by itself:
+/// they say so at once, those that know the question with 3, and do nothing for it.
 #[test]
 fn the_extensions_of_this_bark_say_at_once_that_they_do_not_wake() {
-    for agent in ["claude", "codex", "agy"] {
+    for agent in ["claude", "codex", "agy", "pi"] {
         let home = tempfile::tempdir().unwrap();
         let mut asks = Command::new(extension(agent));
         asks.args(["--bark", BARK, "wake", "--ask", "--thread", THREAD]);
@@ -645,11 +683,72 @@ fn the_extensions_of_this_bark_say_at_once_that_they_do_not_wake() {
         let said = run(&mut asks);
         let took = started.elapsed();
         assert!(took < Duration::from_secs(5), "{agent}: {took:?}");
-        let code = said.status.code();
-        assert!(!matches!(code, Some(0 | 3 | 5) | None), "{agent}: {code:?}");
+        let expected = if agent == "codex" { 3 } else { 1 };
+        assert_eq!(said.status.code(), Some(expected), "{agent}");
         let left = std::fs::read_dir(&home).unwrap().count();
         assert_eq!(left, 0, "{agent}");
     }
+}
+
+/// The whole way, with the real extension for Codex and only a stand-in for `codex` itself: the server gets no
+/// more of the environment than Codex gives it. Turning waking off holds for a session that is open.
+#[test]
+fn mail_puts_one_line_into_the_session_of_codex_until_its_user_turns_that_off() {
+    let place = Place::new();
+    let program = beside(&["codex"]);
+    let home = tempfile::tempdir().unwrap();
+    let codex = home.path().join(".codex");
+    std::fs::create_dir(&codex).unwrap();
+    let switch = |on: bool| {
+        std::fs::write(codex.join("bark.toml"), format!("wake = {on}\n")).unwrap();
+    };
+    switch(true);
+    let bin = home.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    // The line itself has no end of a line in it.
+    let keeps = "#!/bin/sh\nprintf '%s ' \"$@\" >> \"$HOME/calls\"; echo >> \"$HOME/calls\"\n";
+    write_program(&bin.join("codex"), keeps);
+    let calls = || {
+        let calls = std::fs::read_to_string(home.path().join("calls")).unwrap_or_default();
+        calls.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let folder = place.folders.data.with_file_name("here");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut command = Command::new(program.path().join("bark"));
+    command.arg("mcp").env_clear().envs(place.environment());
+    command.env("HOME", home.path()).current_dir(&folder);
+    command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    let mut here = Server::run(command);
+    here.initialize_as(json!({"name": CODEX, "version": "0.180.0"}), "2025-11-25");
+    standin::calls(&mut here, "who", &json!({}), Some(THREAD));
+    let mut api = other(&place);
+    waits(&mut here, &mut api, Some(THREAD));
+    assert!(
+        calls().is_empty(),
+        "whether it would is asked without Codex"
+    );
+
+    sends(&mut api, "here", "zebra");
+    poll_until("the line for the session", || calls().len() == 1);
+    let line = calls().remove(0);
+    let starts = format!("queue --thread {THREAD} --message This line is from bark");
+    assert!(line.starts_with(&starts), "{line}");
+    assert!(!line.contains("zebra") && !line.contains("api"), "{line}");
+    let inbox = |here: &mut Server| standin::calls(here, "inbox", &json!({}), Some(THREAD));
+    let listed = inbox(&mut here);
+    assert!(listed.contains("zebra"), "{listed}");
+    listens(&mut api, "here");
+    sends(&mut api, "here", "3");
+    poll_until("the next line", || calls().len() == 2);
+    assert_eq!(calls(), [line.clone(), line], "the same line each time");
+
+    inbox(&mut here);
+    listens(&mut api, "here");
+    switch(false);
+    sends(&mut api, "here", "4");
+    only_runs(&mut api, "here");
+    std::thread::sleep(NEVER_YET);
+    assert_eq!(calls().len(), 2, "it was turned off");
 }
 
 /// The agent program closes a session, or ends it with a signal, while its extension is about to wake it. The
