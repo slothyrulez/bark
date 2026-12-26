@@ -247,6 +247,10 @@ pub struct Break {
     /// The number of the row.
     pub position: i64,
     pub why: Why,
+    /// The history fits by itself, but `bark log` shows something else of this message. An older node does not look, and
+    /// an older bark says only the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<MessageId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +267,14 @@ pub enum Why {
 
 impl fmt::Display for Break {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(message) = self.message {
+            let what = match self.why {
+                Why::Missing => "is in the history, but not in `bark log`",
+                Why::Extra => "is in `bark log`, but not in the history",
+                Why::Changed | Why::Last => "is not in `bark log` as the history has it",
+            };
+            return write!(f, "message {message} {what}");
+        }
         let what = match self.why {
             Why::Changed => "was changed, or does not follow from the one before",
             Why::Missing => "is missing",

@@ -175,7 +175,7 @@ INSERT INTO conversations SELECT DISTINCT conversation FROM mailboxes WHERE conv
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.
-const KEPT: Duration = EXPIRY_MAX;
+pub(crate) const KEPT: Duration = EXPIRY_MAX;
 
 /// How long a mailbox waits for a session.
 const ABANDONED: Duration = Duration::from_secs(30 * 24 * 60 * 60);

@@ -1,9 +1,10 @@
 //! Every step of every message, in rows that are only added. Each row has the hash of the one before
 //! in its own, so a row that is changed, removed or put in shows.
 
-use bark_proto::{Break, Checked, Step, Why};
+use bark_proto::{Break, Checked, MachineKey, Step, Why};
 use turso::{Connection, IntoParams, Row};
 
+use crate::compare::{Steps, differs};
 use crate::values::{count, first, size, unreadable, word};
 use crate::{Store, StoreError};
 
@@ -58,11 +59,13 @@ pub enum Way {
 }
 
 impl Store {
-    /// Walks the whole chain. This changes nothing, and a broken chain is never repaired.
-    pub async fn check(&self) -> Result<Checked, StoreError> {
+    /// Walks the whole chain. If that holds, it compares the messages in the other tables with it, which
+    /// [`Store::tracks`] shows. This changes nothing, and a broken history is never repaired. `own` is this machine.
+    pub async fn check(&self, own: &MachineKey) -> Result<Checked, StoreError> {
         let ends = Ends::read(&self.connection).await?;
         let (mut position, mut hash) = (ends.cut, ends.cut_hash);
         let (mut steps, mut since, mut broken) = (0, None, None);
+        let mut of_messages = Steps::default();
         let sql = format!("SELECT {COLUMNS} FROM history ORDER BY position");
         let mut rows = self.connection.query(sql, ()).await?;
         while let Some(row) = rows.next().await? {
@@ -81,6 +84,7 @@ impl Store {
                 Some((next, Why::Missing))
             } else if let Some(entry) = Entry::read(&row).filter(fits) {
                 (position, hash) = (found, entry.hash);
+                of_messages.add(entry);
                 None
             } else {
                 Some((found, Why::Changed))
@@ -91,10 +95,29 @@ impl Store {
         } else if broken.is_none() && (position, hash) != (ends.last, ends.last_hash) {
             broken = Some((position, Why::Last));
         }
+        // Each new mailbox notes the last step that there was. So one that is not there any more was there.
+        let sql = "SELECT coalesce(max(pairings_seen), 0) FROM mailboxes WHERE pairings_seen < ?1";
+        let known = count(&self.connection, sql, (TOO_MANY,)).await?;
+        if broken.is_none() && known > position {
+            broken = Some((position + 1, Why::Missing));
+        } else if broken.is_none() && !ends.is_whole {
+            broken = Some(match steps {
+                0 => (position + 1, Why::Missing),
+                _ => (position, Why::Last),
+            });
+        }
+        let broken = match broken {
+            Some((position, why)) => Some(Break {
+                position,
+                why,
+                message: None,
+            }),
+            None => differs(&self.connection, own, self.now(), &ends, &of_messages).await?,
+        };
         Ok(Checked {
             steps,
             since,
-            broken: broken.map(|(position, why)| Break { position, why }),
+            broken,
         })
     }
 
@@ -192,12 +215,14 @@ fn hash_in(row: &Row, column: usize) -> Option<Hash> {
 /// The last row that was dropped and the last one that was written, noted beside the table: without
 /// them nobody could tell whether rows are missing there.
 #[derive(Default)]
-struct Ends {
-    cut: i64,
+pub struct Ends {
+    pub cut: i64,
     cut_at: i64,
     cut_hash: Hash,
     last: i64,
     last_hash: Hash,
+    /// Whether all of it was there, as bark writes it.
+    is_whole: bool,
 }
 
 impl Ends {
@@ -208,14 +233,17 @@ impl Ends {
         let Some(row) = rows.next().await? else {
             return Ok(Self::default());
         };
-        let number = |column| row.get(column).unwrap_or_default();
-        let position = |column| Some(number(column)).filter(|it| (0..TOO_MANY).contains(it));
+        let number = |column| row.get::<i64>(column).ok();
+        let position = |column| number(column).filter(|it| (0..TOO_MANY).contains(it));
+        let (cut, cut_at, last) = (position(0), number(1), position(2));
+        let (cut_hash, last_hash) = (hash_in(&row, 3), hash_in(&row, 4));
         Ok(Self {
-            cut: position(0).unwrap_or_default(),
-            cut_at: number(1),
-            last: position(2).unwrap_or_default(),
-            cut_hash: hash_in(&row, 3).unwrap_or_default(),
-            last_hash: hash_in(&row, 4).unwrap_or_default(),
+            is_whole: cut.and(cut_at).and(last).is_some() && cut_hash.and(last_hash).is_some(),
+            cut: cut.unwrap_or_default(),
+            cut_at: cut_at.unwrap_or_default(),
+            last: last.unwrap_or_default(),
+            cut_hash: cut_hash.unwrap_or_default(),
+            last_hash: last_hash.unwrap_or_default(),
         })
     }
 
