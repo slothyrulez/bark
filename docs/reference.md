@@ -125,17 +125,39 @@ Shows what bark needs in Claude Code: one server and some hooks. It changes noth
 
 - `bark setup --write` adds it
 - `bark setup --remove` takes it out again
+- `bark setup AGENT` does the same for another agent program: `bark setup codex`, `bark setup codex --write`. `AGENT` is the
+  name of bark's part for it, without `bark-`. Without a name it is Claude Code, which is `claude`. For a name, bark first
+  asks that part which one it is, and leaves a program alone that only has such a name. A name that no part has gets the
+  list of the programs with such a name that lie next to bark
+
+Claude Code keeps the server, so setup needs `claude` on the `PATH` where the server has to change, and only there. If you
+reach Claude Code in a way that setup does not see, and the server is there, `bark setup --write` still renews the hooks. It
+takes the first `claude` in a part of the `PATH` that is a full path, never one that lies in the folder where you stand.
+`bark setup --remove` takes the hooks out first, also without a `claude`, and says so if the server is then still there.
+
+A server `bark` that starts another bark, from an earlier install somewhere else, is replaced, and the plan says so. Not if its
+entry has more than Claude Code writes by itself, such as a `timeout` or variables in `env`: `claude mcp add` would drop
+them, so setup names them and leaves the entry alone, and `bark setup --remove` takes it out. Before `--write` has `claude`
+change the server, it tries whether it can write the settings, so a folder that it may not write to ends it while nothing has
+changed. A full disk shows only when it writes. If it stops half way after that, it says what is done: whether the old server
+is out, whether bark's is in, and that `bark setup --write` again finishes it. It reads that from Claude Code's file after
+each run of `claude`, and goes by the file: a `claude` that added the server and then failed does not stop it, and one that
+ends well and did nothing does.
 
 ### `bark-codex setup`
 
-The part for Codex is a program of its own, next to `bark`. It shows what bark needs in Codex: one server. It changes nothing
-without an option, and each change is made by `codex mcp` itself, so the rest of Codex's settings stays as it is.
+The part for Codex is a program of its own, next to `bark`, and `bark setup codex` starts it with the same options. It shows what
+bark needs in Codex: one server. It changes nothing without an option, and each change is made by `codex mcp` itself, so the rest
+of Codex's settings stays as it is.
 
 - `bark-codex setup --write` adds it
 - `bark-codex setup --remove` takes it out again
 - `--bark PATH` names the bark that Codex shall start, with the full path of the program, if it is not the one next to
   `bark-codex`.
   `--remove` needs no bark
+- Without an option it ends with 0 after a plan, with 3 when bark is in Codex already, and with 4 when it does not find
+  Codex. Neither 3 nor 4 is a fault: by them bark tells the three apart, and `bark setup codex` ends with 0 for each. A fault
+  ends with 1, as everywhere
 
 ```
 $ bark-codex setup
@@ -146,13 +168,14 @@ The server:
 codex mcp add bark -- /home/you/.local/bin/bark mcp
 
 Codex keeps it in /home/you/.codex/config.toml.
-`setup --write` adds it, and `setup --remove` takes it out again.
+`bark setup codex --write` adds it, and `bark setup codex --remove` takes it out again.
 ```
 
 It leaves a server `bark` alone that is not bark's. An entry that starts another bark is replaced only if Codex's `config.toml`
 has nothing for it but `command`, `args` and a `CODEX_HOME` in its `env`. Comments in that entry go with it, and `--write` says
 what it replaced. Whatever else somebody set there, such as `env_vars`, `codex mcp add` would drop: `bark-codex setup` names it
-and leaves the entry alone, and `--remove` takes the entry out.
+and leaves the entry alone, and `--remove` takes the entry out. It takes the first `codex` in a part of the `PATH` that is a
+full path, never one that lies in the folder where you stand.
 
 All of this is about your own settings of Codex. A server `bark` in the `.codex/config.toml` of a project is not seen and not
 changed, wherever you run `bark-codex`. Codex also reads files that only an administrator writes, for the whole machine, such

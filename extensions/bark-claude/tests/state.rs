@@ -66,6 +66,38 @@ fn it_says_the_version_of_claude_code_first_and_then_how_bark_is_set_up() {
     );
 }
 
+/// A report is asked for where somebody stands, which may be the repository of somebody else. A `claude` that
+/// lies there is not theirs, and it is not started: only a full path on the PATH names one.
+#[test]
+fn a_claude_in_the_folder_where_this_runs_is_not_asked() {
+    let user = User::new();
+    fs::create_dir(user.path("project")).unwrap();
+    // Without `touch`: the PATH of these runs has no folder of the system.
+    let theirs = "#!/bin/sh\n: > started\necho '9.9.9 (Claude Code)'\n";
+    write_program(&user.path("project/claude"), theirs);
+    let agent = |path: &str| {
+        let mut command = Command::new(PROGRAM);
+        command.args(["--bark", "/somewhere/bark", "state"]);
+        command
+            .current_dir(user.path("project"))
+            .env("PATH", path)
+            .env("HOME", user.root.path())
+            .env_remove("CLAUDE_CONFIG_DIR");
+        let ran = run(&mut command);
+        assert!(ran.status.success(), "{ran:?}");
+        let said = String::from_utf8(ran.stdout).unwrap();
+        said.lines().next().unwrap().to_owned()
+    };
+    for path in ["", ":", ".:/nowhere", ":/nowhere:"] {
+        assert_eq!(agent(path), "agent: not found", "{path:?}");
+    }
+    // With one that a full path names, that one is asked, wherever it comes in the PATH.
+    user.claude("echo '2.1.7 (Claude Code)'");
+    let path = format!(":.:{}", user.path("bin").display());
+    assert_eq!(agent(&path), "agent: 2.1.7");
+    assert!(!user.path("project/started").exists());
+}
+
 /// An error of a file names its path and what was found in it. The report gets a sentence in its place.
 #[test]
 fn files_of_claude_code_that_cannot_be_read_are_not_shown() {
@@ -126,10 +158,14 @@ fn a_claude_that_hangs_or_says_something_else_holds_up_nothing() {
         assert_eq!(state[0], format!("agent: {agent}"), "{does}");
         assert_eq!(state.len(), 3, "{state:?}");
     }
-    // Not an empty file: a Mac takes one for a script of the shell, and starts it.
+    // It is there, and what is missing is the program that it is written for. Not an empty file: a Mac takes
+    // one for a script of the shell, and starts it.
+    write_program(&user.path("bin/claude"), "#!/nowhere/none\n");
+    assert_eq!(user.state()[0], "agent: does not start");
+    // One that this user may not run is passed over, as the system does it.
     let nobody = fs::Permissions::from_mode(0o600);
     fs::set_permissions(user.path("bin/claude"), nobody).unwrap();
-    assert_eq!(user.state()[0], "agent: does not start");
+    assert_eq!(user.state()[0], "agent: not found");
     fs::remove_file(user.path("bin/claude")).unwrap();
     assert_eq!(user.state()[0], "agent: not found");
 }

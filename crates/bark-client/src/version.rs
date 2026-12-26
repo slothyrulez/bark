@@ -14,6 +14,12 @@ pub static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 /// an extension made for the old one would no longer do.
 pub const CONTRACT: u32 = 1;
 
+/// How an extension's `setup` ends when it only shows, beside 0 for a plan and 1 for what it cannot do: all that
+/// bark needs is there already. Not 2, which a program gives for a command line that it does not know.
+pub const NOTHING_TO_DO: u8 = 3;
+/// And when its agent program is not on this computer. That is no fault of anything.
+pub const NOT_INSTALLED: u8 = 4;
+
 /// What an extension says for `--version` after its name: which one it is, and on a second line that it is an
 /// extension of bark, with [`CONTRACT`]. Most programs print their name and a number, and next to bark may lie
 /// one of somebody else with such a name. Only the second line tells bark that it may ask more.

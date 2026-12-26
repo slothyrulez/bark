@@ -1,7 +1,7 @@
 # Other agents
 
-bark's tools work in other agents that speak MCP. `bark setup` serves only Claude Code, so you add bark to them yourself. For
-Codex, `bark-codex` does it, and for Antigravity `bark-agy`.
+bark's tools work in other agents that speak MCP. `bark setup` puts bark into Claude Code, `bark setup codex` into Codex, and
+`bark-agy setup` into Antigravity. To the others you add it yourself.
 
 These each sent a message to a Claude Code session, and read and acknowledged its answer, on Linux:
 
@@ -31,11 +31,11 @@ Start the agent again afterwards.
 **Codex CLI**
 
 ```
-bark-codex setup --write
+bark setup codex --write
 ```
 
-It has Codex add the bark that lies next to it. [`bark-codex setup`](reference.md#bark-codex-setup) alone shows the command for
-that and changes nothing.
+It has Codex add this bark. [`bark setup codex`](reference.md#bark-codex-setup) alone shows the command for that and changes
+nothing.
 
 Codex starts bark without `XDG_RUNTIME_DIR`. bark 0.2.0 does not start then, and Codex does not say so. Later versions do not
 need the variable. With 0.2.0, pass it on in `~/.codex/config.toml`:
@@ -91,5 +91,5 @@ It writes that to `~/.config/opencode/opencode.json`.
 
 ## Take it out
 
-`bark-codex setup --remove`, `bark-agy setup --remove` or `hermes mcp remove bark`. For pi, delete the entry in its file. For OpenCode,
+`bark setup codex --remove`, `bark-agy setup --remove` or `hermes mcp remove bark`. For pi, delete the entry in its file. For OpenCode,
 delete the entry `bark` under `mcp.servers` in `~/.config/opencode/opencode.json`.
