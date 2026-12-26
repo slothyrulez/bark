@@ -49,7 +49,7 @@ fn woken_by(place: &Place, extension: &StandIn) -> Server {
 /// Waits until mail wakes `here`, which has just called its first tool. On a very busy computer its extension may
 /// not have answered in time: then bark asks again a minute later.
 fn waits(here: &mut Server, api: &mut Server, thread: Option<&str>) {
-    let wakes = "A message wakes: here.";
+    let wakes = "Your message wakes: here.";
     poll_until_for("the session to wait for mail", ASKED_AGAIN, || {
         let waits = sees(api, wakes);
         if !waits {
@@ -528,7 +528,7 @@ fn a_wake_that_is_silent_twice_is_not_repeated_again() {
     let extension = StandIn::new("codex");
     let (_here, mut api, _) = silently_woken(&place, &extension);
     poll_until_for("bark to give it up", ONCE_MORE, || {
-        sees(&mut api, "A message wakes: here.")
+        sees(&mut api, "Your message wakes: here.")
     });
     assert_eq!(wakes(&extension), 2);
     extension.hangs(false);

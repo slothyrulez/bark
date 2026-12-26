@@ -209,7 +209,7 @@ pub fn sees(session: &mut Server, what: &str) -> bool {
 
 /// Waits until the session sees that a message would wake `names`, and no other.
 pub fn listens(session: &mut Server, names: &str) {
-    let wakes = format!("A message wakes: {names}.");
+    let wakes = format!("Your message wakes: {names}.");
     poll_until("the session to wait for mail", || sees(session, &wakes));
 }
 

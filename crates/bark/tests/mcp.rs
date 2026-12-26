@@ -1253,10 +1253,10 @@ fn who_shows_what_each_paired_machine_says() {
     line.say(&Reply::Elsewhere(machines.into()));
     let expected = [
         "You are web.",
-        "A message wakes: api.",
+        "Your message wakes: api.",
         "The machine desk is not connected now. Messages to a session there wait.",
         "The machine laptop says that it has these:",
-        "A message wakes: api@laptop, web@laptop.",
+        "Your message wakes: api@laptop, web@laptop.",
         "Running, sees a message later: docs@laptop.",
         "Not running, messages wait for them: db@laptop.",
         "And 2 more.",
@@ -1284,7 +1284,7 @@ fn who_shows_the_sessions_here_when_the_node_knows_no_other_machines() {
     line.say(&Reply::Rejected("unknown variant".into()));
     let said = answer(&mut web);
     assert!(
-        said.starts_with("You are web.\nA message wakes: api.\n"),
+        said.starts_with("You are web.\nYour message wakes: api.\n"),
         "{said}"
     );
     assert!(

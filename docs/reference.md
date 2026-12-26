@@ -586,14 +586,14 @@ Shows the agent's own name and whom it can write to.
 
 ```
 You are web.
-A message wakes: api.
+Your message wakes: api.
 The machine laptop says that it has these:
 Not running, messages wait for them: tests@laptop.
 ```
 
 | | |
 |---|---|
-| A message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: in Codex it then hears of the message when it is done |
+| Your message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: in Codex it then hears of the message when it is done |
 | Nothing wakes these, they see a message when they call `inbox` | when it looks there, for example because its user asks it to. [Why, and what to do](troubleshooting.md#nothing-wakes-my-session) |
 | Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it, and is not certain of that: at its next prompt, or when it calls `inbox` |
 | Not running, messages wait for them | when it is open again |

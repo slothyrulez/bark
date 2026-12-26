@@ -72,7 +72,7 @@ impl Other {
         poll_until_for("web has a hook", process::LIMIT, || {
             self.0
                 .works("who", json!({}))
-                .contains("A message wakes: web.")
+                .contains("Your message wakes: web.")
         });
     }
 }
@@ -331,7 +331,7 @@ fn a_session_can_be_reached_before_the_handshake_of_its_server() {
     let soon = Duration::from_secs(4).saturating_sub(started.elapsed());
     poll_until_for("web has a hook, before any handshake", soon, || {
         let who = api.0.works("who", json!({}));
-        who.contains("A message wakes: web.")
+        who.contains("Your message wakes: web.")
     });
     // A node that has just started sends nothing to everybody for some seconds, and says so.
     let mut to_all = String::new();
@@ -532,7 +532,7 @@ fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
         .unwrap();
     poll_until("web-2 has a hook", || {
         let who = api.0.works("who", json!({}));
-        who.contains("A message wakes: web-2.")
+        who.contains("Your message wakes: web-2.")
     });
     waits.kill().unwrap();
     waits.wait().unwrap();
