@@ -2,7 +2,7 @@
 //! that starts a turn, on the account of the user. So a switch says whether bark may do that.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -88,17 +88,27 @@ impl Switch {
     /// Turns it off, whatever else is wrong with Codex or with bark. `false` when the file is somebody's: it
     /// stays, and wakes nobody either.
     pub fn turn_off(&self) -> Result<bool> {
-        let is_ours = self.stays().is_none();
         // Without the folder there is no Codex, and bark makes none.
-        let nothing_to_do =
-            self.stands() == Waking::Off && self.0.parent().is_some_and(|it| !it.exists());
-        if is_ours && !nothing_to_do {
-            self.turn(false)?;
+        let has_folder = self.0.parent().is_some_and(Path::exists);
+        if self.stays().is_some() || self.stands() == Waking::Off && !has_folder {
+            return Ok(self.stays().is_none());
         }
-        Ok(is_ours)
+        let Err(error) = self.turn(false) else {
+            return Ok(true);
+        };
+        if self.stays().is_some() {
+            return Ok(false);
+        }
+        // On a full disk nothing can be written, but deleted. That turns it off only while it is off without a
+        // file.
+        match !BY_ITSELF && self.delete().is_ok() {
+            true => Ok(true),
+            false => Err(self.and_is_on(error)),
+        }
     }
 
-    /// Another file takes its place, so that a session that asks meanwhile finds one or the other.
+    /// Another file takes its place, so that a session that asks meanwhile finds one or the other. Not the place
+    /// of one that is somebody's by now: Codex may have run since it was looked at.
     pub fn turn(&self, on: bool) -> Result<()> {
         // Two that run at the same time do not write into one file.
         let new = self
@@ -108,25 +118,53 @@ impl Switch {
             "# Whether bark starts a turn in an idle session of Codex when mail comes for it.\n\
             # `bark-codex setup --write` writes this, with `--wake` or with `--no-wake`.\n{KEY} = {on}\n"
         );
-        let written = fs::write(&new, text).and_then(|()| fs::rename(&new, &self.0));
-        Ok(written.map_err(|error| {
+        let turned = match fs::write(&new, text) {
+            Err(error) => Err(self.failed("write", &error)),
+            Ok(()) => match self.stays() {
+                Some(why) => Err(format!("{} {why}, so it stays", self.shown())),
+                None => fs::rename(&new, &self.0).map_err(|error| self.failed("write", &error)),
+            },
+        };
+        if turned.is_err() {
             let _ = fs::remove_file(&new);
-            self.failed("write", &error)
-        })?)
+        }
+        Ok(turned?)
     }
 
-    /// Deletes it, and says so, or why it stays. Nothing when there is none.
+    /// For when bark goes out of Codex: turns it off and leaves no file, and says so, or why the file stays.
     pub fn remove(&self) -> Result<String> {
+        let file = self.shown();
         if let Some(why) = self.stays() {
-            let file = self.shown();
             return Ok(format!(
                 "{file} {why}, so it stays. bark wakes nobody with it.\n"
             ));
         }
+        if BY_ITSELF {
+            // Without a file it would be on, and the server may stay.
+            self.turn_off()?;
+            return Ok(format!("Waking is off, in {file}.\n"));
+        }
+        match self.delete() {
+            Ok(true) => Ok(format!("Waking is off: {file} is deleted.\n")),
+            Ok(false) => Ok(format!("Waking is off: there is no {file}.\n")),
+            Err(error) => Err(self.and_is_on(self.failed("delete", &error).into())),
+        }
+    }
+
+    /// Whether there was one.
+    fn delete(&self) -> io::Result<bool> {
         match fs::remove_file(&self.0) {
-            Ok(()) => Ok(format!("Waking is off: {} is deleted.\n", self.shown())),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
-            Err(error) => Err(self.failed("delete", &error).into()),
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Why it could not be turned off, and what that means.
+    fn and_is_on(&self, error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+        match self.stands() {
+            Waking::On => format!("{error}. Waking is still on").into(),
+            _ => error,
         }
     }
 
@@ -135,7 +173,7 @@ impl Switch {
         shown::path(&self.0)
     }
 
-    fn failed(&self, what: &str, error: &std::io::Error) -> String {
+    fn failed(&self, what: &str, error: &io::Error) -> String {
         format!("cannot {what} {}: {error}", self.shown())
     }
 }

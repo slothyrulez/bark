@@ -5,13 +5,14 @@ mod setup;
 mod wake;
 
 use std::io::{self, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bark_client::{EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, WAKE_OFF, shown};
 use clap::{Parser, Subcommand};
 
 use setup::Said;
+use wake::Switch;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -73,9 +74,8 @@ fn main() -> ExitCode {
             wake,
             no_wake,
         } => match (remove, no_wake) {
-            // Also without a bark: whoever deleted the program first still gets its entry out of Codex.
-            (true, _) => setup::remove(bark.as_deref()).and_then(done),
-            // Neither does it need one for this.
+            // Both also without a bark: whoever deleted the program first still gets its entry out of Codex.
+            (true, _) => self::remove(bark.as_deref()),
             (_, true) => setup::turn_off().and_then(done),
             _ => run(bark, write, wake),
         },
@@ -119,16 +119,24 @@ fn run(bark: Option<PathBuf>, write: bool, wake: bool) -> Result<ExitCode> {
     }
 }
 
-/// What was done is said also when something beside it failed.
-fn done(said: Said) -> Result<ExitCode> {
-    let code = say(&said.text, ExitCode::SUCCESS)?;
-    for error in &said.failed {
+/// The switch first, whatever becomes of the server: nobody shall have to mend something before bark stops
+/// waking. And said at once: Codex may take long to answer, or never does.
+fn remove(bark: Option<&Path>) -> Result<ExitCode> {
+    let place = setup::place()?;
+    let place = place.as_deref();
+    let switched = Switch::at(place)?.remove();
+    let switched = switched.and_then(|text| say(&text, ExitCode::SUCCESS));
+    if let Err(error) = &switched {
         fails(error.as_ref());
     }
-    Ok(match said.failed[..] {
-        [] => code,
-        _ => ExitCode::FAILURE,
-    })
+    let code = say(&setup::remove(bark, place)?, ExitCode::SUCCESS)?;
+    Ok(switched.map_or(ExitCode::FAILURE, |_| code))
+}
+
+/// What was done is said also when the switch did not change then.
+fn done(said: Said) -> Result<ExitCode> {
+    let code = say(&said.text, ExitCode::SUCCESS)?;
+    said.failed.map_or(Ok(code), Err)
 }
 
 fn fails(error: &dyn std::error::Error) {

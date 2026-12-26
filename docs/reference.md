@@ -154,9 +154,10 @@ of Codex's settings stays as it is.
 - `bark-codex setup --remove` takes it out again
 - `bark-codex setup --write --wake` also has bark wake an idle session when mail comes for it. That is off until you turn it on:
   each time is a turn on your Codex account. Sessions that are open must be started again for it
-- `bark-codex setup --write --no-wake` turns that off again, at once and for every session. It does nothing else, so it works
-  whatever is wrong with Codex or with the server, also without either. `--remove` turns it off too, before it takes the server
-  out. `who` still says of a session that is open that a message wakes it, until the next message comes for it
+- `bark-codex setup --write --no-wake` turns that off again, at once and for every session of the Codex that is kept there. It
+  does nothing else, so it works whatever is wrong with Codex or with the server, also without either. `--remove` turns it off
+  too, before it takes the server out. If you had `CODEX_HOME` set when you turned it on, set the same one to turn it off: each
+  place of Codex has a switch of its own, and each of the three options names the file that it changed. `who` still says of a session that is open that a message wakes it, until the next message comes for it
 - `--bark PATH` names the bark that Codex shall start, with the full path of the program, if it is not the one next to
   `bark-codex`.
   `--remove` needs no bark
@@ -192,8 +193,9 @@ names that place. `bark-codex --version` says which one this is.
 
 Whether bark wakes a session is in `bark.toml` next to Codex's `config.toml`. Codex does not read that file. `--write` without a
 word about waking leaves it as it is. bark wakes only with a file that it can turn off itself: a plain file, not a link, in
-which `wake` is the only key and is `true`. With anything else under that name it wakes nobody, neither replaces nor deletes it,
-and says why. A comment in the file is lost when bark writes it again.
+which `wake` is the only key and is `true`. It wakes nobody with anything else under that name. A plain file without another
+key, such as an empty one or one with `wake = "yes"`, it replaces when you turn waking on or off, and `--remove` deletes it.
+Whatever else is there it neither replaces nor deletes, and says why. A comment in the file is lost when bark writes it again.
 
 The server and this file are two changes. When one of them fails, setup says what it has done and what not, and ends with 1.
 

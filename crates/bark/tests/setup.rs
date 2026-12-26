@@ -1376,7 +1376,9 @@ fn one_agent_program_is_set_up_by_its_name() {
     assert!(shown.contains(&add), "{shown}");
     // Before the option or after it.
     for args in [["codex", "--remove"], ["--remove", "codex"]] {
-        assert_eq!(said(codex(&args)), "bark is not in Codex.\n");
+        let switch = home.path(".codex/bark.toml");
+        let none = format!("Waking is off: there is no {}.\n", switch.display());
+        assert_eq!(said(codex(&args)), format!("{none}bark is not in Codex.\n"));
     }
     // The part for Codex gets it and says what came of it: this `codex` adds nothing.
     let ran = codex(&["codex", "--write"]);

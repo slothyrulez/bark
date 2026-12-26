@@ -27,7 +27,9 @@ const REMOVE: [&str; 3] = ["mcp", "remove", "bark"];
 /// that is kept somewhere else, and bark can reach that Codex.
 const PLACE: &str = "CODEX_HOME";
 
-const OTHER: &str = "Codex has another server with the name bark, so nothing changed";
+/// Of the servers only: `--remove` has dealt with the switch before.
+const UNCHANGED: &str = "so nothing changed in Codex's servers";
+const OTHER: &str = "Codex has another server with the name bark, and that one stays as it is";
 
 /// For `state`: how long Codex may need for each of its two answers, and how much of one is read. A change
 /// that takes `state` over its time does not build.
@@ -54,18 +56,20 @@ enum Server {
 pub struct Said {
     pub text: String,
     pub same: bool,
-    /// What went wrong beside that. The server and the switch are two changes, and one may fail alone.
-    pub failed: Vec<Box<dyn std::error::Error>>,
+    /// Why the switch did not change, when the server is there.
+    pub failed: Option<Box<dyn std::error::Error>>,
 }
 
-/// Whether Codex starts the server, without which nobody is woken.
+/// Whether Codex starts the server for new sessions, without which they are not woken. One that is open may still
+/// have the server from before.
 #[derive(Clone, Copy)]
 enum Serves {
     Yes,
     /// It is turned off in Codex.
     Off,
-    /// Setup has only shown it.
-    NotYet,
+    Missing,
+    /// Another bark has the entry, and may wake as well.
+    Another,
 }
 
 impl Said {
@@ -73,7 +77,7 @@ impl Said {
         Self {
             text,
             same: false,
-            failed: vec![],
+            failed: None,
         }
     }
 
@@ -81,7 +85,7 @@ impl Said {
         Self {
             text,
             same: true,
-            failed: vec![],
+            failed: None,
         }
     }
 }
@@ -98,23 +102,9 @@ impl std::fmt::Display for NotInstalled {
 
 impl std::error::Error for NotInstalled {}
 
-/// Takes bark out of Codex, and says what came of it. The switch goes first, and whatever becomes of the rest:
-/// nobody shall have to mend something before bark stops waking.
-pub fn remove(program: Option<&Path>) -> Result<Said> {
-    let place = place()?;
-    let mut said = Said::change(String::new());
-    let mut note = |done: Result<String>| match done {
-        Ok(text) => said.text.push_str(&text),
-        Err(error) => said.failed.push(error),
-    };
-    note(Switch::at(place.as_deref())?.remove());
-    note(takes_out(program, place.as_deref()));
-    Ok(said)
-}
-
-/// The part of `remove` about the server. With a bark only if somebody named one: the entry goes whichever bark
-/// it starts.
-fn takes_out(program: Option<&Path>, place: Option<&str>) -> Result<String> {
+/// Takes the server of bark out of Codex, and says what came of it. With a bark only if somebody named one: the
+/// entry goes whichever bark it starts.
+pub fn remove(program: Option<&Path>, place: Option<&str>) -> Result<String> {
     if let Some(program) = program {
         // bark always names itself, so the way without a bark is said as it can be typed.
         let why = |error| {
@@ -149,7 +139,7 @@ fn takes_out(program: Option<&Path>, place: Option<&str>) -> Result<String> {
 pub fn turn_off() -> Result<Said> {
     let switch = Switch::at(place()?.as_deref())?;
     let is_ours = switch.turn_off()?;
-    let mut said = Said::change(waking(&switch, Serves::NotYet));
+    let mut said = Said::change(waking(&switch, Serves::Another));
     if !is_ours {
         said.text.push_str("That file stays as it is.\n");
     }
@@ -172,7 +162,7 @@ pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
     let turned = if wake { switch.turn(true) } else { Ok(()) };
     said.text.push_str(&waking(&switch, serves));
     match turned {
-        Err(error) => said.failed.push(error),
+        Err(error) => said.failed = Some(error),
         Ok(()) if wake && matches!(serves, Serves::Yes) => said
             .text
             .push_str("Sessions that are open now must be started again for that.\n"),
@@ -186,17 +176,19 @@ fn waking(switch: &Switch, serves: Serves) -> String {
     let file = switch.shown();
     match (switch.stands(), serves) {
         (Waking::On, Serves::Yes) => {
-            "bark wakes an idle Codex session when mail comes for it. Each time is a turn on your account. \
-            `bark-codex setup --write --no-wake` turns that off.\n"
-                .into()
+            format!(
+                "bark wakes an idle Codex session when mail comes for it. Each time is a turn on your \
+                account. `bark-codex setup --write --no-wake` turns that off, in {file}.\n"
+            )
         }
-        (Waking::On, Serves::Off) => {
-            "Waking is turned on, but bark's server is turned off in Codex, so bark wakes no session.\n"
-                .into()
-        }
-        (Waking::On, Serves::NotYet) => {
-            "Waking is turned on, for when bark's server is in Codex as shown above.\n".into()
-        }
+        (Waking::On, Serves::Off) => format!(
+            "Waking is turned on, in {file}. bark's server is turned off in Codex, so new sessions are not \
+            woken.\n"
+        ),
+        (Waking::On, Serves::Missing) => format!(
+            "Waking is turned on, in {file}. bark's server is not in Codex, so new sessions are not woken.\n"
+        ),
+        (Waking::On, Serves::Another) => format!("Waking is turned on, in {file}.\n"),
         (Waking::Off, _) => format!(
             "bark does not wake a Codex session: it sees its mail when it calls `inbox`. `bark-codex setup \
             --write --wake` turns that on, in {file}.\n"
@@ -260,7 +252,11 @@ fn serves(
     let add = add(program, place);
     if !write {
         let plan = plan(&add, replaced.as_deref(), &file);
-        return Ok((Said::change(plan), Serves::NotYet));
+        let serves = match replaced {
+            Some(_) => Serves::Another,
+            None => Serves::Missing,
+        };
+        return Ok((Said::change(plan), serves));
     }
     codex(agent, &add)?;
     let now = found()?;
@@ -449,14 +445,14 @@ fn checked(program: &Path) -> Result<&str> {
     let text = program.to_str().ok_or("the path of bark is not UTF-8")?;
     let shown = path(program);
     if !program.is_absolute() {
-        return Err(format!("{shown} is not the full path of bark, so nothing changed").into());
+        return Err(format!("{shown} is not the full path of bark, {UNCHANGED}").into());
     }
     if !is_bark(text) {
         // It would not know its own entry again.
-        return Err(format!("{shown} must have the name `bark`, so nothing changed").into());
+        return Err(format!("{shown} must have the name `bark`, {UNCHANGED}").into());
     }
     if !runs(program) {
-        return Err(format!("{shown} is no program that can be run, so nothing changed").into());
+        return Err(format!("{shown} is no program that can be run, {UNCHANGED}").into());
     }
     Ok(text)
 }
@@ -557,7 +553,7 @@ fn server(agent: &Path, program: Option<&str>, place: Option<&str>) -> Result<Se
 fn understood(answer: &str, place: Option<&str>, program: Option<&str>) -> Result<Server> {
     let odd = |why: &str| {
         let asked = shown::command(&GET);
-        format!("`codex {asked}` said something else than expected ({why}), so nothing changed")
+        format!("`codex {asked}` said something else than expected ({why}), {UNCHANGED}")
     };
     // Not the error's own text: it repeats what it found, and Codex prints the variables of an entry in full.
     let server: Map<String, Value> = serde_json::from_str(answer).map_err(|error| {
