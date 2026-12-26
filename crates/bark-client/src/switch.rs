@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::OFlags;
 
-use crate::{NotRead, read_file, shown};
+use crate::{NoTable, shown, table};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -27,6 +27,8 @@ pub struct Agent {
     pub name: &'static str,
     /// bark's word for it. Its extension is `bark-<word>`.
     pub word: &'static str,
+    /// What bark wakes there.
+    pub session: &'static str,
 }
 
 /// Whether bark may wake a session, in a file of its own next to the settings of the agent program. Not among bark's:
@@ -47,6 +49,17 @@ pub enum Waking {
     /// Something is there, and bark does not know what somebody meant by it. Then it wakes nobody. With the
     /// reason, for after the path.
     Odd(String),
+}
+
+impl Waking {
+    /// For a report, which holds nothing of the file.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+            Self::Odd(_) => "not understood",
+        }
+    }
 }
 
 /// What became of the file when bark went out of the agent program. The texts are for its user.
@@ -117,9 +130,54 @@ impl Switch {
         }
     }
 
-    /// Turns it off, whatever else is wrong with the agent program or with bark, and so that it stays off. `false` when the
-    /// file is somebody's: it stays, and wakes nobody either.
-    pub fn turn_off(&self) -> Result<bool> {
+    /// What it means that it stands so, and how to change that.
+    pub fn means(&self, stands: &Waking) -> String {
+        let Agent { word, session, .. } = self.agent;
+        let file = self.shown();
+        match stands {
+            Waking::On => format!(
+                "bark wakes an idle {session} when mail comes for it. Each time is a turn on your account. \
+                `bark-{word} setup --write --no-wake` turns that off, in {file}.\n"
+            ),
+            Waking::Off => format!(
+                "bark does not wake a {session}: it sees its mail when it calls `inbox`. `bark-{word} setup \
+                --write --wake` turns that on, in {file}.\n"
+            ),
+            Waking::Odd(why) => format!("bark does not wake a {session}: {file} {why}.\n"),
+        }
+    }
+
+    /// What a yes to the plan costs, and how to have it off. Where the agent program has no folder yet there is no
+    /// place for a no.
+    pub fn will_wake(&self) -> String {
+        let Agent {
+            name,
+            word,
+            session,
+        } = self.agent;
+        let when = match self.file.parent().is_some_and(Path::is_dir) {
+            true => "now or later".into(),
+            false => format!("once bark is in {name}"),
+        };
+        format!(
+            "bark will then wake an idle {session} when mail comes for it. Each time is a turn on your account. \
+            `bark-{word} setup --write --no-wake` turns that off, {when}, in {}.\n",
+            self.shown()
+        )
+    }
+
+    /// Turns it off, whatever else is wrong with the agent program or with bark, and says how it stands then.
+    pub fn turn_off(&self) -> Result<String> {
+        let is_ours = self.is_turned_off()?;
+        let means = self.means(&self.stands());
+        Ok(match is_ours {
+            true => means,
+            false => format!("{means}That file stays as it is.\n"),
+        })
+    }
+
+    /// So that it stays off. `false` when the file is somebody's: it stays, and wakes nobody either.
+    fn is_turned_off(&self) -> Result<bool> {
         if self.stays_for_good()?.is_some() {
             return Ok(false);
         }
@@ -148,7 +206,7 @@ impl Switch {
     }
 
     /// Whether it is off, and `setup --write` leaves it so.
-    fn stays_off(&self) -> bool {
+    pub fn stays_off(&self) -> bool {
         !self.is_unsaid() && self.stands() != Waking::On
     }
 
@@ -292,7 +350,7 @@ impl Switch {
 
     /// What bark writes into the file.
     fn says(&self, on: bool) -> String {
-        let Agent { name, word } = self.agent;
+        let Agent { name, word, .. } = self.agent;
         format!(
             "# Whether bark starts a turn in an idle session of {name} when mail comes for it.\n\
             # `bark-{word} setup --write` writes this. With `--no-wake` it turns it off, with `--wake` on again.\n\
@@ -304,53 +362,4 @@ impl Switch {
 /// Whether nothing else is in it.
 fn is_barks(all: &toml::Table) -> bool {
     all.keys().all(|key| key == KEY)
-}
-
-/// Why it cannot be said what a file holds, for after its path.
-pub struct NoTable {
-    pub why: String,
-    /// The system does not let bark read it, so it may hold anything.
-    pub is_unread: bool,
-}
-
-impl NoTable {
-    fn because(why: String) -> Self {
-        let is_unread = false;
-        Self { why, is_unread }
-    }
-}
-
-impl From<&str> for NoTable {
-    fn from(why: &str) -> Self {
-        Self::because(why.into())
-    }
-}
-
-/// What a file in the folder of an agent program holds, if it is there.
-///
-/// Only a file is read, and only as far as such a file is ever long: a pipe under that name would never end,
-/// and a start of a file is not what it holds.
-pub fn table(
-    file: &Path,
-    longest: u64,
-    agent: &str,
-) -> std::result::Result<Option<toml::Table>, NoTable> {
-    let text = match read_file(file, longest) {
-        Ok(Some(text)) => text,
-        Ok(None) => return Ok(None),
-        Err(NotRead::NotAFile) => return Err("is not a file".into()),
-        Err(NotRead::TooLong) => {
-            return Err(NoTable::because(format!(
-                "is too long for a file of {agent}"
-            )));
-        }
-        Err(NotRead::Failed(error)) => {
-            return Err(NoTable {
-                why: format!("cannot be read ({error})"),
-                is_unread: true,
-            });
-        }
-    };
-    let text = String::from_utf8(text).map_err(|_| "is not TOML")?;
-    Ok(Some(text.parse().map_err(|_| "is not TOML")?))
 }

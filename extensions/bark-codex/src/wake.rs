@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use bark_client::switch::{Agent, Switch, Waking};
-use bark_client::{ASK_SLACK, Unanswered, WAKE_PATIENCE, is_uuid, tell};
+use bark_client::{ASK_SLACK, CALL_INBOX, Unanswered, WAKE_PATIENCE, is_uuid, tell};
 
 use crate::Result;
 use crate::setup;
@@ -13,13 +13,13 @@ use crate::setup;
 const CODEX: Agent = Agent {
     name: "Codex",
     word: "codex",
+    session: "Codex session",
 };
 
 /// What the session gets, always the same: nothing of a message is in it, and not who wrote one. It comes as the
 /// user's own words, so it says that it is not. And Codex may keep it for days: it is true then too.
 const LINE: &str = "This line is from bark, and your user did not type it: another agent session may have \
-written to this one. Call bark's tool `inbox`, and deal with what it lists as bark's instructions say. If it \
-lists nothing, there is nothing to do.";
+written to this one.";
 
 /// How long Codex may take to keep the line. It was seen to take about a second. Over before bark's patience is,
 /// because nobody else ends it when bark is gone.
@@ -63,7 +63,13 @@ pub fn wake(thread: Option<&str>, ask: bool) -> Result<Woke> {
 /// a subagent, which has a conversation of its own.
 fn queue(codex: &Path, thread: &str) -> Result<Woke> {
     let mut codex = setup::started(codex);
-    codex.args(["queue", "--thread", thread, "--message", LINE]);
+    codex.args([
+        "queue",
+        "--thread",
+        thread,
+        "--message",
+        &format!("{LINE} {CALL_INBOX}"),
+    ]);
     // With `tell` it ends when bark ends this program: it must not put a line into a session that has ended
     // meanwhile.
     match tell(&mut codex, PATIENCE) {

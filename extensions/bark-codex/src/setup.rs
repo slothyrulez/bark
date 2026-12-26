@@ -8,10 +8,10 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use bark_client::shown::{self, path, said, visible};
-use bark_client::switch::{Waking, table};
+use bark_client::switch::{Switch, Waking};
 use bark_client::{
     Answer, NOT_INSTALLED, NOTHING_TO_DO, Unanswered, ask, is_version, on_path, same_program,
-    state_fits,
+    state_fits, table,
 };
 use serde_json::{Map, Value};
 
@@ -190,13 +190,7 @@ pub fn remove(program: Option<&Path>, place: Option<&str>) -> Result<Said> {
 
 /// Turns waking off and does nothing else, so neither Codex nor a bark has to be there. Then says how it stands.
 pub fn turn_off() -> Result<Said> {
-    let switch = wake::switch(place()?.as_deref())?;
-    let is_ours = switch.turn_off()?;
-    let mut said = Said::done(waking(&switch.stands(), Serves::Already, &switch.shown()));
-    if !is_ours {
-        said.text.push_str("That file stays as it is.\n");
-    }
-    Ok(said)
+    Ok(Said::done(wake::switch(place()?.as_deref())?.turn_off()?))
 }
 
 /// Shows what bark needs in Codex, or adds it, and says what came of it. Then whether bark wakes a session. It turns
@@ -224,7 +218,6 @@ pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
     let (mut said, serves) = serves(&agent, place, write, program)?;
     // Not for a server that somebody turned off: nothing would wake, and they may want nothing of bark now.
     let by_itself = switch.is_unsaid() && serves != Serves::Off;
-    let file = switch.shown();
     if !write {
         if by_itself && serves == Serves::Already {
             said = Said::done(
@@ -239,8 +232,8 @@ pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
         }
         let will = is_plan && (by_itself || stands == Waking::On);
         said.text.push_str(&match will {
-            true => will_wake(&file, folder(place)?.is_dir()),
-            false => waking(&stands, serves, &file),
+            true => switch.will_wake(),
+            false => waking(&switch, &stands, serves),
         });
         return Ok(said);
     }
@@ -250,7 +243,7 @@ pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
         false => Ok(()),
     };
     let stands = switch.stands();
-    said.text.push_str(&waking(&stands, serves, &file));
+    said.text.push_str(&waking(&switch, &stands, serves));
     match turned {
         Err(error) => said.failed = Some(error),
         // For a new server that is said already.
@@ -262,36 +255,15 @@ pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
     Ok(said)
 }
 
-/// What a yes to the plan costs, and how to have it off. Where Codex has no folder yet there is no place for a no.
-fn will_wake(file: &str, has_folder: bool) -> String {
-    let when = match has_folder {
-        true => "now or later",
-        false => "once bark is in Codex",
-    };
-    format!(
-        "bark will then wake an idle Codex session when mail comes for it. Each time is a turn on your account. \
-        `bark-codex setup --write --no-wake` turns that off, {when}, in {file}.\n"
-    )
-}
-
 /// Whether bark wakes a session, and what is missing if it would.
-fn waking(stands: &Waking, serves: Serves, file: &str) -> String {
+fn waking(switch: &Switch, stands: &Waking, serves: Serves) -> String {
     match (stands, serves) {
-        (Waking::On, Serves::Already | Serves::New | Serves::Planned) => {
-            format!(
-                "bark wakes an idle Codex session when mail comes for it. Each time is a turn on your \
-                account. `bark-codex setup --write --no-wake` turns that off, in {file}.\n"
-            )
-        }
         (Waking::On, Serves::Off) => format!(
-            "Waking is turned on, in {file}. bark's server is turned off in Codex, so new sessions are not \
-            woken.\n"
+            "Waking is turned on, in {}. bark's server is turned off in Codex, so new sessions are not \
+            woken.\n",
+            switch.shown()
         ),
-        (Waking::Off, _) => format!(
-            "bark does not wake a Codex session: it sees its mail when it calls `inbox`. `bark-codex setup \
-            --write --wake` turns that on, in {file}.\n"
-        ),
-        (Waking::Odd(why), _) => format!("bark does not wake a Codex session: {file} {why}.\n"),
+        _ => switch.means(stands),
     }
 }
 
@@ -579,11 +551,7 @@ pub fn state(program: Option<&Path>) -> String {
     let agent = agent.unwrap_or("says nothing");
     let stands = stands(asked(&GET), program.and_then(Path::to_str));
     let switch = place().and_then(|place| wake::switch(place.as_deref()));
-    let waking = match switch.map(|switch| switch.stands()) {
-        Ok(Waking::On) => "on",
-        Ok(Waking::Off) => "off",
-        Ok(Waking::Odd(_)) | Err(_) => "not understood",
-    };
+    let waking = switch.map_or("not understood", |switch| switch.stands().word());
     format!("agent: {agent}\nServer: {stands}\nWaking: {waking}\n")
 }
 

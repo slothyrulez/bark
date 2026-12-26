@@ -116,7 +116,7 @@ impl Pi {
         self.runs_after(50, does, args, bark, typed)
     }
 
-    /// With this pause before the first line of a session.
+    /// With this pause before the first one waits in a session.
     #[track_caller]
     fn runs_after(&self, first: u32, does: &str, args: &str, bark: &str, typed: u32) -> String {
         let mut text = include_str!("../src/bark.js").replace("/the/path/of/bark", bark);
@@ -329,26 +329,25 @@ is("session_shutdown", ctx);
     pi.runs_with(does, "", &pi.bark(), 1_000);
 }
 
-/// pi may need a moment between the start of the session and the prompt that it was started with. What bark says
-/// comes first then, and still waits.
+/// pi may need a moment between the start of the session and the prompt that it was started with. So nobody waits
+/// yet, and with that prompt nobody has to.
 #[test]
-fn the_first_line_of_a_session_leaves_time_for_a_prompt() {
+fn the_start_of_a_session_leaves_time_for_a_prompt() {
     if !has_node() {
         return;
     }
     let does = r#"
 const ctx = session("an-id", "tui");
 is("session_start", ctx);
-await until("the line", () => log().length === 1);
-await pause(500);
-same(sent, []);
-await is("input", ctx);
-await pause(2_500);
-same(sent, []);
+await pause(300);
+same(log(), []);
+await turn(ctx);
+await logged("start", "word:taken");
+same(sent.length, 1);
 is("session_shutdown", ctx);
 "#;
     let pi = Pi::new().says("bark: a line\n");
-    pi.runs_after(2_000, does, "", &pi.bark(), 20_000);
+    pi.runs_after(20_000, does, "", &pi.bark(), 150);
 }
 
 /// It goes into the turn that runs, and no other one comes of it.
@@ -454,11 +453,6 @@ await turn(ctx);
 await until("again", () => log().length > starts);
 is("session_shutdown", ctx);
 "#;
-    for (code, says) in [("0", "again"), ("1", "again"), ("3", "not again")] {
-        let pi = Pi::new();
-        fs::write(pi.path("log.code"), code).unwrap();
-        pi.runs(does, says);
-    }
     // There is none, or it does not start.
     let none = r#"
 const ctx = session("an-id", "tui");
@@ -469,11 +463,26 @@ await pause(600);
 same([log(), sent], [[], []]);
 is("session_shutdown", ctx);
 "#;
-    let pi = Pi::new();
-    fs::remove_file(pi.path("bin/bark-pi")).unwrap();
-    pi.runs(none, "");
-    write_program(&pi.path("bin/bark-pi"), "#!/nowhere/none\n");
-    pi.runs(none, "");
+    // All at once, because most of it is pauses.
+    std::thread::scope(|all| {
+        for (code, says) in [("0", "again"), ("1", "again"), ("3", "not again")] {
+            all.spawn(move || {
+                let pi = Pi::new();
+                fs::write(pi.path("log.code"), code).unwrap();
+                pi.runs(does, says);
+            });
+        }
+        all.spawn(|| {
+            let pi = Pi::new();
+            fs::remove_file(pi.path("bin/bark-pi")).unwrap();
+            pi.runs(none, "");
+        });
+        all.spawn(|| {
+            let pi = Pi::new();
+            write_program(&pi.path("bin/bark-pi"), "#!/nowhere/none\n");
+            pi.runs(none, "");
+        });
+    });
 }
 
 /// As bark itself finds its parts.

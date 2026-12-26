@@ -13,10 +13,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use bark_testkit::process::{self, LIMIT, ended, ended_within, make_pipe};
-use bark_testkit::wait::poll_until_for;
 use place::{BARK, Place};
-use serde_json::json;
-use server::{Server, as_another, as_claude};
+use server::{Other, Server, as_another, test_of};
 use tempfile::TempDir;
 
 const ID: &str = "019b5a3c-7d1e-7c42-9f0a-3b6d5e8f1a27";
@@ -33,7 +31,7 @@ struct Window {
     /// Where pi keeps its settings.
     agent: TempDir,
     server: Server,
-    api: Server,
+    api: Other,
 }
 
 impl Window {
@@ -48,12 +46,7 @@ impl Window {
             .env("BARK_WINDOW", "true");
         let mut server = Server::session(command);
         assert_eq!(server.name(), "web");
-        // From a process that this test did not start itself.
-        let mut command = Command::new("sh");
-        command.args(["-c", "\"$0\" mcp; exit $?", BARK]);
-        as_claude(command.envs(place.environment()), "cli", "/src/api");
-        let mut api = Server::session(command);
-        assert_eq!(api.name(), "api");
+        let api = Other::new(&place);
         let window = Self {
             place,
             agent: tempfile::tempdir().unwrap(),
@@ -97,32 +90,8 @@ impl Window {
     /// And the node knows it.
     fn listens(&mut self) -> Waiter {
         let waiter = self.waits();
-        self.until("web is woken", true);
+        self.api.until("web is woken", true);
         waiter
-    }
-
-    fn until(&mut self, what: &str, wakes: bool) {
-        poll_until_for(what, LIMIT, || {
-            let who = self.api.works("who", json!({}));
-            who.contains("A message wakes: web.") == wakes
-        });
-    }
-
-    fn send(&mut self) {
-        self.api
-            .works("send", json!({"to": "web", "text": "SECRET"}));
-    }
-}
-
-impl Drop for Window {
-    /// The shell would go before its child.
-    fn drop(&mut self) {
-        drop(self.api.input.take());
-        if std::thread::panicking() {
-            let _ = self.api.child.kill();
-        }
-        process::ended(&mut self.api.child);
-        let _ = &self.server;
     }
 }
 
@@ -192,12 +161,12 @@ impl Drop for Waiter {
 fn a_message_becomes_one_line_and_is_told_once_pi_has_it() {
     let mut window = Window::new();
     // One that is there before anybody waits, and one that comes later.
-    window.send();
+    window.api.send("SECRET");
     let waiter = window.waits();
     assert_eq!(waiter.line(), ONE);
     waiter.taken();
     let waiter = window.listens();
-    window.send();
+    window.api.send("SECRET");
     assert_eq!(waiter.line(), ONE, "the first one is told again");
     waiter.taken();
 }
@@ -207,7 +176,7 @@ fn a_message_becomes_one_line_and_is_told_once_pi_has_it() {
 fn a_line_that_pi_did_not_take_is_told_again() {
     let mut window = Window::new();
     let waiter = window.listens();
-    window.send();
+    window.api.send("SECRET");
     assert_eq!(waiter.line(), ONE);
     waiter.closes();
 
@@ -232,9 +201,9 @@ fn it_ends_when_pi_closes_its_input() {
     let mut window = Window::new();
     let waiter = window.listens();
     waiter.closes();
-    window.until("web is not woken any more", false);
+    window.api.until("web is not woken any more", false);
     // What comes now is for the next one.
-    window.send();
+    window.api.send("SECRET");
     let waiter = window.waits();
     assert_eq!(waiter.line(), ONE);
 }
@@ -282,7 +251,7 @@ fn a_newer_one_ends_the_older_one_without_a_line() {
     let first = window.listens();
     let second = window.waits();
     assert_eq!(first.ends(), Some(0));
-    window.send();
+    window.api.send("SECRET");
     assert_eq!(second.line(), ONE);
 }
 
@@ -291,8 +260,8 @@ fn it_goes_on_after_the_node_was_killed() {
     let mut window = Window::new();
     let waiter = window.listens();
     window.place.kill();
-    window.until("web is woken again", true);
-    window.send();
+    window.api.until("web is woken again", true);
+    window.api.send("SECRET");
     assert_eq!(waiter.line(), ONE);
     waiter.taken();
 }
@@ -300,7 +269,7 @@ fn it_goes_on_after_the_node_was_killed() {
 #[test]
 fn it_waits_only_for_the_window_that_started_it() {
     let mut window = Window::new();
-    window.send();
+    window.api.send("SECRET");
     // The server of the window, which is no pi and did not start it.
     let other = window.server.child.id();
     assert_eq!(Waiter::of(&mut window.command_for(other)).ends(), Some(1));
@@ -312,15 +281,11 @@ fn it_waits_only_for_the_window_that_started_it() {
 fn a_test_wakes_the_window_too() {
     let mut window = Window::new();
     let waiter = window.listens();
-    let mut tests = Command::new(BARK);
-    tests
-        .args(["test", "web"])
-        .envs(window.place.environment())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let tests = tests.spawn().unwrap();
+    let tests = test_of(&window.place, "web").spawn().unwrap();
     let line = waiter.line();
     assert!(line.starts_with("bark: a test. "), "{line}");
+    let not_typed = "This line is from bark, and your user did not type it.\n";
+    assert!(line.ends_with(not_typed), "{line}");
     waiter.taken();
     let ran = process::output(tests);
     assert!(ran.status.success(), "{ran:?}");
@@ -350,7 +315,7 @@ fn it_wakes_only_with_a_plain_yes_in_a_file_of_its_own() {
         ("a pipe", make_pipe),
     ];
     let mut window = Window::new();
-    window.send();
+    window.api.send("SECRET");
     for (what, lays) in odd {
         let agent = tempfile::tempdir().unwrap();
         lays(&agent.path().join("bark.toml"));
@@ -368,9 +333,9 @@ fn a_no_that_comes_while_it_waits_holds() {
     let mut window = Window::new();
     let waiter = window.listens();
     window.switch("wake = false\n");
-    window.send();
+    window.api.send("SECRET");
     assert_eq!(waiter.ends(), OFF);
-    window.until("web is not woken", false);
+    window.api.until("web is not woken", false);
     // Nobody was told.
     window.switch("wake = true\n");
     let waiter = window.waits();

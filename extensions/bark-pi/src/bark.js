@@ -5,13 +5,14 @@
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 
 const BARK = "/the/path/of/bark";
 
 // How `bark-pi wait` ends when waking is turned off.
 const OFF = 3;
 // In milliseconds. pi may still be about to send a prompt that it was started with, or that somebody has just typed.
-// It refuses that one if a turn of bark's comes before it, so bark's line waits.
+// It refuses that one if a turn of bark's comes before it, so bark waits.
 const FIRST = 1_000;
 const TYPED = 10_000;
 // Until it looks again whether the window is idle.
@@ -53,7 +54,7 @@ export default function (pi) {
     }
   };
 
-  const wait = (first = 0) => {
+  const wait = () => {
     end();
     if (ctx?.mode !== "tui") return;
     try {
@@ -64,12 +65,9 @@ export default function (pi) {
       if (id) args.push("--conversation", id);
       const own = spawn(program, args, { stdio: ["pipe", "pipe", "ignore"] });
       waiter = own;
-      let said = "";
-      own.stdout.setEncoding("utf8").on("data", (part) => {
-        said += part;
-        // It says one line, and maybe only when it has been ended already.
-        if (own !== waiter || !said.includes("\n")) return;
-        timer = setTimeout(tell, first, said.slice(0, said.indexOf("\n")));
+      // It says one line, and maybe only when it has been ended already.
+      createInterface({ input: own.stdout }).once("line", (line) => {
+        if (own === waiter) tell(line);
       });
       const ended = (code) => {
         if (own !== waiter) return;
@@ -100,7 +98,8 @@ export default function (pi) {
       },
       exposure: "direct",
     });
-    wait(FIRST);
+    end();
+    timer = setTimeout(wait, FIRST);
   });
   pi.on("input", (_event, now) => {
     if (now.isIdle()) typed = Date.now();
@@ -110,10 +109,7 @@ export default function (pi) {
     typed = 0;
     end();
   });
-  pi.on("agent_settled", (_event, now) => {
-    ctx = now;
-    wait();
-  });
+  pi.on("agent_settled", wait);
   pi.on("session_shutdown", () => {
     ctx = undefined;
     end();

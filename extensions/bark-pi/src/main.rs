@@ -7,6 +7,7 @@ mod script;
 mod setup;
 mod wait;
 
+use std::error::Error;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -68,9 +69,17 @@ fn main() -> ExitCode {
             return ExitCode::from(u8::from(error.use_stderr()));
         }
     };
-    let said = match command {
-        Command::State => Ok((setup::state(bark.as_deref()), 0)),
-        Command::Setup { no_wake: true, .. } => setup::turn_off(),
+    // `setup` alone says with how it ends what `--write` would do.
+    let say = |(said, code): (String, u8)| {
+        let _ = io::stdout().write_all(said.as_bytes());
+        ExitCode::from(code)
+    };
+    let ended: Result<ExitCode, Box<dyn Error>> = match command {
+        Command::State => Ok(say((setup::state(bark.as_deref()), 0))),
+        // It does nothing else, so neither pi nor a bark has to be there.
+        Command::Setup { no_wake: true, .. } => setup::switch()
+            .map_err(Into::into)
+            .and_then(|switch| Ok(say((switch.turn_off()?, 0)))),
         Command::Setup {
             write,
             remove,
@@ -82,30 +91,18 @@ fn main() -> ExitCode {
                 (_, true) => Change::Remove,
                 _ => Change::Show,
             };
-            setup::setup(change, bark.as_deref())
+            let done = setup::setup(change, bark.as_deref());
+            done.map(say).map_err(Into::into)
         }
         Command::Wait {
             session,
             conversation,
-        } => {
-            let waited = setup::named_or_beside(bark.as_deref())
-                .map_err(Into::into)
-                .and_then(|bark| wait::wait(bark.as_ref(), session, conversation));
-            return waited.unwrap_or_else(|error| {
-                let _ = writeln!(io::stderr(), "bark: {error}");
-                ExitCode::FAILURE
-            });
-        }
+        } => setup::named_or_beside(bark.as_deref())
+            .map_err(Into::into)
+            .and_then(|bark| wait::wait(bark.as_ref(), session, conversation)),
     };
-    match said {
-        // `setup` alone says with how it ends what `--write` would do.
-        Ok((said, code)) => {
-            let _ = io::stdout().write_all(said.as_bytes());
-            ExitCode::from(code)
-        }
-        Err(error) => {
-            let _ = writeln!(io::stderr(), "bark: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    ended.unwrap_or_else(|error| {
+        let _ = writeln!(io::stderr(), "bark: {error}");
+        ExitCode::FAILURE
+    })
 }

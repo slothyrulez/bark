@@ -48,6 +48,7 @@ const NO_PI: &str = "bark finds no pi: `pi` is not on the PATH.";
 const PI: Agent = Agent {
     name: "pi",
     word: "pi",
+    session: "window of pi",
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -89,17 +90,6 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
     }
 }
 
-/// Turns waking off and does nothing else, so neither pi nor a bark has to be there. Then says how it stands.
-pub fn turn_off() -> Result<(String, u8), String> {
-    let switch = switch()?;
-    let is_ours = switch.turn_off().map_err(|error| error.to_string())?;
-    let mut said = waking(&switch, false);
-    if !is_ours {
-        said += "That file stays as it is.\n";
-    }
-    Ok((said, 0))
-}
-
 /// Whether bark may wake a window of the pi that keeps its settings where this program finds them.
 pub fn switch() -> Result<Switch, String> {
     Ok(Switch::of(PI, &folder()?))
@@ -107,22 +97,12 @@ pub fn switch() -> Result<Switch, String> {
 
 /// Whether bark wakes a window, and what is missing if it would.
 fn waking(switch: &Switch, is_off: bool) -> String {
-    let file = switch.shown();
     match switch.stands() {
-        Waking::On if is_off => {
-            format!(
-                "Waking is turned on, in {file}. bark is turned off in pi, so no window is woken.\n"
-            )
-        }
-        Waking::On => format!(
-            "bark wakes an idle window of pi when mail comes for it. Each time is a turn on your account. `bark-pi \
-            setup --write --no-wake` turns that off, in {file}.\n"
+        Waking::On if is_off => format!(
+            "Waking is turned on, in {}. bark is turned off in pi, so no window is woken.\n",
+            switch.shown()
         ),
-        Waking::Off => format!(
-            "bark does not wake a window of pi: it sees its mail when it calls `inbox`. `bark-pi setup --write \
-            --wake` turns that on, in {file}.\n"
-        ),
-        Waking::Odd(why) => format!("bark does not wake a window of pi: {file} {why}.\n"),
+        stands => switch.means(&stands),
     }
 }
 
@@ -181,11 +161,7 @@ pub fn state(bark: Option<&Path>) -> String {
             format!("{}{off}", starts(&entry.command))
         }
     };
-    let waking = match files.switch.stands() {
-        Waking::On => "on",
-        Waking::Off => "off",
-        Waking::Odd(_) => "not understood",
-    };
+    let waking = files.switch.stands().word();
     format!("agent: {agent}\nFile: {file}\nServer in the settings: {server}\nWaking: {waking}\n")
 }
 
@@ -215,14 +191,17 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     let mut left = Vec::new();
     // What is to say when all went well.
     let mut said = String::new();
-    // Then bark does not know what else it did.
-    let mut pi_ran = false;
+    // Also when pi has run: then bark does not know what else it did.
+    let mut may_have_changed = false;
 
-    // What became of the switch, and what is to say of a no only where there is something else to say.
-    let (mut switched, mut no) = (String::new(), String::new());
+    // What is to say of a no to waking, only where there is something else to say.
+    let mut no = String::new();
     match files.switch.remove() {
         Ok(Removed::Nothing) => {}
-        Ok(Removed::Said(text)) => switched = text,
+        Ok(Removed::Said(text)) => {
+            said = text;
+            may_have_changed = true;
+        }
         Ok(Removed::No(text)) => no = text,
         Err(error) => left.push(error.to_string()),
     }
@@ -240,7 +219,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         )),
         Ok(Server::Bark(entry)) => {
             let (lead, server) = through_pi(&files.servers);
-            pi_ran = true;
+            may_have_changed = true;
             match server {
                 Ok(Server::Missing | Server::Foreign(_)) => {
                     out.push("The server is out");
@@ -279,11 +258,10 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
 
     if !left.is_empty() {
         let out = match out.as_slice() {
-            [] if pi_ran || !switched.is_empty() => String::new(),
+            [] if may_have_changed => String::new(),
             [] => ". Nothing changed".into(),
             out => format!(". {}", out.join(". ")),
         };
-        let said = format!("{switched}{said}");
         let said = match said.trim_end() {
             "" => String::new(),
             said => format!(". {}", said.replace('\n', " ")),
@@ -292,12 +270,11 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     }
     if !out.is_empty() {
         let gone = "bark is no longer in pi. A window that is open now keeps it until `/reload`, `/new` or its end.";
-        return Ok((format!("{gone}\n{switched}{said}{no}"), 0));
+        return Ok((format!("{gone}\n{said}{no}"), 0));
     }
     if has_pi {
-        return Ok((format!("bark is not in pi.\n{switched}{said}{no}"), 0));
+        return Ok((format!("bark is not in pi.\n{said}{no}"), 0));
     }
-    let said = format!("{switched}{said}");
     // bark does not show what is said with a 4.
     let code = if said.is_empty() { NOT_INSTALLED } else { 0 };
     let none = format!("{NO_PI} Nothing of bark is in its settings.\n{said}");
@@ -310,8 +287,6 @@ struct Files {
     script: PathBuf,
     /// bark's own, whether it wakes.
     switch: Switch,
-    /// pi has made that folder.
-    has_folder: bool,
 }
 
 impl Files {
@@ -321,7 +296,6 @@ impl Files {
             servers: folder.join("mcp.json"),
             script: folder.join("extensions/bark.js"),
             switch: Switch::of(PI, &folder),
-            has_folder: folder.is_dir(),
         })
     }
 }
@@ -644,21 +618,12 @@ impl Plan {
         Ok((plan, 0))
     }
 
-    /// What a yes to the plan costs, and how to have it off. Where pi has no folder yet there is no place for a no.
     fn will_wake(&self) -> String {
         let switch = &self.files.switch;
-        if !switch.is_unsaid() && switch.stands() != Waking::On {
-            return waking(switch, false);
+        match switch.stays_off() {
+            true => waking(switch, false),
+            false => switch.will_wake(),
         }
-        let when = match self.files.has_folder {
-            true => "now or later",
-            false => "once bark is in pi",
-        };
-        format!(
-            "bark will then wake an idle window of pi when mail comes for it. Each time is a turn on your account. \
-            `bark-pi setup --write --no-wake` turns that off, {when}, in {}.\n",
-            switch.shown()
-        )
     }
 
     /// The file first. Until pi has taken the entry out, a session that starts has bark by the entry, and after that
@@ -669,18 +634,14 @@ impl Plan {
         if wake && let Some(why) = switch.stays() {
             return Err(format!("{} {why}{NOTHING}", switch.shown()));
         }
-        let turn = || match wake {
-            true => switch.turn(true),
-            false => switch.turn_on_if_unsaid(),
-        };
         if self.is_done() {
+            let mut again = "";
             if wake {
-                turn().map_err(|error| error.to_string())?;
+                switch.turn(true).map_err(|error| error.to_string())?;
+                if !self.is_off() {
+                    again = AFTER_ITS_TURN;
+                }
             }
-            let again = match wake && !self.is_off() {
-                true => AFTER_ITS_TURN,
-                false => "",
-            };
             return Ok(format!("{}{again}", self.already()));
         }
         if found().is_none() {
@@ -734,7 +695,11 @@ impl Plan {
                 "{why}{gone}. So bark is not in pi: run `bark setup pi --write` again"
             ));
         }
-        turn().map_err(|error| format!("bark is in pi, but wakes no window: {error}"))?;
+        let turned = match wake {
+            true => switch.turn(true),
+            false => switch.turn_on_if_unsaid(),
+        };
+        turned.map_err(|error| format!("bark is in pi, but wakes no window: {error}"))?;
         said += &waking(switch, false);
         if self.is_in() && switch.stands() == Waking::On {
             said += AFTER_ITS_TURN;

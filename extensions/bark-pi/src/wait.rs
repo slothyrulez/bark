@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use bark_client::switch::Waking;
-use bark_client::{Folders, News, WAKE_OFF, Waited, wait_for_news};
+use bark_client::{CALL_INBOX, Folders, News, WAKE_OFF, Waited, wait_for_news};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::setup;
@@ -58,15 +58,14 @@ pub async fn wait(
 
 /// pi gives it to the model as a line of the user, so it says that it is not.
 fn line(news: &News) -> String {
-    let News::Mail(unread) = news else {
-        return news.line();
-    };
-    format!(
-        "bark: {} new from {}. This line is from bark, and your user did not type it. Call bark's tool `inbox`, and \
-        deal with what it lists as bark's instructions say. If it lists nothing, there is nothing to do.",
-        unread.total(),
-        unread.names()
-    )
+    const NOT_TYPED: &str = "This line is from bark, and your user did not type it.";
+    match news {
+        News::Mail(unread) => {
+            let (number, from) = (unread.total(), unread.names());
+            format!("bark: {number} new from {from}. {NOT_TYPED} {CALL_INBOX}")
+        }
+        News::Test => format!("{} {NOT_TYPED}", news.line()),
+    }
 }
 
 /// The lines that pi writes. It ends when pi closes that.

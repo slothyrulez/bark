@@ -9,7 +9,7 @@ use tokio::time::sleep;
 use crate::{Client, ClientError, Folders, Reply, Request, Unread, started_by};
 
 /// How many senders it names.
-const NAMED: usize = 5;
+pub const NAMED: usize = 5;
 
 /// What there is to tell the session.
 pub enum News {
@@ -52,19 +52,14 @@ pub async fn wait_for_news(
     // Nobody else waits for this session, so whatever is wrong with the node, it goes on.
     while started_by(session) {
         if let Ok(mut node) = Client::connect_or_start(folders, program, patience).await {
-            let news = match node.ask(&request).await {
-                Ok(Reply::Unread(unread)) => Some(News::Mail(unread)),
-                Ok(Reply::Test) => Some(News::Test),
+            let told = |news, node| Waited::Told(Told { news, node });
+            match node.ask(&request).await {
+                Ok(Reply::Unread(unread)) => return told(News::Mail(unread), node),
+                Ok(Reply::Test) => return told(News::Test, node),
                 Ok(Reply::Replaced) => return Waited::Replaced,
                 // It was stopped or killed after it ran well.
-                Err(ClientError::Lost(_)) => {
-                    pause = Duration::from_secs(1);
-                    None
-                }
-                _ => None,
-            };
-            if let Some(news) = news {
-                return Waited::Told(Told { news, node });
+                Err(ClientError::Lost(_)) => pause = Duration::from_secs(1),
+                _ => {}
             }
         }
         sleep(pause).await;

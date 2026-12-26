@@ -7,16 +7,13 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use bark_client::{
-    Change, Client, ClientError, Folders, MachineName, Reply, Request, WENT_ON, Waited, unexpected,
-    wait_for_news,
+    Change, Client, ClientError, Folders, MachineName, NAMED, Reply, Request, WENT_ON, Waited,
+    unexpected, wait_for_news,
 };
 
 use crate::PATIENCE;
 
 const WAKE: u8 = 2;
-
-/// How many senders it names.
-const NAMED: usize = 5;
 
 /// Whether somebody uses this session. `claude -p` would not end before a hook that waits does, and
 /// others that nobody has tried may do the same.

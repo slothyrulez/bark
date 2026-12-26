@@ -21,7 +21,7 @@ pub use ask::{
     WOULD_WAKE_PATIENCE, ask, ask_while, state_fits, tell,
 };
 pub use client::{Client, ClientError, launch};
-pub use files::{NotRead, read_file, same_file, same_program};
+pub use files::{NoTable, NotRead, read_file, same_file, same_program, table};
 pub use folders::{Exposed, FolderError, Folders, open_private, runtime_in};
 pub use local::{
     ALREADY_RUNNING, Elsewhere, History, LinkState, Machine, Missed, NOT_KNOWN, Outcome,
@@ -33,8 +33,8 @@ pub use version::{
     CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, WAKE_NOT_YET, WAKE_OFF, is_uuid,
     is_version,
 };
-pub use wait::{News, Told, Waited, wait_for_news};
-pub use words::{WENT_ON, unexpected};
+pub use wait::{NAMED, News, Told, Waited, wait_for_news};
+pub use words::{CALL_INBOX, WENT_ON, unexpected};
 
 // Parts of requests and replies.
 pub use bark_proto::{
