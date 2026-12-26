@@ -24,6 +24,7 @@ use serde_json::json;
 use tokio::sync::Mutex;
 
 use super::arrival::settle;
+use super::look_up::look_up;
 use super::shown::{clean, without_tags};
 use super::{Failure, RECONNECT, Said, Session, failed, only_reads};
 use crate::agents;
@@ -114,6 +115,8 @@ struct Inbox {
     /// To list more: the `next` of the call before.
     #[serde(default)]
     after: i64,
+    /// The id of a message that you sent, to hear what became of it. Then nothing is listed.
+    sent: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -153,9 +156,12 @@ impl Server {
     #[tool(meta = upfront(), annotations(read_only_hint = true, open_world_hint = false))]
     async fn inbox(
         &self,
-        Parameters(Inbox { after }): Parameters<Inbox>,
+        Parameters(Inbox { after, sent }): Parameters<Inbox>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
+        if let Some(sent) = sent {
+            return self.result(self.try_sent(&sent, after, &context).await);
+        }
         self.result(match self.ask(&Request::Inbox { after }, &context).await {
             Ok(Reply::Inbox {
                 machine,
@@ -387,6 +393,27 @@ impl Server {
         tokio::select! {
             away = settle(&folders, to, outcomes) => away,
             () = context.ct.cancelled() => HashSet::new(),
+        }
+    }
+
+    async fn try_sent(
+        &self,
+        sent: &str,
+        after: i64,
+        context: &RequestContext<RoleServer>,
+    ) -> Answer {
+        if after != 0 {
+            return Err("Nothing was done: `sent` lists nothing, so not with `after`.".into());
+        }
+        let id = id(sent)?;
+        let name = match self.ask(&Request::Who, context).await {
+            Ok(Reply::Who { name, .. }) => name,
+            other => return Err(unexpected(other)),
+        };
+        let folders = self.session.lock().await.folders.clone();
+        tokio::select! {
+            said = look_up(&folders, &name, id) => said,
+            () = context.ct.cancelled() => Err(Failure::Cancelled.to_string()),
         }
     }
 

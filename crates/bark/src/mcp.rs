@@ -16,6 +16,7 @@ use crate::background::{self, window};
 use crate::claude::{conversation, is_interactive};
 
 mod arrival;
+mod look_up;
 mod shown;
 mod tools;
 
