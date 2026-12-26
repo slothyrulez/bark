@@ -44,6 +44,18 @@ struct Cli {
     command: Command,
 }
 
+const JOIN_HELP: &str = "\
+{about}
+
+{usage-heading} {usage}
+
+Arguments:
+  [CODE]   What `bark invite` shows on the other machine. Without it, it is asked for, or read from the input: so it does not stay in the history of the shell
+  <LABEL>  What the other machine is called here
+
+Options:
+{options}";
+
 #[derive(Subcommand)]
 enum Command {
     /// Run the node, which keeps and delivers the messages. Sessions start it when they need it.
@@ -72,13 +84,11 @@ enum Command {
         label: MachineName,
     },
     /// Pair with the machine that showed the code.
-    #[command(override_usage = "bark join [CODE] <LABEL>")]
+    // For clap both words may be missing: it has no rule for a first one that may, which also holds after a `--`.
+    // So its own list would say that the name may be left out.
+    #[command(override_usage = "bark join [CODE] <LABEL>", help_template = JOIN_HELP)]
     Join {
-        /// What `bark invite` shows on the other machine. Without it, it is asked for, or read from the input: so it
-        /// does not stay in the history of the shell.
-        // For clap both may be missing: it has no rule for a first word that may, which also holds after a `--`.
         code: Option<String>,
-        /// What the other machine is called here.
         // As text: clap would repeat what is no `MachineName`, and that may be the code.
         label: Option<String>,
     },
@@ -151,7 +161,7 @@ fn main() -> ExitCode {
         Ok(Cli { command }) => command,
         Err(error) => {
             // clap repeats what it does not understand.
-            if error.use_stderr() && pair::was_given_a_code() {
+            if error.use_stderr() && !pair::given().is_empty() {
                 let _ = writeln!(io::stderr(), "bark: {}", pair::MISPLACED);
             } else {
                 let _ = error.print();
@@ -206,7 +216,7 @@ fn main() -> ExitCode {
         Err(error) => {
             let said = error.to_string();
             // Such as one that repeats the name that it does not find.
-            let said = match pair::was_given_a_code() && pair::holds_code(&said) {
+            let said = match pair::given().iter().any(|part| said.contains(part)) {
                 true => pair::MISPLACED,
                 false => &said,
             };

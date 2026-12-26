@@ -5,6 +5,7 @@ mod server;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::symlink;
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
 
 use bark_testkit::network::own_address;
@@ -256,6 +257,9 @@ fn no_error_of_join_says_the_code() {
     // Shorter than a real one: the node would try for a while to reach the machine in it.
     let code = format!("bark1_{}", "Zebra9_-".repeat(10));
     let line = format!("{code}\n");
+    // As it is copied from a narrow terminal. No part of it is longer than a name may be.
+    let (start, end) = code.split_at(50);
+    let broken = format!("{start}\n{end}");
     let other = machine();
     let cases: &[(&[&str], &str)] = &[
         (&["join", &code], ""),
@@ -268,6 +272,12 @@ fn no_error_of_join_says_the_code() {
         (&["invite", &code], ""),
         (&["setup", &code], ""),
         (&["test", &code], ""),
+        (&["join", &broken], ""),
+        (&["join", &broken, "desk", "more"], ""),
+        (&["setup", &broken], ""),
+        (&["test", &broken], ""),
+        (&["test", start, end], ""),
+        (&["join", start, end, "desk"], ""),
         (&["join", "desk"], &line),
         (&["join", "Desk"], &line),
         // Neither is one line with a code.
@@ -289,6 +299,78 @@ fn no_error_of_join_says_the_code() {
     // That is no error.
     let help = works(&other, &["join", &code, "--help"]);
     assert!(help.contains("Usage: bark join [CODE] <LABEL>"), "{help}");
+}
+
+/// It has to be there, unlike the code.
+#[test]
+fn the_help_of_join_says_everywhere_that_the_name_is_needed() {
+    for flag in ["-h", "--help"] {
+        let help = works(&Place::new(), &["join", flag]);
+        assert!(!help.contains("[LABEL]"), "{help}");
+        for (word, what) in [
+            ("[CODE]", "What `bark invite` shows"),
+            ("<LABEL>", "What the other machine is called here"),
+        ] {
+            let mut lines = help.lines().map(str::trim_start);
+            let line = lines.find_map(|line| line.strip_prefix(word)).unwrap();
+            assert!(line.trim_start().starts_with(what), "{help}");
+        }
+        assert!(help.contains("-h, --help"), "{help}");
+    }
+}
+
+/// Only the length tells them apart.
+#[test]
+fn a_name_that_starts_like_a_code_is_a_name() {
+    let other = machine();
+    // This starts the node too, which knows the names.
+    let code = invite(&other, "laptop").code.clone();
+    assert_eq!(code.len(), 94, "a name can be as long");
+    let longest = format!("bark1_{}", "x".repeat(58));
+    for name in ["bark1_fix", "my-bark1_fix", &longest] {
+        let said = fails(&other, &["test", name]);
+        assert!(!said.contains("does not take a code"), "{said}");
+        assert!(said.contains(name), "{said}");
+        // The node says that of the code, so the name was a name.
+        for args in [["join", name].as_slice(), &["join", "bark-code", name]] {
+            let said = joins(&other, args, b"bark-code\n");
+            let said = String::from_utf8(said.stderr).unwrap();
+            assert!(said.contains("not a whole code"), "{args:?}: {said}");
+        }
+    }
+}
+
+/// A folder may be called anything.
+#[test]
+fn the_path_of_the_program_is_no_code() {
+    let place = Place::new();
+    let folder = place.folders.data.join(format!("bark1_{}", "x".repeat(90)));
+    fs::create_dir_all(&folder).unwrap();
+    let bark = folder.join("bark");
+    symlink(BARK, &bark).unwrap();
+    let mut command = Command::new(bark);
+    let ran = process::run(command.arg("nonsense").envs(place.environment()));
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(said.contains("'nonsense'"), "{said}");
+}
+
+/// Such as over ssh without a terminal: nothing would say that it waits.
+#[test]
+fn join_says_after_a_moment_that_it_reads_the_code_from_the_input() {
+    let other = machine();
+    let mut command = command(&other, &["join", "desk"]);
+    command.stdin(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut says = BufReader::new(child.stderr.take().unwrap());
+    let mut said = String::new();
+    says.read_line(&mut said).unwrap();
+    assert_eq!(said, "Reading the code from the input.\n");
+    input.write_all(b"bark-code\n").unwrap();
+    says.read_to_string(&mut said).unwrap();
+    assert!(said.contains("not a whole code"), "{said}");
+    assert_eq!(said.matches("Reading").count(), 1, "{said}");
+    assert_eq!(child.wait().unwrap().code(), Some(1));
 }
 
 /// The two forms, also after the sign that no option follows.
