@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use bark_client::shown::{self, path, said, visible};
 use bark_client::{
-    ASK_SLACK, Client, Folders, NOT_INSTALLED, NOTHING_TO_DO, STATE_PATIENCE, Unanswered, ask,
-    is_version, on_path,
+    Client, Folders, NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, Unanswered, ask,
+    is_version, on_path, read_file, same_program, state_fits,
 };
 use serde_json::{Map, Value, json};
 
@@ -20,10 +20,14 @@ use crate::PATIENCE;
 
 /// In seconds, 7 days. Claude Code ends a hook after that.
 const WAIT: u32 = 604_800;
-/// How long Claude Code may need to say its version, for `state`. bark does not wait longer than
-/// `STATE_PATIENCE` for all of `state`, so a change that goes over it does not build.
+/// How long Claude Code may need to say its version, for `state`: its one question. A change that takes
+/// `state` over its time does not build. What is left of that time is for reading the two files.
 const AGENT: Duration = Duration::from_secs(5);
-const _: () = assert!((AGENT.as_millis() + ASK_SLACK.as_millis()) < STATE_PATIENCE.as_millis());
+const _: () = assert!(state_fits(&[AGENT]));
+/// More than Claude Code ever keeps in one of its files. A longer one is not read, not even its start.
+const LONGEST: u64 = 64 * 1024 * 1024;
+/// What `state` says of a file that is longer than it reads.
+const TOO_LONG: &str = "not looked at, the file is too long";
 
 const ADD: [&str; 6] = ["mcp", "add", "--scope", "user", "bark", "--"];
 const REMOVE: [&str; 5] = ["mcp", "remove", "--scope", "user", "bark"];
@@ -73,6 +77,7 @@ fn stands(change: Change, program: &Path) -> Result<Stands<'_>> {
         let program = said(program, true);
         return Err(format!("{program} must have the name `bark`, so nothing changed").into());
     }
+    // By the text: `setup` writes the path that it was given, and says so when another one is there.
     let server = server(&servers, program)?;
     let hooks = match change {
         Change::Remove => Vec::new(),
@@ -284,19 +289,41 @@ pub fn state(program: &Path) -> Vec<String> {
         return lines;
     };
     let program = program.to_string_lossy();
-    let server = match server(&servers, &program) {
+    // Each file is read once, and less of it than `setup` reads: a report has little time.
+    let read = |file: &Path| read_at_most(file, STATE_READS).map(Option::unwrap_or_default);
+    let server = read(&servers).and_then(|all| Ok(server_in(&all, &servers, &program)?));
+    let server = match server {
         Ok(Server::Missing) => "missing",
+        // For `setup` it is another one, by its text. But a report says how things are, and a link to this
+        // bark starts it.
+        Ok(Server::Old { command, .. }) if same_program(&command, &program) => {
+            "starts this bark, by another path"
+        }
         Ok(Server::Old { .. }) => "starts another bark than this one",
         Ok(Server::Current) => "starts this bark",
-        Err(_) => "not understood",
+        Err(Unread::TooLong) => TOO_LONG,
+        Err(Unread::Other(_)) => "not understood",
     };
-    let hooks = match changed(&settings, &hooks(&program)) {
-        Ok(None) => "as `bark setup` makes them",
-        Ok(Some(_)) => "not as `bark setup` makes them",
-        Err(_) => "not understood",
+    let all = read(&settings);
+    let off = all.as_ref().is_ok_and(is_off);
+    let hooks = all.and_then(|all| {
+        // The settings may name this bark by another path, in their first hook of bark. Then they are as
+        // `bark setup` makes them for that one.
+        let named = all_hooks(&all).find_map(bark_of);
+        let named = named.filter(|named| same_program(named, &program));
+        let named = named.as_deref().unwrap_or(&program);
+        let changed = with_hooks(all, &settings, &hooks(named))?;
+        Ok((changed.is_none(), named == program))
+    });
+    let hooks = match hooks {
+        Ok((true, true)) => "as `bark setup` makes them",
+        Ok((true, false)) => "as `bark setup` makes them, by another path",
+        Ok((false, _)) => "not as `bark setup` makes them",
+        Err(Unread::TooLong) => TOO_LONG,
+        Err(Unread::Other(_)) => "not understood",
     };
     lines.extend([format!("Server: {server}"), format!("Hooks: {hooks}")]);
-    if read(&settings).is_ok_and(|all| is_off(&all.unwrap_or_default())) {
+    if off {
         lines.push("All hooks are turned off (`disableAllHooks`).".into());
     }
     lines
@@ -414,29 +441,38 @@ fn is_bark(path: &str) -> bool {
 
 /// Whether the hook runs bark and nothing else. The user may have made a longer command of it.
 fn is_own(hook: &Value) -> bool {
+    bark_of(hook).is_some()
+}
+
+/// The path of bark in a hook that runs bark and nothing else.
+fn bark_of(hook: &Value) -> Option<String> {
     let command = hook["command"].as_str().unwrap_or_default();
     let program = command
         .strip_suffix(" hook wait")
-        .or_else(|| command.strip_suffix(" hook unread"));
-    program.is_some_and(|program| {
-        let inner = program
-            .strip_prefix('\'')
-            .and_then(|rest| rest.strip_suffix('\''));
-        let path = inner.map_or_else(|| program.into(), |inner| inner.replace(r"'\''", "'"));
-        is_bark(&path) && quoted(&path) == program
-    })
+        .or_else(|| command.strip_suffix(" hook unread"))?;
+    let inner = program
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''));
+    let path = inner.map_or_else(|| program.into(), |inner| inner.replace(r"'\''", "'"));
+    (is_bark(&path) && quoted(&path) == program).then_some(path)
+}
+
+/// Every hook of the events that bark uses, whoever wrote it.
+fn all_hooks(settings: &Object) -> impl Iterator<Item = &Value> {
+    let events = settings.get("hooks");
+    let groups = EVENTS
+        .iter()
+        .filter_map(move |event| events?[*event].as_array());
+    let hooks = groups
+        .flatten()
+        .filter_map(|group| group["hooks"].as_array());
+    hooks.flatten()
 }
 
 /// Names the hooks that run bark in some other way, which stay as they are.
 fn similar(settings: &Path) -> Result<String> {
-    let settings = Value::Object(read(settings)?.unwrap_or_default());
-    let groups = EVENTS
-        .iter()
-        .filter_map(|event| settings["hooks"][event].as_array());
-    let hooks = groups
-        .flatten()
-        .filter_map(|group| group["hooks"].as_array());
-    let similar = hooks.flatten().filter(|hook| !is_own(hook));
+    let settings = read(settings)?.unwrap_or_default();
+    let similar = all_hooks(&settings).filter(|hook| !is_own(hook));
     let commands = similar.filter_map(|hook| hook["command"].as_str());
     Ok(commands
         .filter(|command| command.contains("bark hook ") || command.contains("bark\" hook "))
@@ -448,9 +484,14 @@ fn similar(settings: &Path) -> Result<String> {
         .collect())
 }
 
+/// `program` is the path of the bark that asks. By the text: `setup` writes the path that it was given.
 fn server(file: &Path, program: &str) -> Result<Server> {
+    server_in(&read(file)?.unwrap_or_default(), file, program)
+}
+
+/// The same, for what the file was read to hold.
+fn server_in(all: &Object, file: &Path, program: &str) -> Result<Server> {
     let odd = || format!("{} is not as expected, so nothing changed", path(file));
-    let all = read(file)?.unwrap_or_default();
     let servers = match all.get("mcpServers") {
         None => return Ok(Server::Missing),
         Some(servers) => servers.as_object().ok_or_else(odd)?,
@@ -493,16 +534,48 @@ fn own(entry: &Value) -> Vec<String> {
     names
 }
 
+/// What a file of Claude Code holds, or nothing where there is no such file. Only a file is read, and only as
+/// far as such a file is ever long: a pipe under that name would never end, and a start of a file is not what
+/// it holds.
 fn read(file: &Path) -> Result<Option<Object>> {
-    let text = match fs::read(file) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !file.is_symlink() => {
-            return Ok(None);
+    read_at_most(file, LONGEST).map_err(|unread| match unread {
+        Unread::TooLong => {
+            let file = path(file);
+            format!("{file} is left alone: it is too long for a file of Claude Code").into()
         }
-        text => text.map_err(|error| format!("{}: {error}", path(file)))?,
+        Unread::Other(why) => why,
+    })
+}
+
+/// Why a file of Claude Code says nothing: it is longer than was asked for, or anything else, in words for
+/// `setup`.
+enum Unread {
+    TooLong,
+    Other(Box<dyn std::error::Error>),
+}
+
+impl From<Box<dyn std::error::Error>> for Unread {
+    fn from(why: Box<dyn std::error::Error>) -> Self {
+        Self::Other(why)
+    }
+}
+
+/// The same, of a file that has at most so many bytes.
+fn read_at_most(file: &Path, most: u64) -> std::result::Result<Option<Object>, Unread> {
+    let why = match read_file(file, most) {
+        Ok(None) => return Ok(None),
+        Ok(Some(text)) => return Ok(Some(understood(file, &text)?)),
+        Err(NotRead::TooLong) => return Err(Unread::TooLong),
+        Err(NotRead::NotAFile) => " is left alone: it is not a file".to_owned(),
+        Err(NotRead::Failed(error)) => format!(": {error}"),
     };
+    Err(Unread::Other(format!("{}{why}", path(file)).into()))
+}
+
+fn understood(file: &Path, text: &[u8]) -> Result<Object> {
     // Only the place: what the parser says about a wrong value repeats that value. And no place where the
     // parser has none, as for a file that is empty or that is a list as a whole.
-    let object = serde_json::from_slice(&text).map_err(|error| {
+    let object = serde_json::from_slice(text).map_err(|error| {
         let place = match error.column() {
             0 => String::new(),
             column => format!(", at line {}, column {column}", error.line()),
@@ -512,18 +585,26 @@ fn read(file: &Path) -> Result<Option<Object>> {
             path(file)
         )
     })?;
-    Ok(Some(object))
+    Ok(object)
 }
 
 /// The settings with exactly these hooks of bark, or nothing if that is what they have.
 fn changed(file: &Path, wanted: &[(&str, Value)]) -> Result<Option<Changed>> {
+    with_hooks(read(file)?.unwrap_or_default(), file, wanted)
+}
+
+/// The same for settings that were read from this file already.
+fn with_hooks(
+    mut settings: Object,
+    file: &Path,
+    wanted: &[(&str, Value)],
+) -> Result<Option<Changed>> {
     let odd = || {
         format!(
             "{} is left alone: its hooks are not as expected",
             path(file)
         )
     };
-    let mut settings = read(file)?.unwrap_or_default();
     let empty = || Value::Object(Map::new());
     let events = settings.entry("hooks").or_insert_with(empty);
     let events = events.as_object_mut().ok_or_else(odd)?;

@@ -7,6 +7,8 @@
 <p align="center"><b>Your coding agents write to each other, like neighborhood dogs.<br>
 Securely, on one machine or between your machines.</b></p>
 
+<p align="center"><a href="https://slothyrulez.github.io/bark/">slothyrulez.github.io/bark</a></p>
+
 You tell one agent:
 
 > Ask **api** what /login returns now, and change our form to match.

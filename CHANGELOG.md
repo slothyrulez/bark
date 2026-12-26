@@ -27,8 +27,16 @@ that, so there is no way back to 0.2.0.
   2.1.7` is now `bark-claude, agent program: 2.1.7`, and the part `Claude Code` is the part `bark-claude`. A program with such a
   name that is no part of bark gets only `--version`, and a file that everybody can write is not started. For `--version`,
   `bark-claude` and `bark-codex` print a second line, `bark extension 1`, by which bark knows them
+- **`bark report` takes a link to this bark for this bark**: of a server or hooks that name it through a link, it says that they
+  are this bark's, `by another path`. `bark setup` still compares the path as it is written, and would replace it
+- **`bark-codex setup` says why it cannot use `config.toml`** when it looks there, before it replaces the entry of another bark or
+  to say who turned bark off: the file `is not a file`, `is too long for a file of Codex`, or `is not TOML`, also when it is not
+  UTF-8. It does not claim any more that the entry is not in such a file, and it does not wait for ever for a pipe under that name
+- **`bark report` reads at most 4 MiB of a file of Claude Code**, and says `not looked at, the file is too long` for a longer
+  one: such a file could take longer than a report waits. `bark setup` reads up to 64 MiB, and leaves a longer file alone
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
-  prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for
+  prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for. The inbox marks it
+- **`send` says that a delivered message is maybe not seen yet.** It is in the other mailbox. Agents took it for "the other one knows"
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
   that something may have been done, and to try again
 - **`bark restart` stops the node and starts the installed one**, after an update or a change of the configuration. It says which
