@@ -59,7 +59,7 @@ impl Seen {
         let Some(key) = agent
             .get()
             .and_then(Option::as_ref)
-            .and_then(agents::conversation)
+            .and_then(agents::thread)
         else {
             return;
         };
@@ -128,7 +128,7 @@ impl Seen {
     /// What the extension gets as `--thread`. `Err` when the agent program names conversations, and it is not
     /// certain which one this is: then nobody is woken.
     fn thread(&self, agent: &AgentName) -> Result<Option<String>, ()> {
-        if agents::conversation(agent).is_none() {
+        if agents::thread(agent).is_none() {
             return Ok(None);
         }
         match &*self.thread.borrow() {

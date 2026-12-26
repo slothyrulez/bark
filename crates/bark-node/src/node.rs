@@ -191,24 +191,17 @@ fn is_conversation(text: &str) -> bool {
 /// The mailboxes of sessions that run, other than the one that asks. After a start of the node they come
 /// back one by one, and until then nobody gets theirs.
 fn held(all: &[(SessionName, Holder)], own: Option<Holder>) -> Vec<SessionName> {
-    let held = all.iter().filter(|(_, its)| is_held(its, own, all));
+    let held = all.iter().filter(|(_, its)| is_held(its, own));
     held.map(|(name, _)| name.clone()).collect()
 }
 
-fn is_held(its: &Holder, own: Option<Holder>, all: &[(SessionName, Holder)]) -> bool {
-    let runs = |server: Option<Process>| server.is_some_and(Process::runs);
+fn is_held(its: &Holder, own: Option<Holder>) -> bool {
     match own {
         // The same window may run several MCP servers, each with a mailbox.
-        Some(own) if own.session == its.session => its.server != own.server && runs(its.server),
-        _ => {
-            // Its window may have gone on in another mailbox, with another server. One whose server only starts
-            // again is in no other.
-            let has_left = || {
-                let mut others = all.iter().filter(|(_, it)| it.session == its.session);
-                its.server.is_some() && !runs(its.server) && others.any(|(_, it)| runs(it.server))
-            };
-            its.session.runs() && !has_left()
+        Some(own) if own.session == its.session => {
+            its.server != own.server && its.server.is_some_and(Process::runs)
         }
+        _ => its.session.runs(),
     }
 }
 
@@ -705,7 +698,7 @@ impl Node {
         let mut renamed = self.store.rename(from, &to).await?;
         if renamed == Renamed::Taken
             && let Some(its) = self.last_in(&to).await?
-            && !is_held(&its, own, &self.holders().await?)
+            && !is_held(&its, own)
         {
             renamed = self.store.take_over(from, &to).await?;
         }
@@ -1063,6 +1056,7 @@ impl Node {
                 own: &own,
                 is_lost,
                 process: written.as_deref(),
+                ended: Some(&Holder::ENDED.stored()),
                 agent: agent.as_ref(),
             };
             let name = self.store.enter_as(folder, &comer).await?;

@@ -33,6 +33,8 @@ pub struct Comer<'a> {
     pub is_lost: bool,
     /// Whoever holds the mailbox from the same step on: the node may die right after it.
     pub process: Option<&'a str>,
+    /// Stands for a process that does not run: for who had a mailbox that the window leaves.
+    pub ended: Option<&'a str>,
     /// The agent program that it says it is. The mailbox has that from the same step on too, also when it says
     /// none.
     pub agent: Option<&'a AgentName>,
@@ -143,6 +145,15 @@ impl Store {
                 }
                 None => new_in(step, now, folder, comer, &all).await?,
             };
+            // Its window has another server for each conversation, and goes on with one that had a mailbox. Nobody
+            // of the window comes back for those that it had, only whoever goes on with a conversation of theirs.
+            let is_its_own = comer.own.contains(&name);
+            if of_conversation.is_some() && is_back.is_none() && !comer.is_lost && !is_its_own {
+                for left in comer.own {
+                    let sql = "UPDATE mailboxes SET process = ?2 WHERE name = ?1";
+                    step.execute(sql, (left.to_string(), comer.ended)).await?;
+                }
+            }
             if let Some(conversation) = comer.conversation {
                 if !knows_newer {
                     says_now(step, position, conversation).await?;

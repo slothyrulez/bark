@@ -76,6 +76,13 @@ pub fn conversation(agent: &AgentName) -> Option<&'static str> {
     known(agent)?.conversation
 }
 
+/// The same, only for one that starts a server for each conversation: there, the conversation says which session
+/// it is. Another one keeps its server when it goes on with another conversation.
+pub fn thread(agent: &AgentName) -> Option<&'static str> {
+    let its = known(agent).filter(|known| known.shares_parent)?;
+    its.conversation
+}
+
 /// Whether the parent of its MCP server serves other sessions too.
 pub fn shares_parent(agent: &AgentName) -> bool {
     known(agent).is_some_and(|known| known.shares_parent)
