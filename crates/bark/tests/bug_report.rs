@@ -935,7 +935,7 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
         has(&report, "bark-codex, agent program: 0.180.0");
         holds(
             &report,
-            &format!("== bark-codex\n\nServer: {stands}\n\n== "),
+            &format!("== bark-codex\n\nServer: {stands}\nWaking: off\n\n== "),
         );
     }
 }

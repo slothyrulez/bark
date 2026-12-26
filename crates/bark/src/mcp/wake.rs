@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as Lock, PoisonError};
 use std::time::Duration;
 
-use bark_node::{AgentName, NOT_KNOWN, Reply, Request};
+use bark_node::{AgentName, NOT_KNOWN, Reply, Request, is_uuid};
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
 use tokio::sync::watch::{Receiver, Sender};
@@ -170,14 +170,4 @@ async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
         }
         sleep(AGAIN).await;
     }
-}
-
-/// Whether it has the form of a UUID: 32 hexadecimal digits in five groups.
-fn is_uuid(text: &str) -> bool {
-    let groups: Vec<_> = text.split('-').collect();
-    let lengths = groups.iter().map(|group| group.len());
-    lengths.eq([8, 4, 4, 4, 12])
-        && groups
-            .iter()
-            .all(|group| group.bytes().all(|it| it.is_ascii_hexdigit()))
 }

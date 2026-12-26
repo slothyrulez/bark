@@ -152,6 +152,9 @@ of Codex's settings stays as it is.
 
 - `bark-codex setup --write` adds it
 - `bark-codex setup --remove` takes it out again
+- `bark-codex setup --write --wake` also has bark wake an idle session when mail comes for it. That is off until you turn it on:
+  each time is a turn on your Codex account. Sessions that are open must be started again for it
+- `bark-codex setup --write --no-wake` turns that off again, at once and for every session. `--remove` does too
 - `--bark PATH` names the bark that Codex shall start, with the full path of the program, if it is not the one next to
   `bark-codex`.
   `--remove` needs no bark
@@ -169,6 +172,7 @@ codex mcp add bark -- /home/you/.local/bin/bark mcp
 
 Codex keeps it in /home/you/.codex/config.toml.
 `bark setup codex --write` adds it, and `bark setup codex --remove` takes it out again.
+bark does not wake a Codex session: it sees its mail when it calls `inbox`. `bark-codex setup --write --wake` turns that on.
 ```
 
 It leaves a server `bark` alone that is not bark's. An entry that starts another bark is replaced only if Codex's `config.toml`
@@ -184,6 +188,9 @@ as `/etc/codex/config.toml`. Setup does not change them: an entry of another bar
 Codex still answers otherwise after a change, setup says so. If you keep Codex somewhere else, with `CODEX_HOME`, the entry
 names that place. `bark-codex --version` says which one this is.
 
+Whether bark wakes a session is in `bark.toml` next to Codex's `config.toml`. Codex does not read that file. `--write` without a
+word about waking leaves it as it is.
+
 ### `bark-codex state`
 
 Says which Codex is installed and how bark's server stands in it. `bark report` asks for it, with `--bark PATH` naming itself;
@@ -193,10 +200,24 @@ you do not need it. Without Codex it says `agent: not found`.
 $ bark-codex state
 agent: 0.180.0
 Server: missing
+Waking: off
 ```
 
 Nothing that Codex prints is in it but the number of its version. Every part of bark for an agent program answers `--version`,
 `state` and `setup` this way: see [Extensions](extensions.md).
+
+### `bark-codex wake`
+
+Tells a session of Codex that it has mail. bark starts it when mail comes; you do not need it. It ends with 3 when waking is
+turned off, and then does nothing.
+
+- `--thread UUID` names the conversation, as Codex does in each call of a tool
+- `--ask` only says whether it would, and starts nothing
+- `--bark PATH` is the bark that asks, as for `state`, and `--version` says which `bark-codex` this is
+
+`codex queue` puts one line into the session, as if you had typed it. The line is always the same: that it is from bark, and to
+call `inbox`. No name and no text of a message is in it. In an idle session it starts a turn. In the middle of a turn it waits
+for the end of that. Until the session has listed its inbox, bark sends no second one.
 
 ### `bark service`
 

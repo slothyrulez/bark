@@ -2,12 +2,13 @@
 //! asks `codex` for every change.
 
 mod setup;
+mod wake;
 
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bark_client::{EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, shown};
+use bark_client::{EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, WAKE_OFF, shown};
 use clap::{Parser, Subcommand};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -31,11 +32,27 @@ enum Command {
         #[arg(long)]
         write: bool,
         /// Take it out again.
-        #[arg(long, conflicts_with = "write")]
+        // All of them by name: clap asks no more for what an option requires once something excludes that.
+        #[arg(long, conflicts_with_all = ["write", "wake", "no_wake"])]
         remove: bool,
+        /// Have bark start a turn in an idle session when mail comes for it, on your account. Off without it.
+        #[arg(long, requires = "write")]
+        wake: bool,
+        /// Turn that off again.
+        #[arg(long, requires = "write", conflicts_with = "wake")]
+        no_wake: bool,
     },
     /// What `bark report` says about Codex. bark asks for it.
     State,
+    /// Tell a session that it has mail, if that is turned on. bark asks for it when mail comes.
+    Wake {
+        /// Only say whether it would. Nothing is started.
+        #[arg(long)]
+        ask: bool,
+        /// The conversation of the session.
+        #[arg(long, value_name = "UUID")]
+        thread: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -48,7 +65,18 @@ fn main() -> ExitCode {
         }
     };
     let done = match command {
-        Command::Setup { write, remove } => run(bark, write, remove),
+        Command::Setup {
+            write,
+            remove,
+            wake,
+            no_wake,
+        } => run(bark, write, remove, (wake || no_wake).then_some(wake)),
+        Command::Wake { ask, thread } => {
+            wake::wake(thread.as_deref(), ask).map(|woken| match woken {
+                Some(()) => ExitCode::SUCCESS,
+                None => WAKE_OFF.into(),
+            })
+        }
         Command::State => {
             // Whether the bark that asks is a program at its place is not for a report to judge.
             let bark = bark.or_else(|| beside().ok());
@@ -65,7 +93,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(bark: Option<PathBuf>, write: bool, remove: bool) -> Result<ExitCode> {
+/// `wake` is what somebody said about waking, if anything.
+fn run(bark: Option<PathBuf>, write: bool, remove: bool, wake: Option<bool>) -> Result<ExitCode> {
     if remove {
         // Also without a bark: whoever deleted the program first still gets its entry out of Codex.
         return say(&setup::remove(bark.as_deref())?, ExitCode::SUCCESS);
@@ -75,7 +104,7 @@ fn run(bark: Option<PathBuf>, write: bool, remove: bool) -> Result<ExitCode> {
         None => beside()?,
     };
     // How it ends when it only shows tells bark what writing would do.
-    match setup::setup(write, &bark) {
+    match setup::setup(write, &bark, wake) {
         Ok(said) if said.same && !write => say(&said.text, NOTHING_TO_DO.into()),
         Ok(said) => say(&said.text, ExitCode::SUCCESS),
         // Not "is not installed": somebody may reach theirs in another way, and then `--write` fails as well.

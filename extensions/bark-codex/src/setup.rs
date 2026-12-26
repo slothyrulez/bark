@@ -14,6 +14,7 @@ use bark_client::{
 use serde_json::{Map, Value};
 
 use crate::Result;
+use crate::wake::{Switch, Waking};
 
 /// Not `mcp list`: that one asks every server of the user that is reached over the network, and waits for it.
 const GET: [&str; 4] = ["mcp", "get", "bark", "--json"];
@@ -90,7 +91,9 @@ pub fn remove(program: Option<&Path>) -> Result<String> {
     let place = place()?;
     let agent = self::program()?;
     let found = || server(&agent, None, place.as_deref());
+    let switch = Switch::of(&folder(place.as_deref())?);
     if found()? == Server::Missing {
+        switch.remove()?;
         return Ok("bark is not in Codex.\n".into());
     }
     codex(&agent, &REMOVE)?;
@@ -108,11 +111,40 @@ pub fn remove(program: Option<&Path>) -> Result<String> {
         )
         .into());
     }
+    switch.remove()?;
     Ok("bark is no longer in Codex. Sessions that are open now keep it until they end.\n".into())
 }
 
-/// Shows what bark needs in Codex, or adds it, and says what came of it.
-pub fn setup(write: bool, program: &Path) -> Result<Said> {
+/// Shows what bark needs in Codex, or adds it, and says what came of it. Then whether bark wakes a session, after
+/// `wake` has turned that on or off: only when the server is there, which does it.
+pub fn setup(write: bool, program: &Path, wake: Option<bool>) -> Result<Said> {
+    let mut said = serves(write, program)?;
+    let switch = Switch::of(&folder(place()?.as_deref())?);
+    if let Some(on) = wake {
+        switch.turn(on)?;
+    }
+    said.text.push_str(&match switch.stands() {
+        Waking::On => "bark wakes an idle Codex session when mail comes for it. Each time is a turn on your \
+            account. `bark-codex setup --write --no-wake` turns that off.\n"
+            .into(),
+        Waking::Off => "bark does not wake a Codex session: it sees its mail when it calls `inbox`. \
+            `bark-codex setup --write --wake` turns that on.\n"
+            .into(),
+        Waking::Odd => format!(
+            "bark does not wake a Codex session: {} does not say whether it may. `bark-codex setup --write` \
+            writes that file again, with `--wake` or with `--no-wake`.\n",
+            path(switch.file())
+        ),
+    });
+    if wake == Some(true) {
+        said.text
+            .push_str("Sessions that are open now must be started again for that.\n");
+    }
+    Ok(said)
+}
+
+/// The part of `setup` about the server.
+fn serves(write: bool, program: &Path) -> Result<Said> {
     // Before all else: only Codex keeps its servers, so without it there is nothing to say or to do, whatever
     // else is wrong. Looked for once, and then started by this path.
     let agent = self::program()?;
@@ -188,8 +220,7 @@ pub fn setup(write: bool, program: &Path) -> Result<Said> {
     });
     Ok(Said::change(format!(
         "bark is in Codex now{}. New sessions have its tools, and sessions that were open before \
-        must be started again.\n\
-        bark cannot wake a Codex session yet: it sees its mail when it calls `inbox`.\n",
+        must be started again.\n",
         replaced.unwrap_or_default()
     )))
 }
@@ -297,7 +328,7 @@ fn add(program: &str, place: Option<&str>) -> Vec<String> {
 }
 
 /// Where this Codex is kept, if not in the usual place.
-fn place() -> Result<Option<String>> {
+pub fn place() -> Result<Option<String>> {
     let Some(place) = std::env::var_os(PLACE).filter(|place| !place.is_empty()) else {
         return Ok(None);
     };
@@ -311,15 +342,19 @@ fn place() -> Result<Option<String>> {
     })?))
 }
 
-/// The file in which Codex keeps the servers of its user.
-fn settings(place: Option<&str>) -> Result<PathBuf> {
-    let folder = match place {
+/// The folder of the Codex that is kept there.
+pub fn folder(place: Option<&str>) -> Result<PathBuf> {
+    Ok(match place {
         Some(place) => PathBuf::from(place),
         None => std::env::home_dir()
             .ok_or("HOME is not set")?
             .join(".codex"),
-    };
-    Ok(folder.join("config.toml"))
+    })
+}
+
+/// The file in which Codex keeps the servers of its user.
+fn settings(place: Option<&str>) -> Result<PathBuf> {
+    Ok(folder(place)?.join("config.toml"))
 }
 
 /// Whether a program with this path is bark, wherever it is.
@@ -381,7 +416,13 @@ pub fn state(program: Option<&Path>) -> String {
     let agent = said.lines().find_map(version);
     let agent = agent.unwrap_or("says nothing");
     let stands = stands(asked(&GET), program.and_then(Path::to_str));
-    format!("agent: {agent}\nServer: {stands}\n")
+    let folder = place().and_then(|place| folder(place.as_deref()));
+    let waking = match folder.map(|folder| Switch::of(&folder).stands()) {
+        Ok(Waking::On) => "on",
+        Ok(Waking::Off) => "off",
+        Ok(Waking::Odd) | Err(_) => "not understood",
+    };
+    format!("agent: {agent}\nServer: {stands}\nWaking: {waking}\n")
 }
 
 /// How bark's server stands in Codex, in one of a few fixed sentences.
@@ -494,7 +535,7 @@ fn codex(agent: &Path, args: &[impl AsRef<str>]) -> Result<String> {
 
 /// The `codex` that the PATH names, by its full path: it is started from another folder than this one, and it
 /// shall be the file that was found, not whatever has its name where this runs.
-fn program() -> Result<PathBuf> {
+pub fn program() -> Result<PathBuf> {
     let found = on_path("codex", std::env::var_os("PATH").as_deref());
     Ok(found.ok_or(NotInstalled)?)
 }

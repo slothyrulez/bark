@@ -15,7 +15,10 @@ that, so there is no way back to 0.2.0.
   place. **Update with the `install.sh` of this release:** an older one installs only `bark`, and says nothing. If you copy
   bark by hand, copy both. What `bark setup` wrote stays as it is
 - **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
-  `--remove` takes it out again. It comes with the installer and `make install`. bark does not wake a Codex session yet
+  `--remove` takes it out again. It comes with the installer and `make install`
+- **bark can wake an idle Codex session.** That is off until `bark-codex setup --write --wake` turns it on, because each time is a
+  turn on your Codex account. A message then puts one line into the session, always the same, which sends it to its inbox.
+  `--no-wake` turns it off at once
 - **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark-agy setup --write` has Antigravity add bark's server, and
   adds a hook that tells a window at each prompt how much mail is unread. `--remove` takes both out again. It comes with the
   installer and `make install`. bark does not wake an Antigravity window yet
