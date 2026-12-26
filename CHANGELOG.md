@@ -60,6 +60,8 @@ that, so there is no way back to 0.2.0.
 - **`send` says that a delivered message is maybe not seen yet.** It is in the other mailbox. Agents took it for "the other one knows"
 - **`inbox` shows with an answer how the question began**, as `your_message`: the first 80 characters of what the session sent.
   The tools of the session keep them for its last 100 messages, and only in memory
+- **An agent hears that its mailbox may be older than its conversation**, as after `/clear`. It said that it had never sent what
+  somebody answered
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
   that something may have been done, and to try again
 - **`bark restart` stops the node and starts the installed one**, after an update or a change of the configuration. It says which
