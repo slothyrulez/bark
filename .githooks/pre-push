@@ -8,9 +8,11 @@
 # It checks the commits being pushed, not whatever is on disk: when the
 # pushed commit is the checked-out one and the tree is clean, in place;
 # otherwise (uncommitted changes, another branch) in the gate worktree
-# (target/gate-worktree), checked out at that exact commit and built into its
-# own target dir (target/gate) — never this checkout's build.
+# (~/.cache/bark-gates/…), checked out at that exact commit and built into its
+# own target dir (target/gate) — never this checkout's build. It lies outside
+# this checkout, because Cargo reads the settings in each folder above it.
 set -e
+unset CDPATH
 top="$(git rev-parse --show-toplevel)"
 head="$(git rev-parse HEAD)"
 # Git hands a hook GIT_DIR & co. (from a linked worktree, always); the tests
@@ -19,10 +21,20 @@ head="$(git rev-parse HEAD)"
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
 secrets="$(cd "$(dirname "$0")" && pwd)/bark-secrets.sh"
-if ! cmp -s "$0" "$top/.githooks/pre-push" || ! cmp -s "$secrets" "$top/scripts/secrets.sh"; then
-    echo "pre-push: this checkout has another hook than the one that runs. If you trust it, run: make hooks" >&2
+if [ ! -x "$secrets" ]; then
+    echo "pre-push: git took this hook from the working copy, so nothing is pushed. Run: make hooks" >&2
+    exit 1
 fi
-gate_dir="$top/target/gate-worktree"
+if ! cmp -s "$0" "$top/.githooks/pre-push" || ! cmp -s "$secrets" "$top/scripts/secrets.sh"; then
+    echo "pre-push: this checkout has another hook than the one that runs. Run 'make hooks' on an up-to-date main" >&2
+fi
+# One for each clone, which remembers it, and in it one for each working copy.
+if ! gates=$(git -C "$top" config --local bark.gates); then
+    mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/bark-gates"
+    gates=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/bark-gates/XXXXXX")
+    git -C "$top" config --local bark.gates "$gates"
+fi
+gate_dir="$gates/$(printf %s "$top" | cksum | cut -d ' ' -f 1)"
 failed="$top/target/pre-push-failed.log"
 checked=""
 
@@ -53,6 +65,7 @@ gate_at() {
         git -C "$gate_dir" checkout --quiet --force --detach "$sha"
         git -C "$gate_dir" clean --quiet -fdx
     else
+        mkdir -p "$gates"
         git -C "$top" worktree add --quiet --detach "$gate_dir" "$sha"
     fi
     (cd "$gate_dir" && CARGO_TARGET_DIR="$top/target/gate" kept make gates)

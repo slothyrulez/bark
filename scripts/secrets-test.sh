@@ -13,9 +13,19 @@ trap 'rm -rf "$work"' EXIT
 # The one that `make hooks` needs. In the small repositories `make` is the stub.
 real_make=$(command -v make)
 mkdir "$work/bin"
-printf '#!/bin/sh\necho "the gates run"\n' > "$work/bin/make"
+# Cargo and other tools read settings in each folder above the one where they run, so the stub looks there too.
+cat > "$work/bin/make" <<'STUB'
+#!/bin/sh
+echo "the gates run"
+at=$PWD
+while [ "$at" != / ]; do
+    if grep -qs '^# theirs$' "$at/.cargo/config.toml"; then echo "with the settings of theirs"; fi
+    at=$(dirname "$at")
+done
+STUB
 chmod +x "$work/bin/make"
 export PATH="$work/bin:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export XDG_CACHE_HOME="$work/cache"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@localhost GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@localhost
 
 a_key() { printf 'gh%s_%s' p "$(head -c 400 /dev/urandom | LC_ALL=C tr -dc A-Za-z0-9 | head -c 36)"; }
@@ -26,7 +36,7 @@ new() { # a repository that was pushed once, with the hook
   git init -q -b main "$repo/here"
   cd "$repo/here" || exit 1
   mkdir scripts .githooks
-  cp "$root/scripts/secrets.sh" scripts/ 2>/dev/null
+  cp "$root/scripts/secrets.sh" "$root/scripts/hooks.sh" scripts/
   cp "$root/.githooks/pre-push" .githooks/
   cp "$root/Makefile" .
   echo one > a.txt
@@ -142,7 +152,7 @@ else echo "ok   what another remote has is new to this one"; fi
 new; git config bark.privateWords "$repo/gone"; add a.txt two
 refused "the list of words is gone" "cannot read"
 
-new; add a.txt two; mkdir "$repo/few"; for t in git sh bash env sed grep cat mktemp rm tr dirname mkdir mv tee; do ln -s "$(command -v $t)" "$repo/few/$t"; done
+new; add a.txt two; mkdir "$repo/few"; for t in git sh bash env sed grep cat mktemp rm tr dirname mkdir mv tee cmp cksum cut; do ln -s "$(command -v $t)" "$repo/few/$t"; done
 ln -s "$work/bin/make" "$repo/few/make"
 PATH="$repo/few" refused "gitleaks is not installed" "gitleaks"
 
@@ -156,6 +166,7 @@ theirs() { # a branch of somebody else, with programs where hooks are looked for
   for file in .githooks/post-checkout .githooks/pre-push scripts/secrets.sh; do
     printf '#!/bin/sh\ntouch "%s"\n' "$repo/ran" > "$file"; chmod +x "$file"
   done
+  mkdir .cargo; echo "# theirs" > .cargo/config.toml
   git add . && git commit -q -m theirs && git switch -q main; rm -f "$repo/ran"
 }
 
@@ -164,25 +175,40 @@ says "a branch that is looked at runs nothing" not ran
 git branch -q mine main; git switch -q mine; add a.txt two; git switch -q theirs
 pushes "another branch is pushed from there" mine
 says "...with nothing of theirs" not ran
+git branch -q again main; out=$(git push origin again 2>&1)
+says "...nor their settings" test "${out#*of theirs}" = "$out"
 
 new; git config core.hooksPath .githooks; "$real_make" -s hooks >/dev/null 2>&1; theirs; git switch -q theirs
 says "make hooks takes the old setting away" not ran
 
-new; echo "# more" >> .githooks/pre-push; git commit -qam "a new hook"
-out=$(git push origin main 2>&1)
-says "a hook that is older than the file says so" test "${out#*make hooks}" != "$out"
+for file in .githooks/pre-push scripts/secrets.sh; do
+  new; echo "# more" >> $file; git commit -qam "a new one"
+  out=$(git push origin main 2>&1)
+  says "a hook that is older than $file says so" test "${out#*make hooks}" != "$out"
+done
 "$real_make" -s hooks >/dev/null 2>&1; add a.txt two; out=$(git push origin main 2>&1)
 says "...and not after make hooks" test "${out#*make hooks}" = "$out"
 
 new; echo "echo mine" > .git/hooks/pre-push
 says "a hook of somebody else stays" not "$real_make" -s hooks 2>/dev/null
 says "...as it is" test "$(cat .git/hooks/pre-push)" = "echo mine"
+git config core.hooksPath .githooks; "$real_make" -s hooks >/dev/null 2>&1
+says "...and git still finds the hook that it had" test "$(git config core.hooksPath)" = .githooks
 
 new; mkdir "$repo/all"; printf '[core]\n\thooksPath = %s\n' "$repo/all" > "$repo/global"
 GIT_CONFIG_GLOBAL="$repo/global" says "a folder for the hooks of all repositories gets none" not "$real_make" -s hooks 2>/dev/null
 says "...and is as it was" test -z "$(ls "$repo/all")"
+git config core.hooksPath .githooks; GIT_CONFIG_GLOBAL="$repo/global" "$real_make" -s hooks >/dev/null 2>&1; add a.txt "$(a_key)"
+GIT_CONFIG_GLOBAL="$repo/global" refused "...and nothing goes out unchecked" "make hooks"
 
 new; git worktree add -q "$repo/second" -b second 2>/dev/null; cd "$repo/second" || exit 1; add a.txt "$(a_key)"
 refused "a second working copy has the hook too" "a secret" second
+
+new; git worktree add -q "$repo/second" -b second 2>/dev/null; mv .git/hooks/pre-push "$repo/away"; cd "$repo/second" || exit 1
+"$real_make" -s hooks >/dev/null 2>&1; add a.txt "$(a_key)"
+refused "make hooks in a second working copy puts it where git looks" "a secret" second
+
+new; add a.txt two; out=$(CDPATH=.:/tmp git push origin main 2>&1)
+says "folders that cd looks in do not disturb the hook" test "${out#*make hooks}" = "$out"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }

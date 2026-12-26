@@ -39,10 +39,11 @@ test-ci: ## Run all tests strictly (no fail-fast, no retries), for chasing flake
 
 gates: fmt-check audit licenses clippy test ## The gates: formatting, advisories, licenses, clippy, tests (run by the pre-push hook)
 
+# Without --no-fetch it also asks crates.io which versions were withdrawn. The copy on disk may be months old.
 audit: ## Check Cargo.lock against the RustSec advisories (ignores: .cargo/audit.toml)
-	@cargo audit update-db >/dev/null \
-		|| echo "(couldn't fetch the advisory DB: checking against the copy on disk)"
-	cargo audit --no-fetch --deny unsound --deny yanked
+	@if cargo audit update-db >/dev/null; then set --; \
+	else echo "(offline: checking against the advisories on disk, and maybe not for withdrawn versions)"; set -- --no-fetch; fi; \
+	cargo audit "$$@" --deny unsound --deny yanked
 
 # Before anything is compiled. `make install` needs only Rust and a C compiler, so without cargo-audit it goes on.
 audit-first:
@@ -58,20 +59,8 @@ licenses: ## Check the licenses of all libraries, and that they come from crates
 unused: ## Look for libraries that bark does not use any more; run it before a release
 	cargo machete
 
-# Copied into the folder of git. If git took hooks from the working copy, a checkout of somebody's branch would run
-# what that branch brings.
 hooks: ## Enforce the gates on every push (.githooks/pre-push); once per clone, and when that file changes
-	@set -e; \
-	if [ "$$(git config --local core.hooksPath)" = .githooks ]; then git config --local --unset core.hooksPath; fi; \
-	if other=$$(git config core.hooksPath); then \
-		echo "git takes its hooks from $$other (core.hooksPath), so nothing changed" >&2; exit 1; fi; \
-	hooks="$$(git rev-parse --git-common-dir)/hooks"; \
-	if [ -e "$$hooks/pre-push" ] && ! grep -qF 'Installed by `make hooks`' "$$hooks/pre-push"; then \
-		echo "$$hooks/pre-push is not bark's, so nothing changed" >&2; exit 1; fi; \
-	mkdir -p "$$hooks"; \
-	cp scripts/secrets.sh "$$hooks/bark-secrets.sh"; cp .githooks/pre-push "$$hooks/pre-push"; \
-	chmod +x "$$hooks/bark-secrets.sh" "$$hooks/pre-push"
-	@echo "pre-push hook installed: every push looks for secrets and runs 'make gates'"
+	@scripts/hooks.sh
 
 watch: ## TDD watch loop (bacon; default job = test)
 	bacon

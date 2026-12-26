@@ -18,12 +18,16 @@ export RUSTFLAGS
 
 mkdir -p dist
 rm -f dist/bark-*.tar.gz dist/SHA256SUMS dist/install.sh
-work=$(mktemp -d)
+# A full path, because this script ends in another folder than it starts in.
+work=$(cd "$(mktemp -d)" && pwd)
 trap 'rm -rf "$work"' EXIT
-# And only that, so everything is built anew, in a folder of its own. The compiler cache is shared with other
-# projects of whoever builds this, and it does not check what it gives back.
-RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' CARGO_TARGET_DIR=$work/target
-export RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_TARGET_DIR
+trap 'exit 1' HUP INT TERM
+# And only that, so everything is compiled anew, in a folder of its own: 1.5 GB for each target. The caches of kache
+# and zig are shared with other projects of whoever builds this, and do not check what they give back.
+RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' CARGO_TARGET_DIR=$work/target CARGO_BUILD_BUILD_DIR=$work/target
+ZIG_GLOBAL_CACHE_DIR=$work/zig ZIG_LOCAL_CACHE_DIR=$work/zig CARGO_ZIGBUILD_CACHE_DIR=$work/zigbuild
+export RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR
+export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR CARGO_ZIGBUILD_CACHE_DIR
 cp LICENSE "$work/"
 # cargo-about knows only packages. Rust's standard library is in every program, and musl in those for Linux.
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/RUST-NOTICES.html"
