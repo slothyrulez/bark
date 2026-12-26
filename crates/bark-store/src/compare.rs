@@ -294,8 +294,8 @@ fn sent(
                 steps.push(step(IMPOSSIBLE, 0));
             }
         }
-        // The mailbox has forgotten it, and the step that ended it there was dropped. It may be older than the one that
-        // says that it was delivered, but never than the first one.
+        // An older bark forgot it in the mailbox, and the step that ended it there was dropped. It may be older than the
+        // one that says that it was delivered, but never than the first one.
         (Some(_), Some(_)) if delivered_at.is_some() && !has(|step| step.kind == "queued") => {}
         (Some(at), _) => steps.push(Shown {
             // The table says why one expired that waited behind another, and the history does not.

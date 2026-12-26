@@ -1164,6 +1164,33 @@ async fn a_message_here_that_ended_in_a_mailbox_that_forgot_it_breaks_nothing() 
     assert_eq!(here.store.tracks(&key(1), None, 9).await.unwrap(), []);
 }
 
+/// The node stopped before the outbox had it as delivered, and somebody read it first when it was back. Then the step that
+/// ended it is the older one of the two, and is dropped first. An older bark then forgot the message in the mailbox.
+#[tokio::test]
+async fn a_message_here_that_was_read_before_it_was_noted_as_delivered_breaks_nothing() {
+    let own = key(1);
+    let mut here = Here::new().await;
+    let sent = message((1, "web"), (1, "api"));
+    let id = here.queue(START, &sent, EXPIRY_MAX).await;
+    here.handed(START, &sent, EXPIRY_MAX).await;
+    let store = here.at(START + DAY);
+    store.ack(&name("api"), &own, id).await.unwrap();
+    let store = here.at(START + 3 * DAY);
+    store.accepted(&own, id).await.unwrap();
+    store.ended(&own, receipt(id, End::Acked)).await.unwrap();
+    store.confirmed(&own, id).await.unwrap();
+    assert_eq!(here.kinds().await, ["queued", "acked", "delivered"]);
+    here.at(START + 32 * DAY).sweep().await.unwrap();
+    assert_eq!(here.kinds().await, ["delivered"]);
+    here.is_whole().await;
+    let (_, update) = Store::migrations().last().unwrap().split_once(';').unwrap();
+    let mut here = here.edited(&format!("DELETE FROM inbox; {update}")).await;
+    here.is_whole().await;
+    here.at(START + 33 * DAY).sweep().await.unwrap();
+    assert_eq!(here.entries().await, []);
+    here.is_whole().await;
+}
+
 /// The clock was ahead for a while. The history keeps what it said, and the sweep sets the other tables right.
 #[tokio::test]
 async fn a_clock_that_was_ahead_breaks_nothing() {
@@ -1292,6 +1319,29 @@ async fn a_message_from_a_clock_that_was_wrong_goes_with_its_steps() {
         let left = here.store.tracks(&key(1), Some(id), 9).await.unwrap();
         assert_eq!(left, [], "{case}");
     }
+}
+
+/// The clock was ahead only for the second of the two, whose steps are there for two days more.
+#[tokio::test]
+async fn a_message_that_stays_with_its_steps_keeps_no_other() {
+    let mut here = Here::new().await;
+    let mut ids = Vec::new();
+    for at in [START, START + 2 * DAY] {
+        let sent = message((1, "web"), (2, "db"));
+        let id = here.queue(at, &sent, EXPIRY_MAX).await;
+        let store = here.at(at);
+        store.refused(&key(2), id, Refusal::TooLarge).await.unwrap();
+        ids.push(id);
+    }
+    here.at(START + DAY / 24).sweep().await.unwrap();
+    here.at(START + 30 * DAY + DAY / 24).sweep().await.unwrap();
+    let mut are_there = Vec::new();
+    for id in ids {
+        let tracks = here.store.tracks(&key(1), Some(id), 9).await.unwrap();
+        are_there.push(!tracks.is_empty());
+    }
+    assert_eq!(are_there, [false, true]);
+    here.is_whole().await;
 }
 
 /// An older bark forgot a message by its own time, also when its steps were still there.
