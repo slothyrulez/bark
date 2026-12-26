@@ -28,6 +28,16 @@ const NOTHING: &str = ", so nothing changed";
 /// What to do when only the hook is still missing, or still there.
 const WRITE_AGAIN: &str = "run `bark setup agy --write` again";
 const REMOVE_AGAIN: &str = "run `bark setup agy --remove` again";
+/// And where something is in the way that these words do not name.
+fn mended(again: &str) -> String {
+    format!("when that is mended, {again}")
+}
+
+/// How far it came, before what to do about that.
+const IN_AND_NOT: &str = "The server is in, the hook is not:";
+const OUT_AND_NOT: &str = "The server is out, the hook is not:";
+const CANNOT_TELL: &str = ", so bark cannot tell whether the server is in";
+const TAKES_OUT: &str = "`agy mcp remove bark` takes it out";
 
 /// How long `agy` may take to say its version, for `state`, and how much is kept of what it says. Nothing else
 /// there waits. A change of this that takes `state` over its time does not build.
@@ -172,11 +182,12 @@ fn agent() -> String {
 
 fn remove(files: &Files) -> Result<(String, u8), String> {
     let nothing = |why| format!("{why}{NOTHING}");
+    let has_agy = found().is_some();
     // Both are read before anything changes.
     let server = Server::read(&files.servers, None, LONGEST);
     let too_long = match &server {
         // `agy` itself may have made it so long when it added bark. The hook goes all the same.
-        Err(why) if why.too_long => Some(by_hand(&files.servers, &why.why)),
+        Err(why) if why.too_long => Some(by_hand(&files.servers, &why.why, has_agy)),
         _ => None,
     };
     let server = match server {
@@ -184,7 +195,6 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         server => server.map_err(nothing)?,
     };
     let hook = Hook::of(&read(&files.hooks, LONGEST).map_err(nothing)?);
-    let has_agy = found().is_some();
     // Only what is bark's goes. What somebody else has under its name stays, and it is said.
     let mut stays = String::new();
     // What a bark has more than bark writes. Somebody set that, and it goes with the entry. The keys, never what
@@ -229,26 +239,17 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     if has_hook {
         can_rewrite(&files.hooks, None).map_err(|blocker| blocker.refusal())?;
     }
-    let lost = had.as_ref().map(|had| format!(". {had}"));
-    let lost = lost.unwrap_or_default();
     if asks_agy {
-        through_agy(&files.servers, None).map_err(|it| {
-            let far = match it.far {
-                Far::Said => String::new(),
-                Far::Not { .. } if has_hook => "The server is still in, and so is the hook".into(),
-                Far::Not { .. } => "The server is still in".into(),
-                Far::Done { .. } if has_hook => {
-                    format!("The server is out, the hook is not: {REMOVE_AGAIN}{lost}")
-                }
-                Far::Done { .. } => format!("The server is out{lost}"),
-            };
-            it.why + &far
-        })?;
+        let ran = through_agy(&files.servers, None)?;
+        if !(ran.well && matches!(ran.server, Ok(Server::Missing | Server::Foreign(_)))) {
+            return Err(removed(files, &ran, had.as_deref()));
+        }
     }
     if has_hook {
-        rewrite(&files.hooks, None, REMOVE_AGAIN).map_err(|Blocker { what, then }| {
+        rewrite(&files.hooks, None, &mended(REMOVE_AGAIN)).map_err(|Blocker { what, then }| {
+            let had = had.as_ref().map(|had| format!(". {had}"));
             if asks_agy {
-                format!("{what}. The server is out, the hook is not: {then}{lost}")
+                format!("{what}. {OUT_AND_NOT} {then}{}", had.unwrap_or_default())
             } else {
                 what + NOTHING
             }
@@ -287,15 +288,52 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
 
 /// About a file of the servers in which nobody looked whether bark is there. Antigravity asks no question before
 /// it takes out what has the name, so whoever does that looks first.
-fn by_hand(servers: &Path, why: &str) -> String {
+fn by_hand(servers: &Path, why: &str, has_agy: bool) -> String {
     let may = format!("{why}, so a server of bark may still be in it");
     let look = "look at the server `bark` there, and if it is bark's,";
     match linked(servers, None) {
+        _ if !has_agy => {
+            format!("{may}, and `agy` is not on the PATH: {look} take it out by hand")
+        }
         Some(link) => format!("{may}. {}: {look} {}", link.what(), link.then),
-        None => format!(
-            "{may}: {look} `agy {}` takes it out",
-            shown::command(&asked(None))
-        ),
+        None => format!("{may}: {look} {TAKES_OUT}"),
+    }
+}
+
+/// What to say of `--remove` when it stops after `agy`, from what is in the two files now. `had` is what is to
+/// say about the server that was there: the next run may not find it any more.
+fn removed(files: &Files, ran: &Ran, had: Option<&str>) -> String {
+    let hooks = shown::path(&files.hooks);
+    let had = had.map(|had| format!(". {had}")).unwrap_or_default();
+    let hook = read(&files.hooks, LONGEST).map(|all| Hook::of(&all));
+    let is_in = |lead: &str| match hook {
+        Ok(Hook::Own { .. }) => format!("{lead} in {hooks}"),
+        _ => String::new(),
+    };
+    let stays = match &hook {
+        Ok(Hook::Foreign(why)) => format!(". {}", not_written(&files.hooks, why).stays()),
+        _ => String::new(),
+    };
+    let stays = stays.trim_end();
+    let lead = &ran.lead;
+    let too_long = match &ran.server {
+        Ok(Server::Bark(_)) => {
+            let servers = shown::path(&files.servers);
+            let hook = is_in(", and the hook");
+            return format!("{lead}The server is still in {servers}{hook}{stays}");
+        }
+        Err(why) if !ran.only_agy_knows() => {
+            let hook = is_in(". The hook is still");
+            return format!("{lead}{why}{CANNOT_TELL}{had}{hook}{stays}");
+        }
+        Err(why) => format!("{why}. "),
+        Ok(_) => String::new(),
+    };
+    let lead = format!("{lead}{too_long}");
+    match hook {
+        Err(why) => format!("{lead}{why}. {OUT_AND_NOT} {}{had}", mended(REMOVE_AGAIN)),
+        Ok(Hook::Own { .. }) => format!("{lead}{OUT_AND_NOT} {REMOVE_AGAIN}{had}"),
+        Ok(_) => format!("{lead}The server is out{had}{stays}"),
     }
 }
 
@@ -454,6 +492,19 @@ fn can_be_typed(args: &[&str]) -> bool {
 const NOT_TO_TYPE: &str =
     "with what a terminal would not show written out, so not to be typed as it stands";
 
+/// What is to say about each of the two that somebody turned off. `whose` they are begins the sentence.
+fn turned_off(whose: &str, server: bool, hook: bool, hooks: &Path) -> impl Iterator<Item = String> {
+    let server = server
+        .then(|| format!("{whose} server is turned off there: `agy mcp enable bark` turns it on"));
+    let hook = hook.then(|| {
+        format!(
+            "{whose} hook is turned off there: `enabled` is false for it in {}",
+            shown::path(hooks)
+        )
+    });
+    server.into_iter().chain(hook)
+}
+
 /// What is to do, from one look at both files. Without an option it is shown, and `--write` carries it out, so
 /// the two cannot say different things.
 struct Plan<'a> {
@@ -489,6 +540,13 @@ enum HookStep {
 }
 
 impl HookStep {
+    fn is_off(&self) -> bool {
+        matches!(
+            self,
+            Self::Keep { off: true } | Self::Write { off: true, .. }
+        )
+    }
+
     /// The error is what it could not read.
     fn of(hooks: &Path, handler: &Handler) -> Result<Self, Unread> {
         Ok(match Hook::of(&read(hooks, LONGEST)?) {
@@ -602,17 +660,9 @@ impl<'a> Plan<'a> {
 
     /// What somebody turned off stays off, and is said.
     fn notes(&self) -> String {
-        let mut notes = String::new();
-        if let ServerStep::Keep { off: true, .. } = self.server {
-            notes.push_str("Its server is turned off there: `agy mcp enable bark` turns it on.\n");
-        }
-        if let HookStep::Keep { off: true } | HookStep::Write { off: true, .. } = self.hook {
-            notes.push_str(&format!(
-                "Its hook is turned off there: `enabled` is false for it in {}.\n",
-                shown::path(&self.files.hooks)
-            ));
-        }
-        notes
+        let server_off = matches!(self.server, ServerStep::Keep { off: true, .. });
+        let notes = turned_off("Its", server_off, self.hook.is_off(), &self.files.hooks);
+        notes.map(|note| note + ".\n").collect()
     }
 
     /// What is to say about a server of this bark that has keys which this program does not check: Antigravity
@@ -697,6 +747,61 @@ impl<'a> Plan<'a> {
         Ok((plan, 0))
     }
 
+    /// What to say of `--write` when it stops after `agy`, from what is in the two files now. `replaced` is what
+    /// is to say about the server that was there, when this bark's is in its place.
+    fn added(&self, ran: &Ran, hook: &Result<HookStep, Unread>, replaced: Option<&str>) -> String {
+        let lead = &ran.lead;
+        let started = match self.server {
+            ServerStep::Replace(started) => Some(started),
+            _ => None,
+        };
+        let (too_long, server_off) = match (&ran.server, started) {
+            (Ok(Server::Bark(entry)), _) if entry.is_this => (String::new(), entry.off),
+            (Ok(Server::Bark(_)), _) | (Ok(_), None) => {
+                return format!("{lead}The server is not in");
+            }
+            (Ok(_), Some(started)) => {
+                return format!(
+                    "{lead}The server is not in, and the one that was there, which started {started}, is gone"
+                );
+            }
+            (Err(why), _) if ran.only_agy_knows() => (format!("{why}. "), false),
+            (Err(why), started) => {
+                let was = started.map(|it| format!(". The one that was there started {it}"));
+                return format!("{lead}{why}{CANNOT_TELL}{}", was.unwrap_or_default());
+            }
+        };
+        let lead = format!("{lead}{too_long}");
+        // Nothing is to do again with a file that nobody can look into.
+        let back = (!too_long.is_empty())
+            .then(|| "`agy mcp remove bark` takes the server out again".to_owned());
+        let then = |then: &str| back.clone().unwrap_or_else(|| then.into());
+        let far = match hook {
+            Ok(HookStep::Keep { .. }) => {
+                let back = back.as_ref().map(|back| format!(": {back}"));
+                format!(
+                    "The server is in, and so is the hook{}",
+                    back.unwrap_or_default()
+                )
+            }
+            Ok(HookStep::Write { replaces: None, .. }) => {
+                format!("{IN_AND_NOT} {}", then(WRITE_AGAIN))
+            }
+            Ok(HookStep::Write { .. }) => format!(
+                "The server is in, the hook is not as bark writes it now: {}",
+                then(WRITE_AGAIN)
+            ),
+            Ok(HookStep::Blocked(blocker)) => {
+                format!("{}. {IN_AND_NOT} {}", blocker.what(), then(&blocker.then))
+            }
+            Err(why) => format!("{why}. {IN_AND_NOT} {}", then(&mended(WRITE_AGAIN))),
+        };
+        let hook_off = hook.as_ref().is_ok_and(HookStep::is_off);
+        let off = turned_off("The", server_off, hook_off, &self.files.hooks);
+        let more = replaced.map(str::to_owned).into_iter().chain(off);
+        lead + &far + &more.map(|it| format!(". {it}")).collect::<String>()
+    }
+
     /// The server first: a hook without it would tell about mail that no tool can read.
     fn carry_out(mut self) -> Result<String, String> {
         self.can_be_done()?;
@@ -712,44 +817,24 @@ impl<'a> Plan<'a> {
             _ => None,
         };
         if adds {
-            let ran = through_agy(&self.files.servers, Some(self.bark));
+            let ran = through_agy(&self.files.servers, Some(self.bark))?;
             // The hook too, also when it was to stay: it is told as it is now, not as it was before `agy` ran.
             let hook = HookStep::of(&self.files.hooks, self.handler);
+            let is_in =
+                matches!(&ran.server, Ok(Server::Bark(entry)) if entry.is_this && !entry.off);
+            if !(ran.well && is_in) {
+                return Err(self.added(&ran, &hook, replaced_server.as_deref()));
+            }
             let lost = replaced_server.as_ref().map(|it| format!(". {it}"));
             let lost = lost.unwrap_or_default();
-            let half = |what: String, then: &str| {
-                format!("{what}. The server is in, the hook is not: {then}{lost}")
-            };
-            ran.map_err(|it| {
-                let has_hook = matches!(hook, Ok(HookStep::Keep { .. }));
-                let far = match (it.far, &self.server) {
-                    (Far::Said, _) => String::new(),
-                    (Far::Not { gone: true }, ServerStep::Replace(started)) => format!(
-                        "The server is not in, and the one that was there, which started {started}, is gone"
-                    ),
-                    (Far::Not { .. }, _) => "The server is not in".into(),
-                    (Far::Done { too_long }, _) => {
-                        let then = match (too_long, has_hook) {
-                            (true, _) => ": `agy mcp remove bark` takes the server out again".into(),
-                            (false, true) => String::new(),
-                            (false, false) => format!(": {WRITE_AGAIN}"),
-                        };
-                        let hook = if has_hook {
-                            "and so is the hook"
-                        } else {
-                            "the hook is not"
-                        };
-                        format!("The server is in, {hook}{then}{lost}")
-                    }
-                };
-                it.why + &far
-            })?;
+            let half = |what: String, then: &str| format!("{what}. {IN_AND_NOT} {then}{lost}");
+            let again = mended(WRITE_AGAIN);
             self.hook = match hook {
                 Ok(HookStep::Blocked(blocker)) => return Err(half(blocker.what, &blocker.then)),
-                hook => hook.map_err(|why| half(why.into(), WRITE_AGAIN))?,
+                hook => hook.map_err(|why| half(why.into(), &again))?,
             };
             if let HookStep::Write { .. } = self.hook {
-                rewrite(&self.files.hooks, Some(self.handler), WRITE_AGAIN)
+                rewrite(&self.files.hooks, Some(self.handler), &again)
                     .map_err(|Blocker { what, then }| half(what, &then))?;
             }
         } else if let HookStep::Write { .. } = self.hook {
@@ -1318,57 +1403,41 @@ fn asked(bark: Option<&str>) -> Vec<&str> {
     }
 }
 
-/// Why it stopped at `agy`, and how far that came. Unless `why` says that itself, it ends where one more
-/// sentence may follow.
-struct Stopped {
-    why: String,
-    far: Far,
+/// What is known when `agy` ran, or did not start.
+struct Ran {
+    /// How that ended, up to where a sentence may follow.
+    lead: String,
+    /// Whether `agy` itself says that it did what it was asked for.
+    well: bool,
+    /// What the file says now, whatever `agy` says: it may do its work and then fail over something else, or
+    /// say nothing and not have done it.
+    server: Result<Server, Unread>,
 }
 
-enum Far {
-    /// Nothing is to add: `agy` did not run, or `why` says what is known.
-    Said,
-    /// What it was asked for is not done. `gone`: no server `bark` is there now.
-    Not { gone: bool },
-    /// It is done all the same. With a file that is too long to look, only `agy` says so.
-    Done { too_long: bool },
+impl Ran {
+    /// `agy` says that it did it, and the file has become too long to look.
+    fn only_agy_knows(&self) -> bool {
+        self.well && matches!(&self.server, Err(why) if why.too_long)
+    }
 }
 
-/// Has `agy` put this bark among its servers, or take bark out, and looks whether it did, whatever `agy` says:
-/// it may do its work and then fail over something else.
-fn through_agy(servers: &Path, bark: Option<&str>) -> Result<(), Stopped> {
+/// Has `agy` put this bark among its servers, or take bark out, and looks what is there then. The error is that
+/// there is no `agy`.
+fn through_agy(servers: &Path, bark: Option<&str>) -> Result<Ran, String> {
     let args = asked(bark);
-    let failed = agy(&args).map_err(|why| {
-        let far = Far::Said;
-        Stopped { why, far }
-    })?;
-    let though = format!("though `agy {}` did not fail", shown::command(&args));
+    let asked = format!("`agy {}`", shown::command(&args));
+    let ran = antigravity()?.args(&args).stdin(Stdio::null()).output();
+    let (lead, well) = match ran {
+        Err(error) => (format!("`agy` does not start: {error}{NOTHING}. "), false),
+        Ok(ran) if ran.status.success() => (format!("{asked} reported no error. "), true),
+        // Antigravity repeats what its files say, so it is led in and moved in.
+        Ok(ran) => match shown::moved_in(&String::from_utf8_lossy(&ran.stderr)) {
+            said if said.is_empty() => (format!("{asked} failed and said nothing. "), false),
+            said => (format!("{asked} failed. Antigravity said:{said}\n"), false),
+        },
+    };
     let server = Server::read(servers, bark, LONGEST);
-    let gone = matches!(server, Ok(Server::Missing));
-    let done = match (bark, &server) {
-        (Some(_), Ok(Server::Bark(entry))) => entry.is_this && !entry.off,
-        (Some(_), _) => false,
-        (None, _) => gone,
-    };
-    let (why, far) = match (failed, server) {
-        (None, Ok(_)) if done => return Ok(()),
-        (None, Ok(_)) => {
-            let still = if bark.is_some() { "still not" } else { "still" };
-            let why = format!("bark is {still} in Antigravity, {though}");
-            (why, Far::Said)
-        }
-        (None, Err(it)) if it.too_long => {
-            (format!("{it}, {though}. "), Far::Done { too_long: true })
-        }
-        (None, Err(it)) => (format!("{it}, {though}"), Far::Said),
-        (Some(why), Ok(_)) if done => (why, Far::Done { too_long: false }),
-        (Some(why), Ok(_)) => (why, Far::Not { gone }),
-        (Some(why), Err(it)) => (
-            format!("{why}{it}, so bark cannot tell whether the server is in"),
-            Far::Said,
-        ),
-    };
-    Err(Stopped { why, far })
+    Ok(Ran { lead, well, server })
 }
 
 /// The `agy` that is started, with its full path.
@@ -1386,20 +1455,4 @@ fn antigravity() -> Result<Command, String> {
     let mut agy = Command::new(program()?);
     agy.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1").current_dir("/");
     Ok(agy)
-}
-
-/// Runs `agy`. What it gives is why `agy` failed, if it did, up to where a sentence may follow. The error is why it
-/// did not run.
-fn agy(args: &[&str]) -> Result<Option<String>, String> {
-    let ran = antigravity()?.args(args).stdin(Stdio::null()).output();
-    let ran = ran.map_err(|error| format!("`agy` does not start: {error}"))?;
-    if ran.status.success() {
-        return Ok(None);
-    }
-    // Antigravity repeats what its files say, so it is led in and moved in.
-    let said = match shown::moved_in(&String::from_utf8_lossy(&ran.stderr)) {
-        said if said.is_empty() => " and said nothing. ".into(),
-        said => format!(". Antigravity said:{said}\n"),
-    };
-    Ok(Some(format!("`agy {}` failed{said}", shown::command(args))))
 }
