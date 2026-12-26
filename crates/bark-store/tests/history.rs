@@ -15,6 +15,8 @@ use bark_proto::{
 use bark_store::{
     Acked, Break, Checked, Entry, Limits, Part, Receipt, Received, Renamed, Store, StoreKey, Why,
 };
+use proptest::prelude::*;
+use proptest::test_runner::FileFailurePersistence;
 use tempfile::TempDir;
 
 const LIMITS: Limits = Limits {
@@ -23,8 +25,8 @@ const LIMITS: Limits = Limits {
 };
 const SOON: Duration = Duration::from_millis(1000);
 const DAY: u64 = 24 * 60 * 60 * 1000;
-/// Any day that is not the first one.
-const START: u64 = 1000 * DAY;
+/// Any day on which every bark had a history: a message from before may have no steps in it.
+const START: u64 = 25_000 * DAY;
 
 fn name(name: &str) -> SessionName {
     name.parse().unwrap()
@@ -168,7 +170,7 @@ impl Here {
     }
 
     async fn check(&self) -> Checked {
-        self.store.check().await.unwrap()
+        self.store.check(&key(1)).await.unwrap()
     }
 
     async fn is_whole(&self) {
@@ -182,8 +184,21 @@ impl Here {
     }
 
     async fn breaks_at(&self, position: i64, why: Why) {
-        assert_eq!(self.check().await.broken, Some(Break { position, why }));
+        let broken = self.check().await.broken.unwrap();
+        assert_eq!((broken.position, broken.why), (position, why));
+        assert_eq!(broken.message, None);
     }
+
+    /// Not the chain: what `bark log` shows of this message is not what the history says.
+    async fn differs(&self, message: MessageId, why: Why, case: &str) {
+        let broken = self.check().await.broken;
+        let broken = broken.map(|it| (it.message, it.why));
+        assert_eq!(broken, Some((Some(message), why)), "{case}");
+    }
+}
+
+fn receipt(id: MessageId, end: End) -> Receipt {
+    Receipt { id, end }
 }
 
 fn step(at: i64, kind: &str) -> (i64, String, String) {
@@ -388,6 +403,7 @@ async fn a_message_between_two_sessions_here_ends_once() {
     here.at(9000).sweep().await.unwrap();
     assert_eq!(here.kinds().await[2..], ["queued", "expired"]);
     assert_eq!(here.entries().await[3].way, "sent");
+    here.is_whole().await;
 }
 
 fn sent_again() -> Verified {
@@ -407,6 +423,7 @@ async fn another_machine_cannot_hide_a_step_with_a_message_of_the_same_id() {
     let receipt = Receipt { id, end };
     here.at(300).ended(&key(2), receipt).await.unwrap();
     assert_eq!(here.kinds().await, ["queued", "arrived", "acked"]);
+    here.is_whole().await;
 }
 
 #[tokio::test]
@@ -520,6 +537,7 @@ async fn a_changed_row_breaks_the_chain_whatever_was_changed() {
         let broken = Break {
             position: 3,
             why: Why::Changed,
+            message: None,
         };
         assert_eq!(checked.broken, Some(broken), "{change}");
     }
@@ -638,7 +656,11 @@ async fn a_broken_history_goes_on_and_stays_broken() {
         let mut here = here.edited(sql).await;
         assert_ne!(here.check().await.broken, None, "{sql}");
         here.fill(200..203).await;
-        let broken = Break { position, why };
+        let broken = Break {
+            position,
+            why,
+            message: None,
+        };
         assert_eq!(here.check().await.broken, Some(broken), "{sql}");
     }
 }
@@ -856,4 +878,876 @@ async fn the_history_never_holds_a_text() {
     assert_eq!(entries.len(), 7);
     let shown = format!("{entries:?}");
     assert!(!shown.contains("SECRET"), "{shown}");
+}
+
+/// Three messages with each kind of step, in both tables: one that was refused, one that was read here, and one from
+/// another machine.
+async fn with_each_step() -> (Here, [MessageId; 3]) {
+    let mut here = Here::new().await;
+    let refused = here
+        .queue(START, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+        .await;
+    let (full, large) = (Refusal::MailboxFull, Refusal::TooLarge);
+    here.at(START + 1)
+        .refused(&key(2), refused, full)
+        .await
+        .unwrap();
+    here.at(START + 2)
+        .refused(&key(2), refused, large)
+        .await
+        .unwrap();
+    let sent = message((1, "web"), (1, "api"));
+    let read = here.queue(START + 3, &sent, EXPIRY_MAX).await;
+    here.handed(START + 4, &sent, EXPIRY_MAX).await;
+    here.at(START + 5).accepted(&key(1), read).await.unwrap();
+    let theirs = here
+        .handed(START + 6, &message((2, "db"), (1, "api")), EXPIRY_MAX)
+        .await;
+    here.list(START + 7, "api").await;
+    for (from, id) in [(1, read), (2, theirs)] {
+        let store = here.at(START + 8);
+        store.ack(&name("api"), &key(from), id).await.unwrap();
+    }
+    let receipt = Receipt {
+        id: read,
+        end: End::Acked,
+    };
+    here.at(START + 9).ended(&key(1), receipt).await.unwrap();
+    here.is_whole().await;
+    (here, [refused, read, theirs])
+}
+
+/// `bark log` shows what the two tables of messages say. Somebody who changes them leaves the chain as it is.
+#[tokio::test]
+async fn a_message_that_is_not_as_the_history_has_it_breaks_it() {
+    for (table, number, change) in [
+        ("outbox", 0, "from_session = 'api'"),
+        ("outbox", 0, "to_session = 'other'"),
+        ("outbox", 0, "queued_at = queued_at + 1"),
+        ("outbox", 0, "queued_at = 'soon'"),
+        ("outbox", 0, "held_for = NULL"),
+        ("outbox", 0, "held_for = 'too_deep'"),
+        ("outbox", 0, "reason = 'unpaired'"),
+        ("outbox", 0, "reason = NULL"),
+        ("outbox", 0, "state = 'acked'"),
+        ("outbox", 0, "state = 'expired'"),
+        ("outbox", 0, "state = 'queued', ended_at = NULL"),
+        ("outbox", 0, "ended_at = NULL"),
+        ("outbox", 0, "ended_at = ended_at + 1"),
+        ("outbox", 0, "delivered_at = queued_at"),
+        ("outbox", 1, "delivered_at = NULL"),
+        ("outbox", 1, "delivered_at = delivered_at + 1"),
+        ("outbox", 1, "from_session = 'other'"),
+        ("inbox", 1, "listed_at = NULL"),
+        ("inbox", 1, "listed_at = listed_at + 1"),
+        ("inbox", 1, "state = 'expired'"),
+        ("inbox", 1, "state = 'waiting', ended_at = NULL"),
+        ("inbox", 2, "from_session = 'web'"),
+        ("inbox", 2, "to_session = 'web'"),
+        ("inbox", 2, "arrived_at = arrived_at + 1"),
+        ("inbox", 2, "listed_at = NULL"),
+        ("inbox", 2, "state = 'expired'"),
+        ("inbox", 2, "ended_at = ended_at + 1"),
+    ] {
+        let (here, ids) = with_each_step().await;
+        let id = ids[number];
+        let sql = format!("UPDATE {table} SET {change} WHERE id = '{id}'");
+        here.edited(&sql)
+            .await
+            .differs(id, Why::Changed, &sql)
+            .await;
+    }
+    let (here, [refused, ..]) = with_each_step().await;
+    let here = here.edited("UPDATE outbox SET state = 'acked'").await;
+    let said = format!("message {refused} is not in `bark log` as the history has it");
+    assert_eq!(here.check().await.broken.unwrap().to_string(), said);
+}
+
+/// The history shows that it was there.
+#[tokio::test]
+async fn a_message_that_was_taken_out_breaks_the_history() {
+    for (table, number) in [("outbox", 0), ("outbox", 1), ("inbox", 1), ("inbox", 2)] {
+        let (here, ids) = with_each_step().await;
+        let id = ids[number];
+        let sql = format!("DELETE FROM {table} WHERE id = '{id}'");
+        let mut here = here.edited(&sql).await;
+        here.differs(id, Why::Missing, &sql).await;
+        // Until its steps go too.
+        here.at(START + 29 * DAY - DAY / 2);
+        here.differs(id, Why::Missing, &sql).await;
+        here.at(START + 31 * DAY).sweep().await.unwrap();
+        here.is_whole().await;
+    }
+    // One that waits is there, however old it is.
+    let mut here = Here::new().await;
+    let id = here
+        .queue(START, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+        .await;
+    let mut here = here.edited("DELETE FROM outbox").await;
+    here.at(START + 100 * DAY);
+    here.differs(id, Why::Missing, "one that waits").await;
+    let said = format!("message {id} is in the history, but not in `bark log`");
+    assert_eq!(here.check().await.broken.unwrap().to_string(), said);
+}
+
+#[tokio::test]
+async fn a_message_that_was_put_in_breaks_the_history() {
+    let new = "67e55044-10b1-426f-9247-bb680e5fe0c8";
+    let sent = format!(
+        "INSERT INTO outbox (id, from_session, to_machine, to_session, state, expires_at, queued_at, bytes, turn)
+        SELECT '{new}', from_session, to_machine, to_session, 'queued', expires_at, queued_at, 5, 9
+        FROM outbox LIMIT 1"
+    );
+    let came = format!(
+        "INSERT INTO inbox (from_machine, id, mailbox, state, expires_at, from_session, to_session, arrived_at, bytes)
+        SELECT from_machine, '{new}', mailbox, 'waiting', expires_at, from_session, to_session, arrived_at, 5
+        FROM inbox LIMIT 1"
+    );
+    for sql in [sent, came] {
+        let (here, _) = with_each_step().await;
+        let here = here.edited(&sql).await;
+        let id = new.parse().unwrap();
+        here.differs(id, Why::Extra, &sql).await;
+        let said = format!("message {new} is in `bark log`, but not in the history");
+        assert_eq!(here.check().await.broken.unwrap().to_string(), said);
+        // Also when old steps have been dropped: it is newer than those.
+        let mut here = Here::new().await;
+        for day in [0, 20] {
+            here.fill([START + day * DAY]).await;
+            let theirs = message((2, "db"), (1, "api"));
+            here.handed(START + day * DAY, &theirs, EXPIRY_MAX).await;
+        }
+        here.at(START + 31 * DAY).sweep().await.unwrap();
+        here.is_whole().await;
+        let last = sql.replace("LIMIT 1", "ORDER BY position DESC LIMIT 1");
+        let here = here.edited(&last).await;
+        here.differs(id, Why::Extra, &last).await;
+    }
+}
+
+/// Whoever empties both tables of the history leaves nothing that does not fit. The next message even writes a new
+/// start. But the messages from before are still there.
+#[tokio::test]
+async fn an_emptied_history_is_broken_also_after_the_next_message() {
+    let emptied = "DELETE FROM history; DELETE FROM history_ends";
+    let mut here = Here::new().await;
+    here.fill([START, START + 1]).await;
+    let mut here = here.edited(emptied).await;
+    assert_ne!(here.check().await.broken, None);
+    here.fill([START + 2]).await;
+    let first = here.store.tracks(&key(1), None, 9).await.unwrap()[0].id;
+    here.differs(first, Why::Extra, emptied).await;
+    // Without a message there is still the note of where it goes on: bark never leaves it out.
+    let here = Here::new().await.edited(emptied).await;
+    here.breaks_at(1, Why::Missing).await;
+    // And with that put back as in a new bark, a mailbox may know of more steps.
+    let mut here = Here::new().await;
+    here.fill([START, START + 1]).await;
+    let entered = here.store.enter(Path::new("/new"), None).await;
+    entered.unwrap();
+    let new = "DELETE FROM history; DELETE FROM outbox;
+        UPDATE history_ends SET last = 0, last_hash = zeroblob(32)";
+    let mut here = here.edited(new).await;
+    here.breaks_at(1, Why::Missing).await;
+    here.fill([START + 2]).await;
+    here.breaks_at(2, Why::Missing).await;
+}
+
+#[tokio::test]
+async fn ends_that_cannot_be_read_break_the_history() {
+    for change in [
+        "last = 'many'",
+        "last = -5",
+        "last = 9223372036854775807",
+        "cut = 'none'",
+        "cut = -1",
+        "cut_at = 'soon'",
+        "cut_hash = 1",
+        "last_hash = x'07'",
+    ] {
+        let sql = format!("UPDATE history_ends SET {change}");
+        let here = Here::new().await.edited(&sql).await;
+        assert_ne!(here.check().await.broken, None, "without a step: {change}");
+        let mut here = Here::new().await;
+        here.fill([START]).await;
+        let here = here.edited(&sql).await;
+        assert_ne!(here.check().await.broken, None, "with one: {change}");
+    }
+}
+
+/// `bark log` says of a message that its time is over as soon as it is. The step comes with the next sweep.
+#[tokio::test]
+async fn a_message_that_ran_out_a_moment_ago_breaks_nothing() {
+    let mut here = Here::new().await;
+    here.queue(START, &message((1, "web"), (2, "db")), SOON)
+        .await;
+    here.handed(START, &message((2, "db"), (1, "api")), SOON)
+        .await;
+    here.at(START + DAY);
+    here.is_whole().await;
+    here.store.sweep().await.unwrap();
+    here.is_whole().await;
+}
+
+/// The other machine never says how the one ended, and never hears how the other did. So both stay, long after
+/// their steps are gone.
+#[tokio::test]
+async fn messages_that_outlive_their_steps_break_nothing() {
+    let mut here = Here::new().await;
+    let sent = here
+        .queue(START, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+        .await;
+    let full = Refusal::MailboxFull;
+    // Held back for the last time long after the step.
+    for day in [0, 20] {
+        let store = here.at(START + day * DAY + 1);
+        store.refused(&key(2), sent, full).await.unwrap();
+    }
+    let store = here.at(START + 25 * DAY);
+    store.accepted(&key(2), sent).await.unwrap();
+    let theirs = here
+        .handed(
+            START + 25 * DAY,
+            &message((2, "db"), (1, "api")),
+            EXPIRY_MAX,
+        )
+        .await;
+    here.list(START + 26 * DAY, "api").await;
+    let store = here.at(START + 27 * DAY);
+    store.ack(&name("api"), &key(2), theirs).await.unwrap();
+    for day in 28..70 {
+        // Something happens each day.
+        here.fill([START + day * DAY]).await;
+        here.is_whole().await;
+        here.at(START + day * DAY + 1).sweep().await.unwrap();
+        here.is_whole().await;
+    }
+    let left = here.store.tracks(&key(1), None, 99).await.unwrap();
+    assert!(
+        [sent, theirs]
+            .iter()
+            .all(|id| left.iter().any(|it| it.id == *id))
+    );
+    let entries = here.entries().await;
+    assert!(entries.iter().all(|it| it.id != sent.to_string()));
+}
+
+/// It ends in the mailbox. Its sender's side hears of that days later, and is kept for longer, without an end in the
+/// history.
+#[tokio::test]
+async fn a_message_here_that_ended_in_a_mailbox_that_forgot_it_breaks_nothing() {
+    let mut here = Here::new().await;
+    let sent = message((1, "web"), (1, "api"));
+    let id = here.queue(START, &sent, EXPIRY_MAX).await;
+    here.handed(START, &sent, EXPIRY_MAX).await;
+    here.at(START).accepted(&key(1), id).await.unwrap();
+    here.at(START + DAY)
+        .ack(&name("api"), &key(1), id)
+        .await
+        .unwrap();
+    let receipt = Receipt {
+        id,
+        end: End::Acked,
+    };
+    here.at(START + 5 * DAY)
+        .ended(&key(1), receipt)
+        .await
+        .unwrap();
+    here.at(START + 5 * DAY)
+        .confirmed(&key(1), id)
+        .await
+        .unwrap();
+    for day in 28..40 {
+        here.at(START + day * DAY).sweep().await.unwrap();
+        here.is_whole().await;
+    }
+    assert_eq!(here.store.tracks(&key(1), None, 9).await.unwrap(), []);
+}
+
+/// The node stopped before the outbox had it as delivered, and somebody read it first when it was back. Then the step that
+/// ended it is the older one of the two, and is dropped first. An older bark then forgot the message in the mailbox.
+#[tokio::test]
+async fn a_message_here_that_was_read_before_it_was_noted_as_delivered_breaks_nothing() {
+    let own = key(1);
+    let mut here = Here::new().await;
+    let sent = message((1, "web"), (1, "api"));
+    let id = here.queue(START, &sent, EXPIRY_MAX).await;
+    here.handed(START, &sent, EXPIRY_MAX).await;
+    let store = here.at(START + DAY);
+    store.ack(&name("api"), &own, id).await.unwrap();
+    let store = here.at(START + 3 * DAY);
+    store.accepted(&own, id).await.unwrap();
+    store.ended(&own, receipt(id, End::Acked)).await.unwrap();
+    store.confirmed(&own, id).await.unwrap();
+    assert_eq!(here.kinds().await, ["queued", "acked", "delivered"]);
+    here.at(START + 32 * DAY).sweep().await.unwrap();
+    assert_eq!(here.kinds().await, ["delivered"]);
+    here.is_whole().await;
+    let (_, update) = Store::migrations().last().unwrap().split_once(';').unwrap();
+    let mut here = here.edited(&format!("DELETE FROM inbox; {update}")).await;
+    here.is_whole().await;
+    here.at(START + 33 * DAY).sweep().await.unwrap();
+    assert_eq!(here.entries().await, []);
+    here.is_whole().await;
+}
+
+/// The clock was ahead for a while. The history keeps what it said, and the sweep sets the other tables right.
+#[tokio::test]
+async fn a_clock_that_was_ahead_breaks_nothing() {
+    for ahead in [DAY / 24, 3 * DAY, 400 * DAY] {
+        let mut here = Here::new().await;
+        let wrong = START + ahead;
+        let open = here
+            .queue(wrong, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+            .await;
+        here.at(wrong + 1).accepted(&key(2), open).await.unwrap();
+        let read = here
+            .handed(wrong + 2, &message((2, "db"), (1, "api")), EXPIRY_MAX)
+            .await;
+        here.list(wrong + 3, "api").await;
+        here.at(wrong + 4)
+            .ack(&name("api"), &key(2), read)
+            .await
+            .unwrap();
+        here.at(wrong + 4).confirmed(&key(2), read).await.unwrap();
+        here.is_whole().await;
+        // It is right again.
+        here.at(START).sweep().await.unwrap();
+        here.is_whole().await;
+        for hour in (1..70 * 24).step_by(5) {
+            let now = START + hour * DAY / 24;
+            if hour % 24 == 1 {
+                here.fill([now]).await;
+            }
+            here.at(now).sweep().await.unwrap();
+            let broken = here.check().await.broken;
+            assert_eq!(broken, None, "{ahead} ahead, after {hour} hours");
+        }
+    }
+}
+
+/// Nothing says so but the row: an end has a time, and an end that nobody noted is none.
+#[tokio::test]
+async fn an_open_message_with_the_state_of_an_ended_one_breaks_the_history() {
+    for (table, id) in [("outbox", 0), ("inbox", 1)] {
+        let mut here = Here::new().await;
+        let sent = message((1, "web"), (2, "db"));
+        let came = message((2, "db"), (1, "api"));
+        let ids = [
+            here.queue(START, &sent, EXPIRY_MAX).await,
+            here.handed(START, &came, EXPIRY_MAX).await,
+        ];
+        let sql = format!("UPDATE {table} SET state = 'acked'");
+        let here = here.edited(&sql).await;
+        here.differs(ids[id], Why::Changed, &sql).await;
+    }
+}
+
+/// It never came into the mailbox, so its end is the outbox's own.
+#[tokio::test]
+async fn the_end_of_a_message_here_that_was_refused_is_compared() {
+    for change in ["ended_at = ended_at + 1", "reason = 'unpaired'"] {
+        let mut here = Here::new().await;
+        let id = here
+            .queue(START, &message((1, "web"), (1, "api")), EXPIRY_MAX)
+            .await;
+        let store = here.at(START + 1);
+        store.refused(&key(1), id, Refusal::TooLarge).await.unwrap();
+        here.is_whole().await;
+        let sql = format!("UPDATE outbox SET {change}");
+        let here = here.edited(&sql).await;
+        here.differs(id, Why::Changed, &sql).await;
+    }
+}
+
+/// Whatever the clock says meanwhile: it is missed until its steps are dropped.
+#[tokio::test]
+async fn a_message_that_was_taken_out_is_missed_as_long_as_its_steps_are_there() {
+    let mut here = Here::new().await;
+    let id = here
+        .queue(START, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+        .await;
+    let store = here.at(START);
+    store.refused(&key(2), id, Refusal::TooLarge).await.unwrap();
+    let mut here = here.edited("DELETE FROM outbox").await;
+    for at in [START, START + 30 * DAY - 1, START - DAY, START + 90 * DAY] {
+        here.at(at);
+        here.differs(id, Why::Missing, &at.to_string()).await;
+    }
+    here.at(START + 30 * DAY).sweep().await.unwrap();
+    assert_eq!(here.entries().await, []);
+    here.is_whole().await;
+}
+
+/// Its own time and those of its steps are not the same then. It stays as long as its steps, without a text, and not for
+/// ever. The worst is a clock that was not quite 30 days ahead: that time is over before a later step is old enough to
+/// take it along, and has to be 30 days old itself.
+#[tokio::test]
+async fn a_message_from_a_clock_that_was_wrong_goes_with_its_steps() {
+    // How far the clock was off when the message ended, and at one sweep later.
+    for (off, later) in [
+        (DAY / 2, 0),
+        (2 * DAY, 0),
+        (29 * DAY, 0),
+        (4000 * DAY, 0),
+        (0, 2 * DAY),
+        (0, 20 * DAY),
+        (0, 20_000 * DAY),
+    ] {
+        let mut here = Here::new().await;
+        let wrong = START + off;
+        let id = here
+            .queue(wrong, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+            .await;
+        here.at(wrong).accepted(&key(2), id).await.unwrap();
+        let end = receipt(id, End::Acked);
+        here.at(wrong + 5).ended(&key(2), end).await.unwrap();
+        here.at(START + DAY / 24 - later).sweep().await.unwrap();
+        here.is_whole().await;
+        let case = format!("{off} ahead, later {later} behind");
+        for hour in (2..60 * 24).step_by(4) {
+            let now = START + hour * DAY / 24;
+            if hour % 24 == 6 {
+                here.fill([now]).await;
+            }
+            here.at(now).sweep().await.unwrap();
+            let broken = here.check().await.broken;
+            assert_eq!(broken, None, "{case}, after {hour} hours");
+        }
+        let entries = here.entries().await;
+        assert!(entries.iter().all(|it| it.id != id.to_string()), "{case}");
+        let left = here.store.tracks(&key(1), Some(id), 9).await.unwrap();
+        assert_eq!(left, [], "{case}");
+    }
+}
+
+/// The clock was ahead only for the second of the two, whose steps are there for two days more.
+#[tokio::test]
+async fn a_message_that_stays_with_its_steps_keeps_no_other() {
+    let mut here = Here::new().await;
+    let mut ids = Vec::new();
+    for at in [START, START + 2 * DAY] {
+        let sent = message((1, "web"), (2, "db"));
+        let id = here.queue(at, &sent, EXPIRY_MAX).await;
+        let store = here.at(at);
+        store.refused(&key(2), id, Refusal::TooLarge).await.unwrap();
+        ids.push(id);
+    }
+    here.at(START + DAY / 24).sweep().await.unwrap();
+    here.at(START + 30 * DAY + DAY / 24).sweep().await.unwrap();
+    let mut are_there = Vec::new();
+    for id in ids {
+        let tracks = here.store.tracks(&key(1), Some(id), 9).await.unwrap();
+        are_there.push(!tracks.is_empty());
+    }
+    assert_eq!(are_there, [false, true]);
+    here.is_whole().await;
+}
+
+/// An older bark forgot a message by its own time, also when its steps were still there.
+#[tokio::test]
+async fn what_an_older_bark_forgot_too_early_breaks_nothing() {
+    let update = Store::migrations().last().unwrap();
+    let (_, update) = update.split_once(';').unwrap();
+    for (table, from, to, is_missed) in [
+        ("outbox", 1, 2, false),
+        ("outbox", 1, 2, true),
+        ("inbox", 2, 1, false),
+        ("inbox", 2, 1, true),
+    ] {
+        let mut here = Here::new().await;
+        let message = || message((from, "web"), (to, "api"));
+        let mut ids = Vec::new();
+        for at in START..START + 3 {
+            ids.push(match from {
+                1 => here.queue(at, &message(), EXPIRY_MAX).await,
+                _ => here.handed(at, &message(), EXPIRY_MAX).await,
+            });
+        }
+        // The one in the middle is gone, and then the new bark comes.
+        let forgets = format!("DELETE FROM {table} WHERE id = '{}'", ids[1]);
+        let changes = format!("{forgets}; {update}");
+        if is_missed {
+            let sql = format!("{changes}; DELETE FROM {table} WHERE id = '{}'", ids[2]);
+            here.edited(&sql)
+                .await
+                .differs(ids[2], Why::Missing, &sql)
+                .await;
+            continue;
+        }
+        let mut here = here.edited(&changes).await;
+        here.is_whole().await;
+        // Each step writes the row anew that says how far it goes.
+        here.fill([START + 4]).await;
+        here.is_whole().await;
+    }
+    // Where none was forgotten too early, each one is missed.
+    let mut here = Here::new().await;
+    let id = message((1, "web"), (2, "db"));
+    let id = here.queue(START, &id, EXPIRY_MAX).await;
+    let here = here.edited(&format!("{update}; DELETE FROM outbox")).await;
+    here.differs(id, Why::Missing, "after the update").await;
+}
+
+/// The node may stop after each step, also between the two sides of a message between two sessions here.
+#[tokio::test]
+async fn a_message_here_whose_outbox_did_not_hear_of_it_breaks_nothing() {
+    let own = key(1);
+    // It runs out in both, a moment later in the mailbox. Then that hears what the other said.
+    let mut here = Here::new().await;
+    let sent = message((1, "web"), (1, "api"));
+    let id = here.queue(START, &sent, SOON).await;
+    here.handed(START + 5, &sent, SOON).await;
+    here.is_whole().await;
+    here.at(START + 1000).sweep().await.unwrap();
+    here.is_whole().await;
+    here.at(START + 1005).sweep().await.unwrap();
+    here.is_whole().await;
+    here.store
+        .ended(&own, receipt(id, End::Expired))
+        .await
+        .unwrap();
+    here.is_whole().await;
+
+    // It was read and acknowledged.
+    let mut here = Here::new().await;
+    let id = here.queue(START, &sent, EXPIRY_MAX).await;
+    here.handed(START + 1, &sent, EXPIRY_MAX).await;
+    here.list(START + 2, "api").await;
+    let store = here.at(START + 3);
+    store.ack(&name("api"), &own, id).await.unwrap();
+    here.is_whole().await;
+    let store = here.at(START + 4);
+    store.ended(&own, receipt(id, End::Acked)).await.unwrap();
+    here.is_whole().await;
+    // And nobody can say so of one that still waits there.
+    for (is_read, sql) in [
+        (false, "state = 'acked', ended_at = queued_at"),
+        (
+            true,
+            "state = 'acked', ended_at = queued_at, delivered_at = queued_at",
+        ),
+    ] {
+        let mut here = Here::new().await;
+        here.queue(START, &sent, EXPIRY_MAX).await;
+        here.handed(START, &sent, EXPIRY_MAX).await;
+        if is_read {
+            here.at(START).accepted(&own, id).await.unwrap();
+        }
+        here.is_whole().await;
+        let here = here.edited(&format!("UPDATE outbox SET {sql}")).await;
+        here.differs(id, Why::Changed, sql).await;
+    }
+
+    // The limit for answers was lowered meanwhile, so it is refused, and waits in the mailbox all the same.
+    let mut here = Here::new().await;
+    here.queue(START, &sent, EXPIRY_MAX).await;
+    here.handed(START, &sent, EXPIRY_MAX).await;
+    let store = here.at(START + 1);
+    store.refused(&own, id, Refusal::TooDeep).await.unwrap();
+    here.is_whole().await;
+}
+
+/// The other mailbox has no step of it before somebody lists it, but the outbox knows that it is there.
+#[tokio::test]
+async fn a_message_here_that_was_taken_out_before_it_was_read_breaks_the_history() {
+    let mut here = Here::new().await;
+    let sent = message((1, "web"), (1, "api"));
+    let id = here.queue(START, &sent, EXPIRY_MAX).await;
+    here.handed(START, &sent, EXPIRY_MAX).await;
+    here.at(START).accepted(&key(1), id).await.unwrap();
+    here.is_whole().await;
+    let here = here.edited("DELETE FROM inbox").await;
+    here.differs(id, Why::Missing, "lost").await;
+}
+
+#[tokio::test]
+async fn a_message_here_with_other_names_in_its_mailbox_breaks_the_history() {
+    for change in ["from_session = 'boss'", "to_session = 'other'"] {
+        let mut here = Here::new().await;
+        let sent = message((1, "web"), (1, "api"));
+        let id = here.queue(START, &sent, EXPIRY_MAX).await;
+        here.handed(START, &sent, EXPIRY_MAX).await;
+        here.is_whole().await;
+        let here = here.edited(&format!("UPDATE inbox SET {change}")).await;
+        here.differs(id, Why::Changed, change).await;
+    }
+}
+
+/// Also long after the first steps were dropped, when a message without any is no fault by itself.
+#[tokio::test]
+async fn a_row_that_the_database_would_not_write_breaks_the_history() {
+    let says = "a message in `bark log` has an id that is none";
+    for table in ["outbox", "inbox"] {
+        for (change, said) in [
+            ("position = 0", None),
+            ("position = -5", None),
+            ("id = 'none'", Some(says)),
+            ("id = x'00ff'", Some(says)),
+            ("id = ''", Some(says)),
+        ] {
+            let mut here = Here::new().await;
+            for day in [0, 20] {
+                here.fill([START + day * DAY]).await;
+                let theirs = message((2, "db"), (1, "api"));
+                here.handed(START + day * DAY, &theirs, EXPIRY_MAX).await;
+            }
+            here.at(START + 31 * DAY).sweep().await.unwrap();
+            here.is_whole().await;
+            let sql = format!(
+                "UPDATE {table} SET {change} WHERE position = (SELECT min(position) FROM {table})"
+            );
+            let broken = here.edited(&sql).await.check().await.broken;
+            let broken = broken.unwrap_or_else(|| panic!("{sql} is not found"));
+            assert_eq!(broken.message.is_none(), said.is_some(), "{sql}");
+            assert!(said.is_none_or(|said| broken.to_string() == said), "{sql}");
+        }
+    }
+}
+
+/// An older bark knows no message in what is wrong, and says the number of a step.
+#[tokio::test]
+async fn an_older_bark_hears_a_step_of_the_message() {
+    let (here, [_, read, theirs]) = with_each_step().await;
+    let first = |entries: &[Entry], id: MessageId| {
+        let of_it = entries.iter().find(|it| it.id == id.to_string());
+        of_it.unwrap().position
+    };
+    let entries = here.entries().await;
+    for id in [read, theirs] {
+        let sql =
+            format!("DELETE FROM outbox WHERE id = '{id}'; DELETE FROM inbox WHERE id = '{id}'");
+        let (here, ids) = with_each_step().await;
+        let which = [read, theirs].iter().position(|it| *it == id).unwrap();
+        let id = ids[which + 1];
+        let sql = sql.replace(&[read, theirs][which].to_string(), &id.to_string());
+        let position = here
+            .edited(&sql)
+            .await
+            .check()
+            .await
+            .broken
+            .unwrap()
+            .position;
+        assert_eq!(position, first(&entries, [read, theirs][which]));
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Happens {
+    Send {
+        here: bool,
+        hours: u64,
+    },
+    /// What the node does for the messages between two sessions here. It stops after so many writes.
+    Deliver {
+        writes: usize,
+    },
+    /// What the other machine says of the oldest one that waits for it, or of any.
+    Accepts,
+    Refuses(Refusal),
+    Ended {
+        which: usize,
+        end: End,
+    },
+    Arrives {
+        hours: u64,
+    },
+    List,
+    Ack {
+        which: usize,
+    },
+    Confirms,
+    Sweep,
+    /// The time goes on, or the clock is set.
+    Clock {
+        hours: i64,
+    },
+}
+
+fn happens() -> impl Strategy<Value = Happens> {
+    let hours = || prop_oneof![Just(1_u64), Just(24), Just(24 * 8), Just(24 * 30)];
+    let end = prop_oneof![Just(End::Acked), Just(End::Expired), Just(End::Refused)];
+    let clock = prop_oneof![
+        4 => prop_oneof![Just(1_i64), Just(24), Just(24 * 8), Just(24 * 29), Just(24 * 31)],
+        1 => prop_oneof![Just(-1_i64), Just(-24 * 2), Just(-24 * 25), Just(-24 * 400), Just(24 * 400)],
+    ];
+    prop_oneof![
+        6 => (any::<bool>(), hours()).prop_map(|(here, hours)| Happens::Send { here, hours }),
+        6 => (0..12_usize).prop_map(|writes| Happens::Deliver { writes }),
+        2 => Just(Happens::Accepts),
+        1 => Just(Happens::Refuses(Refusal::MailboxFull)),
+        1 => Just(Happens::Refuses(Refusal::TooLarge)),
+        2 => (0..9_usize, end).prop_map(|(which, end)| Happens::Ended { which, end }),
+        3 => hours().prop_map(|hours| Happens::Arrives { hours }),
+        2 => Just(Happens::List),
+        4 => (0..9_usize).prop_map(|which| Happens::Ack { which }),
+        1 => Just(Happens::Confirms),
+        5 => Just(Happens::Sweep),
+        5 => clock.prop_map(|hours| Happens::Clock { hours }),
+    ]
+}
+
+impl Here {
+    async fn deliver(&mut self, writes: usize) {
+        let own = key(1);
+        let mut left = writes;
+        let mut goes_on = || {
+            left = left.saturating_sub(1);
+            left > 0
+        };
+        for offer in self.store.offered(&own, 9).await.unwrap() {
+            let sent = offer.message.verify().unwrap();
+            let received = self
+                .store
+                .receive(&own, &own, &sent, offer.expires_in, &LIMITS);
+            assert_eq!(received.await.unwrap(), Received::Accepted);
+            self.is_whole().await;
+            if !goes_on() {
+                return;
+            }
+            self.store.accepted(&own, offer.id).await.unwrap();
+            self.is_whole().await;
+            if !goes_on() {
+                return;
+            }
+        }
+        for receipt in self.store.receipts(&own, 9).await.unwrap() {
+            self.store.ended(&own, receipt).await.unwrap();
+            self.is_whole().await;
+            if !goes_on() {
+                return;
+            }
+            self.store.confirmed(&own, receipt.id).await.unwrap();
+            self.is_whole().await;
+        }
+    }
+
+    async fn happens(
+        &mut self,
+        what: Happens,
+        sent: &mut Vec<MessageId>,
+        came: &mut Vec<(u8, MessageId)>,
+    ) {
+        let hours = |hours: u64| Duration::from_secs(hours * 60 * 60);
+        let other = key(2);
+        match what {
+            Happens::Send {
+                here,
+                hours: number,
+            } => {
+                let to = if here { (1, "api") } else { (2, "db") };
+                let message = message((1, "web"), to);
+                let id = message.message().id;
+                self.store
+                    .queue(from_ref(&message), hours(number))
+                    .await
+                    .unwrap();
+                if here {
+                    came.push((1, id))
+                } else {
+                    sent.push(id)
+                }
+            }
+            Happens::Deliver { writes } => self.deliver(writes).await,
+            Happens::Accepts | Happens::Refuses(_) => {
+                let Some(offer) = self.store.offered(&other, 1).await.unwrap().pop() else {
+                    return;
+                };
+                let done = match what {
+                    Happens::Refuses(why) => self.store.refused(&other, offer.id, why).await,
+                    _ => self.store.accepted(&other, offer.id).await,
+                };
+                done.unwrap();
+            }
+            Happens::Ended { which, end } => {
+                if let Some(id) = sent.get(which) {
+                    self.store.ended(&other, receipt(*id, end)).await.unwrap();
+                }
+            }
+            Happens::Arrives { hours: number } => {
+                let message = message((2, "db"), (1, "api"));
+                came.push((2, message.message().id));
+                let received = self.store.handed(&message, hours(number), &LIMITS).await;
+                assert_eq!(received.unwrap(), Received::Accepted);
+            }
+            Happens::List => {
+                self.store.mailbox(&name("api"), Part::ALL).await.unwrap();
+            }
+            Happens::Ack { which } => {
+                if let Some((from, id)) = came.get(which) {
+                    let acked = self.store.ack(&name("api"), &key(*from), *id).await;
+                    acked.unwrap();
+                }
+            }
+            Happens::Confirms => {
+                for receipt in self.store.receipts(&other, 9).await.unwrap() {
+                    self.store.confirmed(&other, receipt.id).await.unwrap();
+                }
+            }
+            Happens::Sweep => self.store.sweep().await.unwrap(),
+            Happens::Clock { hours } => {
+                let hour = DAY as i64 / 24;
+                let now = self.clock.load(Ordering::Relaxed);
+                self.at(now.saturating_add_signed(hours * hour).max(START));
+            }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+            "proptest-regressions/history.txt",
+        ))),
+        ..ProptestConfig::with_cases(cases())
+    })]
+
+    /// Each message is known by the clock of that moment, and by where the node stopped.
+    #[test]
+    fn whatever_the_clock_does_and_wherever_the_node_stops_the_history_is_whole(
+        all in prop::collection::vec(happens(), 1..80)
+    ) {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        runtime.build().unwrap().block_on(async {
+            let mut here = Here::new().await;
+            here.at(START + 1000 * DAY);
+            // Its mailbox stays, however much time goes by.
+            here.enter().await;
+            let (mut sent, mut came) = (Vec::new(), Vec::new());
+            for what in all {
+                here.happens(what, &mut sent, &mut came).await;
+                here.is_whole().await;
+            }
+        });
+    }
+}
+
+/// Few by default: this runs before every push.
+fn cases() -> u32 {
+    let cases = std::env::var("PROPTEST_CASES").ok();
+    cases.and_then(|cases| cases.parse().ok()).unwrap_or(32)
+}
+
+/// bark had no history at first. A message from then has no steps, and that is no fault.
+#[tokio::test]
+async fn a_message_from_before_the_history_needs_no_steps() {
+    let first = 1_798_070_400_000_u64;
+    for (at, is_whole) in [(first - 1, true), (first, false)] {
+        let mut here = Here::new().await;
+        let id = here
+            .queue(at, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+            .await;
+        let sql = "DELETE FROM history;
+            UPDATE history_ends SET last = 0, last_hash = zeroblob(32)";
+        let mut here = here.edited(sql).await;
+        here.at(at);
+        match is_whole {
+            true => here.is_whole().await,
+            false => {
+                here.differs(id, Why::Extra, "the first with a history")
+                    .await
+            }
+        }
+    }
 }

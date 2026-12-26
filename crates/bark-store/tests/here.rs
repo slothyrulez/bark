@@ -186,7 +186,7 @@ async fn each_message_of_one_send_goes_its_own_way() {
     assert_eq!(machine.is(&fill[0]).await, Sent::Acked);
     assert_eq!(machine.is(&full).await, Sent::Delivered);
     assert_eq!(machine.lists("web").await, [id(&fill[1]), id(&full)]);
-    assert_eq!(machine.store.check().await.unwrap().broken, None);
+    assert_eq!(machine.store.check(&own()).await.unwrap().broken, None);
 }
 
 /// Its steps in the history are those of any other message, in that order.
@@ -307,7 +307,7 @@ async fn what_a_session_asks_for_does_not_fail_with_the_delivery() {
     machine.store.deliver(&here()).await.unwrap();
     assert_eq!(machine.lists("web").await, [id(&bad), id(&new)]);
     assert_eq!(machine.is(&listed).await, Sent::Acked);
-    assert_eq!(machine.store.check().await.unwrap().broken, None);
+    assert_eq!(machine.store.check(&own()).await.unwrap().broken, None);
 }
 
 /// Of a send that fails, nothing is kept: neither its other messages, nor the end of the message that it answers.

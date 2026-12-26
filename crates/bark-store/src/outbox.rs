@@ -440,9 +440,3 @@ pub async fn expire_queued(connection: &Connection, now: i64) -> Result<(), Stor
     change(connection, now, Step::Expired, Way::Sent, sql, row).await?;
     Ok(())
 }
-
-pub async fn forget(connection: &Connection, old: i64) -> Result<(), StoreError> {
-    let sql = "DELETE FROM outbox WHERE ended_at <= ?1";
-    connection.execute(sql, (old,)).await?;
-    Ok(())
-}

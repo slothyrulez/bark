@@ -165,7 +165,11 @@ async fn nothing_stored_is_lost_when_the_process_is_killed() {
         told = found;
 
         // Each step has its row, and each row its step.
-        assert_eq!(store.check().await.unwrap().broken, None, "round {round}");
+        assert_eq!(
+            store.check(&here()).await.unwrap().broken,
+            None,
+            "round {round}"
+        );
         let mut noted: HashMap<String, usize> = HashMap::new();
         for entry in store.history().await.unwrap() {
             *noted.entry(entry.id).or_default() += 1;
@@ -203,7 +207,11 @@ async fn a_request_is_whole_or_not_there_when_the_process_is_killed() {
         let waits = store.queued(&here()).await.unwrap();
         assert_eq!(waits, [], "round {round}");
         assert_eq!(store.receipts(&here(), 10).await.unwrap(), []);
-        assert_eq!(store.check().await.unwrap().broken, None, "round {round}");
+        assert_eq!(
+            store.check(&here()).await.unwrap().broken,
+            None,
+            "round {round}"
+        );
         for (ids, what) in &last {
             let mut sent = Vec::new();
             for id in ids {

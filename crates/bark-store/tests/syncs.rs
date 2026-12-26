@@ -141,5 +141,5 @@ async fn what_a_session_asks_for_waits_for_the_disk_once() {
 
     store.deliver(&here()).await.unwrap();
     assert_eq!(syncs(), 0, "nothing waits");
-    assert_eq!(store.check().await.unwrap().broken, None);
+    assert_eq!(store.check(&own).await.unwrap().broken, None);
 }

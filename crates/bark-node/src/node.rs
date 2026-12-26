@@ -1569,7 +1569,7 @@ impl Node {
     /// Whether anybody changed the history of steps. It goes on in any case.
     async fn check(&mut self) -> Result<Checked, StoreError> {
         self.checked = None;
-        let checked = self.store.check().await?;
+        let checked = self.store.check(&self.key.machine_key()).await?;
         if let Some(broken) = checked.broken {
             log(&format!("the history is broken: {broken}"));
         }
