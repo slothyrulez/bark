@@ -200,6 +200,8 @@ fn held(all: &[(SessionName, Holder)], own: Option<Holder>) -> Vec<SessionName> 
 
 struct Waiting {
     number: u64,
+    /// Which one its session has, as this hook said.
+    conversation: Option<String>,
     reply: oneshot::Sender<Reply>,
 }
 
@@ -510,10 +512,15 @@ impl Node {
         let number = peer.number;
         // Who asks again has heard the last answer.
         self.told.remove(&number);
-        if let Some(old) = self.waiting.insert(process, Waiting { number, reply }) {
+        let conversation = conversation.filter(|it| is_conversation(it));
+        let waiting = Waiting {
+            number,
+            conversation: conversation.clone(),
+            reply,
+        };
+        if let Some(old) = self.waiting.insert(process, waiting) {
             let _ = old.reply.send(Reply::Replaced);
         }
-        let conversation = conversation.filter(|it| is_conversation(it));
         if let Some(session) = self.newest(process)
             && let Some(conversation) = conversation
             && self.names(session, conversation).await.is_some()
@@ -985,6 +992,17 @@ impl Node {
                 is_confirmed: false,
             };
             self.sessions.insert(number, session);
+            // The hook may have been there first, and knows better.
+            let hook = process.and_then(|process| self.waiting.get(&process));
+            if let Some(conversation) = hook.and_then(|hook| hook.conversation.clone())
+                && let Some(name) = self.names(number, conversation).await
+            {
+                if let Some(session) = self.sessions.get_mut(&number) {
+                    session.went_to = is_back;
+                }
+                self.wake().await;
+                return Ok(Reply::Entered(name));
+            }
             self.wake().await;
             return Ok(match went_on {
                 true => Reply::WentOn(name),

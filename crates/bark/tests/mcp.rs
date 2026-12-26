@@ -2680,3 +2680,25 @@ fn an_older_node_hears_a_conversation_once_and_the_next_node_again() {
     let heard = before_it_asks(&mut line, "here");
     assert_eq!(heard, [is("two"), is("three")]);
 }
+
+/// The node from before an update still runs. It refuses what it does not know, and the session leaves that out.
+#[test]
+fn a_session_of_codex_enters_a_node_that_does_not_know_whose_its_parent_is() {
+    let place = Place::new();
+    let stub = Stub::new(&place);
+    let mut session = another_as(&place, "codex-mcp-client");
+    session.write(INBOX);
+    let mut line = Line(BufReader::new(stub.accept()));
+    for shares in [true, false] {
+        let Request::Enter {
+            agent,
+            shares_parent,
+            ..
+        } = line.any()
+        else {
+            panic!("it did not enter");
+        };
+        assert_eq!((agent.unwrap().as_str(), shares_parent), ("codex", shares));
+        line.say_json(&json!({"failed": "not a request that this version of bark knows"}));
+    }
+}

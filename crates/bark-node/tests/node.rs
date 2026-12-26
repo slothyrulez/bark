@@ -1936,6 +1936,61 @@ async fn what_a_session_got_and_asked_before_its_hook_spoke_goes_along() {
     assert_eq!(inbox(&mut web).await.len(), 2);
 }
 
+/// Usually the hook is there first. Then the session is at once where it belongs, and is woken for what waits
+/// there. What the hook said counts for later too: somebody may come back with that conversation.
+#[tokio::test]
+async fn what_a_hook_said_before_its_session_entered_counts() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut one, mut two) = (node.client().await, node.client().await);
+    assert_eq!(resume(&mut one, "/src/web", "1").await.as_str(), "web");
+    assert_eq!(resume(&mut two, "/src/web", "2").await.as_str(), "web-2");
+    has_now(&node, "2").await;
+    drop((one, two));
+    for name in ["web", "web-2"] {
+        until(&mut api, name, Presence::Away).await;
+    }
+    send(&mut api, "web", "for the first", None).await;
+    let waits = |conversation: &str| Request::Wait {
+        session: session(),
+        conversation: Some(conversation.into()),
+        says_heard: false,
+    };
+    let (mut hook, mut web) = (node.client().await, node.client().await);
+    let wait = waits("1");
+    let (heard, name) = tokio::join!(in_time(hook.ask(&wait)), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        resume(&mut web, "/src/web", "new").await
+    });
+    assert_eq!(name.as_str(), "web");
+    assert_eq!(heard.unwrap(), mail(&[("api", 1)]));
+    assert_eq!(went_to(&node).await, None, "it was never called otherwise");
+    assert_eq!(others(&mut web).await, ["api", "web-2"]);
+
+    // It named the same conversation as the session, which somebody leaves now.
+    drop(web);
+    until(&mut api, "web", Presence::Away).await;
+    let (mut hook, mut web) = (node.client().await, node.client().await);
+    let wait = waits("3");
+    let _ = tokio::join!(
+        timeout(Duration::from_millis(500), hook.ask(&wait)),
+        async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let name = resume(&mut web, "/src/new", "3").await;
+            assert_eq!(name.as_str(), "new");
+        }
+    );
+    let mut old = node.client().await;
+    assert_eq!(resume(&mut old, "/src/new", "4").await.as_str(), "new-2");
+    drop(old);
+    until(&mut api, "new-2", Presence::Away).await;
+    send(&mut api, "new", "for the third", None).await;
+    has_now(&node, "4").await;
+    assert!(inbox(&mut web).await.is_empty());
+    assert_eq!(others(&mut web).await, ["api", "new", "web", "web-2"]);
+}
+
 /// Another session has the mailbox of the conversation that the hook names.
 #[tokio::test]
 async fn a_session_keeps_its_mailbox_while_that_of_its_conversation_is_in_use() {

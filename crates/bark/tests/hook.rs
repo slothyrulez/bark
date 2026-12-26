@@ -525,6 +525,33 @@ fn resumed(place: &Place, conversation: &str) -> Server {
     Server::session(command)
 }
 
+/// `claude --continue`: its MCP server is told a conversation that nobody has. The hook is there first, knows the
+/// right one, and wakes the session for the mail that waits there.
+#[test]
+fn a_session_whose_hook_knows_better_gets_the_mailbox_of_that_conversation() {
+    let place = Place::new();
+    let mut elsewhere = Command::new("sh");
+    elsewhere
+        .args(["-c", "\"$0\" mcp; exit", BARK])
+        .envs(place.environment());
+    as_claude(&mut elsewhere, "cli", "/src/web").env("CLAUDE_CODE_SESSION_ID", "one");
+    let mut one = Server::session(elsewhere);
+    assert_eq!(one.name(), "web");
+    let mut api = Other::new(&place);
+    api.0
+        .works("send", json!({"to": "web", "text": "for the first"}));
+    one.end();
+    let mut waits = hook(&place, "wait")
+        .env("CLAUDE_CODE_SESSION_ID", "one")
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut web = resumed(&place, "wrong");
+    assert_eq!(web.name(), "web");
+    assert_eq!(waits.wait().unwrap().code(), Some(2));
+    assert_eq!(web.inbox()["messages"].as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
     let place = Place::new();

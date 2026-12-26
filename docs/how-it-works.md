@@ -42,12 +42,13 @@ session in Claude Code, with `/rename` or `claude --name`, the mailbox gets that
 choose one with the tool `rename`, and that one stays.
 
 **A mailbox is that of one session.** It stays when the session ends, and its messages wait until you go on with the same
-conversation, with `claude --resume` for example. A new session in the same folder gets a mailbox of its own, and none of that mail.
-If the old session does not come back, a new one gets its mailbox by taking its name with `rename`.
+conversation, with `claude --resume` for example. A new session in the same folder gets a mailbox of its own, and none of
+that mail. If the old session does not come back, a new one gets its mailbox by taking its name with `rename`.
 
 - After `/clear`, or a new conversation in the same window, it is still the same session. Whoever goes on with any of its
   conversations gets the mailbox.
-- If you go back to an older conversation in an open window, the session is in the mailbox of that one from then on, and bark tells the agent.
+- If you go back to an older conversation in an open window, the session is in the mailbox of that one from then on, unless
+  another session has it. bark tells the agent its new name.
 - Some agent programs never say which conversation it is. There the next session of the same program in that folder gets the
   mailbox and its mail, unless its name was chosen.
 

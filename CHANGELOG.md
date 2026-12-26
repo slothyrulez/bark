@@ -21,10 +21,10 @@ that, so there is no way back to 0.2.0.
   as before. So does `bark setup claude --write`, with the name. `bark setup --remove` takes bark out of all of them, and
   ends with 1 if it is still in one, also in one whose program is gone. `bark status` names an agent program that setup has
   something to add in, such as one that you installed later
-- **A new session no longer gets the mail of a closed one.** Before, it took the oldest free mailbox of its folder, with all that
-  waited there. Now a mailbox waits for its own session: the one that goes on with the same conversation, also with one from before a
-  `/clear`. A new session gets a new mailbox, so there are more names such as `web-2`. With `rename`, a new session can still take
-  over the name and the mail of a closed one. After `claude --continue`, and after `/resume` in a running session, the session goes
+- **A new session no longer gets the mail of a closed one.** Before, it took the oldest free mailbox of its folder, with all
+  that waited there. Now a mailbox waits for its own session: the one that goes on with the same conversation, also with one from
+  before a `/clear`. A new session gets a new mailbox, so there are more names such as `web-2`. With `rename`, a new session can
+  still take over the name and the mail of a closed one. After `claude --continue`, and after `/resume` in a running session, the session goes
   to the mailbox of that conversation. Codex and Antigravity are recognised by their conversation too. For programs that do not
   name it, the next session of the same program gets the mailbox, as before
 - **A window keeps its mailbox when its agent program starts bark's server again**, also one with a chosen name
