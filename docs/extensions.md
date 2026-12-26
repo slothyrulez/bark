@@ -127,8 +127,8 @@ So an extension without its agent program still looks into the files that it can
 | 1 | Something of bark is still there, or it cannot say | The reason on stderr, with what is left and in which file |
 
 - **It takes out what it can without the agent program**, such as hooks, before it says that the rest is still there.
-- **0 and not 4 if something of somebody else still runs bark there**, such as a hook with a longer command. The sentence names
-  it: after a 4 nobody would read it.
+- **0 and not 4 if something of somebody else stays that runs bark or has its name**, such as a hook with a longer command. The
+  sentence names it: after a 4 nobody would read it.
 
 ## `state`
 

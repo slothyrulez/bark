@@ -271,8 +271,10 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         return Ok(if has_agy {
             (format!("bark is not in Antigravity.\n{stays}"), 0)
         } else {
+            // bark does not show what is said with a 4.
+            let code = if stays.is_empty() { NOT_INSTALLED } else { 0 };
             let none = format!("{NO_AGY} Nothing of bark is in its settings.\n{stays}");
-            (none, NOT_INSTALLED)
+            (none, code)
         });
     }
     // Seen in an open window of Antigravity 1.6.4: the hook was gone at its next prompt, the server stayed.
