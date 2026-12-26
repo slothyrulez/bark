@@ -77,14 +77,14 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
     let switch = || Switch::locate().map_err(|why| format!("{why}{NOTHING}"));
     match change {
         Change::NoWake => {
-            let off = switch()?.turn_off();
+            let off = switch()?.turn_off(true);
             tell(&off.said);
             off.failed.map_or(Ok((String::new(), 0)), Err)
         }
         Change::Remove => {
             // First, whatever becomes of the rest: nobody shall have to mend something before bark stops waking.
             // And said at once: Antigravity may take long, or never answer.
-            let off = switch()?.turn_off();
+            let off = switch()?.turn_off(false);
             if off.is_news {
                 tell(&off.said);
             }
@@ -107,7 +107,7 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
             let own = own?;
             // Before the server and the hook, which are not to go in when this cannot.
             let windows = switch.can_turn_on();
-            let windows = windows.map_err(|why| format!("{why}{NOTHING}"))?;
+            let (windows, says) = windows.map_err(|why| format!("{why}{NOTHING}"))?;
             let not_on = |why: String| {
                 let end = if why.ends_with('?') { "" } else { "." };
                 format!("{why}{end} Waking is as it was before")
@@ -118,7 +118,10 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
             let hooks = Files::locate().and_then(|files| Ok(read(&files.hooks, LONGEST)?));
             let is_off = |all| matches!(Hook::of(&all), Hook::Own { off: true, .. });
             let has_hook = !hooks.is_ok_and(is_off);
-            Ok((switch.turned_on(&windows, &quoted(&own), has_hook), code))
+            Ok((
+                says + &switch.turned_on(&windows, &quoted(&own), has_hook),
+                code,
+            ))
         }
         Change::Show | Change::Write => {
             let (said, code) = set_up(change, bark)?;

@@ -3,7 +3,7 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use bark_testkit::process::{copy_program, run, write_program};
 use serde_json::{Value, json};
@@ -3329,7 +3329,8 @@ fn a_folder_that_is_not_barks_is_not_touched() {
                 assert_eq!(names(&docs), all);
                 if more.is_empty() {
                     home.write("bark.toml", &text);
-                    home.works(&["--write", "--wake"]);
+                    let on = home.works(&["--write", "--wake"]);
+                    assert!(on.contains(&not_barks), "{on}");
                     let now = home.read("bark.toml").unwrap();
                     assert!(now.contains(&format!("\"{}\"", own.display())), "{now}");
                     assert_eq!(names(&docs), all);
@@ -3392,26 +3393,126 @@ fn what_is_behind_a_link_that_comes_meanwhile_stays() {
 #[test]
 fn off_says_so_when_bark_does_not_know_its_own_folder() {
     let home = Home::new();
-    for change in ["--no-wake", "--remove"] {
-        let args: &[&str] = match change {
-            "--remove" => &["--remove"],
-            _ => &["--write", "--no-wake"],
-        };
+    let lost = |args: &[&str]| {
         let mut off = home.command(args);
         off.env("BARK_RUNTIME_DIR", "run");
-        let ran = run(&mut off);
+        run(&mut off)
+    };
+    let says = |ran: &Output| {
         assert_eq!(ran.status.code(), Some(1));
-        let why = String::from_utf8(ran.stderr).unwrap();
+        let why = String::from_utf8_lossy(&ran.stderr);
         let says =
             "bark: bark cannot tell whether the token of a window is left: BARK_RUNTIME_DIR ";
         assert!(why.starts_with(says), "{why}");
+    };
+    says(&lost(&["--write", "--no-wake"]));
+    home.write("bark.toml", "wake = true\n");
+    says(&lost(&["--remove"]));
+    // Without that file somebody only takes bark out, who may never have turned waking on. So all is as it is where
+    // bark knows its folder.
+    for is_in in [true, false] {
+        let removes = |knows: bool| {
+            home.clear();
+            if is_in {
+                home.works(&["--write"]);
+            }
+            match knows {
+                true => run(&mut home.command(&["--remove"])),
+                false => lost(&["--remove"]),
+            }
+        };
+        assert_eq!(removes(false), removes(true));
     }
     // The file names the folder, so bark knows.
     home.works(&["--write", "--wake"]);
     home.windows("run/agy");
+    let off = lost(&["--write", "--no-wake"]);
+    assert_eq!(said(&off), home.deleted() + KEPT);
+}
+
+/// Its user took a right of their own away. Then bark can keep nothing there, and maybe not even see what is there.
+#[test]
+fn a_folder_that_bark_cannot_enter_is_named_and_not_taken() {
+    let home = Home::new();
+    let there = home.windows("run/agy");
+    let mode = |mode| fs::set_permissions(&there, fs::Permissions::from_mode(mode)).unwrap();
+    let on = format!("wake = true\nwindows = \"{}\"\n", there.display());
+    let turns_on = |runtime: &str| {
+        let mut on = home.command(&["--write", "--wake"]);
+        on.env("BARK_RUNTIME_DIR", home.path(runtime));
+        run(&mut on)
+    };
+    for closed in [0o600, 0o400, 0o500, 0o300, 0o000] {
+        home.clear();
+        home.write("bark.toml", &on);
+        mode(closed);
+        let off = run(&mut home.command(&["--write", "--no-wake"]));
+        let elsewhere = turns_on("run2");
+        home.clear();
+        let own = turns_on("run");
+        mode(0o700);
+        assert_eq!(off.status.code(), Some(1), "{closed:o}");
+        let why = String::from_utf8(off.stderr).unwrap();
+        assert!(why.contains(&home.text("run/agy")), "{why}");
+        assert!(why.contains("It may hold the token of a window"), "{why}");
+        for ran in [elsewhere, own] {
+            let why = failed(&ran);
+            assert!(why.contains(&home.text("run/agy")), "{why}");
+            assert!(why.ends_with(", so nothing changed\n"), "{why}");
+        }
+        assert_eq!(home.read("hooks.json"), None);
+    }
+    // With nothing in it that could be a token, the other folder is taken.
+    for name in names(&there) {
+        fs::remove_file(there.join(name)).unwrap();
+    }
+    home.write("bark.toml", &on);
+    mode(0o500);
+    let ran = turns_on("run2");
+    mode(0o700);
+    said(&ran);
+    assert!(
+        home.read("bark.toml")
+            .unwrap()
+            .contains(&home.text("run2/agy"))
+    );
+}
+
+/// Somebody puts a file of their own in the place of one that bark is about to delete.
+#[test]
+fn a_file_is_looked_at_right_before_it_is_deleted() {
+    const FILES: usize = 20_000;
+    let home = Home::new();
+    let there = home.windows("run/agy");
+    for number in 0..FILES {
+        private(&there.join(format!("{number}-5")));
+    }
+    let mine = home.path("mine");
+    fs::write(&mine, "mine").unwrap();
+    fs::set_permissions(&mine, fs::Permissions::from_mode(0o644)).unwrap();
+    // bark goes through them in the same order.
+    let files = fs::read_dir(&there).unwrap().map(|file| file.unwrap());
+    let is_windows = |name: &str| name.ends_with("-5");
+    let files = files.map(|file| file.path());
+    let last = files
+        .filter(|file| is_windows(file.file_name().unwrap().to_str().unwrap()))
+        .last()
+        .unwrap();
+    let count = || fs::read_dir(&there).unwrap().count();
+    let before = count();
     let mut off = home.command(&["--write", "--no-wake"]);
-    off.env("BARK_RUNTIME_DIR", "run");
-    assert_eq!(said(&run(&mut off)), home.deleted() + KEPT);
+    let off = off.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    while count() == before {
+        std::thread::yield_now();
+    }
+    assert!(last.exists(), "it was too fast for this test");
+    fs::rename(&mine, &last).unwrap();
+    let ran = off.unwrap().wait_with_output().unwrap();
+    assert_eq!(ran.status.code(), Some(1));
+    let why = String::from_utf8(ran.stderr).unwrap();
+    let named = format!("bark: {} is not as bark writes one", last.display());
+    assert!(why.starts_with(&named), "{why}");
+    assert_eq!(fs::read_to_string(&last).unwrap(), "mine");
 }
 
 #[test]

@@ -354,17 +354,20 @@ one file for each open window. Antigravity does not read it. `--write` without a
   to run `bark-agy here`, which needs the hook. When `agy` cannot hand a line over with that token, bark deletes it, and asks
   for another at the next prompt. It asks three times at most in one window. Then `bark-agy state` says so
 - **What bark wakes with:** only a file that it can turn off itself, a plain one and no link, with no key but these two, and
-  only a folder with its full path that is named `agy`, yours, no link, and closed to others. With anything else it wakes
-  nobody. A plain file with no other key it replaces and deletes. Whatever else is there stays, and setup says why
+  only a folder with its full path that is named `agy`, yours, no link, closed to others, and open to you. With anything else
+  it wakes nobody. A plain file with no other key it replaces and deletes. Whatever else is there stays, and setup says why
 - **Off holds at once.** A line that is on its way is not called back. `--no-wake` deletes the tokens in the folder that the
   file names, also in a file that it leaves alone and in a folder that others can open, and in the folder that bark would use
-  now. It deletes only in a folder named `agy`, and there only files with the name of a window that nobody but you can read.
-  Any other folder it does not touch, and says so. If the file names none of bark, or bark cannot read it, it says that a token
-  may be left
+  now. It deletes only in a folder named `agy`, and there only your files with the name of a window and the mode 0600, as bark
+  writes them. Any other folder it does not touch, and says so. If the file names none of bark, or bark cannot read it, it says
+  that a token may be left. A link further up in the path that leads elsewhere by then, or a folder that was moved, hides from
+  it what is there
 - **What it cannot delete it names,** and ends with 1: a token, or the folder when that is a link or somebody else's, because
   bark does not look into it then. The file stays, with `wake = false` and the place of one such folder, so that the next
   `--no-wake` finds it. `--wake` keeps the folder that the file names. One that it cannot use it clears first, and when it
-  cannot do that, it turns nothing on. Whoever deletes `bark.toml` by hand leaves the tokens there until their windows end
+  cannot do that, it turns nothing on. Where the file names a folder that is not bark's, it leaves that alone, says so, and
+  takes its own. When there is no `bark.toml` and bark cannot tell its own folder, `--no-wake` says so and ends with 1, and
+  `--remove` is silent about it. Whoever deletes `bark.toml` by hand leaves the tokens there until their windows end
 - **`who` still says** of an open window that a message wakes it, until the next message comes for it
 
 If you allowed `bark-agy here` in Antigravity for good, `--remove` says where that stands. You take it out there.
