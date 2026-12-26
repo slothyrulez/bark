@@ -13,6 +13,9 @@ pub struct Agent {
     pub program: &'static str,
     /// What it calls itself in the handshake of MCP.
     pub client: &'static str,
+    /// The name under which each of its tool calls says, in `_meta`, from which conversation it comes. `None`
+    /// for one whose calls do not say that.
+    pub thread: Option<&'static str>,
 }
 
 /// Only those whose handshake somebody measured, and that have a program that knows them: Claude Code
@@ -23,18 +26,21 @@ pub const AGENTS: [Agent; 3] = [
         name: "Claude Code",
         program: "claude",
         client: "claude-code",
+        thread: None,
     },
     Agent {
         word: "codex",
         name: "Codex",
         program: "codex",
         client: "codex-mcp-client",
+        thread: Some("threadId"),
     },
     Agent {
         word: "agy",
         name: "Antigravity",
         program: "agy",
         client: "antigravity-client",
+        thread: None,
     },
 ];
 
@@ -44,6 +50,13 @@ pub const AGENTS: [Agent; 3] = [
 pub fn of_client(client: &str) -> Option<AgentName> {
     let agent = AGENTS.iter().find(|agent| agent.client == client)?;
     agent.word.parse().ok()
+}
+
+/// The name under which the tool calls of this agent program say from which conversation they come, if they
+/// do. Measured with Codex 0.180.0.
+pub fn thread(agent: &AgentName) -> Option<&'static str> {
+    let known = AGENTS.iter().find(|known| known.word == agent.as_str())?;
+    known.thread
 }
 
 /// What people call an agent program. A newer node may know one that this bark has no name for: then it is

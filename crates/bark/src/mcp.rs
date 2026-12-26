@@ -9,6 +9,7 @@ use bark_node::{
     AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
     unexpected,
 };
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
@@ -18,6 +19,7 @@ use crate::claude::{conversation, is_interactive};
 mod arrival;
 mod shown;
 mod tools;
+mod wake;
 
 /// How long the node may take to start.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -34,6 +36,12 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     };
     let went_on = Arc::new(AtomicBool::new(false));
     let said = Said::default();
+    let seen = Arc::new(wake::Seen::default());
+    // Before anything is started for the session: what an extension does for it must end with it, also when
+    // the agent program ends it with a signal. Those end a process that does not ask for them.
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut hangup = signal(SignalKind::hangup())?;
     let session = Arc::new(Mutex::new(Session {
         folders: Folders::locate(|name| std::env::var_os(name))?,
         program: std::env::current_exe()?,
@@ -42,6 +50,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         moved: None,
         went_on: Arc::clone(&went_on),
         agent: Arc::clone(&said),
+        wake: Arc::clone(&seen),
         used_after: None,
         client: None,
     }));
@@ -50,7 +59,19 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if is_interactive() {
         tokio::spawn(stay(Arc::clone(&session)));
     }
-    tools::serve(session, went_on, said).await
+    let served = tokio::select! {
+        served = tools::serve(session, went_on, said, Arc::clone(&seen)) => Ok(served),
+        _ = terminate.recv() => Err(SignalKind::terminate()),
+        _ = interrupt.recv() => Err(SignalKind::interrupt()),
+        _ = hangup.recv() => Err(SignalKind::hangup()),
+    };
+    seen.end().await;
+    match served {
+        Ok(served) => served,
+        // Not by returning: what reads the input would hold the process until the agent program closes that.
+        // It ends as a shell says that such a signal ended a program.
+        Err(signal) => std::process::exit(128 + signal.as_raw_value()),
+    }
 }
 
 /// Keeps the session in its mailbox, before it calls a tool and after the node was started again.
@@ -66,22 +87,7 @@ async fn stay(session: Arc<Mutex<Session>>) {
             sleep(Duration::from_secs(30)).await;
             continue;
         }
-        let node = {
-            let mut session = session.lock().await;
-            let entered = match session.ask(&Request::Who, || false).await {
-                Ok(_) => true,
-                Err(Failure::Moved { to, .. }) => {
-                    session.moved = Some(to);
-                    true
-                }
-                Err(_) => false,
-            };
-            // A connection of its own, because the other one is in use during calls.
-            match entered {
-                true => Client::connect(&session.folders).await.ok(),
-                false => None,
-            }
-        };
+        let node = session.lock().await.watch().await;
         match node {
             Some(node) => node.closed().await,
             None => sleep(Duration::from_secs(30)).await,
@@ -146,6 +152,8 @@ struct Session {
     went_on: Arc<AtomicBool>,
     /// Shared, because the handshake does not wait for `Session` either.
     agent: Said,
+    /// Hears when the session has got a mailbox.
+    wake: Arc<wake::Seen>,
     /// The job to which its session had moved when it last got a mailbox. So somebody uses it again.
     used_after: Option<String>,
     client: Option<Client>,
@@ -236,6 +244,23 @@ impl Session {
         Ok(reply)
     }
 
+    /// Makes sure that the session is in its mailbox, and gives a connection to the node that is not the one
+    /// of the session: that one is in use during calls. `None` if it has no mailbox now.
+    async fn watch(&mut self) -> Option<Client> {
+        let entered = match self.ask(&Request::Who, || false).await {
+            Ok(_) => true,
+            Err(Failure::Moved { to, .. }) => {
+                self.moved = Some(to);
+                true
+            }
+            Err(_) => false,
+        };
+        match entered {
+            true => Client::connect(&self.folders).await.ok(),
+            false => None,
+        }
+    }
+
     /// The first handshake has come. A session that entered before it has a mailbox that does not say
     /// yet which agent program it is: the node hears it now, over the connection that has the mailbox.
     /// Whatever the node answers: an older one says that it does not know the request, and reads on.
@@ -271,6 +296,7 @@ impl Session {
         };
         self.used_after = moved_to().await;
         self.name = Some(name.clone());
+        self.wake.entered();
         Ok((client, name))
     }
 }

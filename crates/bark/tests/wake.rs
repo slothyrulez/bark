@@ -1,0 +1,422 @@
+//! A session whose agent program has no hook that waits for mail. Its `bark mcp` waits at the node, on a second
+//! connection, and has the extension of the agent program wake the session. Here a stand-in is the extension.
+
+mod place;
+mod server;
+mod standin;
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use bark_testkit::process::{LIMIT, ended_within, run};
+use bark_testkit::wait::poll_until;
+use place::{BARK, Place, extension};
+use rustix::process::{Pid, Signal, kill_process};
+use serde_json::json;
+use server::Server;
+use standin::{StandIn, THREAD, calls};
+
+/// What Codex calls itself in the handshake.
+const CODEX: &str = "codex-mcp-client";
+
+/// Longer than the pause of the node between two times that it wakes one session: what has not come by
+/// then does not come.
+const NEVER: Duration = Duration::from_secs(4);
+
+/// A session of Codex next to the stand-in, which has called a tool: before that it has no mailbox, and
+/// has not said which conversation it is. Its mailbox is `here`.
+fn woken_by(place: &Place, extension: &StandIn) -> Server {
+    let mut here = extension.session(place, CODEX);
+    let said = calls(&mut here, "who", &json!({}), Some(THREAD));
+    assert!(said.starts_with("You are here."), "{said}");
+    here
+}
+
+/// Another session, of Claude Code, which writes to it and sees how it is.
+fn other(place: &Place) -> Server {
+    let mut api = Server::ready(place, "/src/api");
+    assert_eq!(api.name(), "api");
+    api
+}
+
+fn sees(api: &mut Server, what: &str) -> bool {
+    api.works("who", json!({})).contains(what)
+}
+
+/// Waits until a message would wake `name`.
+fn listens(api: &mut Server, name: &str) {
+    let wakes = format!("A message wakes: {name}.");
+    poll_until("the session to wait for mail", || sees(api, &wakes));
+}
+
+/// Waits until `name` runs, and a message would not wake it.
+fn only_runs(api: &mut Server, name: &str) {
+    let runs = format!("Running, sees a message later: {name}.");
+    poll_until("the session to stop waiting for mail", || sees(api, &runs));
+}
+
+fn sends(api: &mut Server, to: &str, text: &str) {
+    api.works("send", json!({"to": to, "text": text}));
+}
+
+/// Waits until the extension was started so often, and gives how.
+fn asked(extension: &StandIn, times: usize) -> Vec<String> {
+    poll_until("the extension to be asked", || {
+        extension.asked().len() >= times
+    });
+    extension.asked()
+}
+
+#[test]
+fn mail_wakes_a_session_through_its_extension_and_again_only_after_it_has_listed() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let mut here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    listens(&mut api, "here");
+    assert_eq!(
+        extension.asked(),
+        [extension.got("wake --ask", Some(THREAD))]
+    );
+
+    sends(&mut api, "here", "1");
+    let wake = extension.got("wake", Some(THREAD));
+    assert_eq!(asked(&extension, 2)[1], wake);
+    // It was woken, and has not listed yet: it knows that there is mail, and more of it wakes it no more.
+    only_runs(&mut api, "here");
+    sends(&mut api, "here", "2");
+    std::thread::sleep(NEVER);
+    assert_eq!(extension.asked().len(), 2);
+
+    let listed = calls(&mut here, "inbox", &json!({}), Some(THREAD));
+    assert!(listed.contains("\"text\":\"2\""), "{listed}");
+    listens(&mut api, "here");
+    std::thread::sleep(NEVER);
+    assert_eq!(extension.asked().len(), 2, "what it has listed");
+    sends(&mut api, "here", "3");
+    assert_eq!(asked(&extension, 3)[2], wake);
+    // Whether it wakes at all was asked once, and which program it is before that.
+    std::thread::sleep(NEVER);
+    assert_eq!(extension.asked().len(), 3);
+    assert_eq!(extension.versions(), 1);
+}
+
+/// It is asked once, after the first call. Whatever else it says than that it wakes: nothing waits for mail,
+/// so others see that a message does not wake this session, and it is never asked to wake.
+#[test]
+fn an_extension_that_does_not_wake_is_asked_once_and_never_to_wake() {
+    type Change = fn(&StandIn);
+    let cases: [(&str, Change, usize); 5] = [
+        ("it says no", |it| it.ends("ask", 1), 1),
+        ("it is turned off", |it| it.ends("ask", 3), 1),
+        ("it does not know the question", |it| it.ends("ask", 2), 1),
+        (
+            "it was made for another bark",
+            |it| it.says_it_is("bark-codex 0.2.0\nbark extension 2\n"),
+            0,
+        ),
+        (
+            "it is no extension",
+            |it| it.says_it_is("bark-codex 0.2.0\n"),
+            0,
+        ),
+    ];
+    for (case, change, asks) in cases {
+        let place = Place::new();
+        let extension = StandIn::new("codex");
+        change(&extension);
+        let mut here = woken_by(&place, &extension);
+        poll_until("the extension to be asked", || extension.versions() == 1);
+        assert_eq!(asked(&extension, asks).len(), asks, "{case}");
+        let mut api = other(&place);
+        calls(&mut here, "who", &json!({}), Some(THREAD));
+        sends(&mut api, "here", "1");
+        std::thread::sleep(NEVER);
+        only_runs(&mut api, "here");
+        let wake_asked = extension.got("wake --ask", Some(THREAD));
+        assert_eq!(extension.asked(), vec![wake_asked; asks], "{case}");
+        assert_eq!(extension.versions(), 1, "{case}");
+        assert_eq!(here.inbox()["messages"][0]["text"], "1", "{case}");
+    }
+}
+
+/// No file next to bark at all: nothing is started, and the session works.
+#[test]
+fn a_session_without_an_extension_is_not_woken_and_works() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    std::fs::remove_file(extension.bark().with_file_name("bark-codex")).unwrap();
+    let mut here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    sends(&mut api, "here", "1");
+    std::thread::sleep(NEVER);
+    only_runs(&mut api, "here");
+    assert_eq!(extension.versions(), 0);
+    assert_eq!(here.inbox()["messages"][0]["text"], "1");
+}
+
+#[test]
+fn a_session_that_was_not_woken_waits_again_and_one_whose_waking_is_off_waits_no_more() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let mut here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    listens(&mut api, "here");
+    // It could not: the window is closed, say. Only mail that comes later tries again.
+    extension.ends("wake", 1);
+    sends(&mut api, "here", "1");
+    asked(&extension, 2);
+    listens(&mut api, "here");
+    std::thread::sleep(NEVER);
+    assert_eq!(extension.asked().len(), 2, "the same mail again");
+    sends(&mut api, "here", "2");
+    asked(&extension, 3);
+    listens(&mut api, "here");
+    // Its user turned it off meanwhile.
+    extension.ends("wake", 3);
+    sends(&mut api, "here", "3");
+    asked(&extension, 4);
+    only_runs(&mut api, "here");
+    sends(&mut api, "here", "4");
+    std::thread::sleep(NEVER);
+    assert_eq!(extension.asked().len(), 4);
+    let wake = extension.got("wake", Some(THREAD));
+    assert_eq!(extension.asked()[1..], vec![wake; 3]);
+    let listed = here.inbox();
+    assert_eq!(listed["messages"].as_array().unwrap().len(), 4, "{listed}");
+}
+
+/// The extension asks its agent program, and that may hang. It has 10 seconds, and then it is ended with
+/// what it started. The session is as after one that could not wake it.
+#[test]
+fn a_wake_that_does_not_end_is_ended_with_what_it_started() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let _here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    listens(&mut api, "here");
+    extension.hangs(true);
+    sends(&mut api, "here", "1");
+    poll_until("the extension to hang", || extension.hanging().is_some());
+    let started = Instant::now();
+    only_runs(&mut api, "here");
+    listens(&mut api, "here");
+    let took = started.elapsed();
+    assert!(!extension.still_hangs());
+    let limits = Duration::from_secs(9)..Duration::from_secs(20);
+    assert!(limits.contains(&took), "{took:?}");
+    // And it goes on: mail that comes later wakes it.
+    extension.hangs(false);
+    sends(&mut api, "here", "2");
+    asked(&extension, 3);
+}
+
+/// What is started for a session does not outlive its server: not when the agent program closes it, and
+/// not when it ends it with a signal.
+#[test]
+fn a_wake_ends_when_the_server_of_its_session_ends() {
+    type End = fn(&mut Server);
+    let closes: End = |here| drop(here.input.take());
+    let terminates: End = |here| {
+        let here = Pid::from_child(&here.child);
+        kill_process(here, Signal::TERM).unwrap();
+    };
+    for (case, end) in [("closed", closes), ("ended with a signal", terminates)] {
+        let place = Place::new();
+        let extension = StandIn::new("codex");
+        let mut here = woken_by(&place, &extension);
+        let mut api = other(&place);
+        listens(&mut api, "here");
+        extension.hangs(true);
+        sends(&mut api, "here", "1");
+        poll_until("the extension to hang", || extension.hanging().is_some());
+        assert!(extension.still_hangs(), "{case}");
+        let ending = Instant::now();
+        end(&mut here);
+        ended_within(&mut here.child, LIMIT);
+        let took = ending.elapsed();
+        assert!(took < Duration::from_secs(5), "{case}: {took:?}");
+        poll_until("the extension to be ended", || !extension.still_hangs());
+    }
+}
+
+/// Nobody else keeps such a session in its mailbox: its server comes back by itself, and starts the node if
+/// none runs, as the server of a session of Claude Code does.
+#[test]
+fn after_the_node_started_again_the_session_waits_for_mail_again() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let _here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    listens(&mut api, "here");
+    api.end();
+    let old = place.the_node();
+    place.kill();
+    poll_until("the session to start a node", || {
+        place.nodes().iter().any(|node| *node != old)
+    });
+    let mut api = other(&place);
+    listens(&mut api, "here");
+    sends(&mut api, "here", "1");
+    assert_eq!(asked(&extension, 2)[1], extension.got("wake", Some(THREAD)));
+    assert_eq!(extension.versions(), 1);
+}
+
+/// It was woken, and has not listed yet. The node that starts again knows which mail it told about, and the
+/// server knows that its session was woken: neither wakes it again before it has listed.
+#[test]
+fn a_session_that_was_woken_is_not_woken_again_after_the_node_started_again() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let mut here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    listens(&mut api, "here");
+    sends(&mut api, "here", "1");
+    asked(&extension, 2);
+    only_runs(&mut api, "here");
+    api.end();
+    place.kill();
+
+    // Another session starts the node. This one has not noticed, and nobody can tell it.
+    let mut api = other(&place);
+    sends(&mut api, "here", "2");
+    std::thread::sleep(NEVER);
+    assert_eq!(extension.asked().len(), 2);
+    let listed = calls(&mut here, "inbox", &json!({}), Some(THREAD));
+    assert!(
+        listed.contains("\"text\":\"1\"") && listed.contains("\"text\":\"2\""),
+        "{listed}"
+    );
+    listens(&mut api, "here");
+    std::thread::sleep(NEVER);
+    assert_eq!(extension.asked().len(), 2, "what it has listed");
+    sends(&mut api, "here", "3");
+    asked(&extension, 3);
+}
+
+#[test]
+fn a_session_that_got_another_name_is_woken_under_that() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let mut here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    listens(&mut api, "here");
+    let said = calls(&mut here, "rename", &json!({"name": "front"}), Some(THREAD));
+    assert_eq!(said, "You are front.");
+    listens(&mut api, "front");
+    sends(&mut api, "front", "1");
+    assert_eq!(asked(&extension, 2)[1], extension.got("wake", Some(THREAD)));
+}
+
+/// Codex names the conversation in each call. When a call names none, or two name different ones, bark does
+/// not know which one to wake, and wakes none.
+#[test]
+fn a_session_whose_calls_do_not_name_one_conversation_is_not_woken() {
+    const OTHER: &str = "01a2a98a-1401-72b2-8781-e1867bc7a7ed";
+    let unsure: [(&str, [Option<&str>; 2]); 4] = [
+        ("none", [None, None]),
+        (
+            "no UUID",
+            [Some("../../etc/passwd"), Some("../../etc/passwd")],
+        ),
+        ("two", [Some(THREAD), Some(OTHER)]),
+        ("one and then none", [Some(THREAD), None]),
+    ];
+    for (case, [first, second]) in unsure {
+        let place = Place::new();
+        let extension = StandIn::new("codex");
+        let mut here = extension.session(&place, CODEX);
+        calls(&mut here, "who", &json!({}), first);
+        let mut api = other(&place);
+        let waits = first == Some(THREAD);
+        if waits {
+            listens(&mut api, "here");
+        }
+        calls(&mut here, "who", &json!({}), second);
+        sends(&mut api, "here", "1");
+        std::thread::sleep(NEVER);
+        only_runs(&mut api, "here");
+        let wake_asked = extension.got("wake --ask", Some(THREAD));
+        assert_eq!(
+            extension.asked(),
+            vec![wake_asked; usize::from(waits)],
+            "{case}"
+        );
+        assert_eq!(extension.versions(), usize::from(waits), "{case}");
+    }
+}
+
+/// An agent program whose calls name no conversation has one session for each server. Its extension gets no
+/// `--thread`.
+#[test]
+fn an_agent_program_that_names_no_conversation_is_woken_without_one() {
+    let place = Place::new();
+    let extension = StandIn::new("claude");
+    let mut here = extension.session(&place, "claude-code");
+    // What it would name is not used.
+    calls(&mut here, "who", &json!({}), Some(THREAD));
+    let mut api = other(&place);
+    listens(&mut api, "here");
+    sends(&mut api, "here", "1");
+    let got = [
+        extension.got("wake --ask", None),
+        extension.got("wake", None),
+    ];
+    assert_eq!(asked(&extension, 2), got);
+}
+
+/// An agent program that bark does not know has no extension that bark could name.
+#[test]
+fn a_session_of_an_unknown_agent_program_asks_no_extension() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let mut here = extension.session(&place, "codex");
+    calls(&mut here, "who", &json!({}), Some(THREAD));
+    let mut api = other(&place);
+    sends(&mut api, "here", "1");
+    std::thread::sleep(NEVER);
+    only_runs(&mut api, "here");
+    assert_eq!(extension.versions(), 0);
+}
+
+/// The request names no mailbox: the node takes the one of the process that asks. So another process of
+/// the same user, which may connect to the node, cannot wait for the mail of a session.
+#[test]
+fn another_process_cannot_wait_for_the_mail_of_a_session() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let mut node = UnixStream::connect(place.folders.socket()).unwrap();
+    node.set_read_timeout(Some(LIMIT)).unwrap();
+    node.write_all(b"\"wait_for_mail\"\n").unwrap();
+    let mut said = String::new();
+    BufReader::new(&node).read_line(&mut said).unwrap();
+    assert_eq!(
+        said,
+        "{\"failed\":\"no session of this process has a mailbox\"}\n"
+    );
+    let mut api = other(&place);
+    only_runs(&mut api, "web");
+}
+
+/// Every session asks the extension of its agent program whether it wakes. Those of this bark do not yet:
+/// they say so at once, each in the way of a question that it does not know, and do nothing for it.
+#[test]
+fn the_extensions_of_this_bark_say_at_once_that_they_do_not_wake() {
+    for agent in ["claude", "codex", "agy"] {
+        let home = tempfile::tempdir().unwrap();
+        let mut asks = Command::new(extension(agent));
+        asks.args(["--bark", BARK, "wake", "--ask", "--thread", THREAD]);
+        asks.env_clear().env("HOME", home.path()).current_dir(&home);
+        let started = Instant::now();
+        let said = run(&mut asks);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(5), "{agent}: {took:?}");
+        let code = said.status.code();
+        assert!(!matches!(code, Some(0 | 3) | None), "{agent}: {code:?}");
+        let left = std::fs::read_dir(&home).unwrap().count();
+        assert_eq!(left, 0, "{agent}");
+    }
+}

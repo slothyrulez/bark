@@ -11,7 +11,7 @@ use std::process::{Command, ExitCode};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use bark_node::{Answer, CONTRACT, STATE_PATIENCE, Unanswered, ask, is_version};
+use bark_node::{Answer, CONTRACT, STATE_PATIENCE, Unanswered, ask_while, is_version};
 
 use crate::private::{Names, own_version, shown};
 
@@ -20,6 +20,10 @@ use crate::private::{Names, own_version, shown};
 const VERSION: Duration = Duration::from_secs(5);
 /// After this long, somebody who waits is told for what.
 const SLOW: Duration = Duration::from_secs(1);
+/// How long an extension may take to say whether it would wake a session, and to wake one. The second is as
+/// long as for `state`: it asks its agent program too.
+const WOULD_WAKE: Duration = Duration::from_secs(5);
+const WAKE: Duration = Duration::from_secs(10);
 /// What is kept of an answer: bytes, then lines and the characters of each.
 const MOST: usize = 16 * 1024;
 const LINES: usize = 20;
@@ -88,6 +92,11 @@ fn runs(file: &Path) -> bool {
 /// This is the first question to a file that only has the right name, so it is the one that every program
 /// knows, without a path of the user. Until the answer is that of an extension, nothing else is asked.
 pub fn version(name: &str) -> Result<String, String> {
+    version_while(name, &|| true)
+}
+
+/// As [`version`], and it gives up when `goes_on` says no.
+fn version_while(name: &str, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
     let file = file(name).map_err(|_| "does not start")?;
     // Whoever may write it decides what it does, with all that this user may do. Not so for the group: where each
     // user has a group of their own, every program they build or install is open to it, bark too.
@@ -96,7 +105,7 @@ pub fn version(name: &str) -> Result<String, String> {
         return Err("everybody can write this file, so it was not started".into());
     }
     let mut program = Command::new(file);
-    let answer = slowly(name, program.arg("--version"), VERSION).map_err(unanswered)?;
+    let answer = slowly(name, program.arg("--version"), VERSION, goes_on).map_err(unanswered)?;
     // Two lines and nothing else. Its name and a number is what most programs say: the second line is what
     // only an extension says, with the number of what bark may expect of it.
     let mut lines = answer.said.split('\n');
@@ -138,7 +147,7 @@ pub fn state(name: &str, names: &mut Names) -> State {
     let Ok(mut program) = with_bark(name) else {
         return unsaid("does not start");
     };
-    let said = match slowly(name, program.arg("state"), STATE_PATIENCE) {
+    let said = match slowly(name, program.arg("state"), STATE_PATIENCE, &|| true) {
         Ok(said @ Answer { well: true, .. }) => said,
         Ok(_) => return unsaid("failed"),
         Err(why) => return unsaid(unanswered(why)),
@@ -173,8 +182,63 @@ fn clean(line: &str) -> String {
     line.chars().filter(shows).take(LONGEST).collect()
 }
 
+/// What an extension answers when bark asks it to wake the session of its agent program, or whether it would:
+/// by how it ends, with 0, with 3, or in any other way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Woke {
+    Yes,
+    No,
+    /// Its user turned waking off.
+    Off,
+}
+
+/// Whether the extension for this agent wakes a session when bark asks it to. `thread` is the conversation of
+/// the session, for an agent program that names it. It is asked like this once, before anything waits for
+/// mail, and must start nothing for the answer: every session of every agent program asks.
+///
+/// First which program it is, as before every other question: one that is no extension, or one made for
+/// another bark, is asked nothing more.
+pub fn would_wake(name: &str, thread: Option<&str>, goes_on: &dyn Fn() -> bool) -> Woke {
+    if version_while(name, goes_on).is_err() {
+        return Woke::No;
+    }
+    woke(name, &["wake", "--ask"], thread, WOULD_WAKE, goes_on)
+}
+
+/// Has the extension wake the session: there is mail for it. It gets no word of the mail.
+pub fn wake(name: &str, thread: Option<&str>, goes_on: &dyn Fn() -> bool) -> Woke {
+    woke(name, &["wake"], thread, WAKE, goes_on)
+}
+
+fn woke(
+    name: &str,
+    args: &[&str],
+    thread: Option<&str>,
+    patience: Duration,
+    goes_on: &dyn Fn() -> bool,
+) -> Woke {
+    let Ok(mut program) = with_bark(name) else {
+        return Woke::No;
+    };
+    program.args(args);
+    if let Some(thread) = thread {
+        program.args(["--thread", thread]);
+    }
+    // Nothing of what it prints is used, and so nothing is kept.
+    match ask_while(&mut program, patience, 0, goes_on) {
+        Ok(Answer { code: Some(0), .. }) => Woke::Yes,
+        Ok(Answer { code: Some(3), .. }) => Woke::Off,
+        Ok(_) | Err(_) => Woke::No,
+    }
+}
+
 /// Asks, and tells whoever waits for it when that takes long.
-fn slowly(name: &str, program: &mut Command, patience: Duration) -> Result<Answer, Unanswered> {
+fn slowly(
+    name: &str,
+    program: &mut Command,
+    patience: Duration,
+    goes_on: &dyn Fn() -> bool,
+) -> Result<Answer, Unanswered> {
     let (done, waits) = channel::<()>();
     let waiting = format!("bark: waiting for bark-{name}");
     std::thread::spawn(move || {
@@ -182,7 +246,7 @@ fn slowly(name: &str, program: &mut Command, patience: Duration) -> Result<Answe
             eprintln!("{waiting}");
         }
     });
-    let answer = ask(program, patience, MOST);
+    let answer = ask_while(program, patience, MOST, goes_on);
     drop(done);
     answer
 }

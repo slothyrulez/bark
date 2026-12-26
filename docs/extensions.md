@@ -23,6 +23,8 @@ command: `bark-<agent> --bark /home/you/.local/bin/bark state`. Only `--version`
 | `setup` | What bark needs in the agent program. It changes nothing | 0, or 1 with the reason on stderr, such as that the agent program is not installed |
 | `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
 | `setup --remove` | What it took out, or that there was nothing | 0, or 1 with the reason on stderr |
+| `wake --ask` | Nothing that bark reads | 0 if it wakes sessions, 3 if it would but its user turned that off, anything else if it does not |
+| `wake` | Nothing that bark reads | 0 if the session was told that it has mail, 3 if its user turned that off, anything else if it could not |
 
 An extension may have more commands. bark hands `bark setup` and `bark hook` over to `bark-claude`, which takes its place as the
 same process, so what Claude Code writes to a hook and the hook's exit code pass as they are.
@@ -77,6 +79,33 @@ $ bark-codex state
 agent: 0.180.0
 Server: missing
 ```
+
+## `wake`
+
+A session of Claude Code is woken by a hook, which waits at the node while the session is idle. An agent program without such
+a hook does not hear from bark that mail has come. Its extension can tell it, if the agent program has a way to put a line into
+a session that runs. No extension that comes with bark does that yet.
+
+- **bark asks once whether it does: `wake --ask`.** After the first tool call of a session, its `bark mcp` asks the extension
+  of its agent program. With 0, `bark mcp` waits at the node for the mail of the session, and `who` tells other sessions that
+  a message wakes it. With anything else it does not wait, and the extension is never asked to wake. 3 says that it would, but
+  its user turned that off.
+- **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds.
+- **It is asked once for each `bark mcp`.** A session that runs does not notice that waking was turned on later. The next one
+  does.
+- **`wake` says that there is mail, and no more.** It gets no word of a message: not who wrote, and not how many there are.
+  What the extension puts into the session is a fixed sentence of its own, which sends the agent to its inbox. The agent may
+  read it days later, or when the inbox is empty again: the sentence must be true then too.
+- **`--thread <id>` names the conversation**, for an agent program whose tool calls say in `_meta` from which one they come,
+  as those of Codex do with `threadId`. It has the form of a UUID, and comes with `wake --ask` and with `wake`. When a call
+  named none, or two calls named different ones, bark does not know which conversation to wake: it does not ask the extension,
+  and wakes nobody.
+- **0 means that the session was told.** Then bark does not ask again before the session has listed its inbox: until then it
+  knows that there is mail. After any other end but 3, the mail that came stays in the inbox, and only mail that comes later
+  makes bark ask again. After 3, bark does not ask any more.
+- **Within 10 seconds.** Then bark ends the extension, and with it what the extension started, as for `state`. It also does
+  when `bark mcp` ends meanwhile, because the agent program closed it or ended it with a signal. It cannot when `bark mcp` is
+  killed. So give the agent program a limit of your own.
 
 ## What bark makes of it
 
