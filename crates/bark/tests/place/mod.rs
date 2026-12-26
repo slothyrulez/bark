@@ -175,7 +175,9 @@ impl Place {
     /// `ps` shows the environment of one's own processes.
     #[cfg(target_os = "macos")]
     fn running(&self, what: &str) -> Vec<Pid> {
-        let its = format!(" BARK_DATA_DIR={} ", self.folders.data.display());
+        let mut its = format!(" BARK_DATA_DIR={} ", self.folders.data.display());
+        // It writes such a sign in its own way. What is before it has the name of this place already.
+        its.truncate(its.find(char::is_control).unwrap_or(its.len()));
         let ps = Command::new("ps")
             .args(["-axEww", "-o", "pid=,command="])
             .output();
