@@ -4,6 +4,7 @@ expression: lines(requests())
 ---
 {"enter":{"folder":{"Unix":[47,104,111,109,101,47,109,101]},"before":null}}
 {"enter":{"folder":{"Unix":[47,104,111,109,101,47,109,101]},"before":"web","conversation":"c1","window":{"pid":42,"started":1234}}}
+{"enter":{"folder":{"Unix":[47,104,111,109,101,47,109,101]},"before":"web","conversation":"c1","window":{"pid":42,"started":1234},"agent":"codex"}}
 {"send":{"to":[["api","00000000-0000-4000-8000-000000000001"]],"text":"Ready?","content_type":null,"in_reply_to":null}}
 {"send":{"to":[["api@nook","00000000-0000-4000-8000-000000000001"]],"text":"Ready?","content_type":"application/json","in_reply_to":"00000000-0000-4000-8000-000000000002","forward":"00000000-0000-4000-8000-000000000003","no_hurry":true}}
 {"to_all":{"id":"00000000-0000-4000-8000-000000000001","text":"Ready?","content_type":null}}
@@ -16,6 +17,7 @@ expression: lines(requests())
 {"wait":{"session":42}}
 {"wait":{"session":42,"conversation":"c1","says_heard":true}}
 "heard"
+{"agent":"codex"}
 {"unread":{"session":42}}
 {"titled":{"session":42,"title":"Web"}}
 "is_back"

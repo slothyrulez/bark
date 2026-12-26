@@ -14,12 +14,16 @@ that, so there is no way back to 0.2.0.
 - **bark is two programs now**, `bark` and `bark-claude`, the part for Claude Code. The installer and `make install` put both in
   place. **Update with the `install.sh` of this release:** an older one installs only `bark`, and says nothing. If you copy
   bark by hand, copy both. What `bark setup` wrote stays as it is
-- **`bark-codex`, a third program, puts bark into Codex.** `bark-codex setup --write` has Codex add bark's server, and `--remove` takes it out
-  again. It comes with the installer and `make install`. bark does not wake a Codex session yet
+- **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
+  `--remove` takes it out again. It comes with the installer and `make install`. bark does not wake a Codex session yet
 - **`bark-agy`, a program of its own, puts bark into Antigravity.** `bark-agy setup --write` has Antigravity add bark's server, and
   adds a hook that tells a window at each prompt how much mail is unread. `--remove` takes both out again. It comes with the
   installer and `make install`. bark does not wake an Antigravity window yet. `bark report` says which Antigravity is there,
   and how bark's server and its hook stand in it
+- **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
+  `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex or Antigravity gives
+  itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of
+  another program shows nothing, and nothing of what such a program says is kept
 - **`bark report` asks every `bark-<agent>` next to bark**, not only the one for Claude Code. Its lines have changed: `Claude Code:
   2.1.7` is now `bark-claude, agent program: 2.1.7`, and the part `Claude Code` is the part `bark-claude`. A program with such a
   name that is no part of bark gets only `--version`, and a file that everybody can write is not started. For `--version`,
@@ -84,6 +88,20 @@ that, so there is no way back to 0.2.0.
 - **`bark log` keeps the order of messages from the same millisecond.** They were the wrong way round
 - **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on
   and the next one shows the mail
+- **`bark setup` shows only what is missing, and says what `--write` would then say.** Where it needs `claude` and does not
+  find it, it says so in one line and ends well, also when Claude Code's files cannot be read: it showed what it would add, or
+  failed. With the server there it shows only the hooks, and `--write` renews them without a `claude`, as before. It says
+  that it would replace the server of another bark, and that all hooks are turned off, which only `--write` said. And it
+  refuses at once what `--write` refused only after you had read the plan: a server `bark` of another bark with variables in
+  its `env`
+- **`bark setup --write` leaves alone a server of another bark that has more than Claude Code writes by itself**, such as a
+  `timeout`, and names it. It replaced the entry, and that was gone. It tries whether it can write the settings before it changes the
+  server: where they could not be written, the server was added and the hooks were not. When it stops half way, it says what
+  is done by then. And its errors name the file
+- **`bark setup --remove` takes the hooks out also without a `claude`.** With the server still there, it took nothing out
+  then. Now it says that the server is still there, and ends with 1
+- **`bark setup` starts only a `claude` that a full path on the `PATH` names.** With an empty part in the `PATH`, or one that
+  is no full path, it started a `claude` that lay in the folder where you stood
 - **`bark setup` no longer repeats text from Claude Code's files as it is.** A file that is not the JSON it expects is named
   with line and column, not with what it holds. A hook of somebody else that runs bark is shown as one word in quotes, and what
   `claude` says when it fails, or the node when it does not start, is moved in under a line of bark. There and in the paths,

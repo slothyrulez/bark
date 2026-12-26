@@ -14,8 +14,8 @@ use bark_node::{
 use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, Implementation, MetaObject, ProtocolVersion, ServerCapabilities,
-    ServerConfig, object,
+    CallToolResult, ContentBlock, ErrorData, Implementation, InitializeRequestParams,
+    InitializeResult, MetaObject, ProtocolVersion, ServerCapabilities, ServerConfig, object,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
@@ -25,7 +25,8 @@ use tokio::sync::Mutex;
 
 use super::arrival::settle;
 use super::shown::{clean, without_tags};
-use super::{Failure, RECONNECT, Session, failed, only_reads};
+use super::{Failure, RECONNECT, Said, Session, failed, only_reads};
+use crate::agents;
 use crate::words::{self, ago};
 
 /// Claude Code cuts this at 4096 characters.
@@ -58,8 +59,13 @@ const NEWEST: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 pub async fn serve(
     session: Arc<Mutex<Session>>,
     went_on: Arc<AtomicBool>,
+    agent: Said,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let server = Server { session, went_on };
+    let server = Server {
+        session,
+        went_on,
+        agent,
+    };
     let server = server.serve(rmcp::transport::stdio()).await?;
     server.waiting().await?;
     Ok(())
@@ -68,6 +74,8 @@ pub async fn serve(
 struct Server {
     session: Arc<Mutex<Session>>,
     went_on: Arc<AtomicBool>,
+    /// Which agent program the first handshake was from.
+    agent: Said,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -431,6 +439,27 @@ impl ServerHandler for Server {
 
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
         Cow::Borrowed(ProtocolVersion::known_up_to(&NEWEST))
+    }
+
+    /// As without this, and it notes which agent program asks. Of what the program says about itself, only
+    /// bark's own word for it goes on from here.
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, ErrorData> {
+        // Only the first one says which program it is.
+        if self
+            .agent
+            .set(agents::of_client(&request.client_info.name))
+            .is_ok()
+        {
+            let session = Arc::clone(&self.session);
+            // Not awaited: the session may be starting a node, and the handshake must not wait for that.
+            tokio::spawn(async move { session.lock().await.says().await });
+        }
+        context.peer.set_peer_info(request.clone());
+        self.negotiate_initialize(&request)
     }
 }
 

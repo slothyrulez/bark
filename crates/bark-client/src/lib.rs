@@ -6,6 +6,7 @@ mod client;
 mod folders;
 mod local;
 mod process;
+mod program;
 pub mod shown;
 mod version;
 mod words;
@@ -18,13 +19,14 @@ pub use local::{
     PairingCode, Reply, Request, Status, Unread, admit, check, line,
 };
 pub use process::{Process, started_by};
-pub use version::{CONTRACT, EXTENSION, VERSION, is_version};
+pub use program::on_path;
+pub use version::{CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, is_version};
 pub use words::{WENT_ON, unexpected};
 
 // Parts of requests and replies.
 pub use bark_proto::{
-    Acked, Address, Break, Broadcast, Change, Checked, ContentType, DEPTH_MAX, End, Load,
-    MachineKey, MachineName, Message, MessageId, Notice, Notices, Page, PairingNews, Presence,
-    Queue, Reason, Refusal, Renamed, Sent, SessionAddress, SessionName, Share, Step, Text, Track,
-    Waiting, Why,
+    Acked, Address, AgentName, Break, Broadcast, Change, Checked, ContentType, DEPTH_MAX, End,
+    Load, MachineKey, MachineName, Message, MessageId, Notice, Notices, Page, PairingNews,
+    Presence, Queue, Reason, Refusal, Renamed, Sent, SessionAddress, SessionName, Share, Step,
+    Text, Track, Waiting, Why,
 };
