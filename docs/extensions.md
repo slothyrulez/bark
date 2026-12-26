@@ -1,7 +1,8 @@
 # Extensions
 
 bark passes messages. What it has to know about one agent program, such as Claude Code or Codex, is in a program of its own: an
-extension. `bark-claude` and `bark-codex` come with bark. This page says what bark expects of one, for whoever writes another.
+extension. `bark-claude`, `bark-codex` and `bark-agy` come with bark. This page says what bark expects of one, for whoever
+writes another.
 
 ## Where it lies and what it is called
 
@@ -18,13 +19,16 @@ bark starts an extension with `--bark` and the full path of the bark that asks b
 answers, which is `--version`, `state` and `setup` alone, the extension gets nothing to read from. A hook, `setup --write` and
 `setup --remove` take bark's place, and have what bark had.
 
+That path is the one by which bark knows itself: on Linux the real file, on a Mac the link that it was started through. bark
+starts the extension in the folder that its user is in, which may be a project with settings of its own for the agent program.
+
 | Command | What it prints | Exit code |
 |---|---|---|
 | `--version` | Two lines: `bark-<agent>` and its version, then `bark extension 1` | 0 |
 | `state` | First `agent: ` and the version of the agent program. Then sentences of its own about how bark is set up there | 0, also when the agent program is not installed |
 | `setup` | What bark needs in the agent program, or that nothing is missing. It changes nothing | 0, 3 or 4, or 1 with the reason on stderr: see below |
 | `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
-| `setup --remove` | What it took out, or that there was nothing | 0, or 1 with the reason on stderr |
+| `setup --remove` | What it took out, or that there was nothing | 0, or 4 where the agent program is missing and nothing of bark is in its settings, or 1 with the reason on stderr |
 
 An extension may have more commands. `bark setup <agent>` starts `bark-<agent> --bark … setup`, with `--write` or `--remove` if
 it has one, after it has asked that file for `--version`. `bark setup` without a name and `bark hook` start `bark-claude`,
@@ -68,10 +72,11 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
 
 - **What is shown is what `--write` does.** Whatever `--write` would refuse before it changes anything, `setup` alone refuses
   too, with 1: an entry that somebody else made, a file that it cannot read. Nobody shall say yes to a plan that then fails.
-  `setup` alone refuses what it can see without writing. That a file cannot be written shows only when `--write` tries: so
-  `--write` tries whether it can write each file before it changes the first thing, and ends with 1 while nothing has changed.
-  It keeps nothing from that try: the agent program, or another setup, may write there meanwhile. And when it stops half way
-  after all, it reads how things stand and says what is done with what failed.
+  `setup` alone refuses what it can see without writing, such as a folder that the system says its user may not write into.
+  That a file cannot be written for another reason shows only when `--write` tries: so `--write` tries whether it can write
+  each file before it changes the first thing, and ends with 1 while nothing has changed. It keeps nothing from that try: the
+  agent program, or another setup, may write there meanwhile. And when it stops half way after all, it reads how things stand
+  and says what is done with what failed.
 - **An entry is this bark's when it has the path that `setup` was given, letter for letter.** Another path to the same file
   is the entry of another bark, and treated as one. Only `state` looks whether two paths lead to one file.
 - **An entry is bark's at all only when its program is named `bark`** and gets what bark's own entry gives it. Any other one
@@ -83,8 +88,9 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
   bark, it says 4 first of all, whatever else is wrong. Started by hand without `--bark`, it first looks for the bark beside
   it. `bark-claude` needs `claude` only when the server has to change: where the server is there, it shows a plan for the
   hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold.
-- **4 only here.** `--write` without an agent program that it needs ends with 1, before it changes anything. `--remove` takes
-  out what it can without it, and ends with 1 if something is left.
+- **`--write` never ends with 4.** Without an agent program that it needs it ends with 1, before it changes anything.
+- **`--remove` looks into the files also without the agent program.** Nothing of bark in them: one sentence, and 4. Otherwise it
+  takes out what it can without the program, and ends with 1 if something is left, with what that is and in which file.
 - **4 says what was looked for**, such as that `codex` is not on the PATH, and not that the agent program is not installed:
   somebody may start theirs in another way.
 - **Look for the agent program once, and start the file that was found.** `bark_client::on_path` gives it: the first file
@@ -104,9 +110,12 @@ In bark's repository they are `bark_client::NOTHING_TO_DO` and `bark_client::NOT
 `bark report` asks for it, and puts it in a file that people send to others. So:
 
 - **The first line is `agent: ` and a version**, such as `2.1.7`, in the form that `<version>` has above. If there is none,
-  exactly one of `not found`, `does not start`, `does not answer`, `says nothing`. Then no more lines are needed.
+  exactly one of `not found`, `does not start`, `does not answer`, `says nothing`. Then no more lines are needed. They are
+  allowed: what an extension reads from files it can say also when the agent program hangs.
 - **Take the version from the line that the agent program has for it, as a whole**, such as `codex-cli 0.180.0`, and not the
-  first number in what it prints: that may be an address. bark looks at it again, and shows anything else as `not a version`.
+  first number in what it prints: that may be an address. A program that prints its number and nothing else, as `agy` does
+  with `1.6.4`, has no such line: then take the first line that is a version as a whole. bark looks at it again, and shows
+  anything else as `not a version`.
 - **The other lines are fixed sentences of the extension**, such as `Server: starts this bark`. No value from a settings file,
   no text that the agent program printed, no path, no address, no token. bark replaces every word that it does not know by
   `***`, and takes out what a terminal would not show as it is. But the extension is the one that knows what is private there.
@@ -122,9 +131,14 @@ In bark's repository they are `bark_client::NOTHING_TO_DO` and `bark_client::NOT
   as far as that has not left the extension's group of processes.
 - **Read at most 4 MiB of a file.** How long a file takes goes by what it holds, and a longer one was seen to take more
   than those seconds. Say a fixed sentence for it, such as `Hooks: not looked at, the file is too long`. `setup` may
-  read more: nobody waits there with a limit.
+  read more: nobody waits there with a limit. Under the name of a settings file there may also be a pipe, which never
+  ends, or a link to something without end: read only what is a file. `read_file` does all of that.
+- **Asking changes nothing.** Ask the agent program in the way that leaves all as it is: Antigravity, for one, updates itself
+  when it is started, unless a variable tells it not to. And ask it from a folder that is no project, such as `/`, so that no
+  project's settings answer.
 - **bark must know the words.** It has a list of the words of its own texts. An extension that comes with bark adds the words
-  of its sentences there, and the name of its agent, and a test shows that none of them is hidden.
+  of its sentences there, and every part of the name of its agent, as `open` and `code` for `bark-open-code`, and a test
+  shows that none of them is hidden.
 
 An example, from `bark-codex`:
 

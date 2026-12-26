@@ -8,16 +8,16 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bark_client::VERSION;
+use bark_client::EXTENSION;
 use clap::{Parser, Subcommand};
 
 use setup::Change;
 
 /// The part of bark that belongs to Antigravity.
 #[derive(Parser)]
-#[command(version = VERSION.as_str(), arg_required_else_help = true)]
+#[command(version = EXTENSION.as_str(), arg_required_else_help = true)]
 struct Cli {
-    /// The bark that Antigravity shall start. Without it, the one next to this program.
+    /// The bark that Antigravity shall start, with its full path. Without it, the one next to this program.
     #[arg(long, value_name = "PATH", global = true)]
     bark: Option<PathBuf>,
     #[command(subcommand)]
@@ -37,6 +37,8 @@ enum Command {
     },
     /// What Antigravity runs before a model call: it tells a window about unread mail.
     Hook,
+    /// What `bark report` says about Antigravity. bark asks for it.
+    State,
 }
 
 fn main() -> ExitCode {
@@ -58,7 +60,8 @@ fn main() -> ExitCode {
         }
     };
     let said = match command {
-        Command::Hook => Ok(hook::answer()),
+        Command::Hook => Ok((hook::answer(), 0)),
+        Command::State => Ok((setup::state(bark.as_deref()), 0)),
         Command::Setup { write, remove } => {
             let change = match (write, remove) {
                 (true, _) => Change::Write,
@@ -69,9 +72,10 @@ fn main() -> ExitCode {
         }
     };
     match said {
-        Ok(said) => {
+        // `setup` alone says with how it ends what `--write` would do.
+        Ok((said, code)) => {
             let _ = io::stdout().write_all(said.as_bytes());
-            ExitCode::SUCCESS
+            ExitCode::from(code)
         }
         Err(error) => {
             let _ = writeln!(io::stderr(), "bark: {error}");
