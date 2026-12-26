@@ -1371,7 +1371,9 @@ fn waking_is_turned_on_and_off_by_its_own_word_only() {
             .contains("bark is in Codex now")
     );
     assert_eq!(wakes().unwrap(), "wake = true");
-    assert!(!home.path(".codex/bark.toml.new").exists());
+    let names = fs::read_dir(home.path(".codex")).unwrap();
+    let mut names = names.map(|it| it.unwrap().file_name().into_string().unwrap());
+    assert!(!names.any(|name| name.contains("new")));
 }
 
 #[test]

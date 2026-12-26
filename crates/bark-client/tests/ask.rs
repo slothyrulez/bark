@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use bark_client::{
-    ASK_SLACK, STATE_PATIENCE, STATE_WITHIN, Unanswered, ask, ask_while, state_fits,
+    ASK_SLACK, STATE_PATIENCE, STATE_WITHIN, Unanswered, ask, ask_while, state_fits, tell,
 };
 
 const SOON: Duration = Duration::from_secs(20);
@@ -271,4 +271,22 @@ fn the_answer_comes_at_the_latest_so_long_after_the_patience() {
     assert_eq!(answer.unwrap_err(), Unanswered::Silent);
     assert!(took >= patience, "{took:?}");
     assert!(took <= patience + ASK_SLACK, "{took:?}");
+}
+
+/// For a program that only does something. It stays in the group of whoever starts it, and so it ends with it.
+#[test]
+fn a_program_that_is_told_to_do_something_stays_in_the_group() {
+    let does = |does: &str| tell(&mut sh(does), SOON).unwrap().code();
+    assert_eq!((does("exit 0"), does("exit 3")), (Some(0), Some(3)));
+    assert_eq!(does("kill -9 $$"), None);
+    let same = "[ \"$(ps -o pgid= -p $$ | tr -d ' ')\" = \"$(ps -o pgid= -p $PPID | tr -d ' ')\" ]";
+    assert_eq!(does(same), Some(0));
+    // It reads nothing, and nobody waits for what it prints.
+    assert_eq!(does("cat; echo zebra; echo zebra >&2"), Some(0));
+    let started = Instant::now();
+    let hangs = tell(&mut sh("exec sleep 61"), Duration::from_millis(300));
+    assert_eq!(hangs.err(), Some(Unanswered::Silent));
+    assert!(started.elapsed() < ENDED, "{:?}", started.elapsed());
+    let missing = tell(&mut Command::new("/nowhere/none"), SOON);
+    assert_eq!(missing.err(), Some(Unanswered::Missing));
 }

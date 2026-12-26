@@ -91,7 +91,7 @@ pub fn remove(program: Option<&Path>) -> Result<String> {
     let place = place()?;
     let agent = self::program()?;
     let found = || server(&agent, None, place.as_deref());
-    let switch = Switch::of(&folder(place.as_deref())?);
+    let switch = Switch::at(place.as_deref())?;
     if found()? == Server::Missing {
         return Ok(format!("bark is not in Codex.\n{}", switch.remove()?));
     }
@@ -122,13 +122,15 @@ pub fn setup(write: bool, program: &Path, wake: Option<bool>) -> Result<Said> {
     // Before all else: only Codex keeps its servers, so without it there is nothing to say or to do, whatever
     // else is wrong. Looked for once, and then started by this path.
     let agent = self::program()?;
-    let switch = Switch::of(&folder(place()?.as_deref())?);
+    let place = place()?;
+    let place = place.as_deref();
+    let switch = Switch::at(place)?;
     if wake.is_some()
         && let Some(why) = switch.stays()
     {
         return Err(format!("{why}, so nothing changed").into());
     }
-    let mut said = serves(&agent, write, program)?;
+    let mut said = serves(&agent, place, write, program)?;
     if let Some(on) = wake {
         switch.turn(on)?;
     }
@@ -154,10 +156,8 @@ pub fn setup(write: bool, program: &Path, wake: Option<bool>) -> Result<Said> {
 }
 
 /// The part of `setup` about the server.
-fn serves(agent: &Path, write: bool, program: &Path) -> Result<Said> {
+fn serves(agent: &Path, place: Option<&str>, write: bool, program: &Path) -> Result<Said> {
     let program = checked(program)?;
-    let place = place()?;
-    let place = place.as_deref();
     let found = || server(agent, Some(program), place);
     let settings = settings(place)?;
     let file = path(&settings);
@@ -234,11 +234,20 @@ fn serves(agent: &Path, write: bool, program: &Path) -> Result<Said> {
 
 /// What the user's file has for the server `bark`, if anything, or why that cannot be said. No file has
 /// nothing.
+fn entry(settings: &Path) -> std::result::Result<Option<toml::Table>, String> {
+    let file = table(settings, LONGEST)?.unwrap_or_default();
+    let entry = file
+        .get("mcp_servers")
+        .and_then(|servers| servers.get("bark"));
+    Ok(entry.and_then(toml::Value::as_table).cloned())
+}
+
+/// What a file in the folder of Codex holds, if it is there.
 ///
 /// Only a file is read, and only as far as such a file is ever long: a pipe under that name would never end,
 /// and a start of a file is not what it holds.
-fn entry(settings: &Path) -> std::result::Result<Option<toml::Table>, String> {
-    let text = match read_file(settings, LONGEST) {
+pub fn table(file: &Path, longest: u64) -> std::result::Result<Option<toml::Table>, String> {
+    let text = match read_file(file, longest) {
         Ok(Some(text)) => text,
         Ok(None) => return Ok(None),
         Err(NotRead::NotAFile) => return Err("is not a file".into()),
@@ -246,11 +255,7 @@ fn entry(settings: &Path) -> std::result::Result<Option<toml::Table>, String> {
         Err(NotRead::Failed(error)) => return Err(format!("cannot be read ({error})")),
     };
     let text = String::from_utf8(text).map_err(|_| "is not TOML")?;
-    let file: toml::Table = text.parse().map_err(|_| "is not TOML")?;
-    let entry = file
-        .get("mcp_servers")
-        .and_then(|servers| servers.get("bark"));
-    Ok(entry.and_then(toml::Value::as_table).cloned())
+    Ok(Some(text.parse().map_err(|_| "is not TOML")?))
 }
 
 /// Whether an entry of the file starts this program.
@@ -423,8 +428,8 @@ pub fn state(program: Option<&Path>) -> String {
     let agent = said.lines().find_map(version);
     let agent = agent.unwrap_or("says nothing");
     let stands = stands(asked(&GET), program.and_then(Path::to_str));
-    let folder = place().and_then(|place| folder(place.as_deref()));
-    let waking = match folder.map(|folder| Switch::of(&folder).stands()) {
+    let switch = place().and_then(|place| Switch::at(place.as_deref()));
+    let waking = match switch.map(|switch| switch.stands()) {
         Ok(Waking::On) => "on",
         Ok(Waking::Off) => "off",
         Ok(Waking::Odd) | Err(_) => "not understood",

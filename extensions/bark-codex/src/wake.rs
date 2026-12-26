@@ -4,10 +4,10 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
-use bark_client::{ASK_SLACK, WAKE_PATIENCE, is_uuid, read_file, shown};
+use bark_client::{ASK_SLACK, Unanswered, WAKE_PATIENCE, is_uuid, shown, tell};
 
 use crate::Result;
 use crate::setup;
@@ -46,27 +46,23 @@ pub enum Waking {
 }
 
 impl Switch {
-    /// `folder` is where Codex is kept.
-    pub fn of(folder: &Path) -> Self {
-        Self(folder.join("bark.toml"))
+    /// Of the Codex that is kept there.
+    pub fn at(place: Option<&str>) -> Result<Self> {
+        Ok(Self(setup::folder(place)?.join("bark.toml")))
     }
 
     /// What the file holds, if it is there. `Err` for one that cannot be read or understood.
-    fn holds(&self) -> std::result::Result<Option<toml::Table>, ()> {
+    fn holds(&self) -> std::result::Result<Option<toml::Table>, String> {
         /// bark writes a few lines.
         const LONGEST: u64 = 4096;
-        let Some(text) = read_file(&self.0, LONGEST).map_err(|_| ())? else {
-            return Ok(None);
-        };
-        let text = String::from_utf8(text).map_err(|_| ())?;
-        text.parse().map(Some).map_err(|_| ())
+        setup::table(&self.0, LONGEST)
     }
 
     pub fn stands(&self) -> Waking {
         let says = match self.holds() {
             Ok(None) => Some(BY_ITSELF),
             Ok(Some(all)) => all.get(KEY).and_then(toml::Value::as_bool),
-            Err(()) => None,
+            Err(_) => None,
         };
         match says {
             Some(true) => Waking::On,
@@ -86,13 +82,19 @@ impl Switch {
 
     /// Another file takes its place, so that a session that asks meanwhile finds one or the other.
     pub fn turn(&self, on: bool) -> Result<()> {
-        let new = self.0.with_extension("toml.new");
+        // Two that run at the same time do not write into one file.
+        let new = self
+            .0
+            .with_extension(format!("toml.new.{}", std::process::id()));
         let text = format!(
             "# Whether bark starts a turn in an idle session of Codex when mail comes for it.\n\
             # `bark-codex setup --write` writes this, with `--wake` or with `--no-wake`.\n{KEY} = {on}\n"
         );
         let written = fs::write(&new, text).and_then(|()| fs::rename(&new, &self.0));
-        Ok(written.map_err(|error| self.failed("write", &error))?)
+        Ok(written.map_err(|error| {
+            let _ = fs::remove_file(&new);
+            self.failed("write", &error)
+        })?)
     }
 
     /// Deletes it, and says so if it stays.
@@ -121,46 +123,33 @@ impl Switch {
     }
 }
 
-/// Whether a session was woken or, with `ask`, would be: `None` when its user has turned that off.
-pub fn wake(thread: Option<&str>, ask: bool) -> Result<Option<()>> {
+/// Whether a session was woken or, with `ask`, would be. `false` when its user has turned that off.
+pub fn wake(thread: Option<&str>, ask: bool) -> Result<bool> {
     // Codex takes another text for the name of a session, and one with a `-` for an option.
     let thread = thread.filter(|thread| is_uuid(thread));
     let thread = thread.ok_or("`wake` needs the conversation, as a UUID: `--thread UUID`")?;
-    if Switch::of(&setup::folder(setup::place()?.as_deref())?).stands() != Waking::On {
-        return Ok(None);
+    if Switch::at(setup::place()?.as_deref())?.stands() != Waking::On {
+        return Ok(false);
     }
     let codex = setup::program()?;
     if !ask {
         queue(&codex, thread)?;
     }
-    Ok(Some(()))
+    Ok(true)
 }
 
 /// Codex 0.180.0 ends with 0 when it keeps the line. That is all it says: a session that no window has open gets
 /// the line when somebody opens it again.
 fn queue(codex: &Path, thread: &str) -> Result<()> {
-    // In the group of this program, unlike what `ask` starts: bark ends that group when the session ends, and
-    // Codex must not put a line into it after that.
-    let mut codex = Command::new(codex)
-        .args(["queue", "--thread", thread, "--message", LINE])
-        // No project is in the way there, as for `setup`.
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("`codex` does not start: {error}"))?;
-    let until = Instant::now() + PATIENCE;
-    loop {
-        match codex.try_wait()? {
-            Some(ended) if ended.success() => return Ok(()),
-            // What Codex wrote about it may have anything in it.
-            Some(_) => return Err("Codex did not take the line for the session".into()),
-            None if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
-            None => break,
-        }
+    let mut codex = Command::new(codex);
+    codex.args(["queue", "--thread", thread, "--message", LINE]);
+    // From the root no project is in the way, as for `setup`. And with `tell` it ends when bark ends this
+    // program: it must not put a line into a session that has ended meanwhile.
+    match tell(codex.current_dir("/"), PATIENCE) {
+        Ok(ended) if ended.success() => Ok(()),
+        // What Codex wrote about it may have anything in it.
+        Ok(_) => Err("Codex did not take the line for the session".into()),
+        Err(Unanswered::Silent) => Err("Codex did not answer in time".into()),
+        Err(Unanswered::Missing | Unanswered::Unstarted) => Err("`codex` does not start".into()),
     }
-    let _ = codex.kill();
-    let _ = codex.wait();
-    Err("Codex did not answer in time".into())
 }

@@ -166,7 +166,7 @@ a session that runs. `bark-codex` does, with `codex queue`, when its user has tu
 - **Within 10 seconds.** Then bark ends the extension, and with it what the extension started, as for `state`. It also does
   when `bark mcp` ends meanwhile, because the agent program closed it or ended it with a signal. It cannot when `bark mcp` is
   killed. So give the agent program a limit of your own. And start it in the group of the extension: bark ends that group, and
-  what runs in another one goes on.
+  what runs in another one goes on. In Rust, `tell` of `bark-client` does both.
 
 ## What bark makes of it
 

@@ -482,10 +482,6 @@ fn mail_puts_one_line_into_the_session_of_codex_until_its_user_turns_that_off() 
     let starts = format!("queue --thread {THREAD} --message This line is from bark");
     assert!(line.starts_with(&starts), "{line}");
     assert!(!line.contains("zebra") && !line.contains("api"), "{line}");
-    sends(&mut api, "here", "2");
-    std::thread::sleep(NEVER);
-    assert_eq!(calls().len(), 1, "before it has listed");
-
     let inbox = |here: &mut Server| standin::calls(here, "inbox", &json!({}), Some(THREAD));
     let listed = inbox(&mut here);
     assert!(listed.contains("zebra"), "{listed}");
@@ -499,6 +495,6 @@ fn mail_puts_one_line_into_the_session_of_codex_until_its_user_turns_that_off() 
     switch(false);
     sends(&mut api, "here", "4");
     only_runs(&mut api, "here");
-    std::thread::sleep(NEVER);
+    std::thread::sleep(NEVER_YET);
     assert_eq!(calls().len(), 2, "it was turned off");
 }

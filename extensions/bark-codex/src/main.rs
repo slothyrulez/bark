@@ -73,8 +73,8 @@ fn main() -> ExitCode {
         } => run(bark, write, remove, (wake || no_wake).then_some(wake)),
         Command::Wake { ask, thread } => {
             wake::wake(thread.as_deref(), ask).map(|woken| match woken {
-                Some(()) => ExitCode::SUCCESS,
-                None => WAKE_OFF.into(),
+                true => ExitCode::SUCCESS,
+                false => WAKE_OFF.into(),
             })
         }
         Command::State => {
