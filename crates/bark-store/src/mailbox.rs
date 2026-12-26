@@ -7,6 +7,7 @@ use bark_proto::{
 use serde::Serialize;
 use turso::Connection;
 
+use crate::closing::open;
 use crate::history::{Way, change};
 use crate::machines::unheard;
 use crate::names::{named, recipient};
@@ -406,11 +407,14 @@ pub async fn abandon(connection: &Connection, now: i64, old: i64) -> Result<(), 
     let sql = "DELETE FROM forwards WHERE until <= ?1
         OR mailbox IN (SELECT position FROM mailboxes WHERE used_at <= ?2)";
     connection.execute(sql, (now, old)).await?;
-    let sql = "DELETE FROM owners
-        WHERE mailbox IN (SELECT position FROM mailboxes WHERE used_at <= ?1)";
-    connection.execute(sql, (old,)).await?;
-    let sql = "DELETE FROM mailboxes WHERE used_at <= ?1";
-    connection.execute(sql, (old,)).await?;
+    for sql in [
+        "DELETE FROM owners WHERE mailbox IN (SELECT position FROM mailboxes WHERE used_at <= ?1
+            UNION ALL SELECT position FROM closed WHERE used_at <= ?1)",
+        "DELETE FROM mailboxes WHERE used_at <= ?1",
+        "DELETE FROM closed WHERE used_at <= ?1",
+    ] {
+        connection.execute(sql, (old,)).await?;
+    }
     Ok(())
 }
 
@@ -542,6 +546,8 @@ async fn take(
             return Ok(Received::Refused(Refusal::MailboxFull));
         }
     }
+    // An answer finds the one that asked also when that is closed.
+    open(connection, now, mailbox).await?;
     let sql = "INSERT INTO inbox
         (from_machine, id, mailbox, state, message, expires_at, from_session, to_session,
             arrived_at, bytes, depth, announced, in_reply_to)

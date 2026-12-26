@@ -8,6 +8,7 @@ use std::time::Duration;
 use bark_proto::{AgentName, MachineKey, MessageId, NAME_MAX, Renamed, SessionName};
 use turso::Connection;
 
+use crate::closing::{closed_as, opened};
 use crate::history::{self, Subject};
 use crate::store::whole;
 use crate::values::{first, milliseconds, parsed, unreadable};
@@ -42,6 +43,8 @@ pub struct Comer<'a> {
 
 /// A mailbox that nobody uses now.
 struct Free {
+    /// Then it has no name: another one may have that by now.
+    is_closed: bool,
     position: i64,
     name: SessionName,
     used_at: i64,
@@ -56,7 +59,8 @@ impl Comer<'_> {
     /// yet which.
     fn was_in(&self, last: &Free) -> bool {
         let differ = |(own, its): (&AgentName, &String)| own.as_str() != its;
-        self.own.contains(&last.name) && !self.agent.zip(last.agent.as_ref()).is_some_and(differ)
+        let is_its = !last.is_closed && self.own.contains(&last.name);
+        is_its && !self.agent.zip(last.agent.as_ref()).is_some_and(differ)
     }
 
     /// Of the free ones, the one that its window had. Of several, the one where it had this conversation, or
@@ -112,19 +116,20 @@ impl Store {
         let name = whole(&mut self.connection, async |step| {
             // It may have been renamed just before the node stopped, so by its old name too.
             let had = match comer.before {
-                Some(name) => resolve(step, now, name).await?,
+                Some(name) => mailbox_as(step, now, name).await?,
                 None => None,
             };
             let its = match comer.conversation {
                 Some(conversation) => owned(step, &key, conversation).await?,
                 None => None,
             };
-            let is_free = |name: &SessionName| !live.contains(name) && !comer.held.contains(name);
+            let is_in_use =
+                |it: &Free| live.contains(&it.name) || comer.held.contains(&it.name);
             let all = all_in(step, &key).await?;
-            let free: Vec<_> = all.iter().filter(|it| is_free(&it.name)).collect();
-            let at = |position: i64| free.iter().find(|it| it.position == position);
-            let is_back = had.and_then(at);
-            let of_conversation = its.as_ref().and_then(|(position, _)| at(*position));
+            let free: Vec<_> = all.iter().filter(|it| it.is_closed || !is_in_use(it)).collect();
+            let at = |position: Option<i64>| free.iter().find(|it| Some(it.position) == position);
+            let is_back = at(had);
+            let of_conversation = at(its);
             let of_window = comer.of_window(&free);
             // It says what it was started with. The hooks of its window may have told a newer one since.
             let knows_newer = is_back.is_some() || comer.is_lost && of_window.is_some();
@@ -134,14 +139,19 @@ impl Store {
             };
             let mailbox = own.or_else(|| free.iter().find(|it| comer.follows(folder, it)));
             let (position, name) = match mailbox {
-                Some(Free { position, name, .. }) => {
-                    // The title was that of the session before.
+                Some(Free { position, name, is_closed, .. }) => {
+                    let name = match is_closed {
+                        true => opened(step, now, *position).await?,
+                        false => name.clone(),
+                    };
+                    // The title was that of the session before, and so was what that had to hear.
                     let sql = "UPDATE mailboxes SET process = ?2, agent = ?3, used_at = ?4,
-                        titled = CASE WHEN ?5 THEN titled END WHERE position = ?1";
+                        titled = CASE WHEN ?5 THEN titled END, unheard = CASE WHEN ?5 THEN unheard ELSE 0 END
+                        WHERE position = ?1";
                     let is_own = i64::from(own.is_some());
                     let values = (*position, comer.process, agent, now, is_own);
                     step.execute(sql, values).await?;
-                    (*position, name.clone())
+                    (*position, name)
                 }
                 None => new_in(step, now, folder, comer, &all).await?,
             };
@@ -169,15 +179,14 @@ impl Store {
         Ok(name)
     }
 
-    /// The mailbox of this folder whose session had this conversation.
+    /// The mailbox of this folder whose session had this conversation. It may be closed.
     pub async fn mailbox_of(
         &self,
         folder: &Path,
         conversation: &str,
-    ) -> Result<Option<SessionName>, StoreError> {
+    ) -> Result<Option<i64>, StoreError> {
         let folder = folder.as_os_str().as_bytes().to_vec();
-        let its = owned(&self.connection, &folder, conversation).await?;
-        Ok(its.map(|(_, name)| name))
+        owned(&self.connection, &folder, conversation).await
     }
 
     /// The session in this mailbox says which agent program it is, after it entered. No step of a message.
@@ -255,13 +264,15 @@ impl Store {
     /// that is free, the session goes there, and the answer is its name. Otherwise it stays.
     ///
     /// What it leaves waits for the conversation from before. If no hook has ever named that one, nobody comes
-    /// back with it, and everything goes along. `ended` stands for a process that does not run.
+    /// back with it, and everything goes along. `ended` stands for a process that does not run. `hears` if whoever
+    /// asks tells the session. Otherwise `is_named_anew` does.
     pub async fn goes_on(
         &mut self,
         own: &SessionName,
         conversation: &str,
         held: &[SessionName],
         ended: &str,
+        hears: bool,
     ) -> Result<Option<SessionName>, StoreError> {
         let (now, live) = (self.now(), &self.live);
         let went = whole(&mut self.connection, async |step| {
@@ -273,19 +284,23 @@ impl Store {
             let (mailbox, folder): (i64, Vec<u8>) = (row.get(0)?, row.get(1)?);
             drop(rows);
             let its = owned(step, &folder, conversation).await?;
-            let Some((other, name)) = its.filter(|(its, _)| *its != mailbox) else {
+            let Some(other) = its.filter(|its| *its != mailbox) else {
                 says_now(step, mailbox, conversation).await?;
                 own_it(step, mailbox, conversation, true).await?;
                 return Ok(None);
             };
+            // A closed one is nobody's, and another session may have the name that it had.
+            let name = opened(step, now, other).await?;
             if live.contains(&name) || held.contains(&name) {
                 says_now(step, mailbox, conversation).await?;
                 return Ok(None);
             }
-            let sql = "UPDATE mailboxes SET conversation = ?3, (used_at, process, agent) =
+            let sql =
+                "UPDATE mailboxes SET conversation = ?3, unheard = ?4, (used_at, process, agent) =
                 (SELECT used_at, process, agent FROM mailboxes WHERE position = ?1)
                 WHERE position = ?2";
-            step.execute(sql, (mailbox, other, conversation)).await?;
+            let row = (mailbox, other, conversation, i64::from(!hears));
+            step.execute(sql, row).await?;
             own_it(step, other, conversation, true).await?;
             let sql = "SELECT 1 FROM owners WHERE mailbox = ?1 AND confirmed = 1";
             if first(step.query(sql, (mailbox,)).await?).await?.is_some() {
@@ -333,6 +348,12 @@ impl Store {
         in_reply_to: Option<MessageId>,
     ) -> Result<Option<i64>, StoreError> {
         recipient(&self.connection, self.now(), name, by, in_reply_to).await
+    }
+
+    /// The mailbox that a session means which had this name: the one that the name leads to, or else the last one
+    /// that closed with it.
+    pub async fn last_as(&self, name: &SessionName) -> Result<Option<i64>, StoreError> {
+        mailbox_as(&self.connection, self.now(), name).await
     }
 
     /// Every mailbox by name, and whether it has a session now.
@@ -390,7 +411,7 @@ impl Store {
             };
             let (own, other): (i64, i64) = (row.get(0)?, row.get(1)?);
             drop(rows);
-            let sql = "UPDATE mailboxes SET titled = '', (used_at, conversation, process, agent) =
+            let sql = "UPDATE mailboxes SET titled = '', unheard = 0, (used_at, conversation, process, agent) =
                 (SELECT used_at, conversation, process, agent FROM mailboxes WHERE position = ?1)
                 WHERE position = ?2";
             step.execute(sql, (own, other)).await?;
@@ -410,8 +431,9 @@ impl Store {
 
     /// Which process the last session of the mailbox `name` was, if that is known.
     pub async fn process_of(&self, name: &SessionName) -> Result<Option<String>, StoreError> {
-        let sql = "SELECT process FROM mailboxes WHERE position = ?1";
-        let Some(mailbox) = self.leads_to(name).await? else {
+        let sql = "SELECT process FROM mailboxes WHERE position = ?1
+            UNION ALL SELECT process FROM closed WHERE position = ?1";
+        let Some(mailbox) = self.last_as(name).await? else {
             return Ok(None);
         };
         let mut rows = self.connection.query(sql, (mailbox,)).await?;
@@ -419,6 +441,20 @@ impl Store {
             Some(row) => Ok(row.get(0)?),
             None => Ok(None),
         }
+    }
+
+    /// The mailboxes that no connected session has: number, name, and who had each last, where that is known.
+    pub async fn absent(&self) -> Result<Vec<(i64, SessionName, Option<String>)>, StoreError> {
+        let sql = "SELECT position, name, process FROM mailboxes";
+        let mut rows = self.connection.query(sql, ()).await?;
+        let mut absent = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let name = parsed(row.get(1)?)?;
+            if !self.live.contains(&name) {
+                absent.push((row.get(0)?, name, row.get(2)?));
+            }
+        }
+        Ok(absent)
     }
 
     /// The process of each mailbox, where it is known.
@@ -496,18 +532,14 @@ pub fn title_name(title: &str, number: u32) -> Option<SessionName> {
     (!name.passes_for_another()).then_some(name)
 }
 
-/// The mailbox of a folder that is that of this conversation.
+/// The mailbox of a folder that is that of this conversation. It may be closed.
 async fn owned(
     connection: &Connection,
     folder: &[u8],
     conversation: &str,
-) -> Result<Option<(i64, SessionName)>, StoreError> {
-    let sql = "SELECT m.position, m.name FROM owners o JOIN mailboxes m ON m.position = o.mailbox
-        WHERE o.conversation = ?1 AND o.folder = ?2";
-    let mut rows = connection.query(sql, (conversation, folder)).await?;
-    let row = rows.next().await?;
-    row.map(|row| Ok((row.get(0)?, parsed(row.get(1)?)?)))
-        .transpose()
+) -> Result<Option<i64>, StoreError> {
+    let sql = "SELECT mailbox FROM owners WHERE conversation = ?1 AND folder = ?2";
+    first(connection.query(sql, (conversation, folder)).await?).await
 }
 
 /// From now on the mailbox is that of this conversation too, unless another one of its folder is. `confirmed` if a
@@ -553,22 +585,30 @@ async fn pour(step: &Connection, from: i64, to: i64) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The mailboxes of a folder, the oldest first.
+/// The mailboxes of a folder, the oldest first. Then the closed ones, the last one first.
 async fn all_in(step: &Connection, folder: &[u8]) -> Result<Vec<Free>, StoreError> {
-    let sql = "SELECT position, name, used_at, conversation, agent,
-            EXISTS (SELECT 1 FROM owners WHERE mailbox = position)
-        FROM mailboxes WHERE folder = ?1 ORDER BY position";
-    let mut rows = step.query(sql, (folder,)).await?;
     let mut all = Vec::new();
-    while let Some(row) = rows.next().await? {
-        all.push(Free {
-            position: row.get(0)?,
-            name: parsed(row.get(1)?)?,
-            used_at: row.get(2)?,
-            conversation: row.get(3)?,
-            agent: row.get(4)?,
-            is_owned: row.get::<i64>(5)? != 0,
-        });
+    for (table, order, is_closed) in [
+        ("mailboxes", "position", false),
+        ("closed", "used_at DESC, position DESC", true),
+    ] {
+        let sql = format!(
+            "SELECT position, name, used_at, conversation, agent,
+                EXISTS (SELECT 1 FROM owners WHERE mailbox = position)
+            FROM {table} WHERE folder = ?1 ORDER BY {order}"
+        );
+        let mut rows = step.query(&sql, (folder,)).await?;
+        while let Some(row) = rows.next().await? {
+            all.push(Free {
+                is_closed,
+                position: row.get(0)?,
+                name: parsed(row.get(1)?)?,
+                used_at: row.get(2)?,
+                conversation: row.get(3)?,
+                agent: row.get(4)?,
+                is_owned: row.get::<i64>(5)? != 0,
+            });
+        }
     }
     Ok(all)
 }
@@ -581,19 +621,10 @@ async fn new_in(
     comer: &Comer<'_>,
     all: &[Free],
 ) -> Result<(i64, SessionName), StoreError> {
-    // Closed sessions keep theirs for weeks, so there may be many, and each question takes its time.
-    let taken: HashSet<_> = all.iter().map(|it| &it.name).collect();
-    let mut number = 1;
-    let name = loop {
-        let name = default_name(folder, number);
-        if !taken.contains(&name)
-            && resolve(step, now, &name).await?.is_none()
-            && !signs(step, now, &name, None).await?
-        {
-            break name;
-        }
-        number += 1;
-    };
+    // Many may wait for their sessions, and each question takes its time.
+    let open = all.iter().filter(|it| !it.is_closed);
+    let taken: HashSet<_> = open.map(|it| &it.name).collect();
+    let name = free_name(step, now, folder, &taken).await?;
     // It hears only of pairings that come after it.
     let sql = "INSERT INTO mailboxes (name, folder, used_at, process, agent, pairings_seen)
         VALUES (?1, ?2, ?3, ?4, ?5, (SELECT last FROM history_ends))";
@@ -603,6 +634,45 @@ async fn new_in(
     step.execute(sql, values).await?;
     let mailbox = named(step, &name).await?.ok_or_else(unreadable)?;
     Ok((mailbox, name))
+}
+
+async fn mailbox_as(
+    connection: &Connection,
+    now: i64,
+    name: &SessionName,
+) -> Result<Option<i64>, StoreError> {
+    match resolve(connection, now, name).await? {
+        None => closed_as(connection, name).await,
+        open => Ok(open),
+    }
+}
+
+/// Whether this mailbox, or a new one, may have the name. It may take back one that it had.
+pub async fn may_have(
+    step: &Connection,
+    now: i64,
+    own: Option<i64>,
+    name: &SessionName,
+) -> Result<bool, StoreError> {
+    let owner = resolve(step, now, name).await?;
+    Ok((owner.is_none() || owner == own) && !signs(step, now, name, own).await?)
+}
+
+/// The first default name of a folder that nobody has. `taken` are some that somebody has.
+pub async fn free_name(
+    step: &Connection,
+    now: i64,
+    folder: &Path,
+    taken: &HashSet<&SessionName>,
+) -> Result<SessionName, StoreError> {
+    let mut number = 1;
+    loop {
+        let name = default_name(folder, number);
+        if !taken.contains(&name) && may_have(step, now, None, &name).await? {
+            return Ok(name);
+        }
+        number += 1;
+    }
 }
 
 /// In `titled`.
@@ -618,15 +688,11 @@ async fn change(
     let Some(mailbox) = named(step, from).await? else {
         return Ok(Renamed::Unknown);
     };
-    // It may take back a name that it had.
-    let owner = resolve(step, now, to).await?;
-    if from != to
-        && (owner.is_some_and(|owner| owner != mailbox)
-            || signs(step, now, to, Some(mailbox)).await?)
-    {
+    if from != to && !may_have(step, now, Some(mailbox), to).await? {
         return Ok(Renamed::Taken);
     }
-    let sql = "UPDATE mailboxes SET name = ?2, titled = ?3 WHERE position = ?1";
+    // Whoever asks says the name.
+    let sql = "UPDATE mailboxes SET name = ?2, titled = ?3, unheard = 0 WHERE position = ?1";
     step.execute(sql, (mailbox, to.to_string(), titled)).await?;
     if from != to {
         let sql = "DELETE FROM forwards WHERE name = ?1";
@@ -637,7 +703,7 @@ async fn change(
     Ok(Renamed::Done)
 }
 
-async fn renaming(
+pub async fn renaming(
     step: &Connection,
     now: i64,
     from: &SessionName,
@@ -674,6 +740,16 @@ pub async fn named(connection: &Connection, name: &SessionName) -> Result<Option
     first(connection.query(sql, (name.to_string(),)).await?).await
 }
 
+pub async fn name_of(
+    connection: &Connection,
+    mailbox: i64,
+) -> Result<Option<SessionName>, StoreError> {
+    let sql = "SELECT name FROM mailboxes WHERE position = ?1";
+    let mut rows = connection.query(sql, (mailbox,)).await?;
+    let row = rows.next().await?;
+    row.map(|row| parsed(row.get(0)?)).transpose()
+}
+
 /// The mailbox that a name leads to, which may be an old one of it. Where a message goes, `recipient` says.
 async fn resolve(
     connection: &Connection,
@@ -686,9 +762,9 @@ async fn resolve(
 }
 
 /// The mailbox that gets a message from machine `by` to this name. An answer goes to the one that asked,
-/// whatever that is called now, and whether or not the question has ended. It has to be from the machine
-/// that was asked, or one that learnt an id could choose a mailbox with it. And it has to bear the name
-/// that asked: somebody else may be told what the answer is.
+/// whatever that is called now, also if it is closed, and whether or not the question has ended. It has to be from
+/// the machine that was asked, or one that learnt an id could choose a mailbox with it. And it has to bear the
+/// name that asked: somebody else may be told what the answer is.
 pub async fn recipient(
     connection: &Connection,
     now: i64,
@@ -697,13 +773,17 @@ pub async fn recipient(
     in_reply_to: Option<MessageId>,
 ) -> Result<Option<i64>, StoreError> {
     if let Some(question) = in_reply_to {
-        let sql = "SELECT mailboxes.position FROM outbox
-            JOIN mailboxes ON mailboxes.position = outbox.from_mailbox
-            WHERE outbox.id = ?1 AND outbox.to_machine = ?2 AND outbox.from_session = ?3";
+        let sql = "SELECT from_mailbox FROM outbox
+            WHERE id = ?1 AND to_machine = ?2 AND from_session = ?3 AND from_mailbox IS NOT NULL";
         let row = (question.to_string(), by.to_string(), name.to_string());
-        let asked = first(connection.query(sql, row).await?).await?;
-        if asked.is_some() {
-            return Ok(asked);
+        let asked: Option<i64> = first(connection.query(sql, row).await?).await?;
+        if let Some(asked) = asked {
+            let sql = "SELECT position FROM mailboxes WHERE position = ?1
+                UNION ALL SELECT position FROM closed WHERE position = ?1";
+            let is_there = first(connection.query(sql, (asked,)).await?).await?;
+            if is_there.is_some() {
+                return Ok(is_there);
+            }
         }
     }
     resolve(connection, now, name).await
@@ -738,10 +818,7 @@ impl Store {
         let Some(mailbox) = resolve(&self.connection, now, name).await? else {
             return Ok(None);
         };
-        let sql = "SELECT name FROM mailboxes WHERE position = ?1";
-        let mut rows = self.connection.query(sql, (mailbox,)).await?;
-        let row = rows.next().await?;
-        row.map(|row| parsed(row.get(0)?)).transpose()
+        name_of(&self.connection, mailbox).await
     }
 }
 

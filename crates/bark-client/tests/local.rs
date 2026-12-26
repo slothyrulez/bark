@@ -148,6 +148,7 @@ fn requests() -> Vec<Request> {
         Request::Status,
         Request::Processes,
         Request::LastStep,
+        Request::Ended(vec![id(1)]),
         Request::Version,
         Request::Log {
             id: Some(id(1)),
@@ -186,6 +187,7 @@ fn requests() -> Vec<Request> {
             | Request::Status
             | Request::Processes
             | Request::LastStep
+            | Request::Ended(_)
             | Request::Version
             | Request::Log { .. }
             | Request::Check
@@ -459,6 +461,10 @@ fn replies() -> Vec<Reply> {
         }),
         Reply::Processes(vec![(name("web"), PROCESS)]),
         Reply::LastStep(7),
+        Reply::Ended {
+            sessions: vec![name("web")],
+            messages: vec![id(1)],
+        },
         Reply::Version("0.2.0".into()),
         Reply::Log(vec![
             track(),
@@ -509,6 +515,7 @@ fn replies() -> Vec<Reply> {
             | Reply::Status(_)
             | Reply::Processes(_)
             | Reply::LastStep(_)
+            | Reply::Ended { .. }
             | Reply::Version(_)
             | Reply::Log(_)
             | Reply::Checked(_)

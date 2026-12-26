@@ -44,6 +44,24 @@ impl Process {
         look(self.pid).is_some_and(|(now, _)| now == self)
     }
 
+    /// Whether the system says that it has ended. Not the contrary of `runs`: when the node cannot look, nobody
+    /// knows, and that is `false`.
+    #[cfg(target_os = "linux")]
+    pub fn has_ended(self) -> bool {
+        use rustix::io::Errno;
+        let its = std::fs::read_to_string(format!("/proc/{}/stat", self.pid));
+        match its {
+            Ok(stat) => read(self.pid, &stat).is_none_or(|(now, _)| now != self),
+            // The second one comes when it ends while somebody reads.
+            Err(why) => matches!(Errno::from_io_error(&why), Some(Errno::NOENT | Errno::SRCH)),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn has_ended(self) -> bool {
+        !self.runs()
+    }
+
     /// For one that has ended, whichever it was. No process has this pid.
     pub const ENDED: Self = Self {
         pid: -1,
@@ -127,7 +145,15 @@ pub fn started_by(pid: i32) -> bool {
 /// A process that is there, and its parent.
 #[cfg(target_os = "linux")]
 fn look(pid: i32) -> Option<(Process, i32)> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    read(
+        pid,
+        &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?,
+    )
+}
+
+/// What `/proc/<pid>/stat` says. `None` if the process has ended.
+#[cfg(target_os = "linux")]
+fn read(pid: i32, stat: &str) -> Option<(Process, i32)> {
     // The name before this may hold anything, also a `)`.
     let (_, rest) = stat.rsplit_once(") ")?;
     let mut fields = rest.split(' ');

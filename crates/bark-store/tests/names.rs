@@ -103,7 +103,10 @@ impl Node {
     async fn goes_on(&mut self, own: &str, conversation: &str, held: &[&str]) -> Option<String> {
         let held: Vec<_> = held.iter().copied().map(name).collect();
         let own = name(own);
-        let went = self.store.goes_on(&own, conversation, &held, "ended").await;
+        let went = self
+            .store
+            .goes_on(&own, conversation, &held, "ended", true)
+            .await;
         went.unwrap().map(|name| name.to_string())
     }
 
@@ -145,6 +148,32 @@ impl Node {
     async fn take_over(&mut self, from: &str, to: &str) -> Renamed {
         let taken = self.store.take_over(&name(from), &name(to)).await;
         taken.unwrap()
+    }
+
+    /// The name of the open mailbox whose session had this conversation.
+    async fn of_conversation(&self, folder: &Path, conversation: &str) -> String {
+        let its = self.store.mailbox_of(folder, conversation).await.unwrap();
+        for (name, _) in self.store.mailboxes().await.unwrap() {
+            if self.store.leads_to(&name).await.unwrap() == its {
+                return name.to_string();
+            }
+        }
+        panic!("{its:?} is not open");
+    }
+
+    /// Its session has ended. Whether its mailbox closes with it.
+    async fn ends(&mut self, mailbox: &str) -> bool {
+        self.leave(mailbox).await;
+        self.closes(mailbox).await
+    }
+
+    async fn closes(&mut self, mailbox: &str) -> bool {
+        self.store.close_empty(&[name(mailbox)]).await.unwrap() > 0
+    }
+
+    async fn names(&self) -> Vec<String> {
+        let all = self.store.mailboxes().await.unwrap().into_iter();
+        all.map(|(name, _)| name.to_string()).collect()
     }
 
     async fn handed(&mut self, to: &str) -> (Received, MessageId) {
@@ -206,6 +235,14 @@ fn other() -> MachineKey {
 
 fn message(to: &str) -> Verified {
     message_from("api", to)
+}
+
+/// To a session on machine 2.
+fn question(from: &str) -> Verified {
+    key(1).sign(Draft {
+        to_machine: other(),
+        ..draft(from, "api", None)
+    })
 }
 
 fn message_from(from: &str, to: &str) -> Verified {
@@ -688,8 +725,7 @@ async fn a_conversation_has_its_mailbox_from_the_moment_that_it_enters() {
     for (conversation, own) in [("one", "web"), ("two", "web-2")] {
         node.resume("/src/web", conversation).await;
         node = node.reopen().await;
-        let its = node.store.mailbox_of(folder, conversation).await.unwrap();
-        assert_eq!(its, Some(name(own)));
+        assert_eq!(node.of_conversation(folder, conversation).await, own);
     }
     let elsewhere = node.store.mailbox_of(Path::new("/src/api"), "one").await;
     assert_eq!(elsewhere.unwrap(), None);
@@ -921,8 +957,10 @@ async fn a_conversation_has_one_mailbox_in_each_folder() {
     let left = name("web-2");
     let comes = node.store.comes("one", Some("background"), Some(&left));
     comes.await.unwrap();
-    let its = node.store.mailbox_of(Path::new("/src/web"), "one").await;
-    assert_eq!(its.unwrap(), Some(name("web")));
+    assert_eq!(
+        node.of_conversation(Path::new("/src/web"), "one").await,
+        "web"
+    );
 }
 
 /// It gets the mailbox of its window only then, so this has to outlive the node and the mailbox.
@@ -953,8 +991,7 @@ async fn a_conversation_comes_together_with_the_mailbox_that_it_left_behind() {
     );
     node = node.reopen().await;
     assert!(node.store.has_come("one").await.unwrap());
-    let its = node.store.mailbox_of(folder, "one").await.unwrap();
-    assert_eq!(its, Some(web.clone()));
+    assert_eq!(node.of_conversation(folder, "one").await, "web");
     let processes = node.store.processes().await.unwrap();
     assert_eq!(processes, [(web, "background".to_owned())]);
 }
@@ -1012,7 +1049,8 @@ async fn a_conversation_of_an_older_bark_does_not_come_for_the_first_time() {
     assert!(!store.has_come("two").await.unwrap());
     // The one that a session with it used last is still its own.
     let its = store.mailbox_of(Path::new("/src/web"), "one").await;
-    assert_eq!(its.unwrap(), Some(name("web-2")));
+    let web = store.leads_to(&name("web-2")).await.unwrap();
+    assert_eq!((its.unwrap(), web.is_some()), (web, true));
 }
 
 /// As after `/clear`: nobody had the new conversation before.
@@ -1425,18 +1463,19 @@ async fn a_mailbox_that_is_held_is_not_free() {
 }
 
 impl Node {
+    /// Machine 2 says how this one ended.
+    async fn ended(&mut self, id: MessageId, end: End) {
+        let receipt = Receipt { id, end };
+        self.store.ended(&other(), receipt).await.unwrap();
+    }
+
     /// A question from this mailbox to machine 2, which has dealt with it.
     async fn asks(&mut self, from: &str) -> MessageId {
-        let question = key(1).sign(Draft {
-            to_machine: other(),
-            ..draft(from, "api", None)
-        });
+        let question = question(from);
         let id = question.message().id;
         self.store.queue(&[question], DAY * 30).await.unwrap();
         self.store.accepted(&other(), id).await.unwrap();
-        let end = End::Acked;
-        let receipt = Receipt { id, end };
-        self.store.ended(&other(), receipt).await.unwrap();
+        self.ended(id, End::Acked).await;
         id
     }
 
@@ -1564,4 +1603,441 @@ async fn d22_an_answer_stays_with_the_conversation_that_asked() {
     assert_eq!(went.as_deref(), Some("web"));
     let to = node.answered(2, "web-2", question).await;
     assert_eq!(to.as_deref(), Some("web-2"));
+}
+
+/// Everything that a mailbox had, such as its messages, names it by its number. A new one with an old number
+/// would have all that.
+#[tokio::test]
+async fn the_number_of_a_mailbox_is_never_given_again() {
+    let mut node = Node::new().await;
+    node.enter("/src/a").await;
+    node.enter("/src/b").await;
+    let position = async |node: &Node, of: &str| {
+        let position = node.store.leads_to(&name(of)).await.unwrap();
+        position.unwrap()
+    };
+    let last = position(&node, "b").await;
+    node.leave("b").await;
+    node.wait(DAY * 30).await;
+    assert_eq!(node.store.leads_to(&name("b")).await.unwrap(), None);
+    node.enter("/src/c").await;
+    assert_eq!(position(&node, "c").await, last + 1);
+    node.leave("c").await;
+    node.wait(DAY * 30).await;
+    node = node.reopen().await;
+    node.enter("/src/d").await;
+    assert_eq!(position(&node, "d").await, last + 2, "also after a start");
+}
+
+/// Nothing of it is in the way of others. Whoever goes on with its conversation has it again, under its number.
+#[tokio::test]
+async fn an_empty_mailbox_closes_with_its_session_and_opens_again_with_its_conversation() {
+    let mut node = Node::new().await;
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    let number = node.store.leads_to(&name("web")).await.unwrap();
+    assert!(!node.closes("web").await, "its session is connected");
+    assert!(node.ends("web").await);
+    assert!(node.names().await.is_empty());
+    assert_eq!(node.store.leads_to(&name("web")).await.unwrap(), None);
+    assert!(!node.closes("web").await, "it is closed");
+    node = node.reopen().await;
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    assert_eq!(node.store.leads_to(&name("web")).await.unwrap(), number);
+    assert_eq!(node.names().await, ["web"]);
+    // The next one gets the name, but nothing else.
+    assert!(node.ends("web").await);
+    assert_eq!(node.resume("/src/web", "two").await, "web");
+    assert_ne!(node.store.leads_to(&name("web")).await.unwrap(), number);
+}
+
+/// Nothing tells the sessions of a program apart that names no conversation. The next one goes on with the last.
+#[tokio::test]
+async fn of_several_closed_mailboxes_a_session_without_a_conversation_gets_the_last_one() {
+    let mut node = Node::new().await;
+    for expected in ["web", "web-2", "web-3"] {
+        assert_eq!(node.enter("/src/web").await, expected);
+    }
+    for ends in ["web-3", "web", "web-2"] {
+        node.wait(Duration::from_secs(1)).await;
+        assert!(node.ends(ends).await);
+    }
+    for expected in ["web-2", "web", "web-3"] {
+        assert_eq!(node.enter("/src/web").await, expected);
+    }
+}
+
+/// The one that had the old name has ended, and the next one never knew it.
+#[tokio::test]
+async fn a_session_does_not_hear_the_new_name_of_the_mailbox_of_another() {
+    let mut node = Node::new().await;
+    assert_eq!(node.enter("/src/web").await, "web");
+    let its = node.store.leads_to(&name("web")).await.unwrap();
+    assert!(node.ends("web").await);
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    assert_eq!(node.enter("/src/web").await, "web-2");
+    assert_eq!(node.store.leads_to(&name("web-2")).await.unwrap(), its);
+    assert!(!node.store.is_named_anew(&name("web-2")).await.unwrap());
+}
+
+/// After a start of the node no session is connected, and most of them run.
+#[tokio::test]
+async fn only_the_mailbox_of_a_session_that_has_ended_closes() {
+    let mut node = Node::new().await;
+    for expected in ["web", "web-2", "web-3"] {
+        assert_eq!(node.resume("/src/web", expected).await, expected);
+    }
+    node = node.reopen().await;
+    assert!(node.closes("web-2").await);
+    assert_eq!(node.names().await, ["web", "web-3"]);
+}
+
+/// All of it is for the session, which may come back for it. Once it is over, the mailbox can close.
+#[tokio::test]
+async fn a_mailbox_with_something_left_in_it_stays() {
+    let mut node = Node::new().await;
+    for (what, session) in ["mail", "sent", "open", "refused", "expired"]
+        .into_iter()
+        .zip(["one", "two", "three", "four", "five"])
+    {
+        let web = node.resume("/src/web", session).await;
+        assert_eq!(web, "web", "before {what}");
+        let mut asked = None;
+        if what == "mail" {
+            asked = Some(node.handed("web").await.1);
+        } else {
+            let question = question("web");
+            let id = question.message().id;
+            node.store.queue(&[question], DAY).await.unwrap();
+            // One that arrived ends there.
+            if !["sent", "expired"].contains(&what) {
+                node.store.accepted(&other(), id).await.unwrap();
+            }
+            asked.replace(id);
+            if what == "refused" {
+                node.ended(id, End::Refused).await;
+                assert!(!node.closes("web").await, "it has not heard so");
+                assert_eq!(node.notices("web").await, 1);
+            }
+        }
+        if what == "expired" {
+            node.wait(DAY).await;
+            assert_eq!(node.notices("web").await, 1);
+        }
+        let id = asked.unwrap();
+        assert!(!node.ends("web").await, "{what}");
+        assert_eq!(node.names().await, ["web"], "{what}");
+        assert_eq!(node.resume("/src/web", session).await, "web", "{what}");
+        match what {
+            "sent" | "open" => {
+                node.store.accepted(&other(), id).await.unwrap();
+                node.ended(id, End::Acked).await;
+            }
+            _ => {
+                let acked = match what {
+                    "mail" => node.store.ack(&name("web"), &other(), id).await,
+                    _ => node.store.told(&name("web"), id).await,
+                };
+                let acked = acked.unwrap();
+                assert_eq!(acked, Acked::Now, "{what}");
+            }
+        }
+        assert!(node.ends("web").await, "{what} is over");
+    }
+}
+
+/// Another session has its name, and keeps it.
+#[tokio::test]
+async fn a_closed_mailbox_opens_under_another_name_if_its_own_is_taken() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    assert!(node.ends("web").await);
+    assert_eq!(node.resume("/src/web", "two").await, "web");
+    let (one, two) = ("one", "two");
+    assert_eq!(node.resume("/src/web", one).await, "web-2");
+    assert_eq!(
+        node.of_conversation(Path::new("/src/web"), two).await,
+        "web"
+    );
+    assert_eq!(
+        node.of_conversation(Path::new("/src/web"), one).await,
+        "web-2"
+    );
+    // The same when it goes on with that conversation in an open window.
+    assert!(node.ends("web-2").await);
+    assert_eq!(node.resume("/src/web", "three").await, "web-2");
+    let went = node.goes_on("web-2", one, &["web"]).await;
+    assert_eq!(went.as_deref(), Some("web-3"));
+    assert_eq!(
+        node.of_conversation(Path::new("/src/web"), two).await,
+        "web"
+    );
+}
+
+/// Only its session does: a late answer does not make it look as if that had been there.
+#[tokio::test]
+async fn an_answer_does_not_change_when_the_session_was_there_last() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    let question = node.asks("web").await;
+    assert!(node.ends("web").await);
+    let web = name("web");
+    let ended = node.store.closed_for(&web).await.unwrap().unwrap();
+    node.wait(DAY).await;
+    node.answered(2, "web", question).await.unwrap();
+    let answer = node.waiting("web").await[0];
+    node.store.ack(&web, &other(), answer).await.unwrap();
+    assert!(node.closes("web").await);
+    let since = node.store.closed_for(&web).await.unwrap().unwrap();
+    assert_eq!(since, ended + DAY);
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    assert!(node.ends("web").await);
+    let since = node.store.closed_for(&web).await.unwrap().unwrap();
+    assert_eq!(since, Duration::ZERO);
+}
+
+/// It knows itself under the old name. The mailbox may close once more before it comes back.
+#[tokio::test]
+async fn a_session_hears_once_that_its_mailbox_opened_under_another_name() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    let question = node.asks("web").await;
+    assert!(node.ends("web").await);
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    let web = name("web");
+    assert!(!node.store.is_named_anew(&web).await.unwrap(), "the same");
+    assert!(node.ends("web").await);
+    node.resume("/src/web", "two").await;
+    let to = node.answered(2, "web", question).await;
+    assert_eq!(to.as_deref(), Some("web-2"));
+    let web_2 = name("web-2");
+    let answer = node.waiting("web-2").await[0];
+    node.store.ack(&web_2, &other(), answer).await.unwrap();
+    assert!(node.closes("web-2").await);
+    assert_eq!(node.resume("/src/web", "one").await, "web-2");
+    assert!(node.store.is_named_anew(&web_2).await.unwrap());
+    assert!(!node.store.is_named_anew(&web_2).await.unwrap(), "once");
+}
+
+/// Whoever chose the name, or was told it in an answer, has nothing to hear.
+#[tokio::test]
+async fn a_session_that_took_a_name_itself_does_not_hear_it() {
+    for takes_over in [true, false] {
+        let mut node = Node::new().await;
+        node.resume("/src/web", "one").await;
+        let question = node.asks("web").await;
+        assert!(node.ends("web").await);
+        node.resume("/src/web", "two").await;
+        let to = node.answered(2, "web", question).await;
+        assert_eq!(to.as_deref(), Some("web-2"));
+        let now = if takes_over {
+            node.resume("/src/web", "three").await;
+            assert_eq!(node.take_over("web-3", "web-2").await, Renamed::Done);
+            "web-2"
+        } else {
+            assert_eq!(node.resume("/src/web", "one").await, "web-2");
+            assert_eq!(node.rename("web-2", "front").await, Renamed::Done);
+            "front"
+        };
+        assert!(!node.store.is_named_anew(&name(now)).await.unwrap());
+    }
+}
+
+/// A chosen name, one after a title, and what was said to it, are all its own.
+#[tokio::test]
+async fn a_mailbox_that_opens_again_has_all_that_it_had() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    assert!(node.ends("front").await);
+    assert_eq!(node.enter("/src/web").await, "web", "it left no old name");
+    assert_eq!(node.resume("/src/web", "one").await, "front");
+    let titled = node.entitle("front", "A title").await;
+    assert_eq!(titled, None, "it has chosen its name");
+
+    node.resume("/src/web", "two").await;
+    let titled = node.entitle("web-2", "Login").await;
+    assert_eq!(titled.as_deref(), Some("login"));
+    assert!(node.ends("login").await);
+    assert_eq!(node.resume("/src/web", "two").await, "login");
+    let titled = node.entitle("login", "Logout").await;
+    assert_eq!(titled.as_deref(), Some("logout"), "it follows the title");
+    // Under another name it does not have the one of its title.
+    assert!(node.ends("logout").await);
+    assert_eq!(node.rename("front", "logout").await, Renamed::Done);
+    assert_eq!(node.resume("/src/web", "two").await, "web-2");
+    let titled = node.entitle("web-2", "Logout").await;
+    assert_eq!(titled.as_deref(), Some("logout-2"));
+}
+
+/// Nobody has the name of the closed one, but a question from another session bears it, and can still be read.
+#[tokio::test]
+async fn a_closed_mailbox_does_not_open_with_a_name_that_an_open_message_of_another_bears() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    assert!(node.ends("web").await);
+    assert_eq!(node.resume("/src/web", "two").await, "web");
+    let question = question("web");
+    node.store.queue(&[question], DAY * 30).await.unwrap();
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    // `web` does not lead to `front` any more.
+    node.wait(DAY * 8).await;
+    assert_eq!(node.store.leads_to(&name("web")).await.unwrap(), None);
+    assert_eq!(node.resume("/src/web", "one").await, "web-2");
+}
+
+#[tokio::test]
+async fn a_late_answer_opens_the_closed_mailbox_that_asked() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    let question = node.asks("web").await;
+    assert!(node.ends("web").await);
+    let to = node.answered(2, "web", question).await;
+    assert_eq!(to.as_deref(), Some("web"));
+    assert!(!node.closes("web").await, "the answer waits in it");
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    assert_eq!(node.waiting("web").await.len(), 1);
+}
+
+/// It goes to the mailbox and not to the name. The new owner of the name never sees it.
+#[tokio::test]
+async fn a_late_answer_never_goes_to_who_has_the_name_of_the_closed_mailbox_now() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    let question = node.asks("web").await;
+    assert!(node.ends("web").await);
+    assert_eq!(node.resume("/src/web", "two").await, "web");
+    let to = node.answered(2, "web", question).await;
+    assert_eq!(to.as_deref(), Some("web-2"));
+    assert!(node.waiting("web").await.is_empty());
+    assert_eq!(node.resume("/src/web", "one").await, "web-2");
+    assert_eq!(node.waiting("web-2").await.len(), 1);
+}
+
+/// To look where it would go opens nothing, and neither does one that is refused.
+#[tokio::test]
+async fn only_an_answer_that_is_taken_opens_a_closed_mailbox() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    let question = node.asks("web").await;
+    assert!(node.ends("web").await);
+    let by = other();
+    let to = node.store.goes_to(&name("web"), &by, Some(question)).await;
+    assert!(to.unwrap().is_some());
+    assert!(node.names().await.is_empty());
+    let long = key(2).sign(Draft {
+        text: Text::from("x".repeat(LIMITS.message_bytes + 1).as_str()),
+        ..draft("api", "web", Some(question))
+    });
+    let refused = node.store.handed(&long, DAY, &LIMITS).await.unwrap();
+    assert!(matches!(refused, Received::Refused(_)), "{refused:?}");
+    assert!(node.names().await.is_empty());
+}
+
+/// It stays in what it has, so what it does not get must stay closed: nobody would be in there.
+#[tokio::test]
+async fn a_session_that_gets_another_mailbox_opens_none() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    assert!(node.ends("web").await);
+    let web = node.comes("/src/web", Some("two"), Some("window"), &[]);
+    assert_eq!(web.await, "web");
+    node.leave("web").await;
+    let comer = Comer {
+        conversation: Some("one"),
+        own: &[name("web")],
+        is_lost: true,
+        ..Comer::default()
+    };
+    let entered = node.store.enter_as(Path::new("/src/web"), &comer).await;
+    assert_eq!(entered.unwrap(), name("web"));
+    assert_eq!(node.names().await, ["web"]);
+}
+
+/// If a session that runs was ever taken for one that has ended, it still knows its name.
+#[tokio::test]
+async fn a_session_that_knows_its_name_gets_its_closed_mailbox_back() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    let number = node.store.leads_to(&name("front")).await.unwrap();
+    assert!(node.ends("front").await);
+    assert_eq!(node.store.last_as(&name("front")).await.unwrap(), number);
+    assert_eq!(node.come_back("/src/web", "front").await, "front");
+    assert_eq!(node.store.leads_to(&name("front")).await.unwrap(), number);
+}
+
+#[tokio::test]
+async fn a_closed_mailbox_opens_only_in_its_own_folder() {
+    let mut node = Node::new().await;
+    node.enter("/src/db").await;
+    assert_eq!(node.rename("db", "front").await, Renamed::Done);
+    assert!(node.ends("front").await);
+    assert_eq!(node.come_back("/src/web", "front").await, "web");
+    assert_eq!(node.enter("/src/web").await, "web-2");
+    assert_eq!(node.come_back("/src/db", "front").await, "front");
+}
+
+/// Nothing tells two sessions of such a program apart, so the next one goes on where the last one was.
+#[tokio::test]
+async fn a_program_without_conversations_gets_its_last_closed_mailbox() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    assert_eq!(node.enter("/src/web").await, "web-2");
+    let question = node.asks("web-2").await;
+    assert!(node.ends("web-2").await);
+    assert!(node.ends("web").await);
+    let agent = agent("codex");
+    let codex = Comer {
+        agent: Some(&agent),
+        ..Comer::default()
+    };
+    let codex = node.store.enter_as(Path::new("/src/web"), &codex).await;
+    assert_eq!(codex.unwrap(), name("web"), "another program");
+    assert_eq!(node.enter("/src/web").await, "web-2");
+    assert!(node.names().await.contains(&"web-2".to_owned()));
+    let to = node.answered(2, "web-2", question).await;
+    assert_eq!(to.as_deref(), Some("web-2"));
+    // One with a chosen name says whose it is.
+    assert_eq!(node.rename("web-2", "mine").await, Renamed::Done);
+    assert!(!node.ends("mine").await);
+    let waiting = node.waiting("mine").await;
+    for id in waiting {
+        let acked = node.store.ack(&name("mine"), &other(), id).await;
+        assert_eq!(acked.unwrap(), Acked::Now);
+    }
+    assert!(node.closes("mine").await);
+    assert_eq!(node.enter("/src/web").await, "web-2", "a new one");
+    let to = node.answered(2, "web-2", question).await;
+    assert_eq!(to.as_deref(), Some("mine"));
+}
+
+#[tokio::test]
+async fn d17_a_closed_mailbox_goes_after_30_days_too() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    let number = node.store.leads_to(&name("web")).await.unwrap();
+    let question = node.asks("web").await;
+    assert!(node.ends("web").await);
+    node.wait(DAY * 30 - MOMENT).await;
+    let its = node.store.mailbox_of(Path::new("/src/web"), "one").await;
+    assert_eq!(its.unwrap(), number);
+    node.wait(MOMENT).await;
+    let its = node.store.mailbox_of(Path::new("/src/web"), "one").await;
+    assert_eq!(its.unwrap(), None);
+    assert_eq!(node.answered(2, "web", question).await, None);
+    assert_eq!(node.store.last_as(&name("web")).await.unwrap(), None);
+}
+
+/// The clock was ahead when it closed. It must not stay for longer because of that.
+#[tokio::test]
+async fn a_closed_mailbox_from_the_future_goes_after_30_days() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    *node.time.lock().unwrap() += DAY * 300;
+    assert!(node.ends("web").await);
+    *node.time.lock().unwrap() -= DAY * 300;
+    node.wait(Duration::ZERO).await;
+    node.wait(DAY * 30).await;
+    let its = node.store.mailbox_of(Path::new("/src/web"), "one").await;
+    assert_eq!(its.unwrap(), None);
 }

@@ -186,6 +186,25 @@ INSERT INTO conversations SELECT DISTINCT conversation FROM mailboxes WHERE conv
 CREATE INDEX owners_mailbox ON owners (mailbox);
 INSERT OR IGNORE INTO owners SELECT conversation, folder, position, 1 FROM mailboxes
     WHERE conversation IS NOT NULL ORDER BY used_at DESC, position DESC",
+    // Mailboxes whose session has ended and that had nothing left. Their rows move here, so their names are free.
+    // Messages and `owners` still name them by their number.
+    "CREATE TABLE closed (
+    position INTEGER PRIMARY KEY,
+    -- The one that it had.
+    name TEXT NOT NULL,
+    folder BLOB NOT NULL,
+    used_at INTEGER NOT NULL,
+    pairings_seen INTEGER NOT NULL,
+    conversation TEXT,
+    process TEXT,
+    titled TEXT,
+    agent TEXT,
+    unheard INTEGER NOT NULL
+);
+CREATE INDEX closed_name ON closed (name, used_at);
+-- 1 if its session does not know yet that this is its name.
+ALTER TABLE mailboxes ADD COLUMN unheard INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX outbox_open ON outbox (from_mailbox) WHERE ended_at IS NULL",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.
@@ -321,6 +340,7 @@ impl Store {
                 ("inbox", "listed_at", now),
                 ("inbox", "ended_at", now),
                 ("mailboxes", "used_at", now),
+                ("closed", "used_at", now),
                 ("forwards", "until", now + milliseconds(FORWARDED)),
                 ("machines", "since", now),
                 ("invite", "until", now + milliseconds(INVITED)),

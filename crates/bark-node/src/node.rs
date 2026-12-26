@@ -27,6 +27,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until};
 
 use crate::address::has_address;
 use crate::asking::{Asked, Asking, Other, ToAll, What};
+use crate::closing::Closing;
 use crate::line::AT_ONCE;
 use crate::log::{self, log};
 use crate::machines::{self, Machines};
@@ -34,7 +35,7 @@ use crate::sleep::{Clocks, Sleep};
 use crate::{
     Config, ConfigError, Elsewhere, Exposed, FolderError, Folders, History, Holder, KeyError,
     LinkState, Machine, Missed, NOT_KNOWN, Outcome, PairingCode, Process, Reply, Request, Status,
-    Unread, check, line, link_secret, open_private, signing_key, store_key,
+    Unread, before_now, check, line, link_secret, open_private, signing_key, store_key,
 };
 
 /// The most messages in one answer to `Request::Log`.
@@ -146,6 +147,7 @@ pub struct Node {
     exposed: Vec<Exposed>,
     clocks: Box<dyn FnMut() -> Option<Duration> + Send + Sync>,
     has_address: Box<dyn Fn(IpAddr) -> bool + Send + Sync>,
+    closing: Closing,
     /// `None` until the clocks were read once.
     sleep: Option<Sleep>,
     /// Last, so that nobody else starts before the rest is closed.
@@ -160,8 +162,6 @@ struct Session {
     is_back: bool,
     /// It has the mailbox of its window, and has not heard so.
     went_on: bool,
-    /// It has the mailbox of the conversation that it goes on with, and has not heard so.
-    went_to: bool,
     /// The news of pairings that its hook has named, of those that it has not listed yet.
     named: Vec<PairingNews>,
     /// The conversation that has heard them.
@@ -199,9 +199,9 @@ fn is_held(its: &Holder, own: Option<Holder>) -> bool {
     match own {
         // The same window may run several MCP servers, each with a mailbox.
         Some(own) if own.session == its.session => {
-            its.server != own.server && its.server.is_some_and(Process::runs)
+            its.server != own.server && its.server.is_some_and(|its| !its.has_ended())
         }
-        _ => its.session.runs(),
+        _ => !its.session.has_ended(),
     }
 }
 
@@ -310,6 +310,7 @@ impl Node {
             clocks: Box::new(|| Clocks::read().map(Clocks::apart)),
             sleep: None,
             has_address: Box::new(has_address),
+            closing: Closing::new(),
             _locks: locks,
         })
     }
@@ -348,6 +349,19 @@ impl Node {
         self
     }
 
+    /// Which processes have ended, instead of asking the system. And how long after the end of its session an empty
+    /// mailbox closes, and one of nobody known after the start of the node. For tests.
+    #[doc(hidden)]
+    pub fn closes(
+        mut self,
+        after: Duration,
+        unknown: Duration,
+        has_ended: impl Fn(Process) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.closing = Closing::with(after, unknown, has_ended);
+        self
+    }
+
     /// Works until `stop` is ready. Only this loop uses the store, and each step runs to its end, so
     /// neither a client that dies nor `stop` can interrupt one.
     pub async fn run(mut self, stop: impl Future<Output = ()>) {
@@ -368,6 +382,8 @@ impl Node {
         check.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut look = tokio::time::interval(LOOK);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut closes = tokio::time::interval(self.closing.every());
+        closes.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             let (wake_at, asked_until) = (self.wake_at, self.asking.until());
             tokio::select! {
@@ -377,6 +393,7 @@ impl Node {
                 _ = sweep.tick() => self.tidy().await,
                 _ = check.tick() => self.check_or_log().await,
                 _ = look.tick() => self.after_sleep(),
+                _ = closes.tick() => self.close_or_log().await,
                 () = sleep_until(wake_at.unwrap_or_else(Instant::now)), if wake_at.is_some() => {
                     self.wake_at = None;
                     self.wake().await;
@@ -604,7 +621,10 @@ impl Node {
                 Ok(all) if all.iter().any(|(its, _)| *its == name) => {
                     format!("{name} is not running")
                 }
-                Ok(_) => format!("no session has the name {name}"),
+                Ok(_) => self.nowhere(&name).await.unwrap_or_else(|error| {
+                    log(&error.to_string());
+                    error.to_string()
+                }),
                 Err(error) => {
                     log(&error.to_string());
                     error.to_string()
@@ -647,22 +667,16 @@ impl Node {
         }
         let (own, mailbox) = (its.holder, its.mailbox.clone());
         let went = match is_new {
-            true => self.goes_on(own, &mailbox, &conversation).await,
+            true => self.goes_on(own, &mailbox, &conversation, !tells).await,
             false => {
                 let confirms = self.store.confirms(&mailbox, &conversation).await;
                 confirms.map(|()| None)
             }
         };
-        let went = went.unwrap_or_else(|error| {
+        went.unwrap_or_else(|error| {
             log(&error.to_string());
             None
-        });
-        if went.is_some()
-            && let Some(its) = self.sessions.get_mut(&session)
-        {
-            its.went_to |= tells;
-        }
-        went
+        })
     }
 
     async fn goes_on(
@@ -670,10 +684,11 @@ impl Node {
         own: Option<Holder>,
         mailbox: &SessionName,
         conversation: &str,
+        hears: bool,
     ) -> Result<Option<SessionName>, StoreError> {
         let held = held(&self.holders().await?, own);
         let ended = Holder::ENDED.stored();
-        let went = self.store.goes_on(mailbox, conversation, &held, &ended);
+        let went = (self.store).goes_on(mailbox, conversation, &held, &ended, hears);
         let went = went.await?;
         if let Some(name) = &went {
             self.moved(mailbox, name).await;
@@ -750,10 +765,13 @@ impl Node {
         sessions.any(|its| its.process() == Some(process) && std::mem::take(&mut its.went_on))
     }
 
-    /// The mailbox that the session of this process has now, if it has to hear it. It hears it once.
-    fn hears_where_it_went(&mut self, process: Process) -> Option<SessionName> {
-        let session = self.newest_session(process)?;
-        std::mem::take(&mut session.went_to).then(|| session.mailbox.clone())
+    /// The name of this mailbox, if its session does not know it yet. It hears it once.
+    async fn has_to_hear(
+        &mut self,
+        mailbox: &SessionName,
+    ) -> Result<Option<SessionName>, StoreError> {
+        let is_new = self.store.is_named_anew(mailbox).await?;
+        Ok(is_new.then(|| mailbox.clone()))
     }
 
     /// The hook on this connection names each pairing once, and says `Heard` when it has done so.
@@ -889,7 +907,7 @@ impl Node {
                 listed: unread.listed,
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
                 went_on: self.hears_that_it_went_on(process),
-                went_to: self.hears_where_it_went(process),
+                went_to: self.has_to_hear(&mailbox).await?,
             }));
         }
         if let Request::Titled { session, title } = request {
@@ -942,6 +960,20 @@ impl Node {
             let known = |session: &Session| Some((session.mailbox.clone(), session.process()?));
             let processes = self.sessions.values().filter_map(known);
             return Ok(Reply::Processes(processes.collect()));
+        }
+        if let Request::Ended(sent) = request {
+            let absent = self.absent().await?.into_iter();
+            let ended = absent.filter(|(_, _, holder)| self.closing.has_ended(*holder));
+            let sessions: Vec<_> = ended.map(|(_, name, _)| name).collect();
+            let own = self.key.machine_key();
+            let mut messages = Vec::new();
+            for id in sent {
+                let lies_in = self.store.lies_in(&own, id).await?;
+                if lies_in.is_some_and(|name| sessions.contains(&name)) {
+                    messages.push(id);
+                }
+            }
+            return Ok(Reply::Ended { sessions, messages });
         }
         if let Request::LastStep = request {
             return Ok(Reply::LastStep(self.store.last_step().await?));
@@ -1021,7 +1053,7 @@ impl Node {
                 Some(before) => {
                     let last = self.last_in(before).await?.map(|its| its.session);
                     let is_its = last.is_none() || last == process;
-                    let leads_to = self.store.leads_to(before).await?;
+                    let leads_to = self.store.last_as(before).await?;
                     leads_to.filter(|_| is_its)
                 }
                 None => None,
@@ -1071,7 +1103,6 @@ impl Node {
                 holder,
                 is_back,
                 went_on,
-                went_to: false,
                 named: Vec::new(),
                 conversation,
                 is_confirmed: false,
@@ -1098,6 +1129,7 @@ impl Node {
             | Request::Status
             | Request::Processes
             | Request::LastStep
+            | Request::Ended(_)
             | Request::Version
             | Request::Heard
             | Request::Check
@@ -1173,6 +1205,11 @@ impl Node {
                 let went = match is_conversation(&conversation) {
                     true => self.names(number, conversation, false).await,
                     false => None,
+                };
+                // Whoever says its conversation itself has no hook that would tell it.
+                let went = match went {
+                    None => self.has_to_hear(&name).await?,
+                    went => went,
                 };
                 Ok(went.map_or(Reply::Noted, Reply::Entered))
             }
@@ -1625,6 +1662,14 @@ impl Node {
         Ok(Ok(message))
     }
 
+    /// Why a name on this machine leads nowhere.
+    async fn nowhere(&self, name: &SessionName) -> Result<String, StoreError> {
+        Ok(match self.store.closed_for(name).await? {
+            Some(passed) => format!("the session {name} ended {}", before_now(passed)),
+            None => format!("no session has the name {name}"),
+        })
+    }
+
     /// What will not work, said before a reply ends the message that it answers. `found` is where each of
     /// `to` leads.
     async fn wrong(
@@ -1649,8 +1694,8 @@ impl Node {
         if let Some(nowhere) = nowhere.filter(|_| must_exist) {
             let (to, _) = &to[nowhere];
             return Ok(Some(match &to.machine {
-                None => format!("no session has the name {to}"),
                 Some(label) => format!("no machine with the name {label} is paired"),
+                None => self.nowhere(&to.session).await?,
             }));
         }
         let Some(id) = in_reply_to else {
@@ -1724,6 +1769,30 @@ impl Node {
             log(&error.to_string());
         }
         self.deliver_or_log().await;
+    }
+
+    async fn close_or_log(&mut self) {
+        if let Err(error) = self.close_ended().await {
+            log(&error.to_string());
+        }
+    }
+
+    /// Closes the empty mailboxes of sessions that have ended.
+    async fn close_ended(&mut self) -> Result<(), StoreError> {
+        let absent = self.absent().await?;
+        let due = self.closing.due(absent);
+        self.store.close_empty(&due).await?;
+        Ok(())
+    }
+
+    /// The mailboxes that no connected session has.
+    async fn absent(&self) -> Result<Vec<(i64, SessionName, Option<Holder>)>, StoreError> {
+        let absent = self.store.absent().await?.into_iter();
+        let absent = absent.map(|(mailbox, name, its)| {
+            let holder = its.and_then(|its| Holder::restored(&its));
+            (mailbox, name, holder)
+        });
+        Ok(absent.collect())
     }
 
     async fn paired(&self) -> Result<Vec<Machine>, StoreError> {

@@ -1,5 +1,7 @@
 //! Words that bark and its extensions share.
 
+use std::time::{Duration, SystemTime};
+
 use bark_proto::SessionName;
 
 use crate::{ClientError, Reply};
@@ -27,3 +29,20 @@ pub fn named_now(name: &SessionName) -> String {
 /// nothing else tells it that its process is another one. Without the name, which may change in between.
 pub const WENT_ON: &str =
     "bark: your session moved to the background, and its mailbox went along, with all its mail.";
+
+/// `then` is in milliseconds since 1970.
+pub fn ago(then: u64) -> String {
+    let sent = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(then));
+    let passed = sent.and_then(|sent| SystemTime::now().duration_since(sent).ok());
+    before_now(passed.unwrap_or_default())
+}
+
+pub fn before_now(passed: Duration) -> String {
+    let minutes = passed.as_secs() / 60;
+    match minutes {
+        0 => "just now".into(),
+        1..60 => format!("{minutes} min ago"),
+        60..2880 => format!("{} h ago", minutes / 60),
+        _ => format!("{} days ago", minutes / 1440),
+    }
+}

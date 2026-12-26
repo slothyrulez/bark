@@ -4,6 +4,7 @@
 
 mod address;
 mod asking;
+mod closing;
 mod config;
 mod key;
 mod line;

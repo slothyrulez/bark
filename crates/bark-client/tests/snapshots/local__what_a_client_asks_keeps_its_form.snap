@@ -26,6 +26,7 @@ expression: lines(requests())
 "status"
 "processes"
 "last_step"
+{"ended":["00000000-0000-4000-8000-000000000001"]}
 "version"
 {"log":{"id":"00000000-0000-4000-8000-000000000001","at_most":20}}
 "check"

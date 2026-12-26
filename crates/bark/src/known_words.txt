@@ -74,6 +74,7 @@ claude
 client
 close
 closed
+closing
 cloud
 code
 codex

@@ -137,6 +137,9 @@ pub enum Request {
     Processes,
     /// The number of the newest step of any message. Not a part of `Status`, for the same reason.
     LastStep,
+    /// The mailboxes whose session has ended, and which of these messages from this machine lie in one. `Away` does
+    /// not say that: after a start of the node, a session that runs is away until it connects again.
+    Ended(Vec<MessageId>),
     /// Which bark the node is. Not in `Status`, which an older command could not read any more then.
     Version,
     Log {
@@ -335,6 +338,10 @@ pub enum Reply {
     Processes(Vec<(SessionName, Process)>),
     /// It only goes up. Whoever saw the same number before has missed no step.
     LastStep(i64),
+    Ended {
+        sessions: Vec<SessionName>,
+        messages: Vec<MessageId>,
+    },
     Version(String),
     /// The oldest first.
     Log(Vec<Track>),

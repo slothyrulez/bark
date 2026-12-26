@@ -54,3 +54,30 @@ fn what_is_no_holder_is_none() {
         assert_eq!(Holder::restored(text), None, "{text}");
     }
 }
+
+/// Only what the system says counts. One that runs must never be taken for one that has ended.
+#[test]
+fn a_process_has_ended_when_it_is_gone_or_another_one_has_its_number() {
+    assert!(!own().has_ended());
+    assert!(Process::ENDED.has_ended());
+    let earlier = Process {
+        started: own().started - 1,
+        ..own()
+    };
+    assert!(earlier.has_ended());
+    let mut child = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let its = Process::with(child.id().cast_signed()).unwrap();
+    assert!(!its.has_ended());
+    child.kill().unwrap();
+    // Nobody has asked yet how it ended.
+    let since = std::time::Instant::now();
+    while !its.has_ended() {
+        assert!(since.elapsed().as_secs() < 10, "it is still there");
+        std::thread::yield_now();
+    }
+    child.wait().unwrap();
+    assert!(its.has_ended());
+}
