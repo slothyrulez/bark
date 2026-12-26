@@ -8,7 +8,7 @@ use bark_node::{
 };
 use tokio::time::timeout;
 
-use crate::report::{Done, ask, print};
+use crate::report::{Done, ask, print, slow, unsure};
 
 /// How long to wait for the node, which may still have to start.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -24,7 +24,8 @@ pub async fn invite(label: MachineName) -> Done {
             Reply::Invited(code) => code,
             other => return Err(said(other)),
         },
-        Err(_) => return Err("the node does not answer".into()),
+        // It takes the code back when this connection ends.
+        Err(_) => return Err(slow(PATIENCE).into()),
     };
     let _ = print(&format!(
         "Run this on {label} within 10 minutes, with the name that this machine gets there:\n\n  \
@@ -60,7 +61,7 @@ pub async fn join(code: PairingCode, label: MachineName) -> Done {
             } => paired(&label, key, is_confirmed),
             other => Err(said(other)),
         },
-        Err(_) => Err("the node does not answer".into()),
+        Err(_) => Err(unsure(JOINING).into()),
     }
 }
 

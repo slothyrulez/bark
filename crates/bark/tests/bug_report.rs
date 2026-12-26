@@ -310,7 +310,7 @@ fn it_works_when_the_node_is_silent() {
     let began = Instant::now();
     has(
         &user.report(),
-        "the node does not answer. It may wait for a slow disk. `bark restart` starts another.",
+        "the node did not answer in 5 seconds. It runs, so this computer or its disk may be busy. Try again",
     );
     assert!(began.elapsed().as_secs() < 12, "it asks only once");
 }

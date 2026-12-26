@@ -112,16 +112,50 @@ fn without_a_node_the_json_says_so_and_nothing_fails() {
     assert_eq!(ran.status.code(), Some(1));
 }
 
-/// It is stopped, or busy for too long. These commands are for finding that out.
+/// Something holds its socket, so it runs: it may wait for a slow disk. To stop it would help nobody.
 #[test]
-fn a_node_that_does_not_answer_is_said_too() {
+fn a_node_that_is_slow_to_answer_is_not_called_broken() {
     let place = Place::new();
     place.folders.prepare().unwrap();
     let _silent = UnixListener::bind(place.folders.socket()).unwrap();
-    let ran = bark(&place, &["status"]);
-    assert_eq!(ran.status.code(), Some(1));
-    let said = String::from_utf8(ran.stderr).unwrap();
-    assert!(said.contains("the node does not answer"), "{said}");
+    let said = |seconds, what_now| {
+        format!(
+            "bark: the node did not answer in {seconds} seconds. It runs, so this computer or its disk may be busy. \
+            {what_now}\n"
+        )
+    };
+    let slow = |seconds| said(seconds, "Try again");
+    let unsure = |seconds| {
+        let see = "The node may still do what you asked: `bark peers` shows whether it did";
+        said(seconds, see)
+    };
+    let cases = [
+        (&["status"][..], slow(5)),
+        (&["status", "--json"], slow(5)),
+        (&["peers"], slow(5)),
+        (&["log"], slow(5)),
+        (&["log", "--check"], slow(5)),
+        (&["test", "web"], slow(5)),
+        (&["unpair", "laptop"], unsure(5)),
+        // It takes the code back when nobody waits for the other machine any more.
+        (&["invite", "laptop"], slow(10)),
+        (&["join", "zebra", "desk"], unsure(20)),
+    ];
+    std::thread::scope(|all| {
+        for (args, expected) in &cases {
+            let place = &place;
+            all.spawn(move || {
+                let ran = bark(place, args);
+                assert_eq!(ran.status.code(), Some(1), "{args:?}");
+                assert_eq!(ran.stdout, b"", "{args:?}");
+                assert_eq!(
+                    String::from_utf8(ran.stderr).unwrap(),
+                    *expected,
+                    "{args:?}"
+                );
+            });
+        }
+    });
 }
 
 #[test]

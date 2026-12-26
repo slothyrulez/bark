@@ -166,11 +166,34 @@ pub async fn ask_if_running(
     };
     match timeout(PATIENCE, node.ask(request)).await {
         Ok(reply) => Ok(Some(reply?)),
-        Err(_) => Err(
-            "the node does not answer. It may wait for a slow disk. `bark restart` starts another."
-                .into(),
-        ),
+        Err(_) => Err(match request {
+            Request::Unpair(_) => unsure(PATIENCE),
+            _ => slow(PATIENCE),
+        }
+        .into()),
     }
+}
+
+/// The node did not answer after so long, and nothing was asked that matters when it comes late. Something holds
+/// its socket, so it runs. Nothing tells from here whether it is only slow, or hangs: a restart would mostly end a
+/// node that works.
+pub fn slow(waited: Duration) -> String {
+    format!("{} Try again", busy(waited))
+}
+
+/// The same for what the node may still do, although nobody waits for its answer any more.
+pub fn unsure(waited: Duration) -> String {
+    format!(
+        "{} The node may still do what you asked: `bark peers` shows whether it did",
+        busy(waited)
+    )
+}
+
+fn busy(waited: Duration) -> String {
+    format!(
+        "the node did not answer in {} seconds. It runs, so this computer or its disk may be busy.",
+        waited.as_secs()
+    )
 }
 
 /// Whoever reads it may stop early, as `head` does.
