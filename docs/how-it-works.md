@@ -43,7 +43,8 @@ choose one with the tool `rename`, and that one stays.
 
 **A mailbox is that of one session.** It stays when the session ends, and its messages wait until you go on with the same
 conversation, with `claude --resume` for example. A new session in the same folder gets a mailbox of its own, and none of
-that mail. If the old session does not come back, a new one gets its mailbox by taking its name with `rename`.
+that mail. If the old session does not come back, a new one gets its mailbox by taking its name with `rename`. For a mailbox
+from before 0.3.0, of which bark does not know whose it was, that works from five minutes after the node has started.
 
 **An empty mailbox closes** a minute after its session has ended. It is empty when no message waits in it, all that the
 session sent is acknowledged or over, and the session has heard what ended without an acknowledgement. `who` does not show
