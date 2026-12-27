@@ -3390,6 +3390,36 @@ async fn a_session_hears_that_its_closed_mailbox_opened_under_another_name() {
     }
 }
 
+/// Its server said a new conversation first, and got the name of the closed mailbox to which its hook sends it. For
+/// the session and for those who write to it nothing changes.
+#[tokio::test]
+async fn a_session_whose_hook_names_a_closed_conversation_keeps_the_name_of_that() {
+    let root = tempfile::tempdir().unwrap();
+    let has_ended = Arc::new(AtomicBool::new(true));
+    let node = start_closing(&folders(&root), &has_ended, NEVER);
+    let (mut api, _) = node.session("/src/api").await;
+    let mut web = node.client().await;
+    assert_eq!(resume(&mut web, "/src/web", "1").await.as_str(), "web");
+    drop(web);
+    until_others_are(&mut api, &[]).await;
+    let mut web = node.client().await;
+    assert_eq!(resume(&mut web, "/src/web", "new").await.as_str(), "web");
+    send(&mut api, "web", "in between", None).await;
+    has_now(&node, "1").await;
+    assert_eq!(others(&mut api).await, ["web"]);
+    assert_eq!(went_to(&node).await, None, "it has the name that it knows");
+    send(&mut api, "web", "afterwards", None).await;
+    let all = inbox(&mut web).await;
+    assert_eq!(texts(&all), ["in between", "afterwards"]);
+    for message in &all {
+        ack(&mut web, message).await;
+    }
+    drop(web);
+    until_others_are(&mut api, &[]).await;
+    let mut web = node.client().await;
+    assert_eq!(resume(&mut web, "/src/web", "1").await.as_str(), "web");
+}
+
 /// The node starts again before anybody has told it.
 #[tokio::test]
 async fn a_new_name_is_still_told_after_a_start_of_the_node() {

@@ -273,7 +273,7 @@ impl Store {
     }
 
     /// The session in this mailbox goes on with another conversation. If that has a mailbox in this folder
-    /// that is free, the session goes there, and the answer is its name. Otherwise it stays.
+    /// that is free, the session goes there, and the answer is its name, which may be the same. Otherwise it stays.
     ///
     /// What it leaves waits for the conversation from before. If no hook has ever named that one, nobody comes
     /// back with it, and everything goes along. `ended` stands for a process that does not run. `hears` if whoever
@@ -288,12 +288,14 @@ impl Store {
     ) -> Result<Option<SessionName>, StoreError> {
         let (now, live) = (self.now(), &self.live);
         let went = whole(&mut self.connection, async |step| {
-            let sql = "SELECT position, folder FROM mailboxes WHERE name = ?1";
+            let sql = "SELECT position, folder, used_at, process, agent FROM mailboxes WHERE name = ?1";
             let mut rows = step.query(sql, (own.to_string(),)).await?;
             let Some(row) = rows.next().await? else {
                 return Ok(None);
             };
             let (mailbox, folder): (i64, Vec<u8>) = (row.get(0)?, row.get(1)?);
+            let used_at: i64 = row.get(2)?;
+            let (process, agent): (Option<String>, Option<String>) = (row.get(3)?, row.get(4)?);
             drop(rows);
             let its = owned(step, &folder, conversation).await?;
             let Some(other) = its.filter(|its| *its != mailbox) else {
@@ -301,32 +303,35 @@ impl Store {
                 own_it(step, mailbox, conversation, true).await?;
                 return Ok(None);
             };
-            // A closed one is nobody's, and another session may have the name that it had.
-            let name = opened(step, now, other).await?;
-            if live.contains(&name) || held.contains(&name) {
+            // A closed one has no name, and is nobody's.
+            let is_in_use = |name: &SessionName| live.contains(name) || held.contains(name);
+            if name_of(step, other).await?.as_ref().is_some_and(is_in_use) {
                 says_now(step, mailbox, conversation).await?;
                 return Ok(None);
             }
-            let sql =
-                "UPDATE mailboxes SET conversation = ?3, unheard = ?4, (used_at, process, agent) =
-                (SELECT used_at, process, agent FROM mailboxes WHERE position = ?1)
-                WHERE position = ?2";
-            let row = (mailbox, other, conversation, i64::from(!hears));
-            step.execute(sql, row).await?;
-            own_it(step, other, conversation, true).await?;
             let sql = "SELECT 1 FROM owners WHERE mailbox = ?1 AND confirmed = 1";
-            if first(step.query(sql, (mailbox,)).await?).await?.is_some() {
-                let sql = "UPDATE mailboxes SET process = ?2, used_at = ?3 WHERE position = ?1";
-                step.execute(sql, (mailbox, ended, now)).await?;
-                return Ok(Some(name));
-            }
+            let stays = first(step.query(sql, (mailbox,)).await?).await?.is_some();
             let sql = "SELECT 1 FROM inbox WHERE mailbox = ?1
                 UNION ALL SELECT 1 FROM outbox WHERE from_mailbox = ?1
                 UNION ALL SELECT 1 FROM forwards WHERE mailbox = ?1 LIMIT 1";
             let is_used = first(step.query(sql, (mailbox,)).await?).await?.is_some();
-            pour(step, mailbox, other).await?;
-            // Otherwise nobody needs its name any more, and the next session can have it.
-            if is_used {
+            if stays {
+                let sql = "UPDATE mailboxes SET process = ?2, used_at = ?3 WHERE position = ?1";
+                step.execute(sql, (mailbox, ended, now)).await?;
+            } else {
+                pour(step, mailbox, other).await?;
+            }
+            // Not before: the one that it leaves may have got the name of this one when that was closed.
+            let name = opened(step, now, other).await?;
+            let is_new = name != *own;
+            let sql = "UPDATE mailboxes
+                SET conversation = ?2, unheard = ?3, used_at = ?4, process = ?5, agent = ?6 WHERE position = ?1";
+            let unheard = i64::from(!hears && is_new);
+            let row = (other, conversation, unheard, used_at, process, agent);
+            step.execute(sql, row).await?;
+            own_it(step, other, conversation, true).await?;
+            // If it was not used, nobody needs its name any more, and the next session can have it.
+            if !stays && is_used && is_new {
                 forward(step, now, own, other).await?;
                 renaming(step, now, own, &name).await?;
             }

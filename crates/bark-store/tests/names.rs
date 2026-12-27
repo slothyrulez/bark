@@ -1846,15 +1846,61 @@ async fn a_closed_mailbox_opens_under_another_name_if_its_own_is_taken() {
         node.of_conversation(Path::new("/src/web"), one).await,
         "web-2"
     );
-    // The same when it goes on with that conversation in an open window.
+    // The same when it goes on with that conversation in an open window. The new mailbox that it leaves there goes
+    // away, so the name of that is free.
     assert!(node.ends("web-2").await);
     assert_eq!(node.resume("/src/web", "three").await, "web-2");
     let went = node.goes_on("web-2", one, &["web"]).await;
-    assert_eq!(went.as_deref(), Some("web-3"));
+    assert_eq!(went.as_deref(), Some("web-2"));
     assert_eq!(
         node.of_conversation(Path::new("/src/web"), two).await,
         "web"
     );
+}
+
+/// `claude --continue`: its server says another conversation before the hook names the right one, and gets a new
+/// mailbox with the name of the closed one. That one takes it back, with all that came in between.
+#[tokio::test]
+async fn a_session_that_goes_on_gets_its_name_back_from_the_new_mailbox_that_it_leaves() {
+    for is_used in [false, true] {
+        let mut node = Node::new().await;
+        let web = name("web");
+        node.resume("/src/web", "one").await;
+        let its = node.store.leads_to(&web).await.unwrap();
+        assert!(node.ends("web").await);
+        assert_eq!(node.resume("/src/web", "wrong").await, "web");
+        let mut expected = Vec::new();
+        if is_used {
+            expected.push(node.handed("web").await.1);
+            node.asks("web").await;
+        }
+        let went = node.store.goes_on(&web, "one", &[], "ended", false).await;
+        assert_eq!(went.unwrap(), Some(web.clone()), "used: {is_used}");
+        assert_eq!(node.names().await, ["web"]);
+        assert_eq!(node.store.leads_to(&web).await.unwrap(), its);
+        assert!(!node.store.is_named_anew(&web).await.unwrap(), "the same");
+        assert_eq!(node.waiting("web").await, expected);
+        let steps = node.store.history().await.unwrap();
+        assert!(steps.iter().all(|it| it.kind != "renamed"), "{steps:?}");
+        let loads = node.store.mailboxes().await.unwrap();
+        assert_eq!(loads, [(web, true)]);
+    }
+}
+
+/// Somebody may come back for the one that it leaves, so that keeps its name.
+#[tokio::test]
+async fn a_session_that_goes_on_leaves_the_name_to_a_mailbox_that_a_hook_has_named() {
+    let mut node = Node::new().await;
+    let web = name("web");
+    node.resume("/src/web", "one").await;
+    assert!(node.ends("web").await);
+    assert_eq!(node.resume("/src/web", "two").await, "web");
+    node.store.confirms(&web, "two").await.unwrap();
+    let went = node.goes_on("web", "one", &[]).await;
+    assert_eq!(went.as_deref(), Some("web-2"));
+    assert_eq!(node.names().await, ["web", "web-2"]);
+    node.leave("web-2").await;
+    assert_eq!(node.resume("/src/web", "two").await, "web");
 }
 
 /// Only its session does: a late answer does not make it look as if that had been there.

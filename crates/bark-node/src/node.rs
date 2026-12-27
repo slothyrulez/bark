@@ -686,7 +686,11 @@ impl Node {
         }
         let (own, mailbox) = (its.holder, its.mailbox.clone());
         let went = match is_new {
-            true => self.goes_on(own, &mailbox, &conversation, !tells).await,
+            true => {
+                let went = self.goes_on(own, &mailbox, &conversation, !tells).await;
+                // It may have got its name back from the new one that it left.
+                went.map(|went| went.filter(|name| *name != mailbox))
+            }
             false => {
                 let confirms = self.store.confirms(&mailbox, &conversation).await;
                 confirms.map(|()| None)
