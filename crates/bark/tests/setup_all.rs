@@ -63,16 +63,20 @@ fn removed(word: &str) -> String {
 
 /// A bark with stand-ins for its parts next to it, and folders of its own.
 struct Parts {
+    /// On the disk of the bark that Cargo built, so that it is another name of that file and no copy. All else is in
+    /// the usual folder for temporary files, which may be in memory.
+    programs: TempDir,
     root: TempDir,
 }
 
 impl Parts {
     /// With a part for each of these agent programs. What it says and how it ends is set afterwards.
     fn new(words: &[&str]) -> Self {
-        // On the disk of the bark that Cargo built, so that it is another name of that file and no copy.
-        let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-        let parts = Self { root };
-        for folder in ["bin", "home", "config", "data", "runtime"] {
+        let parts = Self {
+            programs: tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap(),
+            root: tempfile::tempdir().unwrap(),
+        };
+        for folder in ["home", "config", "data", "runtime"] {
             fs::create_dir(parts.path(folder)).unwrap();
         }
         place::copy(&parts.bark(), &[]);
@@ -98,7 +102,7 @@ exit "$(cat "$dir/$what.code" 2>/dev/null || echo 0)"
 "#,
                 folder = folder.display()
             );
-            write_program(&parts.path(&format!("bin/bark-{word}")), &part);
+            write_program(&parts.programs.path().join(format!("bark-{word}")), &part);
         }
         parts
     }
@@ -108,7 +112,7 @@ exit "$(cat "$dir/$what.code" 2>/dev/null || echo 0)"
     }
 
     fn bark(&self) -> PathBuf {
-        self.path("bin/bark")
+        self.programs.path().join("bark")
     }
 
     /// What this part prints, what it says of a fault, and how it ends, for one of "plan", "write", "remove".
@@ -690,7 +694,8 @@ fn a_part_that_is_missing_or_not_of_this_bark() {
         belongs next to it. Install bark again, with the `install.sh` of the same release or with `make \
         install`\n",
         parts
-            .path("bin")
+            .programs
+            .path()
             .canonicalize()
             .unwrap()
             .join("bark-claude")

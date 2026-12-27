@@ -27,7 +27,7 @@ if [ ! -x "$secrets" ]; then
     exit 1
 fi
 if ! cmp -s "$0" "$top/.githooks/pre-push" || ! cmp -s "$secrets" "$top/scripts/secrets.sh"; then
-    echo "pre-push: this checkout has another hook than the one that runs. Run 'make hooks' on an up-to-date main" >&2
+    echo "pre-push: this checkout has another hook than the one that runs. Run 'make hooks' on an up-to-date main" >&2 || :
 fi
 git_dir="$(git -C "$top" rev-parse --absolute-git-dir)"
 failed="$git_dir/pre-push-failed.log"
@@ -42,10 +42,17 @@ fi
 trap 'rmdir "$lock"' EXIT
 trap 'exit 1' HUP INT TERM
 
-# What a failed run said stays in $failed, because a rare failure may not come again.
+# What a failed run said stays in $failed, because a rare failure may not come again. The one before is moved away first:
+# whatever ends this run, its log is not taken for that of this one.
+# Only $failed.ok says how it went. The output is at times a pipe that does not wait, when git talks to ssh: then a line that
+# nobody reads in time is lost there, but not in the file. No tee: that of uutils sometimes crashes at it, and the gates with it.
 kept() {
-    rm -f "$failed.ok"
-    { "$@" </dev/null 2>&1 && : > "$failed.ok"; } | tee "$failed.new"
+    if [ -e "$failed" ]; then mv -f "$failed" "$failed.before"; fi
+    rm -f "$failed.ok" "$failed.new"
+    { "$@" </dev/null 2>&1 && : > "$failed.ok"; } | while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "$line" >&3
+        printf '%s\n' "$line" 2>/dev/null || :
+    done 3> "$failed.new"
     if [ -e "$failed.ok" ]; then
         rm -f "$failed.ok" "$failed.new"
     else
@@ -87,7 +94,7 @@ gate_at() {
         return
     fi
     find_tree "$sha"
-    echo "pre-push: checking ${sha} in ${tree} (uncommitted changes or another branch)"
+    echo "pre-push: checking ${sha} in ${tree} (uncommitted changes or another branch)" || :
     # Only files that differ get new mtimes: the build stays incremental.
     git -C "$tree" checkout --quiet --force --detach "$sha"
     git -C "$tree" clean --quiet -fdx
@@ -99,8 +106,9 @@ while read -r _local_ref local_sha remote_ref _remote_sha; do
         *[!0]*) ;;           # something to push
         *) continue ;;       # a deletion: nothing to check
     esac
-    # First, and for each name: it is quick, and what is out stays out.
-    (cd "$top" && "$secrets" "$local_sha" "$2" "$remote_ref" </dev/null)
+    # First, and for each name: it is quick, and what is out stays out. With its own exit: where sh is an old bash, a
+    # part in brackets that fails does not end the hook.
+    (cd "$top" && "$secrets" "$local_sha" "$2" "$remote_ref" </dev/null) || exit 1
     # A tag is checked as the commit it names; one naming no commit has no code.
     commit="$(git -C "$top" rev-parse --quiet --verify "${local_sha}^{commit}")" || continue
     case " $checked " in *" $commit "*) continue ;; esac

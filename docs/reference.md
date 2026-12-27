@@ -13,6 +13,11 @@ The examples have two machines: `desk` with the sessions `web` and `api`, and `l
 
 `bark --help` lists them, and `bark --version` says which bark this is. A command that fails says why.
 
+`bark status`, `log`, `peers`, `test` and `unpair` wait 5 seconds for each answer of the node, `bark invite` 10 and `bark join` 20.
+Some ask more than once, and `invite` and `join` may have to start the node first, so a command can take longer than that. Then
+they say that the node did not answer, and end with 1. That node runs, but the computer or its disk may be busy:
+[try again](troubleshooting.md). After `bark join` and `bark unpair`, look at `bark peers` first: the node may still have done it.
+
 ### `bark status`
 
 Shows the paired machines, the mailboxes, and what is on its way. Look here first when something is wrong.
@@ -661,6 +666,18 @@ And beside the messages:
   `more_notices` says how many more there are
 - **`pairings`**: a machine was paired, or its pairing ended. They need no `ack`
 - **`not_shown`**: messages that only a newer bark can show. `/mcp reconnect bark` in Claude Code gets the new tools
+
+With **`sent`**, the id of a message that you sent, it lists nothing and says what became of that one:
+
+```
+inbox {"sent": "d217763f-1a9a-4c1a-b817-9eed49ccdb00"}
+web: listed 5 min ago, not ended yet
+```
+
+It may wait, be delivered, listed or refused, have ended, or its time ran out. This asks only your own machine, and wakes
+nobody. Of a message to another machine, bark knows whether it was delivered and hears later that it ended, but not whether it
+was listed. If it ran out of time, or your user ended the pairing, the answer also says how far it had come. An ended message is
+forgotten after 30 days. For the id of somebody else's message, the answer is as for one that does not exist.
 
 ### `ack`
 
