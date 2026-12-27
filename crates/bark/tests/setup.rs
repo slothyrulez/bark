@@ -1548,7 +1548,14 @@ fn the_real_parts_go_together() {
     assert!(wrote.starts_with(&now), "{wrote}");
     let script = fs::read_to_string(home.path(".pi/agent/extensions/bark.js")).unwrap();
     assert!(script.contains(bark.to_str().unwrap()), "{script}");
-    let all_in = format!("{all_in}bark is already in pi.\n");
+    // Its part says that too, as Codex's does.
+    let wakes = "bark wakes an idle window of pi when mail comes for it. Each time is a turn on your account. `bark-pi \
+        setup --write --no-wake` turns that off, in ";
+    let switch = home.path(".pi/agent/bark.toml");
+    let all_in = format!(
+        "{all_in}bark is already in pi.\n{wakes}{}.\n",
+        switch.display()
+    );
     assert_eq!(works(&[]), all_in);
 
     // Without its program, the part takes out its hook and says what stays. The others are out all the same.
@@ -1566,7 +1573,7 @@ fn the_real_parts_go_together() {
         "bark is not in Claude Code.\nbark is not in Codex.\nbark is no longer in Antigravity.";
     assert!(!home.path(".pi/agent/extensions/bark.js").exists());
     assert!(out.starts_with(gone), "{out}");
-    assert!(!home.path(".codex/bark.toml").exists());
+    assert!(!home.path(".codex/bark.toml").exists() && !switch.exists());
     // And where there is none of them any more, nobody is told of a fault in one.
     for program in ["claude", "codex", "agy", "pi"] {
         fs::remove_file(home.path("bin").join(program)).unwrap();

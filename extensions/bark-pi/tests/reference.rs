@@ -9,7 +9,7 @@ fn the_reference_has_each_command_with_its_options() {
     let (page, program) = (page(), Path::new(env!("CARGO_BIN_EXE_bark-pi")));
     let help = help(program, &[]);
     let commands = listed(&help, "Commands:");
-    assert_eq!(commands, ["setup", "state"]);
+    assert_eq!(commands, ["setup", "state", "wait"]);
     for command in &commands {
         let part = part(&page, &format!("### `bark-pi {command}`"));
         has_command(part, program, &[command]);

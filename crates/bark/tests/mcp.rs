@@ -2880,6 +2880,43 @@ fn a_send_that_is_done_does_not_wait_for_another_call_of_the_session() {
     );
 }
 
+/// Each of them asks the node for itself, and only one asks the agent to tell its user.
+#[test]
+fn of_two_calls_at_once_only_one_asks_the_agent_to_tell_its_user() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    let marked = vec![("web".parse().unwrap(), bark_node::Unwoken::NoHook)];
+    let mut asides = Vec::new();
+    for id in [77, 78] {
+        let who = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "who", "arguments": {}}});
+        web.write(&who.to_string());
+        assert_eq!(line.hear(), Request::Who);
+        line.say(&Reply::Who {
+            name: "web".parse().unwrap(),
+            others: vec![],
+        });
+        let mut aside = Line(BufReader::new(stub.accept()));
+        assert_eq!(aside.hear(), Request::Unwoken);
+        asides.push(aside);
+    }
+    for mut aside in asides {
+        aside.say(&Reply::Unwoken(marked.clone()));
+    }
+    // Time for both to come as far as they can.
+    std::thread::sleep(Duration::from_millis(200));
+    let said: Vec<_> = (0..2)
+        .map(|_| {
+            assert_eq!(line.hear(), Request::Elsewhere);
+            line.say(&Reply::Elsewhere(vec![]));
+            web.line()
+        })
+        .collect();
+    let has = |words| said.iter().filter(|it| it.contains(words)).count();
+    assert_eq!(has("Nothing wakes you"), 2, "{said:?}");
+    assert_eq!(has("Tell your user"), 1, "{said:?}");
+}
+
 /// Nobody hears the answer to a cancelled call, so the next one asks the agent to tell its user.
 #[test]
 fn a_who_that_was_cancelled_does_not_count_as_told() {

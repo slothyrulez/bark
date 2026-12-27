@@ -7,7 +7,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
 use bark_testkit::process::{LIMIT, ended};
-use bark_testkit::wait::poll_until;
+use bark_testkit::wait::{poll_until, poll_until_for};
 use serde_json::{Value, json};
 
 use crate::place::{BARK, Place};
@@ -234,4 +234,55 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// From a session that this test did not start, so that it has another process.
+pub struct Other(pub Server);
+
+impl Other {
+    pub fn new(place: &Place) -> Self {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "\"$0\" mcp; exit $?", BARK])
+            .envs(place.environment());
+        as_claude(&mut command, "cli", "/src/api");
+        let mut server = Server::session(command);
+        assert_eq!(server.name(), "api");
+        Self(server)
+    }
+
+    pub fn send(&mut self, text: &str) {
+        self.0.works("send", json!({"to": "web", "text": text}));
+    }
+
+    pub fn until_web_listens(&mut self) {
+        self.until("web is woken", true);
+    }
+
+    /// Whether a message wakes the session `web`.
+    pub fn until(&mut self, what: &str, wakes: bool) {
+        // After a kill its hook asks again after 1, 2 and 4 seconds, and a busy computer needs them all.
+        poll_until_for(what, LIMIT, || {
+            sees(&mut self.0, "Your message wakes: web.") == wakes
+        });
+    }
+}
+
+impl Drop for Other {
+    /// The shell would go before its child.
+    fn drop(&mut self) {
+        drop(self.0.input.take());
+        if std::thread::panicking() {
+            let _ = self.0.child.kill();
+        }
+        ended(&mut self.0.child);
+    }
+}
+
+/// `bark test` for this session.
+pub fn test_of(place: &Place, name: &str) -> Command {
+    let mut command = Command::new(BARK);
+    command.args(["test", name]).envs(place.environment());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
 }

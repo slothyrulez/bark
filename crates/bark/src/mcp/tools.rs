@@ -275,10 +275,7 @@ impl Server {
             other => return Err(unexpected(other)),
         };
         let unwoken = unwoken(&self.folders).await;
-        let is_unwoken = unwoken.get(&name) == Some(&Unwoken::NoHook);
-        let has_said_it = self.has_said_unwoken.load(Ordering::Relaxed);
-        let mut said = sessions(&name, &others, &unwoken, !has_said_it);
-        said.extend(match self.ask(&Request::Elsewhere, context).await {
+        let elsewhere = match self.ask(&Request::Elsewhere, context).await {
             Ok(Reply::Elsewhere(machines)) => elsewhere(&machines),
             other => {
                 let why = unexpected(other);
@@ -286,11 +283,14 @@ impl Server {
                     "The sessions on paired machines cannot be listed. {why}"
                 )]
             }
-        });
-        // Nobody hears the answer to a cancelled call. Rather twice than never.
-        if is_unwoken && !context.ct.is_cancelled() {
-            self.has_said_unwoken.store(true, Ordering::Relaxed);
-        }
+        };
+        // As late as it goes: nobody hears the answer to a cancelled call, and there may be two calls at once.
+        let is_unwoken = unwoken.get(&name) == Some(&Unwoken::NoHook);
+        let tell_user = is_unwoken
+            && !context.ct.is_cancelled()
+            && !self.has_said_unwoken.swap(true, Ordering::Relaxed);
+        let mut said = sessions(&name, &others, &unwoken, tell_user);
+        said.extend(elsewhere);
         Ok(said.join("\n"))
     }
 

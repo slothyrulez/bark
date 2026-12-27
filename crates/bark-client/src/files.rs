@@ -86,3 +86,52 @@ pub fn read_file(file: &Path, most: u64) -> Result<Option<Vec<u8>>, NotRead> {
         Ok(_) => Ok(Some(text)),
     }
 }
+
+/// Why it cannot be said what a file holds, for after its path.
+pub struct NoTable {
+    pub why: String,
+    /// The system does not let bark read it, so it may hold anything.
+    pub is_unread: bool,
+}
+
+impl NoTable {
+    fn because(why: String) -> Self {
+        let is_unread = false;
+        Self { why, is_unread }
+    }
+}
+
+impl From<&str> for NoTable {
+    fn from(why: &str) -> Self {
+        Self::because(why.into())
+    }
+}
+
+/// What a file in the folder of an agent program holds, if it is there.
+///
+/// Only a file is read, and only as far as such a file is ever long: a pipe under that name would never end,
+/// and a start of a file is not what it holds.
+pub fn table(
+    file: &Path,
+    longest: u64,
+    agent: &str,
+) -> std::result::Result<Option<toml::Table>, NoTable> {
+    let text = match read_file(file, longest) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Ok(None),
+        Err(NotRead::NotAFile) => return Err("is not a file".into()),
+        Err(NotRead::TooLong) => {
+            return Err(NoTable::because(format!(
+                "is too long for a file of {agent}"
+            )));
+        }
+        Err(NotRead::Failed(error)) => {
+            return Err(NoTable {
+                why: format!("cannot be read ({error})"),
+                is_unread: true,
+            });
+        }
+    };
+    let text = String::from_utf8(text).map_err(|_| "is not TOML")?;
+    Ok(Some(text.parse().map_err(|_| "is not TOML")?))
+}

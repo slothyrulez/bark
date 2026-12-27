@@ -138,6 +138,29 @@ async fn full_disk() {
     let kinds: Vec<_> = steps.iter().map(|step| step.kind.as_str()).collect();
     assert_eq!(kinds, ["queued", "paired", "paired", "refused", "listed"]);
     assert_eq!(store.check().await.unwrap().broken, None);
+
+    // What a session has heard counts, although that cannot be written. Whatever comes next writes it.
+    for next in ["news", "announce", "sweep"] {
+        let new = message();
+        store.handed(&new, EXPIRY_MAX, &LIMITS).await.unwrap();
+        let (from, told) = store.news(&web).await.unwrap();
+        assert!(!from.is_empty(), "{next}");
+        limit_files(Some(log_size(&path)));
+        store.heard(&told).await.unwrap_err();
+        assert_eq!(store.news(&web).await.unwrap().0, [], "{next}");
+        store.announce(&web).await.unwrap_err();
+        limit_files(None);
+        match next {
+            "news" => assert_eq!(store.news(&web).await.unwrap().0, []),
+            "announce" => assert_eq!(store.announce(&web).await.unwrap(), []),
+            _ => store.sweep().await.unwrap(),
+        }
+        drop(store);
+        store = Store::open(&path, &StoreKey::from_bytes(&[7; 32]))
+            .await
+            .unwrap();
+        assert_eq!(store.news(&web).await.unwrap().0, [], "{next}");
+    }
     println!("all checked");
 }
 
