@@ -58,11 +58,14 @@ echo "Removed global MCP server \"bark\" from $file."
 
 const CALL: &str = "/|mcp remove bark\n";
 
-const NOW: &str = "bark is in pi now. A window that is open now gets it with `/reload`.\n\
-    bark cannot wake a window of pi yet.\n";
+const NOW: &str = "bark is in pi now. A window that is open now gets it with `/reload`.\n";
 const ALREADY: &str = "bark is already in pi.\n";
 const NOT: &str = "bark is not in pi.\n";
 const GONE: &str = "bark is no longer in pi. A window that is open now keeps it until `/reload`, `/new` or its end.\n";
+
+/// What it says after waking was turned on for a bark that is in pi already.
+const LATER: &str =
+    "A window that is open now is woken once its next turn has ended, or after `/reload`.\n";
 
 /// What the plan says when an entry would go.
 const PROJECTS: &str = "\nA project whose `.pi/mcp.json` turns `bark` off with `enabled` alone needs that server: \
@@ -196,13 +199,75 @@ impl Home {
         failed(&run(&mut self.command(args)))
     }
 
-    /// The plan that it shows without an option, which changes nothing and does not call `pi`.
+    /// The plan that it shows without an option, which changes nothing and does not call `pi`. It ends with what a yes
+    /// costs, which is not in here.
     #[track_caller]
     fn shows(&self) -> String {
         let before = self.all();
         let shown = self.works(&[]);
         assert_eq!(self.all(), before);
-        shown
+        let will = format!("\n{}", self.will_wake());
+        let plan = shown.strip_suffix(&will);
+        plan.unwrap_or_else(|| panic!("{shown}")).to_owned()
+    }
+
+    /// Whether bark wakes a window, in a file beside those of pi.
+    fn switch(&self) -> PathBuf {
+        self.path(".pi/agent/bark.toml")
+    }
+
+    /// What that file says, without the lines for its reader.
+    fn turned(&self) -> Option<String> {
+        let text = fs::read_to_string(self.switch()).ok()?;
+        let says: Vec<_> = text.lines().filter(|it| !it.starts_with('#')).collect();
+        Some(says.join("\n"))
+    }
+
+    fn will_wake(&self) -> String {
+        format!(
+            "bark will then wake an idle window of pi when mail comes for it. Each time is a turn on your account. \
+            `bark-pi setup --write --no-wake` turns that off, now or later, in {}.\n",
+            self.switch().display()
+        )
+    }
+
+    fn wakes(&self) -> String {
+        format!(
+            "bark wakes an idle window of pi when mail comes for it. Each time is a turn on your account. `bark-pi \
+            setup --write --no-wake` turns that off, in {}.\n",
+            self.switch().display()
+        )
+    }
+
+    fn sleeps(&self) -> String {
+        format!(
+            "bark does not wake a window of pi: it sees its mail when it calls `inbox`. `bark-pi setup --write \
+            --wake` turns that on, in {}.\n",
+            self.switch().display()
+        )
+    }
+
+    /// What `--write` says, with this about the rest.
+    fn now(&self, rest: &str) -> String {
+        format!("{NOW}{rest}{}", self.wakes())
+    }
+
+    /// Where bark is in and wakes.
+    fn already(&self) -> String {
+        format!("{ALREADY}{}", self.wakes())
+    }
+
+    /// What `--remove` says where bark was in and woke, with this about the rest.
+    fn gone(&self, rest: &str) -> String {
+        format!("{GONE}{}{rest}", self.is_off())
+    }
+
+    fn is_off(&self) -> String {
+        format!("Waking is off: {} is deleted.\n", self.switch().display())
+    }
+
+    fn says_yes(&self) {
+        fs::write(self.switch(), "wake = true\n").unwrap();
     }
 
     /// It ends with this number, says this, and changes nothing.
@@ -292,18 +357,20 @@ fn without_an_option_it_shows_the_whole_file_and_changes_nothing() {
 #[test]
 fn it_writes_the_file_and_takes_it_out_again() {
     let home = Home::new();
-    assert_eq!(home.works(&["--write"]), NOW);
+    assert_eq!(home.works(&["--write"]), home.now(""));
     assert_eq!(home.written(), Some(home.own()));
     let mode = fs::metadata(home.file()).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(home.turned().unwrap(), "wake = true");
     // Nothing lies beside it: pi would load a second file as well.
     let beside = fs::read_dir(home.path(".pi/agent/extensions")).unwrap();
     assert_eq!(beside.count(), 1);
 
-    home.ends(&[], 3, ALREADY);
-    home.ends(&["--write"], 0, ALREADY);
-    assert_eq!(home.works(&["--remove"]), GONE);
+    home.ends(&[], 3, &home.already());
+    home.ends(&["--write"], 0, &home.already());
+    assert_eq!(home.works(&["--remove"]), home.gone(""));
     assert_eq!(home.written(), None);
+    assert_eq!(home.turned(), None);
     home.ends(&["--remove"], 0, NOT);
     // Without an entry there is nothing to ask pi for.
     assert_eq!((home.calls(), home.served()), (String::new(), None));
@@ -314,7 +381,7 @@ fn it_writes_the_file_and_takes_it_out_again() {
 fn it_makes_the_folders_that_are_missing() {
     let home = Home::new();
     fs::remove_dir_all(home.path(".pi")).unwrap();
-    assert_eq!(home.works(&["--write"]), NOW);
+    assert_eq!(home.works(&["--write"]), home.now(""));
     assert_eq!(home.written(), Some(home.own()));
 }
 
@@ -349,12 +416,12 @@ fn an_entry_of_this_bark_goes_when_the_file_is_there() {
             "The server `bark` is gone from {}: the file does its work.\n",
             home.servers().display()
         );
-        assert_eq!(said(&run(&mut write)), format!("{NOW}{gone}"));
+        assert_eq!(said(&run(&mut write)), home.now(&gone));
         assert_eq!(fs::read_to_string(home.path("was")).unwrap(), home.own());
         assert_eq!(home.written(), Some(home.own()));
         assert_eq!(home.served(), Some(servers(&[zeta()])));
         assert_eq!(home.calls(), CALL);
-        home.ends(&[], 3, ALREADY);
+        home.ends(&[], 3, &home.already());
 
         // Somebody wrote it again.
         home.serves(&servers(&[own]));
@@ -364,7 +431,7 @@ fn an_entry_of_this_bark_goes_when_the_file_is_there() {
             home.file().display()
         );
         assert_eq!(shown, there);
-        assert_eq!(home.works(&["--write"]), format!("{NOW}{gone}"));
+        assert_eq!(home.works(&["--write"]), home.now(&gone));
         assert_eq!(home.served(), Some(servers(&[])));
     }
 }
@@ -392,11 +459,11 @@ fn an_entry_of_another_bark_goes_too_and_is_named() {
         let gone = format!(
             "The server `bark`, which {was}, is gone from {named}: the file does its work.\n"
         );
-        assert_eq!(home.works(&["--write"]), format!("{NOW}{gone}"));
+        assert_eq!(home.works(&["--write"]), home.now(&gone));
         assert_eq!(home.written(), Some(home.own()));
         assert_eq!(home.served(), Some(servers(&[zeta()])));
         assert_eq!(home.calls(), CALL);
-        home.ends(&[], 3, ALREADY);
+        home.ends(&[], 3, &home.already());
     }
 }
 
@@ -675,7 +742,7 @@ fn what_does_not_keep_pi_from_the_file_is_no_reason_to_stop() {
         home.serves(&servers(&[entry("bark", &home.bark(), "")]));
         let ran = home.works(&["--write"]);
         assert!(ran.starts_with(NOW), "{file} {text}: {ran}");
-        home.ends(&[], 3, ALREADY);
+        home.ends(&[], 3, &home.already());
     }
     // With a list of its own in `package.json`, pi looks for nothing else.
     let home = Home::new();
@@ -685,7 +752,7 @@ fn what_does_not_keep_pi_from_the_file_is_no_reason_to_stop() {
     fs::write(folder.join("package.json"), names).unwrap();
     fs::write(folder.join("index.ts"), "").unwrap();
     fs::write(folder.join(".gitignore"), "*").unwrap();
-    assert_eq!(home.works(&["--write"]), NOW);
+    assert_eq!(home.works(&["--write"]), home.now(""));
 }
 
 /// `pi config` writes that. It is its user's word, as `enabled` is for a server.
@@ -722,9 +789,10 @@ fn a_file_that_somebody_turned_off_stays_off() {
                     home.write(&home.own());
                 }
                 let says = format!(
-                    "bark's file is turned off in pi: `extensions` in {} leaves {} out. To turn it on, take that entry out there.\n",
+                    "bark's file is turned off in pi: `extensions` in {} leaves {} out. To turn it on, take that entry out there.\n{}",
                     settings.display(),
-                    home.file().display()
+                    home.file().display(),
+                    home.sleeps()
                 );
                 home.ends(&[], 3, &says);
                 home.ends(&["--write"], 0, &says);
@@ -797,8 +865,9 @@ fn an_entry_that_somebody_turned_off_stays_off() {
         }
         let says = format!(
             "bark is turned off in pi: `enabled` is false for the server `bark` in {}. `bark setup pi --remove` takes \
-            that server out.\n",
-            home.servers().display()
+            that server out.\n{}",
+            home.servers().display(),
+            home.sleeps()
         );
         home.ends(&[], 3, &says);
         home.ends(&["--write"], 0, &says);
@@ -943,7 +1012,7 @@ fn what_pi_reads_it_reads_too() {
     ] {
         let home = Home::new();
         home.serves(text);
-        assert_eq!(home.works(&["--write"]), NOW);
+        assert_eq!(home.works(&["--write"]), home.now(""));
         assert_eq!(home.served().as_deref(), Some(text));
     }
 }
@@ -1016,7 +1085,7 @@ fn a_file_for_another_bark_is_replaced_and_said() {
     let replaces = "\nIt would take the place of the file of bark that is there now, which starts another bark.\n";
     assert!(shown.ends_with(replaces), "{shown}");
     let replaced = "It took the place of a file of bark that started another bark.\n";
-    assert_eq!(home.works(&["--write"]), format!("{NOW}{replaced}"));
+    assert_eq!(home.works(&["--write"]), home.now(replaced));
     assert_eq!(home.written(), Some(home.own()));
     // Nobody else may write what pi runs.
     let mode = fs::metadata(home.file()).unwrap().permissions().mode();
@@ -1038,12 +1107,13 @@ fn a_link_is_not_written_through() {
         home.file().display()
     ));
     fs::write(&kept, home.own()).unwrap();
-    home.ends(&[], 3, ALREADY);
+    home.says_yes();
+    home.ends(&[], 3, &home.already());
     let was = format!(
         "{} was a link. The file that it led to is still there.\n",
         home.file().display()
     );
-    assert_eq!(home.works(&["--remove"]), format!("{GONE}{was}"));
+    assert_eq!(home.works(&["--remove"]), home.gone(&was));
     assert!(!home.file().is_symlink());
     assert_eq!(fs::read_to_string(&kept).unwrap(), home.own());
 }
@@ -1058,10 +1128,10 @@ fn a_folder_behind_a_link_is_a_folder() {
         home.path(".pi/agent/extensions"),
     )
     .unwrap();
-    assert_eq!(home.works(&["--write"]), NOW);
+    assert_eq!(home.works(&["--write"]), home.now(""));
     let there = fs::read_to_string(home.path("other/extensions/bark.js")).unwrap();
     assert_eq!(there, home.own());
-    assert_eq!(home.works(&["--remove"]), GONE);
+    assert_eq!(home.works(&["--remove"]), home.gone(""));
     assert!(home.path(".pi/agent/extensions").is_symlink());
 }
 
@@ -1092,8 +1162,9 @@ fn without_pi_it_adds_nothing_and_takes_out_what_it_can() {
 
     // All is there already, and nothing needs pi.
     home.write(&home.own());
-    home.ends(&[], 3, ALREADY);
-    home.ends(&["--write"], 0, ALREADY);
+    home.says_yes();
+    home.ends(&[], 3, &home.already());
+    home.ends(&["--write"], 0, &home.already());
 
     // Only pi takes its entry out.
     home.serves(&servers(&[entry("bark", OLD, "")]));
@@ -1104,12 +1175,21 @@ fn without_pi_it_adds_nothing_and_takes_out_what_it_can() {
     );
     assert_eq!(
         home.fails(&["--remove"]),
-        format!("{left}. The file is out\n")
+        format!(
+            "{left}. The file is out. Waking is off: {} is deleted.\n",
+            home.switch().display()
+        )
     );
     assert_eq!(home.written(), None);
     assert_eq!(
         home.fails(&["--remove"]),
         format!("{left}. Nothing changed\n")
+    );
+    // Only the switch goes.
+    home.says_yes();
+    assert_eq!(
+        home.fails(&["--remove"]),
+        format!("{left}. {}", home.is_off())
     );
 
     fs::remove_file(home.servers()).unwrap();
@@ -1242,8 +1322,8 @@ fn no_path_of_bark_becomes_code() {
         let is_shown = |it: char| it == ' ' || it.is_ascii_graphic() || it.is_alphanumeric();
         assert!(path.chars().all(is_shown), "{path}");
         // It knows it again.
-        home.ends(&["--bark", named], 3, ALREADY);
-        assert_eq!(home.works(&["--remove"]), GONE);
+        home.ends(&["--bark", named], 3, &home.already());
+        assert_eq!(home.works(&["--remove"]), home.gone(""));
     }
 }
 
@@ -1338,12 +1418,177 @@ fn where_it_cannot_write_nothing_changes() {
 #[test]
 fn a_command_line_that_it_does_not_know_is_a_fault_like_any_other() {
     let home = Home::new();
-    for args in [&["--zebra"][..], &["--write", "--remove"]] {
+    for args in [
+        &["--zebra"][..],
+        &["--write", "--remove"],
+        &["--wake"],
+        &["--no-wake"],
+        &["--remove", "--wake"],
+        &["--remove", "--no-wake"],
+        &["--write", "--wake", "--no-wake"],
+    ] {
         let ran = run(&mut home.command(args));
         assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        assert_eq!((home.written(), home.turned()), (None, None), "{args:?}");
     }
     let ran = run(home.program(&home.path("bin/bark-pi")).arg("--version"));
     let version = said(&ran);
     assert!(version.starts_with("bark-pi "), "{version}");
     assert!(version.ends_with("\nbark extension 1\n"), "{version}");
+}
+
+#[test]
+fn what_somebody_said_about_waking_changes_by_its_own_word_only() {
+    let home = Home::new();
+    let turned = || home.turned().unwrap();
+    // A no from before bark was in, and bark goes in without waking for a moment.
+    assert_eq!(home.works(&["--write", "--no-wake"]), home.sleeps());
+    assert_eq!((home.written(), home.calls()), (None, String::new()));
+    let shown = home.works(&[]);
+    assert!(shown.ends_with(&home.sleeps()), "{shown}");
+    let said = home.works(&["--write"]);
+    assert_eq!(said, format!("{NOW}{}", home.sleeps()));
+    assert_eq!(turned(), "wake = false");
+    home.ends(&[], 3, &format!("{ALREADY}{}", home.sleeps()));
+    home.ends(&["--write"], 0, &format!("{ALREADY}{}", home.sleeps()));
+
+    let said = home.works(&["--write", "--wake"]);
+    assert_eq!(said, format!("{}{LATER}", home.already()));
+    assert_eq!(turned(), "wake = true");
+    home.ends(&["--write"], 0, &home.already());
+    assert_eq!(home.works(&["--write", "--no-wake"]), home.sleeps());
+    assert_eq!(turned(), "wake = false");
+
+    // It stays for when bark comes back.
+    let stays = format!(
+        "{GONE}Your no to waking stays in {}, for when bark comes back. Delete the file to forget it.\n",
+        home.switch().display()
+    );
+    assert_eq!(home.works(&["--remove"]), stays);
+    assert_eq!(home.written(), None);
+    let said = home.works(&["--write"]);
+    assert_eq!(said, format!("{NOW}{}", home.sleeps()));
+    // Both at once.
+    home.works(&["--remove"]);
+    assert_eq!(home.works(&["--write", "--wake"]), home.now(""));
+}
+
+/// The file is that of a bark that did not wake yet, or somebody deleted the switch.
+#[test]
+fn a_pi_that_has_bark_gets_waking_after_a_yes() {
+    let home = Home::new();
+    home.write(&home.own());
+    let asks = "bark is in pi, and nobody has said yet whether it may wake a window. Nothing has changed yet.\n";
+    assert_eq!(home.shows(), asks);
+    let said = home.works(&["--write"]);
+    assert_eq!(said, format!("{}{LATER}", home.already()));
+    assert_eq!(home.turned().unwrap(), "wake = true");
+    assert_eq!(home.written(), Some(home.own()));
+}
+
+/// Whoever wants waking off gets that, whatever else is wrong.
+#[test]
+fn waking_is_turned_off_whatever_else_is_wrong() {
+    type Breaks = fn(&Home);
+    let wrong: [Breaks; 5] = [
+        |home| fs::remove_file(home.path("bin/pi")).unwrap(),
+        |home| fs::remove_file(home.path("bin/bark")).unwrap(),
+        |home| home.serves("zebra"),
+        |home| home.write("zebra"),
+        |home| fs::write(home.path(".pi/agent/settings.json"), "zebra").unwrap(),
+    ];
+    for breaks in wrong {
+        let home = Home::new();
+        home.works(&["--write"]);
+        breaks(&home);
+        assert_eq!(home.works(&["--write", "--no-wake"]), home.sleeps());
+        assert_eq!(home.turned().unwrap(), "wake = false");
+
+        home.says_yes();
+        let ran = run(&mut home.command(&["--remove"]));
+        assert_eq!(home.turned(), None, "{ran:?}");
+        let said = [ran.stdout, ran.stderr].concat();
+        let said = String::from_utf8(said).unwrap();
+        assert!(said.contains(home.is_off().trim_end()), "{said}");
+        assert!(!said.contains("Nothing changed"), "{said}");
+    }
+}
+
+/// bark wakes only with a file that it can turn off itself, so what is somebody's wakes nobody and stays.
+#[test]
+fn a_switch_that_is_somebodys_stays_and_wakes_nobody() {
+    let home = Home::new();
+    home.write(&home.own());
+    let named = home.switch().display().to_string();
+    let theirs = home.path("other/theirs.toml");
+    fs::write(&theirs, "wake = true\n").unwrap();
+    let more = |home: &Home| fs::write(home.switch(), "wake = true\nzebra = 1\n").unwrap();
+    let link = |home: &Home| symlink(home.path("other/theirs.toml"), home.switch()).unwrap();
+    type Lays = fn(&Home);
+    let odd: [(Lays, &str); 2] = [(more, "holds more than bark writes"), (link, "is a link")];
+    for (lays, why) in odd {
+        let _ = fs::remove_file(home.switch());
+        lays(&home);
+        let nobody = format!("bark does not wake a window of pi: {named} {why}.\n");
+        home.ends(&[], 3, &format!("{ALREADY}{nobody}"));
+        home.ends(&["--write"], 0, &format!("{ALREADY}{nobody}"));
+        let stays = format!("{nobody}That file stays as it is.\n");
+        home.ends(&["--write", "--no-wake"], 0, &stays);
+        let before = home.all();
+        let refused = format!("bark: {named} {why}, so nothing changed\n");
+        assert_eq!(home.fails(&["--write", "--wake"]), refused);
+        assert_eq!(home.all(), before);
+    }
+    let stays = format!("{named} is a link, so it stays. bark wakes nobody with it.\n");
+    assert_eq!(home.works(&["--remove"]), format!("{GONE}{stays}"));
+    assert_eq!(fs::read_to_string(theirs).unwrap(), "wake = true\n");
+}
+
+/// Nothing would wake there, and whoever turned bark off may want nothing of it now.
+#[test]
+fn waking_is_not_turned_on_for_a_bark_that_is_turned_off() {
+    let home = Home::new();
+    let off = ",\n      \"enabled\": false";
+    home.serves(&servers(&[entry("bark", &home.bark(), off)]));
+    let said = home.works(&["--write"]);
+    assert!(said.ends_with(&home.sleeps()), "{said}");
+    assert_eq!(home.turned(), None);
+    let on = format!(
+        "Waking is turned on, in {}. bark is turned off in pi, so no window is woken.\n",
+        home.switch().display()
+    );
+    let said = home.works(&["--write", "--wake"]);
+    assert!(said.ends_with(&on), "{said}");
+    assert_eq!(home.turned().unwrap(), "wake = true");
+}
+
+/// Somebody may say no while pi takes the entry out, in another window.
+#[test]
+fn what_somebody_says_about_waking_meanwhile_stays() {
+    let home = Home::new();
+    home.serves(&servers(&[entry("bark", &home.bark(), "")]));
+    let first = "echo 'wake = false' > \"$place/bark.toml\"";
+    let said = said(&run(home.command(&["--write"]).env("PI_FIRST", first)));
+    assert!(said.ends_with(&home.sleeps()), "{said}");
+    assert_eq!(home.turned().unwrap(), "wake = false");
+}
+
+/// bark is in then, and that is said.
+#[test]
+fn where_the_switch_cannot_be_written_it_says_what_is_done() {
+    let home = Home::new();
+    if is_root(&home) {
+        return;
+    }
+    fs::create_dir(home.path(".pi/agent/extensions")).unwrap();
+    let agent = home.path(".pi/agent");
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o555)).unwrap();
+    let why = home.fails(&["--write"]);
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    let start = format!(
+        "bark: bark is in pi, but wakes no window: cannot write {}: ",
+        home.switch().display()
+    );
+    assert!(why.starts_with(&start), "{why}");
+    assert_eq!((home.written(), home.turned()), (Some(home.own()), None));
 }

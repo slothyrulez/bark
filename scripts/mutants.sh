@@ -53,11 +53,11 @@ fi
 run=(nice -n 19 cargo mutants "${crates[@]/#/--package=}" --test-workspace=true
   --gitignore true --jobs 1 --timeout-multiplier 2 --minimum-test-timeout 240 --output "$scratch" "${args[@]}")
 # A test that is cut off leaves its nodes running, maybe in an endless loop. They would slow down the
-# rest until good code times out too. No single test takes 3 minutes.
+# rest until good code times out too. No single test takes longer than 5 minutes.
 nodes="^$scratch/cargo-mutants-[^/]*/target/debug/bark node"
 (
   while sleep 30 && kill -0 $$ 2> /dev/null; do
-    pkill -KILL -f --older 180 "$nodes" || true
+    pkill -KILL -f --older 330 "$nodes" || true
   done
   pkill -KILL -f "$nodes" || true
 ) &> /dev/null &

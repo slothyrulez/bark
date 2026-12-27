@@ -208,6 +208,8 @@ pub struct Store {
     log: PathBuf,
     /// The last time that a sweep emptied the log, it worked. What was written since is in it again.
     emptied: bool,
+    /// What sessions have heard of and could not be marked so, as on a full disk. Nobody is told of these again.
+    pub(crate) unmarked: Vec<i64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -278,6 +280,7 @@ impl Store {
             ended: false,
             log: log_of(path),
             emptied: false,
+            unmarked: Vec::new(),
         })
     }
 
@@ -309,6 +312,7 @@ impl Store {
     /// ended 30 days ago. Empties the log. The node calls it now and then, and mostly there is nothing to do: then it
     /// writes nothing, and does not wait for the disk.
     pub async fn sweep(&mut self) -> Result<(), StoreError> {
+        self.mark_heard().await?;
         let now = self.now();
         let step = Transaction::new(&mut self.connection, TransactionBehavior::Deferred).await?;
         let changed = tidy(&step, now, &self.live).await;

@@ -10,11 +10,12 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use bark_client::switch::Removed;
 use bark_client::{EXTENSION, NOT_INSTALLED, WAKE_NOT_YET, WAKE_OFF, shown};
 use clap::{Parser, Subcommand};
 
 use setup::Said;
-use wake::{Removed, Switch, Woke};
+use wake::Woke;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -86,9 +87,8 @@ fn main() -> ExitCode {
             wake::wake(thread.as_deref(), ask).map(|woke| match woke {
                 Woke::Yes => ExitCode::SUCCESS,
                 Woke::Off => WAKE_OFF.into(),
-                Woke::Refused => {
-                    // Not what Codex wrote about it: that may have anything in it.
-                    fails("Codex did not take the line for the session");
+                Woke::NotYet(why) => {
+                    fails(why);
                     WAKE_NOT_YET.into()
                 }
             })
@@ -122,7 +122,7 @@ fn run(bark: Option<PathBuf>, write: bool, wake: bool) -> Result<ExitCode> {
 fn remove(bark: Option<&Path>) -> Result<ExitCode> {
     let place = setup::place()?;
     let place = place.as_deref();
-    let switched = Switch::at(place)?.remove();
+    let switched = wake::switch(place)?.remove();
     match &switched {
         Ok(Removed::Said(text)) => io::stdout().write_all(text.as_bytes())?,
         Ok(Removed::No(_) | Removed::Nothing) => {}

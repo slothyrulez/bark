@@ -107,9 +107,9 @@ pub enum Request {
     /// session: the node takes the one of the process that asks. A node that does not know this refuses it.
     WaitForMail,
     /// From the server of a session too, on such a second connection: as far as it knows, nothing wakes its
-    /// session. That holds as long as this waits. The reply comes when a hook of the session has reported,
-    /// which it may have done before, or when a newer connection says this. A node that does not know this
-    /// refuses it.
+    /// session. That holds as long as this waits. The reply comes when a newer connection says the same, or when
+    /// it is over: for `NoHook` when a hook of the session has reported, which it may have done before, and for
+    /// `Extension` when one waits. A node that does not know this refuses it.
     NothingWakes(Unwoken),
     /// Which agent program the session is, which it may learn only after it entered. The mailbox of this
     /// connection gets the word, and the answer is `Noted`. Not a part of `Enter` alone: a session must
@@ -118,6 +118,11 @@ pub enum Request {
     /// From a hook too. This changes nothing. The news of pairings in the answer come again until it says
     /// `Heard`.
     Unread {
+        session: i32,
+    },
+    /// From a hook too, or from what waits like one: it runs in this session. That is all, so nothing counts as
+    /// told, and nobody who waits is replaced. The answer is `Noted`. A node that does not know this refuses it.
+    Runs {
         session: i32,
     },
     /// From a hook too: what Claude Code calls the session, if somebody gave it that name. The mailbox
@@ -213,7 +218,7 @@ impl Request {
 }
 
 /// Why nothing wakes a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Unwoken {
     /// Its agent program would run the hooks of bark, and none has reported. A node that started after the session

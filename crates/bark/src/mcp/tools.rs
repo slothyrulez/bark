@@ -786,7 +786,7 @@ fn by_presence(
             true,
             "Nothing wakes these, they see a message when they call `inbox`",
         ),
-        (Presence::Listening, false, "A message wakes"),
+        (Presence::Listening, false, "Your message wakes"),
         (Presence::Running, false, "Running, sees a message later"),
         (Presence::Away, false, "Not running, messages wait for them"),
     ] {

@@ -34,7 +34,9 @@ that, so there is no way back to 0.2.0.
 - **`bark-pi`, a program of its own, puts bark into pi.** `bark setup pi --write` writes one file that pi loads by itself, and
   `--remove` takes it out again. With it, a session of pi that you go on with gets its mailbox back, and a window has one from its
   start on. If you wrote bark into pi's `mcp.json`, setup has pi take that entry out: it would come before the file. It comes with
-  the installer and `make install`. bark does not wake a window of pi yet
+  the installer and `make install`
+- **bark wakes an idle window of pi**, as a session of Codex. `bark setup pi --write` turns that on, and each time is a turn on your
+  account: the plan says so. `bark-pi setup --write --no-wake` turns it off at once, and it stays off when setup runs again
 - **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
   `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex, Antigravity or pi gives
   itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of
@@ -55,7 +57,7 @@ that, so there is no way back to 0.2.0.
   file alone
 - **bark says when nothing can wake a session.** `send` tells the sender at once, `who` tells the others, and in Claude Code the
   session itself, and `bark status`, `bark report` and `bark test` tell you: a session of Claude Code in which no hook of bark has
-  reported for a minute, or one whose agent program bark does not wake.
+  reported for a minute, or one whose agent program bark does not wake. In pi, bark says it at once when you turned waking off.
   [Nothing wakes my session](docs/troubleshooting.md#nothing-wakes-my-session) says why that can be and what to do. Of a session of
   Claude Code that was open before the update it says nothing: start that one again
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next

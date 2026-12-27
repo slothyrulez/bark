@@ -16,7 +16,7 @@ use bark_proto::{
 };
 use bark_store::{
     Break, Checked, Held, Here, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
-    Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Unended,
+    Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Told, Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -86,6 +86,9 @@ const NOBODY: &str = "no other session runs now that it could reach";
 /// tenth hook in a row started no turn, and at 2.5 all did.
 const WAKE_GAP: Duration = Duration::from_secs(3);
 
+/// How long one that was told and stays silent keeps that for itself once another one waits for the same mailbox.
+const SILENT: Duration = Duration::from_secs(60);
+
 const ITSELF: &str = "that machine has the signing key of this one, so they cannot be told apart";
 
 const NOT_ITS_SESSION: &str = "the session that it names did not start it";
@@ -139,10 +142,10 @@ pub struct Node {
     waiting: HashMap<Woken, Waiting>,
     /// When each session was woken last.
     woken: HashMap<Woken, Instant>,
-    /// Whom each connection that is still open was told to wake, and for which mailbox.
-    told: HashMap<u64, (Woken, SessionName)>,
+    /// For each connection that is still open.
+    told: HashMap<u64, Waked>,
     /// The sessions that nothing wakes, by the connections that have their mailboxes: what their servers say.
-    claims: HashMap<u64, Claim>,
+    claims: HashMap<(u64, Unwoken), Claim>,
     /// Every process that runs and of which a hook has reported since this node started.
     hooked: HashSet<Process>,
     /// The news of pairings in the answer to each hook that has not said yet that it heard them.
@@ -195,11 +198,25 @@ fn is_conversation(text: &str) -> bool {
 struct Waiting {
     number: u64,
     reply: oneshot::Sender<Reply>,
+    /// It says `Heard`. Who does not has heard its answer as far as anybody knows.
+    says_heard: bool,
+}
+
+/// Whom a connection was told to wake.
+struct Waked {
+    woken: Woken,
+    mailbox: SessionName,
+    /// Of what, as long as it has not said that it heard it. The store does not count that as told yet, so when the
+    /// node ends before the word comes, the next one tells it.
+    unsaid: Option<Told>,
+    /// When it no longer holds up the others: a process that is stopped neither says anything nor goes. Only from when
+    /// another one waits, and that first one starts it for all: when it goes, a later one may be told sooner than after a
+    /// whole minute. At worst the same mail is told twice.
+    gives_way: Option<Instant>,
 }
 
 /// The word of a server that nothing wakes its session.
 struct Claim {
-    why: Unwoken,
     since: Instant,
     waiting: Waiting,
 }
@@ -438,6 +455,8 @@ impl Node {
             // Without a reply the connection ends, and whoever asked enters again.
             Event::Asked(peer, ..) if self.ended.contains(&peer.number) => {}
             Event::Asked(peer, request, reply) => {
+                // Who asks anything has the last answer, whatever becomes of this.
+                self.has_heard(peer.number).await;
                 // Sessions do not pair: only the user does.
                 if request.pairs() && self.sessions.contains_key(&peer.number) {
                     let _ = reply.send(Reply::Failed("it has a mailbox already".into()));
@@ -447,8 +466,15 @@ impl Node {
                     Request::Wait {
                         session,
                         conversation,
-                        ..
-                    } => return self.wait(peer, session, conversation, reply).await,
+                        says_heard,
+                    } => {
+                        let waiting = Waiting {
+                            number: peer.number,
+                            reply,
+                            says_heard,
+                        };
+                        return self.wait(peer, session, conversation, waiting).await;
+                    }
                     Request::WaitForMail if !self.sessions.contains_key(&peer.number) => {
                         return self.wait_for_mail(peer, reply).await;
                     }
@@ -503,14 +529,16 @@ impl Node {
                 // With its session, nothing is left to wake: the connection that waits for it ends.
                 self.waiting.remove(&Woken::Server(number));
                 self.claims
-                    .retain(|session, its| *session != number && its.waiting.number != number);
+                    .retain(|(session, _), its| *session != number && its.waiting.number != number);
                 // Whoever tests it hears that from the end of the reply.
                 self.tests.remove(&number);
-                if let Some((woken, mailbox)) = self.told.remove(&number)
+                if let Some(told) = self.told.remove(&number)
                     && is_unheard
                 {
-                    self.woken.remove(&woken);
-                    if let Err(error) = self.store.unheard(&mailbox).await {
+                    self.woken.remove(&told.woken);
+                    if told.unsaid.is_none()
+                        && let Err(error) = self.store.unheard(&told.mailbox).await
+                    {
                         log(&error.to_string());
                     }
                     self.wake().await;
@@ -530,18 +558,15 @@ impl Node {
         peer: Peer,
         session: i32,
         conversation: Option<String>,
-        reply: oneshot::Sender<Reply>,
+        waiting: Waiting,
     ) {
         let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
-            let _ = reply.send(Reply::Failed(NOT_ITS_SESSION.into()));
+            let _ = waiting.reply.send(Reply::Failed(NOT_ITS_SESSION.into()));
             return;
         };
-        self.reported(process);
-        let number = peer.number;
-        // Who asks again has heard the last answer.
-        self.told.remove(&number);
+        self.reported(process, true);
         let hook = Woken::Hook(process);
-        if let Some(old) = self.waiting.insert(hook, Waiting { number, reply }) {
+        if let Some(old) = self.waiting.insert(hook, waiting) {
             let _ = old.reply.send(Reply::Replaced);
         }
         let conversation = conversation.filter(|it| is_conversation(it));
@@ -565,9 +590,12 @@ impl Node {
             return;
         };
         let session = Woken::Server(session);
-        // Who asks again has heard the last answer.
-        self.told.remove(&number);
-        if let Some(old) = self.waiting.insert(session, Waiting { number, reply }) {
+        let waiting = Waiting {
+            number,
+            reply,
+            says_heard: true,
+        };
+        if let Some(old) = self.waiting.insert(session, waiting) {
             let _ = old.reply.send(Reply::Replaced);
         }
         // Not everybody who waits: after a start of the node, every session asks.
@@ -606,25 +634,27 @@ impl Node {
             return;
         }
         let claim = Claim {
-            why,
             since: (self.hook_clock)(),
             waiting: Waiting {
                 number: peer.number,
                 reply,
+                // It is told of no mail.
+                says_heard: false,
             },
         };
-        if let Some(old) = self.claims.insert(session, claim) {
+        if let Some(old) = self.claims.insert((session, why), claim) {
             let _ = old.waiting.reply.send(Reply::Replaced);
         }
     }
 
-    /// A hook of this process has said something: they run there.
-    fn reported(&mut self, process: Process) {
+    /// A hook of this process has said something: they run there. One that `waits` shows too that whoever turned waking
+    /// off has turned it on again.
+    fn reported(&mut self, process: Process, waits: bool) {
         self.hooked.insert(process);
         let sessions = &self.sessions;
-        let is_answered = |session: &u64, claim: &mut Claim| {
+        let is_answered = |(session, why): &(u64, Unwoken), _: &mut Claim| {
             let its = sessions.get(session).and_then(|its| its.process);
-            claim.why == Unwoken::NoHook && its == Some(process)
+            its == Some(process) && (waits || *why == Unwoken::NoHook)
         };
         for (_, claim) in self.claims.extract_if(is_answered) {
             let _ = claim.waiting.reply.send(Reply::Noted);
@@ -646,16 +676,19 @@ impl Node {
         let claims = self
             .claims
             .iter()
-            .filter(|(session, claim)| match claim.why {
+            .filter(|((session, why), claim)| match why {
                 Unwoken::NoHook => {
-                    self.would_know_its_hooks(session) && now.duration_since(claim.since) >= NO_HOOK
+                    // The extension knows better why.
+                    !self.claims.contains_key(&(*session, Unwoken::Extension))
+                        && self.would_know_its_hooks(session)
+                        && now.duration_since(claim.since) >= NO_HOOK
                 }
                 Unwoken::Extension => true,
             });
-        let named = claims.filter_map(|(session, claim)| {
+        let named = claims.filter_map(|((session, why), _)| {
             let mailbox = &self.sessions.get(session)?.mailbox;
             // Something waits to wake it after all.
-            (self.presence(mailbox) == Presence::Running).then(|| (mailbox.clone(), claim.why))
+            (self.presence(mailbox) == Presence::Running).then(|| (mailbox.clone(), *why))
         });
         let mut named: Vec<_> = named.collect();
         named.sort_by(|(one, _), (other, _)| one.cmp(other));
@@ -752,7 +785,7 @@ impl Node {
             session.mailbox = to.clone();
         }
         // If it is not heard, that is about the mail in the new one.
-        let told = self.told.values_mut().map(|(_, mailbox)| mailbox);
+        let told = self.told.values_mut().map(|told| &mut told.mailbox);
         for mailbox in told.filter(|mailbox| *mailbox == from) {
             mailbox.clone_from(to);
         }
@@ -844,20 +877,44 @@ impl Node {
         }
     }
 
+    /// This connection has heard what it was told, so nobody is told that again.
+    async fn has_heard(&mut self, number: u64) {
+        if let Some(told) = self.told.remove(&number)
+            && let Some(told) = told.unsaid
+        {
+            if let Err(error) = self.store.heard(&told).await {
+                log(&error.to_string());
+            }
+            // What came meanwhile.
+            self.wake().await;
+        }
+    }
+
     async fn wake_one(&mut self, woken: Woken) {
         let Some(mailbox) = self.mailbox_of(woken).cloned() else {
             return;
         };
+        // One at a time: whoever is being told says whether that was heard, or goes, and then the others are asked again.
+        let now = Instant::now();
+        let told = self.told.values_mut();
+        let holds = told.filter(|told| told.unsaid.is_some() && told.mailbox == mailbox);
+        let until = holds.map(|told| *told.gives_way.get_or_insert(now + SILENT));
+        if let Some(until) = until.max().filter(|until| *until > now) {
+            self.wake_by(until);
+            return;
+        }
         if let Some(last) = self.woken.get(&woken)
             && last.elapsed() < WAKE_GAP
         {
-            let at = *last + WAKE_GAP;
-            self.wake_at = Some(self.wake_at.map_or(at, |other| other.min(at)));
+            self.wake_by(*last + WAKE_GAP);
             return;
         }
-        let from = self.store.announce(&mailbox).await;
-        let from = match self.named(from).await {
-            Ok(from) => from,
+        let says_heard = self
+            .waiting
+            .get(&woken)
+            .is_some_and(|waiting| waiting.says_heard);
+        let (from, unsaid) = match self.news(&mailbox, says_heard).await {
+            Ok(news) => news,
             Err(error) => {
                 log(&error.to_string());
                 return;
@@ -867,7 +924,13 @@ impl Node {
             && let Some(waiting) = self.waiting.remove(&woken)
         {
             self.woken.insert(woken, Instant::now());
-            self.told.insert(waiting.number, (woken, mailbox));
+            let told = Waked {
+                woken,
+                mailbox,
+                unsaid,
+                gives_way: None,
+            };
+            self.told.insert(waiting.number, told);
             let _ = waiting.reply.send(Reply::Unread(Unread {
                 from,
                 ..Unread::default()
@@ -875,12 +938,29 @@ impl Node {
         }
     }
 
+    /// Looks again then, or before.
+    fn wake_by(&mut self, at: Instant) {
+        self.wake_at = Some(self.wake_at.map_or(at, |other| other.min(at)));
+    }
+
+    /// Whose mail there is to tell. For who says `Heard` it is told only then; else it is from now on.
+    async fn news(
+        &mut self,
+        mailbox: &SessionName,
+        says_heard: bool,
+    ) -> Result<(Vec<(String, usize)>, Option<Told>), StoreError> {
+        let (from, unsaid) = match says_heard {
+            true => {
+                let (from, told) = self.store.news(mailbox).await?;
+                (from, Some(told))
+            }
+            false => (self.store.announce(mailbox).await?, None),
+        };
+        Ok((self.named(from).await?, unsaid))
+    }
+
     /// Senders as a hook names them: by the label of their machine, if it is another one.
-    async fn named(
-        &self,
-        senders: Result<Vec<Sender>, StoreError>,
-    ) -> Result<Vec<(String, usize)>, StoreError> {
-        let senders = senders?;
+    async fn named(&self, senders: Vec<Sender>) -> Result<Vec<(String, usize)>, StoreError> {
         let own = self.key.machine_key();
         let paired = match senders.iter().any(|it| it.machine != own) {
             true => self.store.machines().await?,
@@ -911,12 +991,19 @@ impl Node {
 
     async fn answer(&mut self, peer: Peer, request: Request) -> Result<Reply, StoreError> {
         let number = peer.number;
+        if let Request::Runs { session } = request {
+            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+                return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
+            };
+            self.reported(process, false);
+            return Ok(Reply::Noted);
+        }
         if let Request::Unread { session } = request {
             let process = peer.pid.and_then(|pid| Process::above(session, pid));
             let Some(process) = process else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process);
+            self.reported(process, false);
             let Some(mailbox) = self.mailbox(process).cloned() else {
                 return Ok(Reply::Unread(Unread::default()));
             };
@@ -925,7 +1012,7 @@ impl Node {
                 .not_named_yet(number, process, unread.pairings)
                 .into_iter();
             return Ok(Reply::Unread(Unread {
-                from: self.named(Ok(unread.from)).await?,
+                from: self.named(unread.from).await?,
                 notices: unread.notices,
                 listed: unread.listed,
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
@@ -937,7 +1024,7 @@ impl Node {
             let Some(process) = process else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process);
+            self.reported(process, false);
             return Ok(Reply::Titled(self.titled(process, &title).await?));
         }
         if let Request::IsBack = request {
@@ -1084,7 +1171,7 @@ impl Node {
                 // If its server waits for mail, it hears of none any more: the mail there is the new owner's.
                 for (number, _) in ended {
                     self.ended.insert(number);
-                    self.claims.remove(&number);
+                    self.claims.retain(|(session, _), _| *session != number);
                 }
                 held.retain(|name| name != left);
             }
@@ -1122,6 +1209,7 @@ impl Node {
             | Request::WaitForMail
             | Request::NothingWakes(_)
             | Request::Unread { .. }
+            | Request::Runs { .. }
             | Request::Titled { .. }
             | Request::IsBack
             | Request::Status
