@@ -27,7 +27,8 @@ pub struct Script {
 }
 
 /// Each text that a bark has written into one file, the one of now first. When it changes, the old one goes to the end
-/// of the list: a bark that did not know it any more would leave its own file behind, and take it for somebody else's.
+/// of the list: a bark that did not know it any more would leave its own file behind, and take it for somebody else's. One
+/// that went out with a release stays there word for word, so take it from the tag, not from the branch that you began on.
 pub struct Texts(pub &'static [&'static str]);
 
 impl Texts {

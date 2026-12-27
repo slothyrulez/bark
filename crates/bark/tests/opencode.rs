@@ -155,6 +155,11 @@ impl Session {
         name.unwrap_or_else(|| panic!("{who}")).into()
     }
 
+    /// One that bark did not start.
+    fn has_a_turn(&mut self) {
+        self.write(&json!({"wait": false, "turn": true}));
+    }
+
     fn waits(&mut self, waits: bool) {
         self.write(&json!({"wait": waits}));
     }
@@ -507,7 +512,7 @@ fn a_line_that_is_not_taken_is_tried_three_times_over_all_that_wait() {
     api.send("SECRET");
     session.is_silent(Duration::from_secs(2));
     // A turn that bark did not start begins it anew.
-    session.waits(false);
+    session.has_a_turn();
     session.waits(true);
     let line = session.line();
     let two = LINE.replace("1 new from session api", "2 new from session api (2)");
@@ -530,10 +535,26 @@ fn a_turn_of_the_user_after_a_line_that_failed_begins_the_count_anew() {
     for _ in 0..4 {
         let mail = session.mail();
         session.write(&json!({"told": mail, "failed": true}));
-        session.waits(false);
+        session.has_a_turn();
         session.waits(true);
     }
     session.mail();
+}
+
+/// As when no window shows the session for a moment. That happens with nobody there, and must cost no turn.
+#[test]
+fn a_session_that_may_not_be_woken_for_a_while_keeps_its_count() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    api.send("SECRET");
+    session.waits(true);
+    let mail = session.mail();
+    session.write(&json!({"told": mail, "failed": true}));
+    session.waits(false);
+    session.waits(true);
+    session.is_silent(Duration::from_secs(3));
 }
 
 /// A busy computer, or a disk that hangs: the session has each line, and the node hears so only a while later. No word is lost

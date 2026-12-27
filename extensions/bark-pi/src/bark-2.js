@@ -45,6 +45,15 @@ export default function (pi) {
     waiter = undefined;
   };
 
+  const isIdle = () => {
+    try {
+      return ctx.isIdle();
+    } catch {
+      // The session is over.
+      return false;
+    }
+  };
+
   const later = () => {
     end();
     timer = setTimeout(wait, PAUSE);
@@ -58,8 +67,9 @@ export default function (pi) {
         timer = setTimeout(tell, LOOK, line);
         return;
       }
-      unsure += 1;
       pi.sendMessage({ customType: "bark", content: line, display: true }, { triggerTurn: true });
+      // Only now: a line that pi refuses is no turn.
+      unsure += 1;
       waiter.stdin.write("taken\n");
     } catch {
       later();
@@ -84,8 +94,13 @@ export default function (pi) {
       });
       const ended = (code) => {
         // Only when bark knows it. The window may be in a turn by then.
+        const wasUnsure = unsure > 0;
         if (code === 0) unsure = 0;
-        if (own !== waiter) return;
+        if (own !== waiter) {
+          // A slow node says so late, when bark pauses already or has given up.
+          if (code === 0 && wasUnsure && !waiter && isIdle()) wait();
+          return;
+        }
         if (code === OFF) end();
         else later();
       };
@@ -128,8 +143,10 @@ export default function (pi) {
     end();
     timer = setTimeout(wait, FIRST);
   });
-  pi.on("input", (_event, now) => {
+  pi.on("input", (event, now) => {
     if (now.isIdle()) typed = Date.now();
+    // Somebody is there, so bark begins anew. An extension that sends a prompt is nobody.
+    if (event.source === "interactive") unsure = 0;
   });
   // While it works nobody waits: what comes then is told when the turn has ended.
   pi.on("agent_start", () => {

@@ -320,7 +320,8 @@ a session that it will not wake: then others hear at once that nothing wakes it,
 |---|---|
 | `{"call":7,"tool":"inbox","input":{}}` | The session calls this tool of bark. The numbers are the plugin's, each once |
 | `{"cancel":7}` | The session does not want that any more. No answer comes then, or one that is too late |
-| `{"wait":true}` | The session is idle and may be woken. `false`: a turn has begun |
+| `{"wait":true}` | The session is idle and may be woken. `false`: not now, for whatever reason |
+| `{"wait":false,"turn":true}` | A turn has begun that bark did not start |
 | `{"told":3}` | The session has line 3. Only then the mail counts as told |
 | `{"told":3,"failed":true}` | The session could not be given that line |
 
@@ -334,12 +335,14 @@ a session that it will not wake: then others hear at once that nothing wakes it,
 - **Say `told` before the next `{"wait":true}`,** also when the turn was over sooner. After that it counts for nothing, and the same mail
   comes again.
 - **After a `failed` the same mail comes again only after a minute, and after the third no more:** each time may have been a turn that
-  somebody pays for. Then nothing wakes the session, and others hear so, until `{"wait":false}` says that it has a turn that bark did
+  somebody pays for. Then nothing wakes the session, and others hear so, until `"turn":true` says that it has a turn that bark did
   not start. No mail is lost by that, and none counts as told.
 - **`session` starts `bark-<agent> wait`** for that, with `--session PID`, `--conversation ID` and `--gave-up`: `bark_client::waits` does
   all of it.
-- **Say `{"wait":false}` at the begin of each turn that bark did not start,** also when nothing waits, as in the minute after a `failed`:
-  the count begins anew with it. Never say it for a turn that came from a line, or may have: then the count would never end.
+- **Say `{"wait":false,"turn":true}` at the begin of each turn that bark did not start,** also when nothing waits, as in the minute
+  after a `failed`: the count begins anew with it. Leave `turn` out for a turn that came from a line, or may have, and when there is
+  no turn, as when no window shows the session any more. Else the count would begin anew with nobody there, and never end. The plugin
+  for OpenCode cannot tell who began a turn, so it says it of each one that begins while it waits.
 - **`{"wait":true}` straight after a line, without a word about that,** counts as a `failed`.
 - **Start the same session again only when its last process has ended.** With both alive the second one gets another mailbox, and mail
   that comes there stays there.

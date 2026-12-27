@@ -146,6 +146,9 @@ async fn hears(
         let cancel = json!({"jsonrpc": "2.0", "method": method, "params": params});
         server.asks(&cancel).await?;
     } else if let Some(waits) = line.get("wait").and_then(Value::as_bool) {
+        if !waits && line.get("turn") == Some(&json!(true)) {
+            waker.begins_anew();
+        }
         waker.waits(waits);
     } else if let Some(mail) = number("told") {
         waker.told(mail, line.get("failed") != Some(&json!(true)));
@@ -420,15 +423,17 @@ impl Waker {
         }));
     }
 
+    /// The session has a turn that bark did not start. Nothing may have waited: it can come in the minute after a line that
+    /// failed.
+    fn begins_anew(&mut self) {
+        self.gave_up = false;
+        self.tries = Tries::default();
+    }
+
     fn waits(&mut self, is_wanted: bool) {
         if is_wanted && !self.is_wanted {
             self.starts = Instant::now();
             self.pause = AGAIN;
-        }
-        // A turn that bark did not start, also when nothing waited: it may come in the minute after a line that failed.
-        if !is_wanted {
-            self.gave_up = false;
-            self.tries = Tries::default();
         }
         self.is_wanted = is_wanted;
         // The plugin has taken that line, and does not say so. It may have become a turn, so it counts as one. When it has

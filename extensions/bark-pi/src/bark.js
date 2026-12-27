@@ -35,8 +35,6 @@ export default function (pi) {
   let ran = false;
   // The lines that pi has got since bark last said so.
   let unsure = 0;
-  // Whether the one that runs only says that bark wakes this window no more.
-  let gaveUp = false;
   // When somebody sent a prompt of which no turn has come yet, or may have.
   let typed = 0;
   // Ends the look at the keys.
@@ -88,8 +86,7 @@ export default function (pi) {
       const program = existsSync(beside(BARK)) ? beside(BARK) : beside(realpathSync(BARK));
       const args = ["--bark", BARK, "wait", "--session", String(process.pid)];
       if (id) args.push("--conversation", id);
-      gaveUp = unsure >= MOST;
-      if (gaveUp) args.push("--gave-up");
+      if (unsure >= MOST) args.push("--gave-up");
       const own = spawn(program, args, { stdio: ["pipe", "pipe", "ignore"] });
       waiter = own;
       ran = true;
@@ -99,11 +96,11 @@ export default function (pi) {
       });
       const ended = (code) => {
         // Only when bark knows it. The window may be in a turn by then.
-        const wasUnsure = unsure > 0;
+        const was = unsure;
         if (code === 0) unsure = 0;
         if (own !== waiter) {
-          // A slow node says so late, when bark pauses already or has given up.
-          if (code === 0 && wasUnsure && (!waiter || gaveUp) && isIdle()) wait();
+          // A slow node says so late, when bark pauses already, or tells it that it gave up.
+          if (code === 0 && (was >= MOST || (was && !waiter)) && isIdle()) wait();
           return;
         }
         if (code === OFF) end();
@@ -168,7 +165,10 @@ export default function (pi) {
   pi.on("input", (event, now) => {
     if (now.isIdle()) typed = Date.now();
     // Somebody is there, so bark begins anew. An extension that sends a prompt is nobody.
-    if (event.source === "interactive") unsure = 0;
+    if (event.source !== "interactive") return;
+    // Maybe no turn comes of it, such as when the model has no key.
+    if (unsure >= MOST && now.isIdle()) later();
+    unsure = 0;
   });
   // While it works nobody waits: what comes then is told when the turn has ended.
   pi.on("agent_start", () => {
