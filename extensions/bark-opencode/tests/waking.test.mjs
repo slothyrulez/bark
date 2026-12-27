@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { pause, until, within } from "./opencode.mjs";
 
-const { deepEqual, equal } = assert;
+const { deepEqual, equal, rejects } = assert;
 const later = () => pause(120);
 
 const shown = async (opencode, more) => {
@@ -127,6 +127,34 @@ test("a window that shows a subagent shows its root", within(async (opencode) =>
   opencode.mail("bark: 1 new");
   await until("told", () => opencode.told.length);
   equal(opencode.told[0].sessionID, "ses_a");
+}, OPEN));
+
+// Else `bark-opencode session` would take the line for one without an answer, and say the same mail again: another turn.
+test("bark hears of a line before it waits again, also when the turn was faster than the answer of OpenCode", within(async (opencode) => {
+  await shown(opencode);
+  let takes;
+  opencode.takes = new Promise((ready) => { takes = ready; });
+  opencode.mail("bark: 1 new");
+  await until("told", () => opencode.told.length);
+  opencode.begins("ses_a");
+  opencode.settles("ses_a");
+  await pause(450);
+  takes();
+  await until("waits again", () => opencode.got("wait").length === 2);
+  deepEqual(opencode.got(), [{ wait: true }, { told: 1 }, { wait: true }]);
+}, OPEN));
+
+test("a process that was started meanwhile hears nothing of a line of the one before it", within(async (opencode) => {
+  const web = await shown(opencode);
+  let takes;
+  opencode.takes = new Promise((ready) => { takes = ready; });
+  opencode.mail("bark: 1 new");
+  await until("told", () => opencode.told.length);
+  await rejects(web.call("rename", "ses_a"));
+  await until("another one", () => opencode.started().length === 2);
+  takes();
+  await until("waits again", () => opencode.got("wait").length === 2);
+  equal(opencode.got("taken").length, 0);
 }, OPEN));
 
 test("when OpenCode does not take the line bark is not told so, and tries again later", within(async (opencode) => {

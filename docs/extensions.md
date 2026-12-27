@@ -331,6 +331,8 @@ a session that it will not wake: then others hear at once that nothing wakes it,
 | `{"off":true}` | Its user has turned waking off. Nothing waits until the next `{"wait":true}` after a `false` |
 
 - **Mail that crosses with `{"wait":false}` needs no answer.** The next wait gets it again.
+- **Say `told` before the next `{"wait":true}`,** also when the turn was over sooner. After that it counts for nothing, and the same mail
+  comes again.
 - **After a `failed` the same mail comes again only after a minute, and after the third it counts as told.** Each time may have been a turn
   that somebody pays for.
 - **When `session` ends by itself**, nobody knows whether the calls without an answer were done. Say so to the agent, and start it again,

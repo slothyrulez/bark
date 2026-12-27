@@ -424,18 +424,19 @@ fn a_line_that_is_not_taken_is_tried_three_times_over_all_that_wait() {
     let mut last: Option<Instant> = None;
     for _ in 0..3 {
         session.waits(true);
-        if let Some(last) = last {
+        let mail = if let Some(last) = last {
             // The one that waits now is killed, and another one takes its place.
             poll_until("one waits", || session.waiter().is_some());
             kill_process(session.waiter().unwrap(), Signal::KILL).unwrap();
             let mail = session.mail_within(MINUTE + LIMIT);
             assert!(last.elapsed() >= MINUTE, "{:?}", last.elapsed());
-            session.write(&json!({"told": mail, "failed": true}));
+            mail
         } else {
-            let mail = session.mail();
-            session.write(&json!({"told": mail, "failed": true}));
-        }
+            session.mail()
+        };
+        // Before the answer: the minute begins when that is read, which may be at once.
         last = Some(Instant::now());
+        session.write(&json!({"told": mail, "failed": true}));
     }
     // It counts as told now, so only the next one starts a turn, and at once.
     session.waits(true);
@@ -454,8 +455,8 @@ fn the_count_goes_on_when_the_node_was_started_again() {
     api.send("SECRET");
     session.waits(true);
     let mail = session.mail();
-    session.write(&json!({"told": mail, "failed": true}));
     let last = Instant::now();
+    session.write(&json!({"told": mail, "failed": true}));
     user.place.kill();
     session.waits(true);
     session.mail_within(MINUTE + LIMIT);
@@ -474,8 +475,8 @@ fn mail_of_which_the_node_did_not_hear_that_it_was_told_comes_again_only_after_a
     session.waits(true);
     let mail = session.mail();
     user.place.kill();
-    session.write(&json!({"told": mail}));
     let last = Instant::now();
+    session.write(&json!({"told": mail}));
     session.waits(true);
     let mail = session.mail_within(MINUTE + LIMIT);
     assert!(last.elapsed() >= MINUTE, "{:?}", last.elapsed());

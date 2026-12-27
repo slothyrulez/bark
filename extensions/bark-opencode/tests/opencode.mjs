@@ -86,6 +86,7 @@ export class OpenCode {
   rules = [];
   rulesCome = Promise.resolve();
   breaks = false;
+  takes = Promise.resolve();
   streams = new Set();
   copies = [];
 
@@ -200,6 +201,7 @@ export class OpenCode {
         synthetic: async (it) => {
           if (this.breaks) throw new Error("breaks");
           this.told.push(it);
+          await this.takes;
         },
       },
       agent: {

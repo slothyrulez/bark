@@ -122,12 +122,17 @@ export default {
       if (!its.waits) return;
       its.waits = false;
       its.told = Date.now();
+      // The process may be another one by the time OpenCode answers, and that knows nothing of this line.
+      const { child } = its;
+      its.tells = child;
+      const answer = { told: mail };
       try {
         await ctx.session.synthetic({ sessionID: its.id, text: line, description: "bark: mail", delivery: "queue" });
-        write(its, { told: mail });
       } catch {
-        write(its, { told: mail, failed: true });
+        answer.failed = true;
       }
+      if (child === its.child) write(its, answer);
+      if (its.tells === child) its.tells = undefined;
     };
 
     const differs = (its) => {
@@ -254,7 +259,8 @@ export default {
         }
         if (!its.child && shown.has(its.id) && Date.now() - (its.started ?? 0) > PAUSE) start(its, true);
         const waits = isWoken(its, shown) && !its.isBusy && !its.isOff && Date.now() - its.told > PAUSE;
-        if (!its.child || waits === its.waits) continue;
+        // Not before it has heard of its last line, also when that turn is over: it would say the same mail again.
+        if (!its.child || its.tells === its.child || waits === its.waits) continue;
         if (waits && !(await mayRead(its).catch(() => true))) continue;
         // A turn may have begun meanwhile, or the process ended.
         if (waits && (its.isBusy || !its.child)) continue;
