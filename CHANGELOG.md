@@ -31,6 +31,8 @@ wait.
   arrow, or when bark starts again
 - A message to everybody reaches all paired machines. One that is in no hurry wakes nobody. And an agent can ask what became of
   a message that it sent
+- bark says when nothing can wake a session: to you, and to whoever writes to it. And an agent sees with an answer how its question
+  began
 - On Linux, bark can run as a service: then messages arrive before you open an agent
 - A computer that is only slow is not taken for a broken bark any more
 - GitHub builds the archives and signs from which commit they are. You can [check that](docs/install.md#a-ready-made-bark)
