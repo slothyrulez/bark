@@ -554,11 +554,9 @@ fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
     one.end();
     two.end();
     // Other programs can tell whose mailbox it is while nobody is there.
-    let mut status = Command::new(BARK);
-    status.args(["status", "--json"]).envs(place.environment());
-    let status: Value = serde_json::from_slice(&process::run(&mut status).stdout).unwrap();
-    let mailboxes = status["mailboxes"].as_array().unwrap().iter();
+    let mailboxes = mailboxes(&place);
     let had: Vec<_> = mailboxes
+        .iter()
         .map(|it| (&it["name"], it.get("session")))
         .collect();
     let (one, two) = (json!("one"), json!("cleared"));
@@ -577,14 +575,19 @@ fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
     assert_eq!(one.name(), "web");
 }
 
-/// The mailboxes whose session runs, each with its conversation, as other programs see it.
-fn running(place: &Place) -> Vec<(String, Option<String>)> {
+/// As other programs see them.
+fn mailboxes(place: &Place) -> Vec<Value> {
     let mut status = Command::new(BARK);
     status.args(["status", "--json"]).envs(place.environment());
     let status: Value = serde_json::from_slice(&process::run(&mut status).stdout).unwrap();
+    status["mailboxes"].as_array().unwrap().clone()
+}
+
+/// The mailboxes whose session runs, each with its conversation.
+fn running(place: &Place) -> Vec<(String, Option<String>)> {
     let text = |value: &Value| value.as_str().map(str::to_owned);
-    let mailboxes = status["mailboxes"].as_array().unwrap().iter();
-    mailboxes
+    mailboxes(place)
+        .iter()
         .filter(|it| it["state"] != "away")
         .map(|it| (text(&it["name"]).unwrap(), text(&it["session"])))
         .collect()
@@ -597,11 +600,27 @@ fn has_now(place: &Place, name: &str, conversation: &str) {
         .spawn()
         .unwrap();
     let expected = (name.to_owned(), Some(conversation.to_owned()));
+    // The server may have said the same before. The hook has been heard when it waits, or was told of mail.
+    let mut told = None;
     poll_until("the node knows the conversation", || {
-        running(place).contains(&expected)
+        told = waits.try_wait().unwrap();
+        running(place).contains(&expected) && (told.is_some() || is_listening(place, name))
     });
+    if let Some(told) = told {
+        return assert_eq!(told.code(), Some(2), "there is mail");
+    }
     waits.kill().unwrap();
     waits.wait().unwrap();
+    // Or the next one would seem to wait already.
+    poll_until("the node knows that the hook is gone", || {
+        !is_listening(place, name)
+    });
+}
+
+fn is_listening(place: &Place, name: &str) -> bool {
+    let mailboxes = mailboxes(place);
+    let mut its = mailboxes.iter().filter(|it| it["name"] == name);
+    its.any(|it| it["state"] == "listening")
 }
 
 /// Its server says what it was started with, and in the middle of a turn no hook waits that knows better. Whoever
