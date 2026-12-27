@@ -614,10 +614,10 @@ When there is mail it prints one line: from which sessions, and nothing of a mes
 line, which bark's file says by writing `taken` to its input. Before that it ends when the input closes, so also when pi is killed.
 After it, it waits up to a minute for the node to say that it knows, and no longer than pi runs.
 
-It ends with 0 when the node knows that pi has the line. With 1 it does not: nobody was told, or the word was lost, and the next one
-prints the same mail again.
+It ends with 0 when the node knows that pi has the line. With 1 there was no mail before it was ended, or no word from the node within
+that minute. The next one prints all mail of which the node does not know that pi has it.
 
-- `--gave-up` is for after three such words in a row. It waits for no mail, and tells the node that nothing wakes the window any
+- `--gave-up` is for after three lines in a row without that word. It waits for no mail, and tells the node that nothing wakes the window any
   more, for as long as that is idle. A prompt of the user begins anew, and so does `/new` or `/reload`
 
 While pi works, none waits for mail. When pi was started with a prompt, one tells the node that it is there, and ends. When bark's
