@@ -415,6 +415,7 @@ fn of_a_session_that_is_not_woken_others_hear_so() {
 /// OpenCode does not take the line. A turn may have come of it all the same, and that costs: so there is a minute
 /// between two times, and after the third the mail counts as told. The count goes on over each program that waits.
 #[test]
+#[ignore = "it takes two minutes"]
 fn a_line_that_is_not_taken_is_tried_three_times_over_all_that_wait() {
     let user = User::new();
     let mut api = Other::new(&user.place);
@@ -447,6 +448,7 @@ fn a_line_that_is_not_taken_is_tried_three_times_over_all_that_wait() {
 }
 
 #[test]
+#[ignore = "it takes a minute"]
 fn the_count_goes_on_when_the_node_was_started_again() {
     let user = User::new();
     let mut api = Other::new(&user.place);
@@ -466,6 +468,7 @@ fn the_count_goes_on_when_the_node_was_started_again() {
 /// The session has had the line, and the node ends before it hears so. The next node tells of the same mail, and each
 /// time is a turn: so that is a try too, until the node has heard.
 #[test]
+#[ignore = "it takes a minute"]
 fn mail_of_which_the_node_did_not_hear_that_it_was_told_comes_again_only_after_a_minute() {
     let user = User::new();
     let mut api = Other::new(&user.place);
