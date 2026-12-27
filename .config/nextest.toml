@@ -4,10 +4,10 @@
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 # Some of these wait for the minute after which bark asks an extension again, and
-# on a very busy computer for a second one.
+# on a very busy computer for a second one. One that is started by hand alone takes twelve.
 [[profile.default.overrides]]
 filter = "package(bark) & binary(wake)"
-slow-timeout = { period = "60s", terminate-after = 5 }
+slow-timeout = { period = "60s", terminate-after = 15 }
 
 # `make test-ci`: run everything and never retry, so a flaky test fails.
 # Loop it to hunt flakes: `for i in $(seq 20); do make test-ci || break; done`.

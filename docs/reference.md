@@ -298,8 +298,8 @@ Nothing that Codex prints is in it but the number of its version. Every part of 
 
 Tells a session of Codex that it has mail. bark starts it when mail comes; you do not need it. It ends with 3 when waking is
 turned off, and then does nothing. With 5 Codex did not take the line, as for a subagent, or did not answer in 8 seconds:
-`who` then says no longer that a message wakes that session. If the session uses no tool for a minute, bark tries once more.
-After that it asks again at most once a minute, and only if the session has used a tool since bark last asked.
+`who` then says no longer that a message wakes that session. bark tries again a minute later, three times in all, and stops as
+soon as the session has listed its inbox. After that it tries only once more for the same mail, if the session uses a tool later.
 
 - `--thread UUID` names the conversation, as Codex does in each call of a tool
 - `--ask` only says whether it would, and starts nothing
@@ -308,7 +308,7 @@ After that it asks again at most once a minute, and only if the session has used
 `codex queue` puts one line into the session, as if you had typed it. The line is always the same: that it is from bark, and to
 call `inbox`. No name and no text of a message is in it. In an idle session it starts a turn. In the middle of a turn it waits
 for the end of that. bark sends no second one before the session has listed its inbox, but in two cases there may be another
-line: when Codex kept the first one and did not answer in time, and when the session ended and was opened again.
+line or more: when Codex kept the first one and did not answer in time, and when the session ended and was opened again.
 
 **A message can start a turn that you do not see.** Codex keeps a session loaded for about a minute after its last turn, also
 when you have closed its window, and bark cannot tell the difference. Until then `who` says that a message wakes it, and one
