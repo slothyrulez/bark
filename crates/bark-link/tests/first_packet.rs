@@ -15,6 +15,18 @@ fn here() -> SocketAddr {
 /// QUIC sends it again after a second, so else nobody would see that it was lost.
 #[test]
 fn the_first_packet_is_sent_before_the_runtime_looks_at_its_sockets() {
+    // For the first link of a process, the system may have to read the program from the disk, in some 150 pieces. On a
+    // disk that is too hot that takes long, and it is not what this is about.
+    let first = until_the_first_packet();
+    let took = until_the_first_packet();
+    assert!(
+        took < Duration::from_millis(500),
+        "{took:?}, and {first:?} before that"
+    );
+}
+
+/// From when the link is open until the other side has the packet.
+fn until_the_first_packet() -> Duration {
     // It looks only after so many steps, or if it has nothing to do, and here it always has.
     let runtime = Builder::new_current_thread()
         .enable_all()
@@ -32,7 +44,7 @@ fn the_first_packet_is_sent_before_the_runtime_looks_at_its_sockets() {
         Instant::now()
     });
     // The future in `block_on` gets a turn only after such a look, so the link has its own task.
-    let took = runtime.block_on(async {
+    runtime.block_on(async {
         tokio::spawn(poll_fn(|context| {
             context.waker().wake_by_ref();
             Poll::<()>::Pending
@@ -47,6 +59,5 @@ fn the_first_packet_is_sent_before_the_runtime_looks_at_its_sockets() {
         let arrived = tokio::task::spawn_blocking(|| arrived.join().unwrap());
         let arrived = arrived.await.unwrap();
         arrived - when.await.unwrap()
-    });
-    assert!(took < Duration::from_millis(500), "{took:?}");
+    })
 }
