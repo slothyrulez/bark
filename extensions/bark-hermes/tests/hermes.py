@@ -208,7 +208,7 @@ class Hermes:
 class Turn:
     """A turn of a session. Hermes calls each hook and each tool in a thread, with the context of the turn."""
 
-    def __init__(self, hermes, session, *, root=None, surface="tui", cwd="web", first=True, child=False):
+    def __init__(self, hermes, session, *, root=None, surface="tui", cwd="web", first=True, child=False, text="a secret"):
         self.hermes, self.session, self.root = hermes, session, root or session
         hermes.turns += 1
         self.id = f"{session}:{hermes.turns}"
@@ -216,7 +216,7 @@ class Turn:
         self.context.run(_key.set, f"agent:main:{session}")
         self.context.run(_child.set, child)
         self.context.run(_turn.set, {"session": session, "surface": surface, "cwd": hermes.folder(cwd)})
-        self.first = first
+        self.first, self.text = first, text
 
     def _run(self, call):
         found = []
@@ -227,7 +227,7 @@ class Turn:
 
     def begin(self):
         hook = self.hermes.hooks["pre_llm_call"]
-        self._run(lambda: hook(session_id=self.session, turn_id=self.id, is_first_turn=self.first, user_message="a secret"))
+        self._run(lambda: hook(session_id=self.session, turn_id=self.id, is_first_turn=self.first, user_message=self.text))
         return self
 
     def call(self, tool, **input):

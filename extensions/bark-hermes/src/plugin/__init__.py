@@ -97,6 +97,8 @@ class Turn:
         self.context = contextvars.copy_context()
         self.key = get_session_env("HERMES_SESSION_KEY", "")
         self.surface = ctx.session_surface()
+        # Whether a line of bark's began it, or may have.
+        self.is_barks = False
         self.folder = ctx.session_cwd()
 
 
@@ -145,10 +147,12 @@ class Bark:
         # By the id of a session: its conversation, and the last turn of one whose conversation is not known yet.
         self.roots = {}
         self.unknown = {}
+        # The lines that Hermes has got from here. By them a turn is known that came from one: Hermes does not say so.
+        self.given = set()
 
     # What Hermes says.
 
-    def turn_begins(self, session_id="", turn_id="", is_first_turn=False, **_):
+    def turn_begins(self, session_id="", turn_id="", is_first_turn=False, user_message="", **_):
         from hermes_cli.plugin_session import in_delegated_child
 
         if in_delegated_child():
@@ -156,6 +160,7 @@ class Bark:
         turn = Turn(self.ctx, turn_id)
         is_seen = bool(self.ctx.session_viewers())
         with self.lock:
+            turn.is_barks = any(line in str(user_message) for line in self.given)
             # One that goes on may have been compressed. Hermes names its conversation with the first tool, or at the end.
             if is_first_turn:
                 self.roots.setdefault(session_id, session_id)
@@ -195,7 +200,8 @@ class Bark:
         its.turns.add(turn.id)
         # The turn that bark started has come.
         its.told = None
-        self._wait(its, False)
+        # Also when nothing waits: bark gives up on a session that does not take its lines, until it has a turn of another's.
+        self._wait(its, False, is_news=not turn.is_barks)
         return its
 
     def _conversation(self, id):
@@ -312,17 +318,18 @@ class Bark:
             its.waits = False
             its.tells = True
             its.told = time.monotonic()
-            key = its.turn.key
+            key, line = its.turn.key, str(said.get("line", ""))
+            self.given.add(line)
         try:
-            is_told = self.ctx.inject_message(str(said.get("line", "")), session_key=key)
+            is_told = self.ctx.inject_message(line, session_key=key)
         except Exception:
             is_told = False
         with self.lock:
             its.tells = False
             its.write(told=said["mail"], **({} if is_told else {"failed": True}))
 
-    def _wait(self, its, waits):
-        if its.child and its.waits != waits:
+    def _wait(self, its, waits, is_news=False):
+        if its.child and (its.waits != waits or is_news):
             its.waits = waits
             its.write(wait=waits)
 

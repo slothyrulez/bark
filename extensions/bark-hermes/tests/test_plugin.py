@@ -192,7 +192,7 @@ class Waking(unittest.TestCase):
     def test_mail_starts_a_turn_in_the_idle_conversation_and_bark_hears_of_it(self):
         with Hermes().load().ready() as hermes:
             self.idle(hermes)
-            until("the wait", lambda: hermes.got("wait"))
+            until("the wait", lambda: {"wait": True} in hermes.got("wait"))
             hermes.set("mail", "bark: mail")
             self.assertEqual(until("the word", lambda: hermes.got("told")), [{"told": 1}])
             self.assertEqual(hermes.injected, [("agent:main:a", "bark: mail")])
@@ -228,6 +228,27 @@ class Waking(unittest.TestCase):
                 until("the wake", lambda count=number: len(hermes.got("told")) == count)
                 hermes.turn("a").begin().end()
 
+    # bark counts how often a line has failed, and gives up. A turn that it did not start lets it begin anew.
+    def test_it_says_when_somebody_else_begins_a_turn_also_when_nothing_waits(self):
+        with Hermes(PAUSE=60).load().ready() as hermes:
+            hermes.accepts = False
+            self.idle(hermes)
+            hermes.set("mail", "bark: mail")
+            until("the word", lambda: hermes.got("told"))
+            hermes.turn("a").begin()
+            until("the word to stop", lambda: hermes.got("wait") == [{"wait": True}, {"wait": False}])
+
+    # Also when Hermes has said that it does not take the line, and when it comes with something else.
+    def test_it_does_not_say_so_of_a_turn_that_came_from_a_line(self):
+        for accepts, text in [(True, "bark: mail"), (False, "bark: mail"), (True, [{"text": "Two at once\n\nbark: mail"}])]:
+            with self.subTest(accepts=accepts, text=text), Hermes(PAUSE=60).load().ready() as hermes:
+                hermes.accepts = accepts
+                self.idle(hermes)
+                hermes.set("mail", "bark: mail")
+                until("the word", lambda its=hermes: its.got("told"))
+                hermes.turn("a", text=text).begin().call("who")
+                self.assertEqual(hermes.got("wait"), [{"wait": True}])
+
     def test_a_subagent_that_ends_does_not_end_the_turn(self):
         with Hermes().load().ready() as hermes:
             hermes.open("a")
@@ -242,7 +263,7 @@ class Waking(unittest.TestCase):
             turn = hermes.turn("a").begin()
             hermes.turn("child", root="a", first=False, child=True).begin().call("who")
             turn.end()
-            until("the wait", lambda: hermes.got("wait"))
+            until("the wait", lambda: {"wait": True} in hermes.got("wait"))
 
     def test_two_turns_at_once_have_to_end_both(self):
         with Hermes().load().ready() as hermes:
@@ -250,15 +271,15 @@ class Waking(unittest.TestCase):
             first, second = hermes.turn("a").begin(), hermes.turn("a").begin()
             second.end()
             later()
-            self.assertEqual(hermes.got("wait"), [])
+            self.assertNotIn({"wait": True}, hermes.got("wait"))
             first.end()
-            until("the wait", lambda: hermes.got("wait"))
+            until("the wait", lambda: {"wait": True} in hermes.got("wait"))
 
     def test_mail_that_crosses_with_the_word_to_stop_is_not_told(self):
         with Hermes().load().ready() as hermes:
             hermes.set("crosses")
             self.idle(hermes)
-            until("the wait", lambda: hermes.got("wait"))
+            until("the wait", lambda: {"wait": True} in hermes.got("wait"))
             hermes.turn("a").begin()
             until("the stop", lambda: {"wait": False} in hermes.got("wait"))
             later()
@@ -282,7 +303,7 @@ class Waking(unittest.TestCase):
         with Hermes().load().ready() as hermes:
 
             def meanwhile():
-                hermes.turn("a").begin().end()
+                hermes.turn("a", text="bark: mail").begin().end()
                 later(20)
 
             hermes.meanwhile = meanwhile
@@ -295,7 +316,7 @@ class Waking(unittest.TestCase):
     def test_one_that_nobody_looks_at_is_not_woken(self):
         with Hermes(KEPT=60).load().ready() as hermes:
             self.idle(hermes)
-            until("the wait", lambda: hermes.got("wait"))
+            until("the wait", lambda: {"wait": True} in hermes.got("wait"))
             hermes.open("a", viewers=0)
             until("the stop", lambda: hermes.got("wait")[-1] == {"wait": False})
             hermes.open("a")
@@ -305,7 +326,7 @@ class Waking(unittest.TestCase):
         with Hermes().load().ready() as hermes:
             hermes.set("off")
             self.idle(hermes)
-            until("the wait", lambda: hermes.got("wait"))
+            until("the wait", lambda: {"wait": True} in hermes.got("wait"))
             hermes.turn("a").begin().end()
             later(40)
             self.assertEqual(hermes.got("wait").count({"wait": True}), 1)
