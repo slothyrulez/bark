@@ -7,7 +7,10 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use bark_client::switch::{Switch, Waking};
-use bark_client::{CALL_INBOX, Folders, News, WAKE_OFF, Waited, says_that_it_runs, wait_for_news};
+use bark_client::{
+    CALL_INBOX, Folders, News, WAKE_OFF, Waited, says_that_it_gave_up, says_that_it_runs,
+    wait_for_news,
+};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::timeout;
 
@@ -23,11 +26,14 @@ const TAKEN: &str = "taken";
 /// It says one line, when there is mail for the session. It ends with 0 only when pi has the line and the node knows that.
 /// Else the next one says it again, and pi's file counts how often. It ends with 3 when waking is turned off, and then has
 /// told nobody.
+///
+/// When pi's file `gave_up`, it says no line, and tells the node so for as long as it runs.
 #[tokio::main(flavor = "current_thread")]
 pub async fn wait(
     bark: &Path,
     session: i32,
     conversation: Option<String>,
+    gave_up: bool,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     // Before all else: what pi says meanwhile is there then, also that it has gone.
     let mut pi = pi();
@@ -39,6 +45,14 @@ pub async fn wait(
     let _ = timeout(PATIENCE, says).await;
     if switch.stands() != Waking::On {
         return Ok(WAKE_OFF.into());
+    }
+    if gave_up {
+        tokio::select! {
+            () = gone(&mut pi) => {}
+            () = turned_off(&switch) => return Ok(WAKE_OFF.into()),
+            () = says_that_it_gave_up(&folders, bark, PATIENCE, session) => {}
+        }
+        return Ok(ExitCode::FAILURE);
     }
     let waited = tokio::select! {
         // When pi has gone already, this need not ask for mail. No mail depends on that: without `heard`, the next one
