@@ -1,10 +1,12 @@
 //! How often the store waits for the disk. Each time may take seconds on a slow one, and the node answers nobody
 //! meanwhile.
 
+use std::fs;
 use std::path::Path;
 use std::slice::from_ref;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use bark_proto::{Draft, MessageId, SessionName, SigningKey, Text, Verified};
 use bark_store::{Acked, Here, Limits, Part, Received, Sent, Store, StoreKey};
@@ -142,4 +144,65 @@ async fn what_a_session_asks_for_waits_for_the_disk_once() {
     store.deliver(&here()).await.unwrap();
     assert_eq!(syncs(), 0, "nothing waits");
     assert_eq!(store.check(&own).await.unwrap().broken, None);
+}
+
+/// The node does this every few minutes, also when nobody uses bark, and with sessions that are open for days.
+#[tokio::test]
+async fn a_sweep_that_finds_nothing_to_do_writes_nothing() {
+    static SYNCS: AtomicUsize = AtomicUsize::new(0);
+    const MOMENT: Duration = Duration::from_millis(1);
+    let folder = tempfile::tempdir().unwrap();
+    let time = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH + HOUR * 24 * 1000));
+    let (store, api, web) = store(folder.path()).await;
+    let its = time.clone();
+    let mut store = store.with_clock(move || *its.lock().unwrap());
+    let _counts = count(&SYNCS);
+    let syncs = || SYNCS.swap(0, Ordering::Relaxed);
+    let files = || ["bark.db", "bark.db-wal"].map(|name| fs::read(folder.path().join(name)));
+    let files = || files().map(Result::unwrap);
+
+    // The first one has to look at everything. It also corrects the times of the clock that was ahead before.
+    store.sweep().await.unwrap();
+    assert!(syncs() > 0);
+    for (what, later, writes) in [
+        ("at once", Duration::ZERO, false),
+        ("within the hour", HOUR - MOMENT, false),
+        (
+            "after an hour it notes that the sessions are open",
+            MOMENT,
+            true,
+        ),
+        ("again within the hour", HOUR - MOMENT, false),
+    ] {
+        *time.lock().unwrap() += later;
+        let before = files();
+        store.sweep().await.unwrap();
+        assert_eq!(syncs() > 0, writes, "{what}");
+        assert_eq!(files() != before, writes, "{what}");
+        assert_eq!(files()[1].len(), 0, "{what}: the log is empty");
+    }
+
+    // Somebody else ended a message since, so its text is still in the log.
+    let message = message("web", None);
+    let id = message.message().id;
+    let sent = store.send(&here(), None, from_ref(&message), HOUR).await;
+    sent.unwrap().delivered.unwrap();
+    assert_eq!(
+        syncs(),
+        2,
+        "the first one after a sweep begins the log anew, too"
+    );
+    let page = store.mailbox(&web, Part::ALL).await.unwrap();
+    assert_eq!(page.messages.len(), 1);
+    let ended = store.done_with(&here(), &web, &[id]).await.unwrap();
+    assert_eq!(ended.done, [Acked::Now]);
+    assert!(!files()[1].is_empty());
+    syncs();
+    store.sweep().await.unwrap();
+    assert_eq!(files()[1].len(), 0, "the log is empty");
+    assert!(syncs() > 0);
+    store.sweep().await.unwrap();
+    assert_eq!(syncs(), 0);
+    assert_eq!(store.sent(id).await.unwrap(), Some(Sent::Acked));
+    assert!(store.fate(&api, id).await.unwrap().is_some());
 }

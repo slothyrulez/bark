@@ -80,7 +80,9 @@ that, so there is no way back to 0.2.0.
 - **A message to everybody reaches the sessions on all paired machines.** `send` to `*` was for one machine only. It still wakes
   nobody, and says which machines it did not reach
 - **bark is quicker on a slow or busy disk.** A message between two sessions of one machine waited for the disk five times before
-  `send` answered, an answer to one six times, and an `ack` three times. Now each of them waits once
+  `send` answered, an answer to one six times, and an `ack` three times. Now each of them waits once, or twice
+  if it is the first after some minutes. And the node no longer writes every five minutes when there is nothing to tidy up. That a
+  session is open it notes once an hour
 - **A message to everybody never comes back as a notice.** If you ended a pairing, its sender got one for each session of that
   machine. A message to a name still gives one when it is refused or nobody reads it in time
 - **bark starts in agents that hide `XDG_RUNTIME_DIR` from it**, such as Codex. It did not start there, and Codex did not say so

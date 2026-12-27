@@ -7,9 +7,10 @@ use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing::{Event, Metadata, Subscriber};
 
-/// Turso says each time that it has its log synced: with a span of this name, from the part that has the log.
+/// Turso says so each time, with a span of this name, from the part that calls the system. Its other parts say it too,
+/// but not each of them.
 fn is_sync(it: &Metadata<'_>) -> bool {
-    it.is_span() && it.name() == "sync" && it.target() == "turso_core::storage::wal"
+    it.is_span() && it.name() == "sync" && it.target() == "turso_core::io::unix"
 }
 
 struct Counts(&'static AtomicUsize);
@@ -31,7 +32,7 @@ impl Subscriber for Counts {
     fn exit(&self, _: &Id) {}
 }
 
-/// Adds to `number` each time that a database of this thread syncs its log, for as long as what it returns is there.
+/// Adds to `number` each time that a database of this thread syncs one of its files, for as long as what it returns is there.
 #[must_use]
 pub fn count(number: &'static AtomicUsize) -> DefaultGuard {
     set_default(Counts(number))
