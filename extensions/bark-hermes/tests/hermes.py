@@ -123,11 +123,12 @@ class Hermes:
         until("the end of all processes", lambda: all(not _runs(it["pid"]) for it in self.lines() if "start" in it))
         shutil.rmtree(self.home)
 
-    def load(self, bark=None):
+    def load(self, bark=None, written=repr):
         """The plugin as Hermes loads it, with short times."""
-        text = PLUGIN.read_text().replace('"/the/path/of/bark"', repr(str(bark or self.home / "bin" / "bark")))
+        text = PLUGIN.read_text().replace('"/the/path/of/bark"', written(str(bark or self.home / "bin" / "bark")))
         text = re.sub(r"^([A-Z]+) = [\d_]+(?=  #|$)", lambda it: f"{it[1]} = {self.times[it[1]]}", text, flags=re.M)
-        file = self.home / "plugin.py"
+        file = self.home / "hermes" / "plugins" / "bark" / "__init__.py"
+        file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text)
         spec = importlib.util.spec_from_file_location("bark_plugin", file)
         self.plugin = importlib.util.module_from_spec(spec)

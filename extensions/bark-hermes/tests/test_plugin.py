@@ -1,8 +1,11 @@
 """bark's part in Hermes. Run with `python3 -m unittest discover -s tests`."""
 
 import json
+import os
+import shutil
 import time
 import unittest
+from unittest.mock import patch
 
 from hermes import Hermes, until
 
@@ -114,6 +117,22 @@ class Conversations(unittest.TestCase):
             self.assertEqual(hermes.turn("a2", root="a", first=False).begin().call("who"), "you are a")
             self.assertEqual(hermes.started(), ["a"])
 
+    # `setup` writes there whether bark may wake. The gateway names its folder in a variable, or follows a profile.
+    def test_bark_hears_in_which_folder_of_hermes_the_plugin_lies(self):
+        with patch.dict(os.environ, HERMES_HOME="/of/another/profile"), Hermes().load().ready() as hermes:
+            hermes.open("a")
+            hermes.turn("a").begin().call("who")
+            for start in (it["env"] for it in hermes.lines() if "start" in it):
+                self.assertEqual(start["HERMES_HOME"], str(hermes.home / "hermes"))
+
+    # `setup` writes a sign that a terminal would not show as JSON does, in two halves.
+    def test_it_finds_a_bark_whose_path_is_written_in_halves(self):
+        with Hermes() as hermes:
+            folder = hermes.folder("a\U000e0041b")
+            shutil.copy2(hermes.program, folder / "bark-hermes")
+            hermes.load(bark=folder / "bark", written=json.dumps)
+            hermes.ready()
+
     def test_keys_and_other_secrets_of_hermes_are_not_handed_on(self):
         import os
 
@@ -213,7 +232,7 @@ class Waking(unittest.TestCase):
             self.idle(hermes)
             until("the wait", lambda: hermes.got("wait") == [{"wait": True}])
             turn = hermes.turn("a").begin()
-            until("the stop", lambda: hermes.got("wait") == [{"wait": True}, {"wait": False}])
+            until("the stop", lambda: hermes.got("wait") == [{"wait": True}, {"wait": False, "turn": True}])
             hermes.set("mail", "bark: mail")
             later()
             self.assertEqual(hermes.injected, [])
@@ -236,7 +255,17 @@ class Waking(unittest.TestCase):
             hermes.set("mail", "bark: mail")
             until("the word", lambda: hermes.got("told"))
             hermes.turn("a").begin()
-            until("the word to stop", lambda: hermes.got("wait") == [{"wait": True}, {"wait": False}])
+            until("the word to stop", lambda: hermes.got("wait") == [{"wait": True}, {"wait": False, "turn": True}])
+
+    # It has waited again meanwhile, so it has to stop. But that turn is no reason to begin anew.
+    def test_of_a_turn_that_came_late_from_a_line_it_says_only_the_stop(self):
+        with Hermes().load().ready() as hermes:
+            hermes.accepts = False
+            self.idle(hermes)
+            hermes.set("mail", "bark: mail")
+            until("the next try", lambda: len(hermes.got("wait")) == 2)
+            hermes.turn("a", text="bark: mail").begin()
+            until("the stop", lambda: hermes.got("wait") == [{"wait": True}, {"wait": True}, {"wait": False}])
 
     # Also when Hermes has said that it does not take the line, and when it comes with something else.
     def test_it_does_not_say_so_of_a_turn_that_came_from_a_line(self):
@@ -281,7 +310,7 @@ class Waking(unittest.TestCase):
             self.idle(hermes)
             until("the wait", lambda: {"wait": True} in hermes.got("wait"))
             hermes.turn("a").begin()
-            until("the stop", lambda: {"wait": False} in hermes.got("wait"))
+            until("the stop", lambda: {"wait": False, "turn": True} in hermes.got("wait"))
             later()
             self.assertEqual((hermes.injected, hermes.got("told")), ([], []))
 

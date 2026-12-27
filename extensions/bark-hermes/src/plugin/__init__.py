@@ -17,7 +17,16 @@ import subprocess
 import threading
 import time
 
-BARK = "/the/path/of/bark"
+
+def _whole(text):
+    """Puts the two halves of a character together, as JSON may write one. Half of one alone is replaced: bark could not read
+    a line with that."""
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+BARK = _whole("/the/path/of/bark")
+# The folder of Hermes that this lies in, also when that is the one of a profile. `setup` keeps there whether bark may wake.
+HERMES = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Of the lines between this file and `bark-hermes`. Each side says it first.
 VERSION = 1
@@ -78,13 +87,11 @@ def _program():
 
 def _environment(**more):
     its = {name: value for name, value in os.environ.items() if name in HANDED_ON or name.startswith(HANDED_ON_ALL)}
-    return {**its, **more}
+    return {**its, "HERMES_HOME": HERMES, **more}
 
 
 def _line(its):
-    """A text of Hermes may hold half of a character that has two. bark could not read a line with that."""
-    text = json.dumps(its, ensure_ascii=False) + "\n"
-    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    return _whole(json.dumps(its, ensure_ascii=False) + "\n")
 
 
 class Turn:
@@ -201,7 +208,7 @@ class Bark:
         # The turn that bark started has come.
         its.told = None
         # Also when nothing waits: bark gives up on a session that does not take its lines, until it has a turn of another's.
-        self._wait(its, False, is_news=not turn.is_barks)
+        self._wait(its, False, is_turn=not turn.is_barks)
         return its
 
     def _conversation(self, id):
@@ -328,10 +335,10 @@ class Bark:
             its.tells = False
             its.write(told=said["mail"], **({} if is_told else {"failed": True}))
 
-    def _wait(self, its, waits, is_news=False):
-        if its.child and (its.waits != waits or is_news):
+    def _wait(self, its, waits, is_turn=False):
+        if its.child and (its.waits != waits or is_turn):
             its.waits = waits
-            its.write(wait=waits)
+            its.write(wait=waits, **({"turn": True} if is_turn else {}))
 
     # What it does by itself.
 
