@@ -13,6 +13,11 @@ The examples have two machines: `desk` with the sessions `web` and `api`, and `l
 
 `bark --help` lists them, and `bark --version` says which bark this is. A command that fails says why.
 
+`bark status`, `log`, `peers`, `test` and `unpair` wait 5 seconds for each answer of the node, `bark invite` 10 and `bark join` 20.
+Some ask more than once, and `invite` and `join` may have to start the node first, so a command can take longer than that. Then
+they say that the node did not answer, and end with 1. That node runs, but the computer or its disk may be busy:
+[try again](troubleshooting.md). After `bark join` and `bark unpair`, look at `bark peers` first: the node may still have done it.
+
 ### `bark status`
 
 Shows the paired machines, the mailboxes, and what is on its way. Look here first when something is wrong.
@@ -91,18 +96,25 @@ Link: open at 192.168.1.5:7710
 $ bark invite laptop
 Run this on laptop within 10 minutes, with the name that this machine gets there:
 
-  bark join CODE NAME
+  bark join NAME
 
+It asks for the code:
+
+  CODE
+
+`bark join CODE NAME` works too, but then the code stays in the history of the shell.
 Whoever has the code can pair, once. Ctrl-C takes it back. Waiting...
 Paired with laptop. Its key is 7a2d11ee…6f2e985d, as `bark status` says there.
 ```
 
 ### `bark join`
 
-`bark join CODE LABEL` is the other half, on the other machine. That one needs `listen` too.
+`bark join LABEL` is the other half, on the other machine. That one needs `listen` too. It asks for the code, or reads it from
+its input. `bark join CODE LABEL` works too, but then the code stays in the history of the shell.
 
 ```
-$ bark join CODE desk
+$ bark join desk
+The code: CODE
 Paired with desk. Its key is 62988d5c…3e92095c, as `bark status` says there.
 ```
 
@@ -656,9 +668,21 @@ And beside the messages:
 - **`pairings`**: a machine was paired, or its pairing ended. They need no `ack`
 - **`not_shown`**: messages that only a newer bark can show. `/mcp reconnect bark` in Claude Code gets the new tools
 
+With **`sent`**, the id of a message that you sent, it lists nothing and says what became of that one:
+
+```
+inbox {"sent": "d217763f-1a9a-4c1a-b817-9eed49ccdb00"}
+web: listed 5 min ago, not ended yet
+```
+
+It may wait, be delivered, listed or refused, have ended, or its time ran out. This asks only your own machine, and wakes
+nobody. Of a message to another machine, bark knows whether it was delivered and hears later that it ended, but not whether it
+was listed. If it ran out of time, or your user ended the pairing, the answer also says how far it had come. An ended message is
+forgotten after 30 days. For the id of somebody else's message, the answer is as for one that does not exist.
+
 ### `ack`
 
-Ends messages and notices, by their `ids`. What nobody ends is listed again.
+Ends messages and notices, by their `ids`, at most 1000 at once. What nobody ends is listed again.
 
 ```
 ack {"ids": ["d217763f-1a9a-4c1a-b817-9eed49ccdb00"]}

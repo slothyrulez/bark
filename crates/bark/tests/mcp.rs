@@ -12,9 +12,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use bark_node::{
-    Broadcast, Change, Client, Elsewhere, End, Machine, Missed, NOT_KNOWN, Notice, Notices,
-    Outcome, Page, PairingNews, Presence, Reason, Refusal, Renamed, Reply, Request, Sent, Status,
-    Step, Track, Unread, Waiting,
+    Broadcast, Change, Client, Elsewhere, End, Load, Machine, MachineKey, Missed, NOT_KNOWN,
+    Notice, Notices, Outcome, Page, PairingNews, Presence, Reason, Refusal, Renamed, Reply,
+    Request, Sent, Status, Step, Track, Unread, Waiting,
 };
 use bark_proto::{Draft, Message, MessageId, SigningKey, Text};
 use bark_testkit::process::{LIMIT, ended};
@@ -960,7 +960,8 @@ fn a_broadcast_says_who_gets_it_and_that_it_wakes_nobody() {
          The machine laptop has only just connected, so sessions there that are not named here may have \
          missed it.\n\
          A broadcast wakes nobody. The others hear of it at their user's next prompt, or when they \
-         call `inbox`. It ends after 24 hours at the latest, and you will not hear who read it.",
+         call `inbox`. It ends after 24 hours at the latest, and bark does not tell you on its own who read \
+         it.",
         ids[0], ids[1], ids[2]
     );
     assert_eq!(answer(&mut web), expected);
@@ -1801,6 +1802,313 @@ fn the_inbox_marks_only_a_message_that_was_sent_in_no_hurry() {
     assert_eq!(inbox["messages"][0]["no_hurry"], true, "{inbox}");
     let other = inbox["messages"][1].as_object().unwrap();
     assert!(!other.contains_key("no_hurry"), "{inbox}");
+}
+
+/// Whoever directs many sessions asks this instead of the session, which it would wake.
+#[test]
+fn the_inbox_says_what_became_of_a_message_that_the_session_sent() {
+    let place = Place::new();
+    let (mut api, mut web) = two(&place);
+    let mut db = Server::ready(&place, "/src/db");
+    let said = api.works("send", json!({"to": "web", "text": "hello"}));
+    let id = said.rsplit_once("id ").unwrap().1.to_owned();
+    // It waits here, and is not listed by the question.
+    api.works("send", json!({"to": "api", "text": "a note"}));
+    let ask = json!({"sent": id});
+    let said = api.works("inbox", ask.clone());
+    assert_eq!(said, "web: delivered just now, not listed yet");
+    web.inbox();
+    let said = api.works("inbox", ask.clone());
+    assert_eq!(said, "web: listed just now, not ended yet");
+    web.works("ack", json!({"ids": [id]}));
+    // Also under another name.
+    api.works("rename", json!({"name": "backend"}));
+    let said = api.works("inbox", ask.clone());
+    assert_eq!(said, "web: ended just now, by an `ack` or an answer");
+    assert!(
+        api.inbox()["messages"][0].get("listed_before").is_none(),
+        "it was listed"
+    );
+
+    // Nobody else hears of it, not even that there is one.
+    let unknown = MessageId::random().to_string();
+    let none = db.fails("inbox", json!({"sent": unknown}));
+    assert!(none.contains("no message of yours"), "{none}");
+    for other in [&mut db, &mut web] {
+        let said = other.fails("inbox", ask.clone());
+        assert_eq!(said.replace(&id, ""), none.replace(&unknown, ""));
+    }
+    let said = api.fails("inbox", json!({"sent": id, "after": 1}));
+    assert!(said.contains("`after`"), "{said}");
+    let said = api.fails("inbox", json!({"sent": "web"}));
+    assert!(said.contains("is not the id of a message"), "{said}");
+}
+
+/// Asks `web`, whose mailbox is `mailbox`, for a message to `api` on desk with these steps, at a node
+/// that has only what is given here. Another machine uses the same id for its own message, and that
+/// one is first.
+fn became(
+    steps: Vec<Step>,
+    behind: Option<Refusal>,
+    mailbox: Option<i64>,
+    machines: Vec<Machine>,
+) -> String {
+    became_at(signed(2, "").from_machine, steps, behind, mailbox, machines)
+}
+
+/// The same for a message to `api` on that machine.
+fn became_at(
+    to_machine: MachineKey,
+    steps: Vec<Step>,
+    behind: Option<Refusal>,
+    mailbox: Option<i64>,
+    machines: Vec<Machine>,
+) -> String {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    let id = MessageId::random();
+    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
+        "params": {"name": "inbox", "arguments": {"sent": id}}});
+    web.write(&call.to_string());
+    assert_eq!(line.hear(), Request::Who);
+    line.say(&Reply::Who {
+        name: "web".parse().unwrap(),
+        others: vec![],
+    });
+    let mut aside = Line(BufReader::new(stub.accept()));
+    assert_eq!(aside.hear(), Request::Status);
+    aside.say(&only_mailbox("web", mailbox, machines));
+    if mailbox.is_none() {
+        return answer(&mut web);
+    }
+    let Request::Log { id: asked, at_most } = aside.hear() else {
+        panic!("no log")
+    };
+    assert_eq!(asked, Some(id));
+    assert!(at_most > 1, "one of another machine could hide it");
+    let (own, desk) = (signed(1, "").from_machine, signed(2, "").from_machine);
+    let own_one = Track {
+        id,
+        from: "web".parse().unwrap(),
+        from_machine: own,
+        to: "api".parse().unwrap(),
+        to_machine,
+        bytes: 5,
+        steps: steps.into_iter().map(|it| (1, it)).collect(),
+        behind,
+        from_mailbox: mailbox,
+        to_mailbox: None,
+        in_reply_to: None,
+        broadcast: None,
+    };
+    let theirs = Track {
+        from_machine: desk,
+        to_machine: own,
+        steps: vec![(2, Step::Arrived)],
+        from_mailbox: None,
+        ..own_one.clone()
+    };
+    aside.say(&Reply::Log(vec![theirs, own_one]));
+    answer(&mut web)
+}
+
+/// The status of a node with this one mailbox.
+fn only_mailbox(name: &str, mailbox: Option<i64>, machines: Vec<Machine>) -> Reply {
+    let Reply::Status(mut status) = desk_is(true) else {
+        panic!("no status")
+    };
+    status.machines = machines;
+    status.mailboxes = vec![(
+        Load {
+            name: name.parse().unwrap(),
+            unread: 0,
+            waiting: 0,
+            mailbox,
+            conversation: None,
+            agent: None,
+        },
+        Presence::Running,
+    )];
+    Reply::Status(status)
+}
+
+/// And before it another machine, which is away and has nothing to do with the message.
+fn desk(is_connected: bool) -> Vec<Machine> {
+    let Reply::Status(status) = desk_is(is_connected) else {
+        panic!("no status")
+    };
+    let nook = Machine {
+        label: "nook".parse().unwrap(),
+        key: signed(3, "").from_machine,
+        is_connected: false,
+        ..status.machines[0].clone()
+    };
+    [vec![nook], status.machines].concat()
+}
+
+#[test]
+fn the_inbox_says_of_a_sent_message_only_what_this_machine_knows() {
+    let full = Refusal::MailboxFull;
+    let cases = [
+        (vec![Step::Queued], None, true, "waits, bark keeps trying"),
+        (
+            vec![Step::Queued],
+            None,
+            false,
+            "waits, because desk is not connected now",
+        ),
+        (
+            vec![Step::Queued, Step::HeldBack(full)],
+            None,
+            true,
+            "waits, its mailbox is full, bark keeps trying",
+        ),
+        (
+            vec![Step::Queued],
+            Some(full),
+            true,
+            "waits behind an earlier one: its mailbox is full",
+        ),
+        (
+            vec![Step::Queued],
+            Some(full),
+            false,
+            "waits, because desk is not connected now",
+        ),
+        (
+            vec![Step::Queued, Step::Delivered],
+            None,
+            true,
+            "delivered DAYS. bark has not heard that it ended. Whether it was listed, only its machine knows",
+        ),
+        (
+            vec![Step::Queued, Step::Delivered, Step::Acked],
+            None,
+            true,
+            "bark heard DAYS that it ended, by an `ack` or an answer",
+        ),
+        (
+            vec![Step::Queued, Step::Delivered, Step::Expired],
+            None,
+            true,
+            "its time ran out DAYS. It had been delivered. Whether it was listed, only its machine knows",
+        ),
+        (
+            vec![Step::Queued, Step::HeldBack(full), Step::Expired],
+            None,
+            true,
+            "its time ran out DAYS. As far as bark knows, it had not been delivered",
+        ),
+        (
+            vec![Step::Queued, Step::Delivered, Step::Refused(None)],
+            None,
+            true,
+            "bark heard DAYS that it was refused, for a reason that is not known",
+        ),
+        (
+            vec![Step::Queued, Step::Refused(Some(full.into()))],
+            None,
+            true,
+            "refused DAYS, its mailbox is full",
+        ),
+    ];
+    for (steps, behind, is_connected, expected) in cases {
+        let said = became(steps, behind, Some(7), desk(is_connected));
+        let mut words = said.split_whitespace();
+        let days = words.find(|word| word.parse::<u32>().is_ok());
+        let days = days.map_or(String::new(), |days| format!("{days} days ago"));
+        let expected = expected.replace("DAYS", &days);
+        assert_eq!(said, format!("api@desk: {expected}"));
+    }
+    let said = became(vec![Step::Queued, Step::Acked], None, Some(7), vec![]);
+    let expected = "api on a machine that is not paired any more: bark heard ";
+    assert!(said.starts_with(expected), "{said}");
+}
+
+/// As its notice does.
+#[test]
+fn the_inbox_says_whether_a_sent_message_had_arrived_before_the_pairing_ended() {
+    let unpaired = Step::Refused(Some(Reason::Unpaired));
+    let cases = [
+        (
+            vec![Step::Queued, Step::Delivered, unpaired],
+            "Your message had arrived there and may have been read, but no answer will come",
+        ),
+        (
+            vec![Step::Queued, unpaired],
+            "As far as bark knows, your message had not arrived there",
+        ),
+    ];
+    for (steps, expected) in cases {
+        let said = became(steps, None, Some(7), vec![]);
+        assert!(said.ends_with(expected), "{said}");
+        assert!(said.contains(" ago, your user ended the pairing"), "{said}");
+        assert!(!said.contains("refused"), "{said}");
+    }
+}
+
+/// The store would need a day for it.
+#[test]
+fn the_inbox_says_whether_a_message_that_ran_out_of_time_here_was_listed() {
+    let here = signed(1, "").from_machine;
+    let cases = [
+        (
+            vec![Step::Queued, Step::Delivered, Step::Listed, Step::Expired],
+            "It had been listed",
+        ),
+        (
+            vec![Step::Queued, Step::Delivered, Step::Expired],
+            "It was never listed",
+        ),
+        (
+            vec![
+                Step::Queued,
+                Step::HeldBack(Refusal::MailboxFull),
+                Step::Expired,
+            ],
+            "It had not been delivered",
+        ),
+    ];
+    for (steps, expected) in cases {
+        let said = became_at(here, steps, None, Some(7), vec![]);
+        assert!(said.starts_with("api: its time ran out "), "{said}");
+        assert!(said.ends_with(&format!(" ago. {expected}")), "{said}");
+    }
+}
+
+/// An agent may ask for both in one batch.
+#[test]
+fn the_inbox_finds_a_sent_message_also_while_the_session_gets_another_name() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    let id = MessageId::random();
+    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
+        "params": {"name": "inbox", "arguments": {"sent": id}}});
+    web.write(&call.to_string());
+    for name in ["web", "shop"] {
+        assert_eq!(line.hear(), Request::Who);
+        line.say(&Reply::Who {
+            name: name.parse().unwrap(),
+            others: vec![],
+        });
+        let mut aside = Line(BufReader::new(stub.accept()));
+        assert_eq!(aside.hear(), Request::Status);
+        aside.say(&only_mailbox("shop", Some(7), vec![]));
+        if name == "shop" {
+            assert!(matches!(aside.hear(), Request::Log { .. }));
+            aside.say(&Reply::Log(vec![]));
+        }
+    }
+    let said = answer(&mut web);
+    assert!(said.contains("no message of yours"), "{said}");
+}
+
+/// It does not say whose a message is, so none can be told from another session's.
+#[test]
+fn a_node_that_is_older_cannot_say_what_became_of_a_sent_message() {
+    let said = became(vec![], None, None, desk(true));
+    assert!(said.contains("`bark restart`"), "{said}");
+    assert!(!said.contains("no message of yours"), "{said}");
 }
 
 /// Whoever asks many sessions gets "yes" back, and no longer knows to what.
