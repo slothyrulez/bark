@@ -9,10 +9,11 @@ use std::time::Duration;
 use bark_client::switch::{Switch, Waking};
 use bark_client::{CALL_INBOX, Folders, News, WAKE_OFF, Waited, wait_for_news};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::time::timeout;
 
 use crate::setup;
 
-/// How long the node may take to start.
+/// How long the node may take to start, and to answer that it has heard.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How often it looks whether waking is still on while pi holds the line back.
 const LOOK: Duration = Duration::from_millis(500);
@@ -60,7 +61,8 @@ pub async fn wait(
         () = turned_off(&switch) => return Ok(WAKE_OFF.into()),
     };
     if has_taken {
-        told.heard().await;
+        // pi has the line, so a node that hangs must not keep this here. It hears the word when it goes on.
+        let _ = timeout(PATIENCE, told.heard()).await;
     }
     Ok(ExitCode::SUCCESS)
 }

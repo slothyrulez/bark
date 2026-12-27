@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use bark_testkit::process::{self, LIMIT, ended, ended_within, make_pipe};
 use place::{BARK, Place};
+use rustix::process::{Signal, kill_process};
 use server::{Other, Server, as_another, test_of};
 use tempfile::TempDir;
 
@@ -347,6 +348,22 @@ fn a_no_that_comes_while_it_waits_holds() {
     let waiter = window.waits();
     assert_eq!(waiter.line(), ONE);
     waiter.taken();
+}
+
+/// It has told its line, so all that is left is the node's word. That must not keep it, also not when pi has ended. The
+/// node hears of it when it goes on, and tells nobody again.
+#[test]
+fn it_does_not_wait_for_a_node_that_hangs() {
+    let mut window = Window::new();
+    let waiter = window.listens();
+    window.api.send("SECRET");
+    assert_eq!(waiter.line(), ONE);
+    let node = window.place.the_node();
+    kill_process(node, Signal::STOP).unwrap();
+    waiter.taken();
+    kill_process(node, Signal::CONT).unwrap();
+    window.api.send("SECRET");
+    assert_eq!(window.waits().line(), ONE, "the first one is told again");
 }
 
 /// The node may end while pi holds the line back. Then nobody has heard it.
