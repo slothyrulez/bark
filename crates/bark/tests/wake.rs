@@ -400,6 +400,50 @@ fn the_same_mail_wakes_three_times_and_once_more_after_a_later_call() {
     }
 }
 
+/// The next node tells of the old mail and the new together. The old one has had its three wakes, the new one none.
+#[test]
+#[ignore = "it takes four minutes"]
+fn mail_that_comes_with_another_node_during_the_third_wake_has_its_own() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let (_here, mut api, _) = woken_not_yet(&place, &extension);
+    poll_until_for("the second wake", ASKED_AGAIN, || {
+        extension.woke().len() == 2
+    });
+    extension.hangs(true);
+    poll_until_for("the third wake", ASKED_AGAIN, || {
+        extension.hanging().is_some()
+    });
+    api.end();
+    place.kill();
+    api = other(&place);
+    sends(&mut api, "here", "2");
+    extension.hangs(false);
+    extension.ends("wake", 0);
+    poll_until_for("the wake for the second message", ONCE_MORE, || {
+        extension.woke() == ["5", "5", "0"]
+    });
+}
+
+/// The extension said that it cannot. So nobody is promised that a message wakes the session before it has said anew that
+/// it would.
+#[test]
+fn after_a_wake_that_cannot_for_now_and_one_that_cannot_the_extension_is_asked_first() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let (_here, mut api, _) = woken_not_yet(&place, &extension);
+    extension.ends("ask", 5);
+    extension.ends("wake", 1);
+    poll_until_for("the second wake", ASKED_AGAIN, || {
+        extension.woke() == ["5", "1"]
+    });
+    poll_until("the extension to be asked", || {
+        questions(&extension) == ["ask", "wake", "wake", "ask"]
+    });
+    std::thread::sleep(NEVER);
+    only_runs(&mut api, "here");
+}
+
 /// Nothing but its server keeps such a session in its mailbox, also in the minute between two wakes. The node that comes
 /// knows that nobody has heard of that mail, and the server knows how often it has woken the session for it, and when.
 #[test]

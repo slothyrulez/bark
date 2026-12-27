@@ -8,6 +8,11 @@ wait.
 
 ## Not released yet
 
+- Mail that came while bark's background process started again, during the last wake for older mail, got no wake of its own. The
+  session heard of it only with the next message or call. Now it is woken for that mail too
+- When a wake did not work for now, and the next one not at all, `who` said at once that a message wakes the session. Now bark first
+  asks the extension again whether it does
+
 ## 0.3.0 — 2026-12-28
 
 **The link between machines changes.** To update from 0.2.0, on all paired machines, one right after the other:

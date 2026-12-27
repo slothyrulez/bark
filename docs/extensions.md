@@ -233,7 +233,8 @@ After the first tool call of a session, its `bark mcp` asks the extension of its
   that mail. New mail starts anew.
 - **After a `wake` with 5, `who` says no longer that a message wakes the session.** It says so again when a later
   `wake --ask` has ended with 0, which bark starts by itself a minute after the last `wake`. When a later `wake` ends with 0,
-  it says so as soon as the session has listed its inbox.
+  it says so as soon as the session has listed its inbox. When a later `wake` could not at all, bark starts `wake --ask` at once,
+  and goes by what that says.
 - **A `wake` that does not start counts as 5.** An update may have taken the file away for a moment. For `wake --ask` it is a
   no: if the file does not start then either, bark asks no more in this `bark mcp`.
 - **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds, as for

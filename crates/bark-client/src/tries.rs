@@ -12,6 +12,8 @@ const TRIES: u32 = 3;
 #[derive(Debug, Default)]
 pub struct Tries {
     mail: Mail,
+    /// How many messages that is.
+    number: usize,
     unanswered: u32,
     /// When the last of them ended.
     last: Option<Instant>,
@@ -45,15 +47,19 @@ pub enum Try {
 }
 
 impl Tries {
-    /// The node has told of mail. While it has not heard that the session was told, that is the same mail, also when it is
-    /// another node by now.
-    pub fn mail(&mut self) {
-        if self.mail != Mail::Untold {
+    /// The node has told of so many messages. While it has not heard that the session was told, that is the same mail, also
+    /// when it is another node by now. Only if they are more has new mail come, which nobody was woken for.
+    pub fn mail(&mut self, number: usize) {
+        let is_known = self.mail == Mail::Untold;
+        if !is_known || number > self.number {
             *self = Self {
                 mail: Mail::Untold,
+                // The session may have been told a moment ago.
+                last: self.last.filter(|_| is_known),
                 ..Self::default()
             };
         }
+        self.number = number;
     }
 
     /// A wake has ended, and the session may have been told or not.
