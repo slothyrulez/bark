@@ -2844,11 +2844,11 @@ fn who_over(session: &mut Server, stub: &Stub, line: &mut Line) -> String {
         "params": {"name": "who", "arguments": {}}});
     session.write(&call.to_string());
     assert_eq!(line.any(), Request::Who);
-    answers_who(session, line, "web")
+    answers_who(session, stub, line, "web")
 }
 
 /// The node was asked for `who`, and says that nobody else is there.
-fn answers_who(session: &mut Server, line: &mut Line, name: &str) -> String {
+fn answers_who(session: &mut Server, stub: &Stub, line: &mut Line, name: &str) -> String {
     line.say(&Reply::Who {
         name: name.parse().unwrap(),
         others: vec![],
@@ -3160,13 +3160,13 @@ fn an_older_node_hears_a_conversation_once_and_the_next_node_again() {
     let mut line = Line(BufReader::new(stub.accept()));
     let mut heard = vec![before_it_asks(&mut line, "here")];
     for thread in ["one", "two", "two"] {
-        answers_who(&mut session, &mut line, "here");
+        answers_who(&mut session, &stub, &mut line, "here");
         asks(&mut session, thread);
         heard.push(before_it_asks(&mut line, "here"));
     }
     let expected = [vec![is("one"), is("one")], vec![], vec![is("two")], vec![]];
     assert_eq!(heard, expected);
-    answers_who(&mut session, &mut line, "here");
+    answers_who(&mut session, &stub, &mut line, "here");
 
     drop((line, stub.watch.take()));
     asks(&mut session, "three");
