@@ -3843,6 +3843,65 @@ async fn a_mailbox_of_nobody_known_closes_a_while_after_the_start_of_the_node() 
     );
 }
 
+/// An older bark did not write down whose they are, and no conversation leads there. Whoever takes the name gets the
+/// mail, but not before all who run had the time to come back, and never from one that did.
+#[tokio::test]
+async fn the_mailbox_of_a_session_that_closed_before_the_update_can_be_taken_over() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let has_ended = Arc::new(AtomicBool::new(false));
+    // It makes the key of the database.
+    let node = start(&folders);
+    drop(node.client().await);
+    node.stop();
+    // As that bark wrote them: without a process or a conversation.
+    let mut older = store(&folders).await;
+    for _ in 0..2 {
+        older.enter(Path::new("/src/web"), None).await.unwrap();
+    }
+    older.close().await.unwrap();
+    let node = start(&folders);
+    let (mut api, _) = node.session("/src/api").await;
+    for name in ["web", "web-2"] {
+        assert_eq!(
+            send(&mut api, name, name, None).await.state,
+            Sent::Delivered
+        );
+    }
+    drop(api);
+    node.stop();
+
+    let started = Instant::now();
+    let unknown = SOON * 4;
+    let node = start_closing(&folders, &has_ended, unknown);
+    let web_2 = "web-2".parse().unwrap();
+    let mut open = node.client().await;
+    assert_eq!(enter(&mut open, "/src/web", Some(&web_2)).await, web_2);
+    let mut new = node.client().await;
+    assert_eq!(resume(&mut new, "/src/web", "1").await.as_str(), "web-3");
+    let takes = |name: &str| Request::Rename(name.parse().unwrap());
+    let early = new.ask(&takes("web")).await.unwrap();
+    if started.elapsed() < unknown {
+        assert_eq!(early, Reply::Renamed(Renamed::Taken));
+        assert_eq!(texts(&inbox(&mut new).await), [""; 0]);
+    }
+    tokio::time::sleep((unknown + SOON).saturating_sub(started.elapsed())).await;
+    let of_one_that_runs = new.ask(&takes("web-2")).await.unwrap();
+    assert_eq!(of_one_that_runs, Reply::Renamed(Renamed::Taken));
+    let taken = new.ask(&takes("web")).await.unwrap();
+    assert_eq!(taken, Reply::Renamed(Renamed::Done));
+    assert_eq!(texts(&inbox(&mut new).await), ["web"]);
+    assert_eq!(texts(&inbox(&mut open).await), ["web-2"]);
+
+    // Its session was only slow to come back. It gets a mailbox of its own, whose name tells it that it moved.
+    let web = "web".parse().unwrap();
+    let mut late = node.client().await;
+    let name = enter(&mut late, "/src/web", Some(&web)).await;
+    assert!(name != web && name != web_2, "{name}");
+    assert_eq!(texts(&inbox(&mut late).await), [""; 0]);
+    assert_eq!(texts(&inbox(&mut new).await), ["web"]);
+}
+
 /// Mail waits for whoever goes on with the session, and an answer for who asked. When that is over, the mailbox
 /// closes without anybody coming back.
 #[tokio::test]

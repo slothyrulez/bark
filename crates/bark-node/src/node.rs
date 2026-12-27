@@ -875,11 +875,15 @@ impl Node {
         own: Option<Holder>,
     ) -> Result<Renamed, StoreError> {
         let mut renamed = self.store.rename(from, &to).await?;
-        if renamed == Renamed::Taken
-            && let Some(its) = self.last_in(&to).await?
-            && !is_held(&its, own)
-        {
-            renamed = self.store.take_over(from, &to).await?;
+        if renamed == Renamed::Taken {
+            let is_free = match self.last_in(&to).await? {
+                Some(its) => !is_held(&its, own),
+                // An older bark did not write down who it was.
+                None => self.closing.has_ended(None),
+            };
+            if is_free {
+                renamed = self.store.take_over(from, &to).await?;
+            }
         }
         if renamed == Renamed::Done {
             self.moved(from, &to).await;

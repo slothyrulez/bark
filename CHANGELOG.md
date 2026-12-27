@@ -28,7 +28,8 @@ that, so there is no way back to 0.2.0.
   to the mailbox of that conversation. Codex, Antigravity and pi are recognised by their conversation too, and in Codex a new
   conversation in the same window gets a mailbox of its own. No Codex session gets a mailbox from before this update by itself,
   because nothing says whose it was: `rename` to its name takes it over, with its mail. For programs that do not name their
-  conversation, the next session of the same program gets the mailbox, as before
+  conversation, the next session of the same program gets the mailbox, as before. A mailbox that was closed before this update
+  can be taken over from five minutes after the node has started: until then its session may still come back
 - **A window keeps its mailbox when its agent program starts bark's server again**, also one with a chosen name
 - **An empty mailbox closes a minute after its session has ended**, and its name is free again. `who` shows only sessions that run,
   and closed ones for which something still waits. Whoever goes on with the conversation gets the mailbox back. A message to a
@@ -124,7 +125,7 @@ that, so there is no way back to 0.2.0.
   itself are not used
 - **A mailbox with a chosen name waits for its own session.** A new session in the same folder could take the mailbox of a closed
   one, with its name and its mail. Now it does so only if the name is the default one, such as `web-2`, or if it takes the same
-  name with `rename`. A mailbox that was closed before this update cannot be taken over like that
+  name with `rename`
 - **A session that you move to the background with the left arrow keeps its name and its mail.** It goes on in another process and
   got another mailbox there, while its mail stayed with the old terminal. The agent hears that it moved. After `/background` it still
   has to take its old name with `rename`. So does a session that you moved before this update, once its old terminal is closed
