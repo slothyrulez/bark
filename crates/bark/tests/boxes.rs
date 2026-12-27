@@ -327,8 +327,9 @@ impl Boxes {
         while !said.contains("Waiting") {
             assert_ne!(says.read_line(&mut said).unwrap(), 0, "it ended: {said}");
         }
-        let mut code = said.split_whitespace().skip_while(|word| *word != "join");
-        let code = code.nth(1).expect("a code").to_owned();
+        let mut words = said.split_whitespace();
+        let code = words.find(|word| word.starts_with("bark1_"));
+        let code = code.expect("a code").to_owned();
         let joined = self.bark(other, &["join", &code, &format!("m{one}")]);
         assert!(joined.status.success(), "{other} joins {one}: {joined:?}");
         says.read_to_string(&mut said).unwrap();

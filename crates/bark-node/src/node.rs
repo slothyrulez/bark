@@ -63,6 +63,10 @@ const LISTED_BYTES: usize = 30_000;
 
 pub const RECIPIENTS: usize = 100;
 
+/// The most messages that one request ends: as many as wait in a full mailbox, unless the user allows more. Each
+/// takes the node a while, and everybody else waits for that.
+pub const ACKED_MAX: usize = 1000;
+
 /// The file that a node holds locked in its data folder, and in the one of its socket.
 const LOCK: &str = "bark.lock";
 
@@ -1190,6 +1194,10 @@ impl Node {
                     labels,
                     newer: Vec::new(),
                 })
+            }
+            Request::Ack(ids) if ids.len() > ACKED_MAX => {
+                let why = format!("an acknowledgement names at most {ACKED_MAX} messages at once");
+                Ok(Reply::Rejected(why))
             }
             Request::Ack(ids) => {
                 let mut all = Vec::new();

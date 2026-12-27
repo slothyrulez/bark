@@ -16,7 +16,7 @@ pub use address::has_address;
 pub use config::{Config, ConfigError};
 pub use key::{KeyError, link_secret, signing_key, store_key};
 pub use log::log_to_file;
-pub use node::{BROADCAST_MAX, LOGGED, Node, NodeError, RECIPIENTS, is_in_use};
+pub use node::{ACKED_MAX, BROADCAST_MAX, LOGGED, Node, NodeError, RECIPIENTS, is_in_use};
 pub use sleep::{Clocks, HELD_UP, SLEPT, Sleep};
 
 // A program that talks to the node needs no more than this. Whoever has the node has it too.

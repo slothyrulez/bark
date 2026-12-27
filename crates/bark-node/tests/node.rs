@@ -12,9 +12,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use bark_node::{
-    Acked, BROADCAST_MAX, Broadcast, Client, ClientError, Folders, Load, Node, NodeError, Notices,
-    Outcome, Page, Presence, Process, Reason, Renamed, Reply, Request, Sent, SessionAddress,
-    Unread, Unwoken, Waiting, admit, store_key,
+    ACKED_MAX, Acked, BROADCAST_MAX, Broadcast, Client, ClientError, Folders, Load, Node,
+    NodeError, Notices, Outcome, Page, Presence, Process, Reason, Renamed, Reply, Request, Sent,
+    SessionAddress, Unread, Unwoken, Waiting, admit, store_key,
 };
 use bark_proto::{MessageId, Refusal, SessionName, Text};
 use bark_store::Store;
@@ -471,6 +471,30 @@ async fn what_the_node_does_not_know_is_an_answer_that_quotes_nothing() {
     assert!(!said.contains("secret"), "{said}");
 }
 
+/// Neither the bytes nor what they are part of comes back, and the session goes on.
+#[tokio::test]
+async fn a_request_that_is_not_utf_8_is_refused_and_the_session_goes_on() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let mut raw = UnixStream::connect(node.folders.socket()).await.unwrap();
+    let mut asks = b"{\"enter\":{\"folder\":{\"Unix\":[47,97]},\"before\":null}}\n".to_vec();
+    let id = MessageId::random();
+    asks.extend(format!("{{\"send\":{{\"to\":[[\"a\",\"{id}\"]],\"text\":\"zebra ").bytes());
+    asks.extend(b"\xff\xfe\",\"content_type\":null,\"in_reply_to\":null}}\n\"who\"\n");
+    raw.write_all(&asks).await.unwrap();
+    raw.shutdown().await.unwrap();
+    let mut said = String::new();
+    raw.read_to_string(&mut said).await.unwrap();
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!(lines.len(), 3, "{said}");
+    assert_eq!(lines[0], "{\"entered\":\"a\"}");
+    assert!(lines[1].starts_with("{\"failed\":"), "{said}");
+    assert!(lines[2].contains("\"a\""), "it is still `a`: {said}");
+    assert!(!said.contains("zebra"), "{said}");
+    let (mut a, _) = node.session("/a").await;
+    assert_eq!(texts(&inbox(&mut a).await), [""; 0]);
+}
+
 /// Its answers fill the socket's buffer. The node must not wait for it.
 #[tokio::test]
 async fn a_client_that_never_reads_blocks_nobody() {
@@ -752,6 +776,32 @@ async fn an_acknowledgement_ends_messages_and_notices_that_were_listed() {
         list(&mut api, 0).await,
         (Page::default(), Notices::default())
     );
+}
+
+/// Each one takes the node a while, and everybody else waits for that.
+#[tokio::test]
+async fn an_acknowledgement_of_too_many_ends_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let id = send(&mut api, "api", "hello", None).await.id;
+    inbox(&mut api).await;
+    let mut ids: Vec<_> = (0..ACKED_MAX).map(|_| MessageId::random()).collect();
+    ids.push(id);
+    match api.ask(&Request::Ack(ids.clone())).await.unwrap() {
+        Reply::Rejected(why) => assert!(why.contains("at most 1000"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(inbox(&mut api).await.len(), 1);
+    ids.remove(0);
+    match api.ask(&Request::Ack(ids)).await.unwrap() {
+        Reply::Acked(all) => {
+            assert_eq!(all.len(), ACKED_MAX);
+            assert_eq!(all.last(), Some(&Acked::Now));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(inbox(&mut api).await.is_empty());
 }
 
 /// The agent would be told that its answer failed, and the question would be gone.
@@ -1504,6 +1554,10 @@ async fn a_hook_speaks_only_for_a_session_that_started_it() {
                 says_heard: false,
             },
             Request::Unread { session },
+            Request::Titled {
+                session,
+                title: "mine".into(),
+            },
         ] {
             let reply = hook.ask(&request).await.unwrap();
             assert!(matches!(reply, Reply::Failed(_)), "{session}: {reply:?}");
@@ -1511,6 +1565,10 @@ async fn a_hook_speaks_only_for_a_session_that_started_it() {
     }
     other.kill().unwrap();
     other.wait().unwrap();
+    // Nobody got another name by that.
+    let (mut other, name) = node.session("/src/web").await;
+    assert_eq!(name.as_str(), "web-2");
+    assert_eq!(presence(&mut other, "web").await, Presence::Running);
 }
 
 fn forward(to: &str, held: MessageId, comment: &str) -> Request {
