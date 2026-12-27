@@ -252,6 +252,17 @@ pub fn can_write_beside(file: &Path) -> Result<(), Blocker> {
 /// another name first, which only this run has, and which no agent program takes for one of its files. It runs what is in
 /// it, so with `0o600` for `mode` nobody else may write it, whatever was allowed before.
 pub fn put(file: &Path, text: &str, mode: u32) -> Result<(), String> {
+    put_if(file, text, mode, || Ok(()))
+}
+
+/// The same for a file that others write too. `is_still` looks at it once more when the new text is on the disk already, and
+/// only its name is missing. With an error everything stays as it is.
+pub fn put_if(
+    file: &Path,
+    text: &str,
+    mode: u32,
+    is_still: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let cannot =
         |path: &Path, error: io::Error| format!("cannot write {}: {error}", shown::path(path));
     if let Some(folder) = file.parent() {
@@ -276,6 +287,7 @@ pub fn put(file: &Path, text: &str, mode: u32) -> Result<(), String> {
         written.sync_all()
     };
     let put = write().map_err(|error| cannot(&new, error));
+    let put = put.and_then(|()| is_still());
     let put = put.and_then(|()| fs::rename(&new, file).map_err(|error| cannot(file, error)));
     if put.is_err() {
         let _ = fs::remove_file(&new);

@@ -17,10 +17,14 @@ pub const WINDOW: &str = "cli.json";
 /// Where a server `bark` may be: as OpenCode writes it, and as it did before 2.0, which it still reads.
 const PLACES: [&[&str]; 2] = [&["mcp", "servers", "bark"], &["mcp", "bark"]];
 
+/// Some editors put it before the text. OpenCode reads past it.
+const MARK: char = '\u{feff}';
+
 /// One of these files.
 pub struct Settings {
     pub file: PathBuf,
     pub text: String,
+    has_mark: bool,
     all: Map<String, Value>,
     /// It has no comment and no comma too many.
     pub is_plain: bool,
@@ -68,17 +72,30 @@ impl Settings {
                 "{named} is not the JSON that OpenCode keeps there{line}"
             ))
         };
-        let text = String::from_utf8(text).map_err(|_| odd(String::new()))?;
+        let mut text = String::from_utf8(text).map_err(|_| odd(String::new()))?;
+        let has_mark = text.starts_with(MARK);
+        if has_mark {
+            text.remove(0);
+        }
         let plain = plain(&text);
         // Only the place: what serde says about a wrong value repeats that value.
         let all = serde_json::from_str(&plain)
             .map_err(|error| odd(format!(", at line {}", error.line())))?;
         Ok(Some(Self {
             file: file.into(),
+            has_mark,
             is_plain: plain == text,
             text,
             all,
         }))
+    }
+
+    /// This text as it stands in the file.
+    pub fn marked(&self, text: &str) -> String {
+        match self.has_mark {
+            true => format!("{MARK}{text}"),
+            false => text.into(),
+        }
     }
 
     /// Each server `bark` in it. There may be two.

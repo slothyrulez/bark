@@ -494,6 +494,37 @@ fn an_entry_of_another_bark_goes_too_and_is_named() {
     }
 }
 
+/// Some editors begin a file with a mark that nobody sees. OpenCode reads past it.
+#[test]
+fn a_mark_at_the_start_of_the_file_stays() {
+    let home = Home::new();
+    let bark = format!("\"{}\", \"mcp\"", home.text("bin/bark"));
+    let marked = |entries: &[(&str, &str)]| format!("\u{feff}{}", servers(entries));
+    let before = marked(&[("bark", &bark)]);
+    home.write("opencode.json", &before);
+    home.works(&["--write"]);
+    home.is_in();
+    let empty = marked(&[]).replace("{\n\n    }", "{}");
+    assert_eq!(home.read("opencode.json"), Some(empty));
+    assert_eq!(home.read("opencode.json.before-bark"), Some(before));
+}
+
+/// A new file in the place of one name would leave the other one with the old text.
+#[test]
+fn a_file_with_a_second_name_stops_it() {
+    let home = Home::new();
+    let bark = format!("\"{}\", \"mcp\"", home.text("bin/bark"));
+    let before = servers(&[("bark", &bark)]);
+    home.write("opencode.json", &before);
+    fs::hard_link(home.of("opencode.json"), home.of("dotfile")).unwrap();
+    home.refuses(&format!(
+        "bark does not take its server out of {}, which has a second name, a hard link, so nothing changed: take out `bark` \
+        under `mcp.servers` there, and then run this again",
+        home.of("opencode.json")
+    ));
+    assert_eq!(home.read("dotfile"), Some(before));
+}
+
 /// Where bark cannot take the entry out and leave everything else as it is, its user does it.
 #[test]
 fn a_file_that_bark_does_not_change_stops_it() {

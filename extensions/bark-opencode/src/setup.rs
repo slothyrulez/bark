@@ -6,14 +6,14 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write as _};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use bark_client::setup::{
     AGAIN, Blocker, Lies, NOTHING, Texts, Unread, beside, can_write_beside, checked,
-    named_or_beside, put,
+    named_or_beside, put, put_if,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{
@@ -494,6 +494,10 @@ impl Cut {
         if file.is_symlink() {
             return Err(keeps("is a link"));
         }
+        // The same, only that no name says so.
+        if fs::metadata(file).is_ok_and(|it| it.nlink() > 1) {
+            return Err(keeps("has a second name, a hard link"));
+        }
         if !settings.is_plain {
             return Err(keeps("has comments, or a comma after the last value"));
         }
@@ -501,8 +505,8 @@ impl Cut {
         let new = new.ok_or_else(|| keeps("is written in a way that bark does not change"))?;
         Ok(Self {
             file: file.clone(),
-            was: settings.text.clone(),
-            new,
+            was: settings.marked(&settings.text),
+            new: settings.marked(&new),
         })
     }
 
@@ -556,12 +560,11 @@ impl Cut {
             format!("cannot write {named}: {error}")
         })?;
         // OpenCode may have written there since it was read, or its user.
-        let is_same =
-            matches!(read_file(&self.file, LONGEST), Ok(Some(now)) if now == self.was.as_bytes());
-        let done = match is_same {
-            true => put(&self.file, &self.new, mode),
-            false => Err(format!("somebody has changed {file} just now")),
+        let is_still = || match read_file(&self.file, LONGEST) {
+            Ok(Some(now)) if now == self.was.as_bytes() => Ok(()),
+            _ => Err(format!("somebody has changed {file} just now")),
         };
+        let done = put_if(&self.file, &self.new, mode, is_still);
         if done.is_err() {
             let _ = fs::remove_file(&copy);
         }
