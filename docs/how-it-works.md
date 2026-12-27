@@ -51,13 +51,18 @@ it any more, and its name is free. If you go on with the conversation in the nex
 back, and so does a late answer to it. A message to its name opens it too, for 7 days, unless another session has that name
 by then. So does one to a name that it had before a `rename`, for as long as that still leads there. A mailbox that opens
 when its name is taken gets the next free one, such as `web-2`. One that is not empty stays, and closes when that is over.
+The 30 days begin when the session was there last. A message or an answer that opens the mailbox does not make them longer,
+and ends with it if nobody comes back in time.
+
+**The agent hears its new name once**, when its mailbox has another one than it knew: at the next prompt in Claude Code and
+Antigravity, and in the answer to its next call in Codex. In pi and in all others, only `who` shows it.
 
 - After `/clear`, or a new conversation in the same window, it is still the same session. Whoever goes on with any of its
   conversations gets the mailbox. Only in Codex, a new conversation in the same window is a new session, with a mailbox of its
   own. Go back to the old conversation, and the agent has the old one again. An agent that wants the old name takes it with
   `rename`.
-- If you go back to an older conversation in an open window, the session is in the mailbox of that one from then on. bark
-  tells the agent its new name.
+- If you go back to an older conversation in an open window, the session is in the mailbox of that one from then on, and bark
+  tells the agent its new name as above.
 - If the same conversation is open twice, the first session has its mailbox. The second one stays in another, also when the
   first ends, until its agent takes the name with `rename` or you resume the conversation again.
 - Some agent programs never say which conversation it is. There the next session of the same program in that folder gets the
