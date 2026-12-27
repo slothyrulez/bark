@@ -103,7 +103,7 @@ pub fn beside(agents: &[&str]) -> TempDir {
     folder
 }
 
-/// Ends the node it finds there when the test is over, whoever started it.
+/// Ends all that it finds there when the test is over, whoever started it: the node, and whatever would start one.
 pub struct Place {
     pub folders: Folders,
     root: TempDir,
@@ -205,9 +205,17 @@ impl Place {
         })
     }
 
-    /// `ps` shows the environment of one's own processes.
-    #[cfg(target_os = "macos")]
     fn running(&self, what: &str) -> Vec<Pid> {
+        let all = self.all().into_iter();
+        all.filter(|(_, its)| its == what)
+            .map(|(pid, _)| pid)
+            .collect()
+    }
+
+    /// Every process that was started for this place, with its first argument. `ps` shows the environment of one's own
+    /// processes.
+    #[cfg(target_os = "macos")]
+    fn all(&self) -> Vec<(Pid, String)> {
         let mut its = format!(" BARK_DATA_DIR={} ", self.folders.data.display());
         // It writes such a sign in its own way. What is before it has the name of this place already.
         its.truncate(its.find(char::is_control).unwrap_or(its.len()));
@@ -220,28 +228,31 @@ impl Place {
             .filter(|line| format!("{line} ").contains(&its));
         let pids = found.filter_map(|line| {
             let mut words = line.split_whitespace();
-            let pid = words.next()?.parse().ok()?;
-            (words.nth(1) == Some(what)).then(|| Pid::from_raw(pid))?
+            let pid = Pid::from_raw(words.next()?.parse().ok()?)?;
+            Some((pid, words.nth(1).unwrap_or_default().to_owned()))
         });
         pids.collect()
     }
 
+    /// Every process that was started for this place, with its first argument. Also one that has just been made and does
+    /// not run its own program yet: until then it has the environment of the one that made it.
     #[cfg(target_os = "linux")]
-    fn running(&self, what: &str) -> Vec<Pid> {
+    fn all(&self) -> Vec<(Pid, String)> {
         let its = format!("BARK_DATA_DIR={}\0", self.folders.data.display());
-        let mut nodes = Vec::new();
+        let mut all = Vec::new();
         for entry in fs::read_dir("/proc").unwrap().flatten() {
             let Some(pid) = entry.file_name().to_str().and_then(|pid| pid.parse().ok()) else {
                 continue;
             };
             let environment = fs::read(entry.path().join("environ")).unwrap_or_default();
             let command = fs::read(entry.path().join("cmdline")).unwrap_or_default();
-            let is_it = command.split(|byte| *byte == 0).nth(1) == Some(what.as_bytes());
-            if is_it && String::from_utf8_lossy(&environment).contains(&its) {
-                nodes.extend(Pid::from_raw(pid));
+            let what = command.split(|byte| *byte == 0).nth(1).unwrap_or_default();
+            if String::from_utf8_lossy(&environment).contains(&its) {
+                let what = String::from_utf8_lossy(what).into_owned();
+                all.extend(Pid::from_raw(pid).map(|pid| (pid, what)));
             }
         }
-        nodes
+        all
     }
 }
 
@@ -253,10 +264,11 @@ pub async fn ask(client: &mut Client, request: &Request) -> Reply {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        // Again and again, because one may be about to start.
-        poll_until("the nodes are gone", || {
-            let all = [self.running("start-node"), self.nodes()].concat();
-            for process in &all {
+        // Not only the nodes: a server or a hook that is still there starts another one. Again and again, because one may
+        // be about to start.
+        poll_until("all that ran here is gone", || {
+            let all = self.all();
+            for (process, _) in &all {
                 let _ = kill_process(*process, Signal::KILL);
             }
             all.is_empty()

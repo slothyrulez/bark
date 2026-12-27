@@ -2730,3 +2730,13 @@ fn what_the_node_tells_after_a_list_wakes_the_session_again() {
     has_heard(&mut second);
     assert_eq!(extension.asked().len(), 3);
 }
+
+/// Else it would start a node again a second later, which nobody ends: a test may end its servers after its place.
+#[test]
+fn a_server_ends_with_the_place_of_its_test() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    drop(place);
+    assert!(!ended(&mut web.child).success(), "it ended by itself");
+}
