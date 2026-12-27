@@ -12,7 +12,7 @@ use bark_client::{
 const SOON: Duration = Duration::from_secs(20);
 const MOST: usize = 16 * 1024;
 
-/// For a program that hangs. Long enough that it has written its note before, also on a busy computer:
+/// For a program that writes a note. Long enough that it has written it before, also on a busy computer:
 /// ended earlier, it would leave no note, or one from before it did what the test is about.
 const PATIENCE: Duration = Duration::from_secs(3);
 
@@ -194,7 +194,9 @@ fn a_program_is_ended_when_whoever_asks_goes_on_no_more() {
     let note = folder.path().join("child");
     let hangs = format!("sleep 61 & echo $! > '{}'; wait", note.display());
     let started = Instant::now();
-    let goes_on = || !note.exists() || started.elapsed() < Duration::from_millis(500);
+    // The shell makes the file before it writes into it.
+    let is_noted = || fs::metadata(&note).is_ok_and(|its| its.len() > 0);
+    let goes_on = || !is_noted() || started.elapsed() < Duration::from_millis(500);
     let answer = ask_while(&mut sh(&hangs), Duration::from_secs(60), MOST, &goes_on);
     assert_eq!(answer.err(), Some(Unanswered::Silent));
     assert!(started.elapsed() < ENDED, "{:?}", started.elapsed());
@@ -254,23 +256,22 @@ fn the_questions_of_state_fit_when_their_limits_and_the_slack_of_each_do() {
 /// longest one that a test can make: the program has ended, and a child that nobody ends holds its output.
 #[test]
 fn the_answer_comes_at_the_latest_so_long_after_the_patience() {
-    let patience = Duration::from_millis(1500);
     let folder = tempfile::tempdir().unwrap();
     let note = folder.path().join("child");
     let started = Instant::now();
-    let answer = ask(&mut with_a_child_elsewhere(&note), patience, MOST);
+    let answer = ask(&mut with_a_child_elsewhere(&note), PATIENCE, MOST);
     let took = started.elapsed();
     let _ = rustix::process::kill_process(noted(&note), rustix::process::Signal::KILL);
     assert_eq!(answer.unwrap().said, "2.1.7\n");
-    assert!(took <= patience + ASK_SLACK, "{took:?}");
+    assert!(took <= PATIENCE + ASK_SLACK, "{took:?}");
 
     // And one that hangs, and is ended.
     let started = Instant::now();
-    let answer = ask(&mut sh("sleep 61"), patience, MOST);
+    let answer = ask(&mut sh("sleep 61"), PATIENCE, MOST);
     let took = started.elapsed();
     assert_eq!(answer.unwrap_err(), Unanswered::Silent);
-    assert!(took >= patience, "{took:?}");
-    assert!(took <= patience + ASK_SLACK, "{took:?}");
+    assert!(took >= PATIENCE, "{took:?}");
+    assert!(took <= PATIENCE + ASK_SLACK, "{took:?}");
 }
 
 /// For a program that only does something. It stays in the group of whoever starts it, and so it ends with it.
