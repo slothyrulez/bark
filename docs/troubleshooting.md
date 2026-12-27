@@ -25,8 +25,8 @@ reported. Likely causes, and what to do:
 The mark goes away by itself as soon as a hook reports.
 
 bark wakes Claude Code only in a terminal. In an editor, or in another program that uses Claude, bark says at once that nothing wakes
-the session, as soon as that has called a tool of bark for the first time. There this mark stays, and the session itself does not
-hear it from `who`.
+the session, as soon as that has called a tool of bark for the first time. There this mark stays, and the agent hears from
+`who` that no message is announced to it.
 
 **In pi**, bark's file there starts something that waits for mail. bark says this at once when you turned waking off with
 `bark-pi setup --write --no-wake`, as soon as the session has called a tool of bark for the first time. The mark goes away when

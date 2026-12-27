@@ -268,6 +268,8 @@ fn of_sessions_that_nobody_uses_and_of_unknown_programs_it_says_nothing() {
     assert_eq!(api.name(), "api");
     a_minute_is_over(&node, &mut web, "api");
     assert!(sees(&mut api, "Running, sees a message later: db, web."));
+    let who = web.works("who", json!({}));
+    assert!(!who.contains("Nothing wakes you"), "{who}");
 }
 
 /// An editor, or another program that uses Claude, goes on after the answer. The hook that would wake it ends at once there,
@@ -281,7 +283,14 @@ fn of_a_claude_in_an_editor_everybody_hears_at_once_that_nothing_wakes_it() {
         assert_eq!(api.name(), "api");
         let mut web = Server::start_as(entry, &place, "/src/web");
         web.initialize("2025-11-25");
-        assert_eq!(web.name(), "web");
+        // With its first call: it may be the only one before the agent ends its turn to wait for an answer.
+        let who = web.works("who", json!({}));
+        assert!(
+            who.starts_with(
+                "You are web.\nNothing wakes you: bark wakes Claude Code only in a terminal. So do not end your turn"
+            ),
+            "{who}"
+        );
         nothing_wakes(&mut api, "web");
         // This one says only how much is unread.
         hook(&place, "unread");
@@ -302,6 +311,37 @@ fn of_a_claude_in_an_editor_everybody_hears_at_once_that_nothing_wakes_it() {
             "{test}"
         );
     }
+}
+
+/// Should its hook wait there after all, then that counts.
+#[test]
+fn a_claude_in_an_editor_that_is_woken_hears_nothing_else() {
+    let place = Place::new();
+    let _node = Timed::start(&place);
+    let mut api = without_hooks(&place, "/src/api");
+    assert_eq!(api.name(), "api");
+    let mut web = Server::start_as("sdk-ts", &place, "/src/web");
+    web.initialize("2025-11-25");
+    assert_eq!(web.name(), "web");
+    extension("claude");
+    let mut waits = Command::new(BARK)
+        .args(["hook", "wait"])
+        .envs(place.environment())
+        .env("CLAUDE_CODE_ENTRYPOINT", "cli")
+        .env("CLAUDE_PID", std::process::id().to_string())
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDE_JOB_DIR")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    poll_until("web is woken", || {
+        sees(&mut api, "Your message wakes: web.")
+    });
+    let who = web.works("who", json!({}));
+    assert!(!who.contains("Nothing wakes you"), "{who}");
+    api.works("send", json!({"to": "web", "text": "hello"}));
+    assert_eq!(process::ended(&mut waits).code(), Some(2));
 }
 
 /// A window of pi: this test is pi, and starts bark's server and the one that waits.
