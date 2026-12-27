@@ -417,17 +417,9 @@ impl Store {
             return Ok(Renamed::Taken);
         }
         let taken = whole(&mut self.connection, async |step| {
-            let sql =
-                "SELECT own.position, other.position FROM mailboxes AS own, mailboxes AS other
-                WHERE own.name = ?1 AND other.name = ?2 AND other.folder = own.folder
-                AND other.position <> own.position";
-            let names = (from.to_string(), to.to_string());
-            let mut rows = step.query(sql, names).await?;
-            let Some(row) = rows.next().await? else {
+            let Some((own, other)) = side_by_side(step, from, to).await? else {
                 return Ok(Renamed::Taken);
             };
-            let (own, other): (i64, i64) = (row.get(0)?, row.get(1)?);
-            drop(rows);
             let sql = "UPDATE mailboxes SET titled = '', unheard = 0, (used_at, conversation, process, agent) =
                 (SELECT used_at, conversation, process, agent FROM mailboxes WHERE position = ?1)
                 WHERE position = ?2";
@@ -444,6 +436,16 @@ impl Store {
             self.live.insert(to.clone());
         }
         Ok(taken)
+    }
+
+    /// Whether these are two mailboxes of one folder. Only then can one session take over the other one's.
+    pub async fn are_side_by_side(
+        &self,
+        one: &SessionName,
+        other: &SessionName,
+    ) -> Result<bool, StoreError> {
+        let both = side_by_side(&self.connection, one, other).await?;
+        Ok(both.is_some())
     }
 
     /// Which process the last session of the mailbox `name` was, if that is known.
@@ -692,6 +694,23 @@ pub async fn free_name(
             return Ok(name);
         }
         number += 1;
+    }
+}
+
+/// The places of two mailboxes of one folder.
+async fn side_by_side(
+    connection: &Connection,
+    one: &SessionName,
+    other: &SessionName,
+) -> Result<Option<(i64, i64)>, StoreError> {
+    let sql = "SELECT one.position, other.position FROM mailboxes AS one, mailboxes AS other
+        WHERE one.name = ?1 AND other.name = ?2 AND other.folder = one.folder
+        AND other.position <> one.position";
+    let names = (one.to_string(), other.to_string());
+    let mut rows = connection.query(sql, names).await?;
+    match rows.next().await? {
+        Some(row) => Ok(Some((row.get(0)?, row.get(1)?))),
+        None => Ok(None),
     }
 }
 
