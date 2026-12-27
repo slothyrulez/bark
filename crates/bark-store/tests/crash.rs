@@ -242,11 +242,13 @@ async fn a_request_is_whole_or_not_there_when_the_process_is_killed() {
     for round in 0..12 {
         let mut child = start("sender", &path);
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        assert!(lines.any(|line| line.unwrap() == "ready"));
-        std::thread::sleep(Duration::from_millis(20 + 7 * round));
+        // One request at least, however slow the machine is. The kill comes while it ends that, or later.
+        let first = lines.find(|line| line.as_ref().unwrap().starts_with("stored "));
+        assert!(first.is_some(), "round {round}: it ended by itself");
+        std::thread::sleep(Duration::from_millis(7 * round));
         child.kill().unwrap();
         child.wait().unwrap();
-        for line in lines.map(Result::unwrap) {
+        for line in first.into_iter().chain(lines).map(Result::unwrap) {
             let words: Vec<_> = line.split(' ').map(str::to_owned).collect();
             // A last line may be cut short.
             if let [what, one, two] = &words[..]
@@ -275,7 +277,6 @@ async fn a_request_is_whole_or_not_there_when_the_process_is_killed() {
             assert!(!ended || sent[0] == Sent::Acked, "round {round}: {sent:?}");
         }
     }
-    assert!(last.len() > 12, "only {}", last.len());
 }
 
 #[tokio::test]
