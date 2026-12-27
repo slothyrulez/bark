@@ -5,9 +5,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::Instant;
 
 use bark_testkit::process::{LIMIT, ended};
-use bark_testkit::wait::{poll_until, poll_until_for};
+use bark_testkit::wait::{DEADLINE, INTERVAL, poll_until_for};
 use serde_json::{Value, json};
 
 use crate::place::{BARK, Place};
@@ -207,26 +208,33 @@ pub fn sees(session: &mut Server, what: &str) -> bool {
     session.works("who", json!({})).contains(what)
 }
 
+/// Waits until it does. If that does not come, the test says what the session saw instead.
+fn sees_at_last(session: &mut Server, line: &str) {
+    let until = Instant::now() + DEADLINE;
+    loop {
+        let who = session.works("who", json!({}));
+        if who.contains(line) {
+            return;
+        }
+        assert!(Instant::now() < until, "no {line:?} in: {who}");
+        std::thread::sleep(INTERVAL);
+    }
+}
+
 /// Waits until the session sees that a message would wake `names`, and no other.
 pub fn listens(session: &mut Server, names: &str) {
-    let wakes = format!("Your message wakes: {names}.");
-    poll_until("the session to wait for mail", || sees(session, &wakes));
+    sees_at_last(session, &format!("Your message wakes: {names}."));
 }
 
 /// Waits until the session sees that `names` run, and a message would not wake them.
 pub fn only_runs(session: &mut Server, names: &str) {
-    let runs = format!("Running, sees a message later: {names}.");
-    poll_until("the session to stop waiting for mail", || {
-        sees(session, &runs)
-    });
+    sees_at_last(session, &format!("Running, sees a message later: {names}."));
 }
 
 /// Waits until the session sees that nothing wakes `names`.
 pub fn nothing_wakes(session: &mut Server, names: &str) {
-    let never = format!("Nothing wakes these, they see a message when they call `inbox`: {names}.");
-    poll_until("the session to be one that nothing wakes", || {
-        sees(session, &never)
-    });
+    let never = "Nothing wakes these, they see a message when they call `inbox`";
+    sees_at_last(session, &format!("{never}: {names}."));
 }
 
 impl Drop for Server {
