@@ -35,7 +35,7 @@ History: 26 steps since 2026-12-24 10:18:03, whole when checked just now
 
 Mailboxes:
   api (Claude Code): a message wakes it, 0 unread, 1 waiting for an acknowledgement
-  web (Codex): running
+  web (Codex): running, nothing wakes it
 
 Queued:
   for tests@laptop: 1 message, since 5 min ago
@@ -63,7 +63,7 @@ $ bark log --last 1
 |---|---|
 | `bark log ID` | only this message |
 | `--last N` | the newest N, 20 if you do not say, 1000 at most |
-| `--check` | looks for damage in the history instead: `The history is whole. It has 26 steps since …` |
+| `--check` | looks instead whether the history is whole and `bark log` shows the same: `The history is whole. It has 26 steps since …`. If not, it names the step or the message, or says that a message has an id that is none, and ends with 1. [What it does not find](security.md) |
 | `--json` | [for other programs](other-programs.md) |
 
 `waits for the one before it` means: messages to one session keep their order, and an earlier one is held back.
@@ -110,7 +110,8 @@ Paired with laptop. Its key is 7a2d11ee…6f2e985d, as `bark status` says there.
 ### `bark join`
 
 `bark join LABEL` is the other half, on the other machine. That one needs `listen` too. It asks for the code, or reads it from
-its input. `bark join CODE LABEL` works too, but then the code stays in the history of the shell.
+its input. If nothing comes there for a second, as over `ssh` without `-t`, it says that it waits. `bark join CODE LABEL` works
+too, but then the code stays in the history of the shell.
 
 ```
 $ bark join desk
@@ -607,7 +608,8 @@ Not running, messages wait for them: tests@laptop.
 | | |
 |---|---|
 | A message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: in Codex it then hears of the message when it is done |
-| Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it: at its next prompt, or, [where nothing tells it then](other-agents.md#what-is-different), when it looks into its inbox |
+| Nothing wakes these, they see a message when they call `inbox` | when it looks there, for example because its user asks it to. [Why, and what to do](troubleshooting.md#nothing-wakes-my-session) |
+| Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it, and is not certain of that: at its next prompt, or, [where nothing tells it then](other-agents.md#what-is-different), when it looks into its inbox |
 | Not running, messages wait for them | when it is open again |
 
 ### `send`
@@ -654,6 +656,8 @@ says something that is no time.
 A message may also have:
 
 - **`in_reply_to`**: the id of the message that it answers
+- **`your_message`**: the first 80 characters of that one, if your session sent it and it has a text. bark's tools keep them for
+  the last 100 messages of the session, only in memory, so they are gone when its server starts again
 - **`broadcast`**: it went to everybody
 - **`no_hurry`**: its sender said that nobody waits for it
 - **`listed_before`**: an earlier call has shown it
@@ -705,6 +709,13 @@ You are shop.
 ```
 send {"to": "api", "text": "Which fields does /login return now?"}
 api: delivered, maybe not seen yet, id 085a86cb-2e58-460b-a66a-dd28d5169d6e
+```
+
+If nothing wakes that session, `send` says so, and who can help: its user.
+
+```
+send {"to": "docs", "text": "Is the page on /login done?"}
+docs: delivered, but nothing wakes that session. It sees the message when it calls `inbox`, for example because its user asks it to, id 5f0c7d52-3e0b-4c39-9d3c-0b1f5f6c1c11
 ```
 
 **To another machine.** If that is off, the message waits, for up to 30 days.

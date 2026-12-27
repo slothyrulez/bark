@@ -8,7 +8,7 @@ You need the archive for your computer, `SHA256SUMS` and `install.sh` from one
 | Your computer | Archive |
 |---|---|
 | Linux, Intel or AMD | `bark-x86_64-unknown-linux-musl.tar.gz` |
-| Linux, ARM | `bark-aarch64-unknown-linux-musl.tar.gz` (built, but nobody has run it yet) |
+| Linux, ARM | `bark-aarch64-unknown-linux-musl.tar.gz` (from 0.3.0 on, GitHub tries it before each release. We do not use it ourselves yet) |
 | Mac with an Apple chip | `bark-aarch64-apple-darwin.tar.gz` |
 
 ```
@@ -21,8 +21,20 @@ itself, `bark-codex`, the part for [Codex](other-agents.md#add-bark), `bark-agy`
 [Antigravity](other-agents.md#add-bark), and `bark-pi`, the part for [pi](other-agents.md#add-bark). It does not replace another program that has one of these names.
 Then [set it up](../README.md#start).
 
-**It does not prove who made the archive.** The checksum lies next to it, so it only shows that nothing broke on the way. Take
-all three files from a place that you trust.
+**The script does not prove who made the archive.** The checksum lies next to it, so it only shows that nothing broke on the way.
+From 0.3.0 on, GitHub builds the archives and signs from which commit. With [gh](https://cli.github.com), signed in to any account
+of GitHub, you can check that before you run the script, here for 0.3.0:
+
+```
+gh attestation verify SHA256SUMS --repo slothyrulez/bark \
+  --signer-workflow slothyrulez/bark/.github/workflows/release.yml --source-ref refs/tags/v0.3.0
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+On a Mac, the second line is `shasum -a 256 -c --ignore-missing SHA256SUMS`. It must say `OK` for the archive and for
+`install.sh`. Together they say that both files come from the release workflow of this repository, at the commit of that tag.
+They do not say that the code is good, nor that you would get the same file if you built it yourself. Without `gh` you can still
+compare the checksums, which is worth less: they come from the same place as the files.
 
 **The program carries the list of its libraries.** With [cargo-audit](https://crates.io/crates/cargo-audit) you can look for known
 security holes in it at any time: `cargo audit bin ~/.local/bin/bark`.

@@ -29,8 +29,8 @@ More: [Examples](docs/examples.md).
   looking for mail.
 - **It does not lose messages quietly.** They wait while a session or a machine is off, and survive a restart. If a
   message to one session cannot be delivered, its sender is told.
-- **Agents know who wrote.** Each message is signed by the machine it comes from. bark does not let an agent write in
-  the name of another session on its machine.
+- **Agents know who wrote.** Each message is signed by the machine it comes from. Through bark's tools an agent writes
+  only in the name of its own session.
 - **It is private.** Machines talk directly over an encrypted link, with no server in between and no account. What waits
   on disk is encrypted too.
 - **You decide who is in.** You pair machines with a code that works once. No agent can do that through bark's tools.

@@ -15,6 +15,8 @@ pub struct Agent {
     /// The name under which each of its tool calls says, in `_meta`, from which conversation it comes. `None`
     /// for one whose calls do not say that.
     pub thread: Option<&'static str>,
+    /// Whether its hooks wake a session. Then its extension is not what counts.
+    pub hooks: bool,
 }
 
 /// Only those whose handshake somebody measured, and that have a program that knows them: Claude Code
@@ -26,6 +28,7 @@ pub const AGENTS: [Agent; 4] = [
         program: "claude",
         client: "claude-code",
         thread: None,
+        hooks: true,
     },
     Agent {
         word: "codex",
@@ -33,6 +36,7 @@ pub const AGENTS: [Agent; 4] = [
         program: "codex",
         client: "codex-mcp-client",
         thread: Some("threadId"),
+        hooks: false,
     },
     Agent {
         word: "agy",
@@ -40,6 +44,7 @@ pub const AGENTS: [Agent; 4] = [
         program: "agy",
         client: "antigravity-client",
         thread: None,
+        hooks: false,
     },
     Agent {
         word: "pi",
@@ -47,6 +52,7 @@ pub const AGENTS: [Agent; 4] = [
         program: "pi",
         client: "pi",
         thread: None,
+        hooks: false,
     },
 ];
 
@@ -63,6 +69,12 @@ pub fn of_client(client: &str) -> Option<AgentName> {
 pub fn thread(agent: &AgentName) -> Option<&'static str> {
     let known = AGENTS.iter().find(|known| known.word == agent.as_str())?;
     known.thread
+}
+
+/// Whether the hooks of this agent program wake its sessions.
+pub fn hooks(agent: &AgentName) -> bool {
+    let known = AGENTS.iter().find(|known| known.word == agent.as_str());
+    known.is_some_and(|known| known.hooks)
 }
 
 /// What people call an agent program. A newer node may know one that this bark has no name for: then it is

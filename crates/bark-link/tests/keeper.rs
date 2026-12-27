@@ -346,8 +346,12 @@ async fn a_dial_from_before_the_pairing_ended_does_not_count() {
     let mut keeper = keeper.await.unwrap();
     let mut open = Vec::new();
     for _ in 0..2 {
-        assert!(timeout(QUIET, keeper.next()).await.is_err());
-        open.push(dials.try_recv().expect("it dialled"));
+        // Not after a fixed time: the first dial of a process may wait for a slow disk.
+        let dial = tokio::select! {
+            dial = timeout(SOON, dials.recv()) => dial.expect("it dialled"),
+            event = keeper.next() => panic!("{event:?}"),
+        };
+        open.push(dial.unwrap());
         keeper.unpair(&key);
         keeper.pair(key, at);
     }

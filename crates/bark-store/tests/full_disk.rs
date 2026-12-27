@@ -18,13 +18,17 @@ const LIMITS: Limits = Limits {
     mailbox_messages: 10,
 };
 
-fn message() -> Verified {
-    let machine = SigningKey::from_bytes(&[1; 32]);
-    machine.sign(Draft {
+fn machine(number: u8) -> SigningKey {
+    SigningKey::from_bytes(&[number; 32])
+}
+
+/// To this machine.
+fn message(from: &SigningKey) -> Verified {
+    from.sign(Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
         to: "web".parse().unwrap(),
-        to_machine: machine.machine_key(),
+        to_machine: machine(1).machine_key(),
         in_reply_to: None,
         depth: 0,
         broadcast: None,
@@ -58,7 +62,7 @@ async fn full_disk() {
         .await
         .unwrap();
     store.enter(Path::new("/web"), None).await.unwrap();
-    let (sent, coming) = (message(), message());
+    let (sent, coming) = (message(&machine(1)), message(&machine(2)));
     let here = sent.message().to_machine;
     let id = sent.message().id;
     let web = "web".parse().unwrap();
@@ -67,9 +71,9 @@ async fn full_disk() {
     store.queue(from_ref(&sent), EXPIRY_MAX).await.unwrap();
 
     // Somebody else, whose pairing ends below.
-    let partner = |machine: u8| Partner {
-        machine: SigningKey::from_bytes(&[machine; 32]).machine_key(),
-        link: [machine; 32],
+    let partner = |number: u8| Partner {
+        machine: machine(number).machine_key(),
+        link: [number; 32],
         address: "192.0.2.7:4500".parse().unwrap(),
     };
     let [nook, attic] = ["nook", "attic"].map(|label| label.parse().unwrap());
@@ -88,7 +92,10 @@ async fn full_disk() {
             store.rename(&web, &"site".parse().unwrap()).await.err(),
             store.handed(&coming, EXPIRY_MAX, &LIMITS).await.err(),
             store.refused(&here, id, Refusal::TooLarge).await.err(),
-            store.queue(from_ref(&message()), EXPIRY_MAX).await.err(),
+            store
+                .queue(from_ref(&message(&machine(1))), EXPIRY_MAX)
+                .await
+                .err(),
             store.spend(&here, &[9; 16], &partner(3)).await.err(),
             store.pair(&here, &attic, &partner(3)).await.err(),
             store.unpair(&nook).await.err(),
@@ -115,7 +122,7 @@ async fn full_disk() {
         assert_eq!((paired.len(), &paired[0].label), (1, &nook));
         // The step and its row fail together.
         assert_eq!(store.history().await.unwrap(), steps);
-        assert_eq!(store.check().await.unwrap().broken, None);
+        assert_eq!(store.check(&here).await.unwrap().broken, None);
     }
 
     let received = store.handed(&coming, EXPIRY_MAX, &LIMITS).await.unwrap();
@@ -134,10 +141,12 @@ async fn full_disk() {
     );
     assert_eq!(store.sent(id).await.unwrap(), Some(Sent::Refused));
     let steps = store.history().await.unwrap();
-    // `coming` is from this machine too, so its outbox would note that it was delivered.
     let kinds: Vec<_> = steps.iter().map(|step| step.kind.as_str()).collect();
-    assert_eq!(kinds, ["queued", "paired", "paired", "refused", "listed"]);
-    assert_eq!(store.check().await.unwrap().broken, None);
+    assert_eq!(
+        kinds,
+        ["queued", "paired", "arrived", "paired", "refused", "listed"]
+    );
+    assert_eq!(store.check(&here).await.unwrap().broken, None);
     println!("all checked");
 }
 
@@ -150,7 +159,10 @@ async fn the_work_can_move_between_threads() {
         let key = StoreKey::from_bytes(&[7; 32]);
         let mut store = Store::open(&path, &key).await.unwrap();
         store.enter(Path::new("/web"), None).await.unwrap();
-        store.handed(&message(), EXPIRY_MAX, &LIMITS).await.unwrap()
+        store
+            .handed(&message(&machine(2)), EXPIRY_MAX, &LIMITS)
+            .await
+            .unwrap()
     };
     assert_eq!(tokio::spawn(work).await.unwrap(), Received::Accepted);
 }

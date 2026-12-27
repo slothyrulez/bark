@@ -140,6 +140,19 @@ new; words; git switch -q -c other; add a.txt left; git switch -q main; add a.tx
 git merge -q other >/dev/null 2>&1; echo zebra > a.txt; git add a.txt; git commit -q -m merge
 refused "a private word that only a merge brings" "a private word"
 
+merges() { # a merge that takes neither side, and the line that only it brings
+  git switch -q -c "side$1" && add a.txt "left $1" && git switch -q main && add a.txt "right $1"
+  git merge -q "side$1" >/dev/null 2>&1; echo "$2" > a.txt; git add a.txt; git commit -q -m "merge $1"
+}
+new; merges 1 "$(a_key)"
+refused "a key that only a merge brings" "a secret"
+
+# With a word like this one before it, the hash of the next commit looks like a key. Not every hash does.
+new; for n in 1 2 3 4 5 6; do merges $n "\"$n wakes: api.\","; done
+pushes "the hash of a merge is no key"
+new; for n in 1 2 3 4 5 6; do add a.txt "$n" '"wakes: api.",'; done
+pushes "the hash of a commit is no key"
+
 new; words; add a.txt zebras
 pushes "a part of another word is none"
 

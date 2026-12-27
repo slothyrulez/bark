@@ -79,6 +79,11 @@ wait.
 - **`bark report` reads at most 4 MiB of a file of Claude Code or Antigravity**, and says `not looked at, the file is too long`
   for a longer one: such a file could take longer than a report waits. `bark setup` reads up to 64 MiB, and leaves a longer
   file alone
+- **bark says when nothing can wake a session.** `send` tells the sender at once, `who` tells the others, and in Claude Code the
+  session itself, and `bark status`, `bark report` and `bark test` tell you: a session of Claude Code in which no hook of bark has
+  reported for a minute, or one whose agent program bark does not wake.
+  [Nothing wakes my session](docs/troubleshooting.md#nothing-wakes-my-session) says why that can be and what to do. Of a session of
+  Claude Code that was open before the update it says nothing: start that one again
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
   prompt, or with the next message that wakes it. For a thank-you, or a report that nobody waits for. The inbox marks it
 - **A message that was passed on names the machine of its author.** If that was another one than the one that passed it on, the
@@ -86,8 +91,14 @@ wait.
 - **`send` says that a delivered message is maybe not seen yet.** It is in the other mailbox. Agents took it for "the other one knows"
 - **`inbox` says what became of a message that the session sent**, with `sent` and its id: whether it waits, was listed, or has
   ended. It wakes nobody. Of a message to another machine, bark does not know whether it was listed, and says so
+- **`inbox` shows with an answer how the question began**, as `your_message`: the first 80 characters of what the session sent.
+  The tools of the session keep them for its last 100 messages, and only in memory
+- **An agent hears that its mailbox may be older than its conversation**, as after `/clear`. It said that it had never sent what
+  somebody answered
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
   that something may have been done, and to try again
+- **You can check where a release comes from.** GitHub builds the archives for Linux too now, and signs from which commit they are.
+  [Install bark](docs/install.md#a-ready-made-bark) says how to check that. `SHA256SUMS` has a line for `install.sh`
 - **`bark restart` stops the node and starts the installed one**, after an update or a change of the configuration. It says which
   version runs then, and whether the link is open. It also restarts the service, and hands a node that a session started over to it
 - **`inbox` shows the exact time of each message** as `sent_at`, next to "5 h ago", and says that the news of a pairing needs no
@@ -97,6 +108,9 @@ wait.
   [For other programs](docs/other-programs.md) now also names each `reason`, and says how long a message waits
 - **`make build` and `make install` first look for known vulnerabilities** in the libraries, and stop if there is one. Without
   cargo-audit they say so and go on
+- **`bark log --check` also finds a change in what `bark log` shows**: a message that somebody changed, took out or put in. Until now
+  it looked only at the history of the steps, and called one whole that somebody had emptied. It names the message.
+  [What it does not find](docs/security.md)
 - **`bark status --json` tells a program when nothing is new.** `last_step` goes up with each step of a message, so the log is
   needed only after another number. `queued` names the `senders`, and in `bark log --json` the copies of one message to
   everybody share a `broadcast`
@@ -155,7 +169,8 @@ wait.
   refuses at once what `--write` refused only after you had read the plan: a server `bark` of another bark with variables in
   its `env`
 - **`bark join` asks for the code**, or reads it from its input: `bark join NAME`. In the command line it stayed in the history of
-  the shell. `bark join CODE NAME` works as before. No error repeats a whole code any more
+  the shell. `bark join CODE NAME` works as before. No error repeats a whole code any more. A name may hold `bark1_`, which a
+  code starts with
 - **A file of another user in bark's folders gets a warning in the log**, also when its mode lets nobody else open it: its owner
   can
 - **`ack` takes at most 1000 ids at once**, and says so. Tens of thousands in one call held up all sessions for seconds
