@@ -76,6 +76,9 @@ that, so there is no way back to 0.2.0.
   [For other programs](docs/other-programs.md) now also names each `reason`, and says how long a message waits
 - **`make build` and `make install` first look for known vulnerabilities** in the libraries, and stop if there is one. Without
   cargo-audit they say so and go on
+- **`bark log --check` also finds a change in what `bark log` shows**: a message that somebody changed, took out or put in. Until now
+  it looked only at the history of the steps, and called one whole that somebody had emptied. It names the message.
+  [What it does not find](docs/security.md)
 - **`bark status --json` tells a program when nothing is new.** `last_step` goes up with each step of a message, so the log is
   needed only after another number. `queued` names the `senders`, and in `bark log --json` the copies of one message to
   everybody share a `broadcast`

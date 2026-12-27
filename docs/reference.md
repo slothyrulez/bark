@@ -63,7 +63,7 @@ $ bark log --last 1
 |---|---|
 | `bark log ID` | only this message |
 | `--last N` | the newest N, 20 if you do not say, 1000 at most |
-| `--check` | looks for damage in the history instead: `The history is whole. It has 26 steps since …` |
+| `--check` | looks instead whether the history is whole and `bark log` shows the same: `The history is whole. It has 26 steps since …`. If not, it names the step or the message, or says that a message has an id that is none, and ends with 1. [What it does not find](security.md) |
 | `--json` | [for other programs](other-programs.md) |
 
 `waits for the one before it` means: messages to one session keep their order, and an earlier one is held back.
