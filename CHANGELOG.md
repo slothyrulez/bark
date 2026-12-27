@@ -8,6 +8,9 @@ wait.
 
 ## Not released yet
 
+- **`bark setup` puts bark into OpenCode,** as a plugin of two files. It takes out the server that these pages told you to add, and
+  keeps the file from before.
+
 ## 0.3.0 — 2026-12-28
 
 **The link between machines changes.** To update from 0.2.0, on all paired machines, one right after the other:

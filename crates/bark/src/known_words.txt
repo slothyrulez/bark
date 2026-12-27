@@ -290,6 +290,7 @@ one
 ones
 only
 open
+opencode
 operation
 option
 or
@@ -478,6 +479,7 @@ while
 who
 whole
 will
+windows
 with
 without
 woken

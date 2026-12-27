@@ -150,14 +150,19 @@ test("no turn after a wake: bark waits again, but not at once", within(async (op
   await until("waits again", () => opencode.got("wait").length === 2);
 }, OPEN));
 
-test("with waking turned off bark is asked once", within(async (opencode) => {
+test("with waking turned off bark is asked again only after a turn", within(async (opencode) => {
   opencode.is("off");
   await shown(opencode);
   await until("asked", () => opencode.got("wait").length);
-  opencode.begins("ses_a");
-  opencode.settles("ses_a");
   await pause(450);
   equal(opencode.got("wait").length, 1);
+  opencode.begins("ses_a");
+  await later();
+  equal(opencode.got("wait").length, 1);
+  opencode.settles("ses_a");
+  await until("asked again", () => opencode.got("wait").length === 2);
+  await pause(450);
+  equal(opencode.got("wait").length, 2);
 }, OPEN));
 
 test("a process that dies in a window is started again, but not at once", within(async (opencode) => {
@@ -167,6 +172,18 @@ test("a process that dies in a window is started again, but not at once", within
   equal(opencode.started().length, 1);
   await until("again", () => opencode.started().length === 2);
 }, OPEN));
+
+test("a call that starts the process says whether a window shows the session", within(async (opencode) => {
+  opencode.is("dies");
+  const web = await shown(opencode);
+  await later();
+  opencode.isNot("dies");
+  await web.call("who", "ses_a");
+  opencode.session("ses_b");
+  await web.call("who", "ses_b");
+  const windows = opencode.lines().filter((it) => it.id).map(({ id, window }) => [id, window]);
+  deepEqual(windows, [["ses_a", "true"], ["ses_a", "true"], ["ses_b", undefined]]);
+}, { ...OPEN, PAUSE: 60_000 }));
 
 test("when the events break off bark listens again, and knows what it missed", within(async (opencode) => {
   await shown(opencode);

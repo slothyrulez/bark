@@ -36,7 +36,7 @@ const NO_TOOLS = "bark does not start, so its tools are missing. `bark report` i
 const NOT_DONE = "bark does not start. Nothing was done. Ask your user to run `bark report`.";
 const OTHER_BARK =
   "This part of bark in OpenCode belongs to another version of bark. Nothing was done. " +
-  "`bark setup opencode --write` and then `opencode reload` in a terminal put that right.";
+  "`bark setup opencode --write` in a terminal puts that right.";
 const NOT_CERTAIN = "bark has ended. It is not certain whether this was done.";
 const CANCELLED = "The call was cancelled. It is not certain whether this was done.";
 
@@ -209,7 +209,7 @@ export default {
       return new Promise((done, failed) => {
         const number = ++its.last;
         its.calls.set(number, { done, failed });
-        if (!its.child) start(its, false);
+        if (!its.child) start(its, open().some(({ on }) => roots.get(on)?.id === its.id));
         write(its, { call: number, tool, input });
         signal?.addEventListener("abort", () => {
           if (!its.calls.delete(number)) return;
@@ -280,6 +280,8 @@ export default {
       its.used = Date.now();
       // The turn that bark started has come.
       its.told = 0;
+      // Its user may have turned waking on meanwhile.
+      if (!its.isBusy) its.isOff = false;
       if (its.isBusy && its.waits) {
         its.waits = false;
         write(its, { wait: false });

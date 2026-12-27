@@ -145,9 +145,9 @@ server, in Antigravity one server and one hook, in pi one file. It changes nothi
   it is, and leaves a program alone that only has such a name. A name that no part has gets the list of the programs with
   such a name that lie next to bark
 
-Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity, pi. bark asks
+Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity, pi, OpenCode. bark asks
 each part what it would do, and gives it ten seconds and 16 KiB for the answer. Where bark is in already, that is one line,
-and one more for Codex and for pi: whether bark wakes their sessions. For each other one it shows the plan of its part, under the name of
+and one more for Codex, pi and OpenCode: whether bark wakes their sessions. For each other one it shows the plan of its part, under the name of
 the agent program if there is more than one. An agent program that is not on this computer is not spoken of, unless none is:
 then setup says which ones it knows, and ends with 1.
 
@@ -619,6 +619,99 @@ file has started it and no turn came of it, the next one comes after a minute. `
 
 Wakes nothing: `bark-pi wait` does. bark asks with `bark-pi wake --ask` whether waking is turned off, with `--bark PATH` naming
 itself; you do not need it. It ends with 3 when waking is off, and with 1 otherwise. `bark-pi --version` says which one this is.
+
+### `bark-opencode setup`
+
+The part for OpenCode is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup opencode`
+starts it alone, with `--write` or `--remove`. It shows what bark needs in OpenCode: a plugin of two files, `server.js` and `tui.js`, in
+`plugins/bark` in OpenCode's folder. OpenCode loads them by itself, in every project, also into a window that is open. It changes
+nothing without an option.
+
+- `bark-opencode setup --write` writes the files. bark then also wakes an idle session that a window shows, each time with a turn on
+  your account, unless you have turned that off
+- `bark-opencode setup --write --no-wake` turns waking off, for every session of the OpenCode that is kept there. It does nothing
+  else, and needs neither OpenCode nor bark. It stays off when setup runs again, also after a `--remove`
+- `bark-opencode setup --write --wake` turns it on again
+- `bark-opencode setup --remove` takes the files out again, and a server `bark` in OpenCode's settings, if that is one of a bark
+- `bark-opencode setup --files` shows the two files whole, as `--write` writes them, and changes nothing
+- `--bark PATH` names the bark that OpenCode shall start, with its full path, if it is not the one next to `bark-opencode`.
+  `--remove` needs no bark
+
+```
+$ bark-opencode setup
+bark needs a plugin in OpenCode. Nothing has changed yet.
+
+It is two files in /home/you/.config/opencode/plugins/bark, which OpenCode loads by itself:
+
+- `server.js` gives each session the tools of bark, and starts a turn when mail comes
+- `tui.js` tells the other one which session a window shows
+
+`bark-opencode setup --files` shows them whole.
+
+bark will then wake an idle session of OpenCode when mail comes for it. Each time is a turn on your account. `bark-opencode setup --write --no-wake` turns that off, now or later, in /home/you/.config/opencode/bark.toml.
+```
+
+**A server `bark` in the settings goes when the plugin comes.** Earlier versions of these pages told you to add one. With it, OpenCode
+starts a second bark for each folder. OpenCode has no command that takes a server out, so bark does that itself, in `opencode.json` and
+`opencode.jsonc`: it cuts out that one entry, leaves every other sign as it is, and keeps the file from before beside it, as
+`opencode.json.before-bark`. A copy that is there already stays, and the new one gets a number. The plan names the file and the copy.
+`--write` writes the plugin first, so there is no moment without bark. `--remove` does not bring the entry back.
+
+It does so with an entry of any bark: its program has the name `bark`, whichever path it has, and `mcp` is its only argument. If that
+is another bark than the one for the plugin, the plan says so. In these cases it changes nothing, says why and ends with 1:
+
+- The file has comments, or a comma after the last value, or names `bark` twice in one place, or is a link. Then take the entry out
+  yourself. Without such an entry these are no fault
+- The server `bark` is not bark's: its program has another name, or gets something else than `mcp`. Give it another name there.
+  `--remove` leaves it alone, names it and ends with 0
+- It is a bark's, but has something that would be lost, such as `environment`. `bark setup opencode --remove` takes such an entry out,
+  and names what it had
+- `opencode.json`, `opencode.jsonc` or `cli.json` is not what OpenCode keeps there: not JSON, no file but a folder or a pipe, or longer
+  than 64 MiB
+- There is a `server.js` or `tui.js` that bark did not write. bark knows its own by the whole text, so one that you have changed is
+  yours, and `--remove` leaves it alone too. Files of bark for a bark in another place are replaced, and setup says so
+- One of the two is a link, and what it leads to would have to change. `--remove` takes the link away and leaves the other file
+- OpenCode is older than 2.0. It does not load such a plugin, and there the server is what works
+
+If you turned bark off in OpenCode, it stays off: setup says so and ends with 3. That is a server `bark` with `disabled`, or with `enabled`
+in the form from before 2.0. Or it is `plugins` in the settings, when the last entry there that fits is `-bark`, also as `-*`. In `cli.json`
+the name of bark's part is `bark-window`.
+
+Whether bark wakes a session is in `bark.toml` in OpenCode's folder. OpenCode does not read that file. The rules are those for
+[Codex](#bark-codex-setup): bark wakes only with a plain file, not a link, in which `wake` is the only key and is `true`, and without
+the file it wakes nobody. `--write` alone writes it only where there is none. Waking comes last: when it cannot be turned on, setup
+says that bark is in OpenCode, and ends with 1. `--remove` turns waking off first, and leaves a file that says no, for when bark comes
+back.
+
+It goes to the folder that `OPENCODE_CONFIG_DIR` names, or to `opencode` in the one that `XDG_CONFIG_HOME` names, or to
+`~/.config/opencode`. It does not look into the settings of a project.
+
+Without an `opencode`, `setup` ends with 4, unless all is there. `--write` then ends with 1. `--remove` takes everything out all the
+same. The numbers mean the same as for [`bark-codex setup`](#bark-codex-setup). It takes the first `opencode` in a part of the `PATH`
+that is a full path, never one that lies in the folder where you stand, and asks it only for its version. `bark-opencode --version`
+says which one this is.
+
+### `bark-opencode state`
+
+Says which OpenCode is installed, how bark's two files stand in it, whether the settings turn them off or have a server `bark`
+besides, and whether waking is turned on. `bark report` asks for it, with `--bark PATH` naming itself; you do not need it. Without OpenCode it says `agent: not found` and nothing
+more. It does not look at a file of the settings that is longer than 4 MiB, and says so. `bark-opencode --version` says which one this
+is.
+
+```
+$ bark-opencode state
+agent: 2.6.7
+File for the service: starts this bark
+File for the windows: is there
+Server in the settings: none
+Waking: on
+```
+
+### `bark-opencode wake`
+
+Wakes nothing: bark's plugin in OpenCode does. bark asks with `bark-opencode wake --ask` whether waking is turned off, with
+`--bark PATH` naming itself; you do not need it. It ends with 3 when waking is off, and with 1 otherwise. `bark-opencode --version`
+says which one this is.
 
 
 ## Tools
