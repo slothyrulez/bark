@@ -301,7 +301,7 @@ export default {
       if (!its.isBusy) its.isOff = false;
       if (its.isBusy && its.waits) {
         its.waits = false;
-        write(its, { wait: false });
+        write(its, { wait: false, turn: true });
       }
     };
 

@@ -249,3 +249,16 @@ test("a text with half of a character reaches bark all the same", within(async (
   await web.call("who", "ses_a", { text: "a\ud83d", more: ["\ude00b"] });
   deepEqual(opencode.got()[0].input, { text: "a\ufffd", more: ["\ufffdb"] });
 }, OPEN));
+
+// A window may say nothing for a while with nobody there. What bark counts must not begin anew with that.
+test("bark hears whether it was a turn that ended the waiting, or only the window", within(async (opencode) => {
+  const web = await shown(opencode);
+  await until("waits", () => opencode.got("wait").length);
+  await web.shows("w1", null);
+  await until("stops", () => opencode.got("stop").length);
+  await web.shows("w1", "ses_a");
+  await until("waits again", () => opencode.got("wait").length === 2);
+  opencode.begins("ses_a");
+  await until("stops again", () => opencode.got("stop").length === 2);
+  deepEqual(opencode.got("stop"), [{ wait: false }, { wait: false, turn: true }]);
+}, OPEN));
