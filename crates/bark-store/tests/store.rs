@@ -1,11 +1,15 @@
+mod common;
+
+use common::Handed;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::slice::from_ref;
 
 use bark_proto::{Draft, EXPIRY_MAX, MachineKey, MessageId, SigningKey, Text, Verified};
-use bark_store::{Store, StoreError, StoreKey};
+use bark_store::{Limits, Part, Store, StoreError, StoreKey};
 use tempfile::TempDir;
 
 fn key() -> StoreKey {
@@ -318,6 +322,8 @@ async fn a_text_that_was_deleted_is_not_in_an_older_part_of_the_log() {
     let (folder, path) = folder();
     let mut store = Store::open(&path, &key()).await.unwrap();
     let (gone, waits) = (message("gone"), message("waits"));
+    // The next one has nothing to do but to empty the log.
+    store.sweep().await.unwrap();
     store.queue(from_ref(&gone), EXPIRY_MAX).await.unwrap();
     store.accepted(&here(), gone.message().id).await.unwrap();
     store.sweep().await.unwrap();
@@ -346,23 +352,50 @@ async fn a_text_that_was_deleted_is_not_in_an_older_part_of_the_log() {
     drop(store);
 }
 
+/// Set for the program that the test below starts, which is this same file.
+const SORTS: &str = "BARK_SORT_TEST_DATABASE";
+
 /// Turso would write what it sorts to files of its own in the system's temporary folder, readable for
-/// everyone and not encrypted.
+/// everyone and not encrypted. Here is no such folder, so each try is an error.
+#[test]
+fn nothing_is_written_outside_the_database() {
+    let (folder, path) = folder();
+    let ran = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "sorts_much", "--ignored", "--nocapture"])
+        .env(SORTS, &path)
+        .env("TMPDIR", folder.path().join("missing"))
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    // It was that program that ran.
+    assert!(String::from_utf8_lossy(&ran.stdout).contains("sorted"));
+    let files = fs::read_dir(folder.path()).unwrap();
+    let mut files: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
+    files.sort();
+    assert_eq!(files, ["bark.db", "bark.db-wal"]);
+}
+
+/// More than Turso keeps in memory by itself.
 #[tokio::test]
-#[cfg_attr(not(target_os = "linux"), ignore = "it reads /proc")]
-async fn nothing_is_written_outside_the_database() {
-    let (_folder, path) = folder();
-    let mut store = Store::open(&path, &key()).await.unwrap();
+#[ignore = "a program for the test above"]
+async fn sorts_much() {
+    let path = std::env::var_os(SORTS).expect("only the test above starts this");
+    let mut store = Store::open(Path::new(&path), &key()).await.unwrap();
+    let web = store.enter(Path::new("/web"), None).await.unwrap();
     for _ in 0..60 {
         let message = message(&"hunter2 ".repeat(25_000));
         store.queue(from_ref(&message), EXPIRY_MAX).await.unwrap();
+        let limits = Limits {
+            message_bytes: 1_000_000,
+            mailbox_messages: 100,
+        };
+        store.handed(&message, EXPIRY_MAX, &limits).await.unwrap();
     }
     store.offered(&here(), 16).await.unwrap();
     store.queued(&here()).await.unwrap();
+    store.mailbox(&web, Part::ALL).await.unwrap();
+    store.tracks(&here(), None, 100).await.unwrap();
+    store.check(&here()).await.unwrap();
     store.sweep().await.unwrap();
-    let open = fs::read_dir("/proc/self/fd").unwrap();
-    for file in open.filter_map(|file| fs::read_link(file.unwrap().path()).ok()) {
-        let name = file.to_string_lossy();
-        assert!(!name.contains("tursodb-temp"), "{name}");
-    }
+    println!("\nsorted");
 }

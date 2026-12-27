@@ -18,6 +18,7 @@ cat > "$work/bin/make" <<'STUB'
 #!/bin/sh
 if [ -n "${HOLD:-}" ]; then : > "$HOLD"; while [ -e "$HOLD" ]; do sleep 0.2; done; fi
 echo "the gates run"
+if [ -n "${LOUD:-}" ]; then seq 100000; echo "the last line"; : > "$SAID"; exit "$LOUD"; fi
 echo "builds in ${CARGO_TARGET_DIR:-target}"
 at=$PWD
 while [ "$at" != / ]; do
@@ -139,6 +140,19 @@ new; words; git switch -q -c other; add a.txt left; git switch -q main; add a.tx
 git merge -q other >/dev/null 2>&1; echo zebra > a.txt; git add a.txt; git commit -q -m merge
 refused "a private word that only a merge brings" "a private word"
 
+merges() { # a merge that takes neither side, and the line that only it brings
+  git switch -q -c "side$1" && add a.txt "left $1" && git switch -q main && add a.txt "right $1"
+  git merge -q "side$1" >/dev/null 2>&1; echo "$2" > a.txt; git add a.txt; git commit -q -m "merge $1"
+}
+new; merges 1 "$(a_key)"
+refused "a key that only a merge brings" "a secret"
+
+# With a word like this one before it, the hash of the next commit looks like a key. Not every hash does.
+new; for n in 1 2 3 4 5 6; do merges $n "\"$n wakes: api.\","; done
+pushes "the hash of a merge is no key"
+new; for n in 1 2 3 4 5 6; do add a.txt "$n" '"wakes: api.",'; done
+pushes "the hash of a commit is no key"
+
 new; words; add a.txt zebras
 pushes "a part of another word is none"
 
@@ -252,5 +266,63 @@ says "package.sh stops where there is no temporary folder" test "$code" != 0 -a 
 
 new; add a.txt two; out=$(CDPATH=.:/tmp git push origin main 2>&1)
 says "folders that cd looks in do not disturb the hook" test "${out#*make hooks}" = "$out"
+
+# As when git push talks to ssh: a pipe that does not wait, and somebody who reads it late. Whoever writes there while it is
+# full gets an error.
+late() { # how the gates end, what is pushed
+  rm -f "$repo/loud"
+  SAID="$repo/loud" LOUD=$1 python3 -I - "$2" <<'PY'
+import fcntl, os, subprocess, sys, time
+r, w = os.pipe()
+fcntl.fcntl(w, fcntl.F_SETFL, fcntl.fcntl(w, fcntl.F_GETFL) | os.O_NONBLOCK)
+push = subprocess.Popen(["git", "push", "-q", "origin", sys.argv[1]], stdin=subprocess.DEVNULL, stdout=w, stderr=w)
+os.close(w)
+for _ in range(300):
+    if os.path.exists(os.environ["SAID"]):
+        break
+    time.sleep(0.1)
+got = 0
+while more := os.read(r, 65536):
+    got += len(more)
+assert got < 500000, "nothing was lost on the way, so this shows nothing"
+sys.exit(push.wait())
+PY
+}
+log=.git/pre-push-failed.log
+full() { # a push whose pipe is full from the start, before the hook says anything
+  python3 -I - "$1" <<'PY'
+import fcntl, os, subprocess, sys
+r, w = os.pipe()
+fcntl.fcntl(w, fcntl.F_SETFL, fcntl.fcntl(w, fcntl.F_GETFL) | os.O_NONBLOCK)
+try:
+    while True:
+        os.write(w, b"x" * 4096)
+except BlockingIOError:
+    pass
+push = subprocess.Popen(["git", "push", "-q", "origin", sys.argv[1]], stdin=subprocess.DEVNULL, stdout=w, stderr=w)
+sys.exit(push.wait(60))
+PY
+}
+new; echo "# more" >> .githooks/pre-push; git commit -qam "a new one"
+says "a note that nobody can read stops nothing" full main
+new; git branch -q other; add a.txt two; echo "not committed" >> a.txt
+says "...and neither does the one about another branch" full other
+new; git branch -q other; add a.txt two
+says "gates that failed stop the push, also when what they say gets lost" not late 1 main
+says "...and the log has all of it" grep -q "the last line" "$log"
+says "gates that passed let it out, also then" late 0 main
+says "...and leave no log that looks like theirs" not test -e "$log" -o -e "$log.new" -o -e "$log.ok"
+says "...but that of the failure is still there" grep -q "the last line" "$log.before"
+add a.txt three; echo "not committed" >> a.txt
+says "...and so it is for another branch" late 0 other
+
+new; add a.txt two; : > "$log.ok"
+says "what an older run left does not let out what failed" not late 1 main
+
+new; add a.txt two; echo old > "$log"
+HOLD="$repo/runs" git push -q origin main >/dev/null 2>&1 & first=$!
+until [ -e "$repo/runs" ] || ! kill -0 "$first" 2>/dev/null; do sleep 0.2; done
+says "the log of an older run is moved away before the gates run" test ! -e "$log" -a "$(cat "$log.before")" = old
+rm -f "$repo/runs"; wait "$first"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }

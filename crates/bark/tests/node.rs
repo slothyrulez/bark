@@ -23,6 +23,7 @@ async fn enter(place: &Place, folder: &str) -> (Client, SessionName) {
         conversation: None,
         window: None,
         agent: None,
+        shares_parent: false,
     };
     match ask(&mut client, &request).await {
         Reply::Entered(name) => (client, name),
@@ -443,4 +444,60 @@ async fn the_node_is_no_child_of_the_one_that_started_it() {
         }
         pid <= 1
     });
+}
+
+/// A user, or whatever starts bark, may let new files be open for everybody.
+#[tokio::test]
+async fn whatever_the_umask_is_nobody_else_can_open_what_it_makes() {
+    fn all(folder: &Path, found: &mut Vec<(PathBuf, u32)>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let its = fs::symlink_metadata(&path).unwrap();
+            found.push((path.clone(), its.permissions().mode() & 0o777));
+            if its.is_dir() {
+                all(&path, found);
+            }
+        }
+    }
+    let place = Place::new();
+    let mut open = Command::new("sh");
+    open.args(["-c", "umask 000; exec \"$0\" node --background", BARK]);
+    open.envs(place.environment());
+    open.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut node = open.spawn().unwrap();
+    // A client that may start a node would start another one meanwhile, with the umask of the test.
+    let until = Instant::now() + DEADLINE;
+    while Client::connect(&place.folders).await.is_err() {
+        assert!(Instant::now() < until, "the node did not start");
+        tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
+    }
+    let (mut web, _) = enter(&place, "/src/web").await;
+    assert_eq!(send(&mut web, "web", "hello").await, Sent::Delivered);
+    assert_eq!(place.the_node(), pid(&node), "this one, and no other");
+
+    let folders = &place.folders;
+    let mut found = Vec::new();
+    for folder in [&folders.config, &folders.data, &folders.runtime] {
+        let mode = fs::metadata(folder).unwrap().permissions().mode() & 0o777;
+        found.push((folder.clone(), mode));
+        all(folder, &mut found);
+    }
+    for file in [
+        "store.key",
+        "signing.key",
+        "bark.db",
+        "bark.db-wal",
+        "node.sock",
+    ] {
+        assert!(
+            found.iter().any(|(path, _)| path.ends_with(file)),
+            "{file}: {found:?}"
+        );
+    }
+    let open: Vec<_> = found.iter().filter(|(_, mode)| mode & 0o077 != 0).collect();
+    assert!(open.is_empty(), "{open:?}");
+    kill_process(pid(&node), Signal::TERM).unwrap();
+    process::ended(&mut node);
 }

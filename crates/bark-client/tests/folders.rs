@@ -266,6 +266,7 @@ fn what_others_can_open_is_reported_and_left_as_it_is() {
     let exposed = |path: &Path, mode| Exposed {
         path: path.into(),
         mode,
+        is_ours: true,
     };
     let found = folders.prepare().unwrap();
     assert_eq!(
@@ -318,7 +319,8 @@ fn the_file_behind_a_link_is_what_counts() {
         folders.prepare().unwrap(),
         [Exposed {
             path: link,
-            mode: 0o666
+            mode: 0o666,
+            is_ours: true
         }]
     );
 }
@@ -329,6 +331,7 @@ fn an_odd_file_name_is_shown_escaped() {
     let exposed = Exposed {
         path: "/d/a'; \u{1b}[2Jid; '\n".into(),
         mode: 0o644,
+        is_ours: true,
     };
     let shown = exposed.to_string();
     assert!(shown.chars().all(|c| !c.is_control()), "{shown:?}");
@@ -356,4 +359,41 @@ fn a_file_in_the_way_is_an_error_that_names_it() {
     fs::write(&folders.data, "").unwrap();
     let error = folders.prepare().unwrap_err().to_string();
     assert!(error.contains("data/bark"), "{error}");
+}
+
+/// Its owner can open it whatever its mode is, and can change it.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "it takes a file from /proc")]
+fn a_file_of_another_user_is_reported_too() {
+    let theirs = Path::new("/proc/1/environ");
+    let Ok(its) = fs::metadata(theirs) else {
+        // Some systems show nobody the processes of others.
+        return;
+    };
+    let own = fs::metadata("/proc/self").unwrap();
+    if its.uid() == own.uid() {
+        // As in a container, where nobody else has a file.
+        return;
+    }
+    assert_eq!(its.mode() & 0o077, 0, "nobody else can open it by its mode");
+    let root = tempfile::tempdir().unwrap();
+    let folders = under(root.path());
+    folders.prepare().unwrap();
+    let link = folders.config.join("config.toml");
+    std::os::unix::fs::symlink(theirs, &link).unwrap();
+    let found = folders.prepare().unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].to_string(),
+        format!("{link:?} belongs to another user (mode 400)")
+    );
+    let open = Exposed {
+        mode: 0o644,
+        ..found[0].clone()
+    };
+    let told = open.to_string();
+    assert!(
+        told.contains("other users can open") && told.contains("belongs to one of them"),
+        "{told}"
+    );
 }

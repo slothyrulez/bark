@@ -6,22 +6,26 @@
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use bark_node::{AgentName, Client, NOT_KNOWN, Reply, Request, is_uuid};
+use bark_node::{
+    AgentName, Client, NOT_KNOWN, NOT_YET, Reply, Request, Tries, Try, Unwoken, is_uuid,
+};
 use rmcp::model::RequestId;
 use serde_json::{Map, Value};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::Mutex;
 use tokio::sync::watch::{Receiver, Sender};
-use tokio::time::{sleep, timeout};
+use tokio::sync::{Mutex, MutexGuard};
+use tokio::time::{sleep, sleep_until, timeout};
 
 use super::{AGAIN, PAUSE, Said, Session, watch};
 use crate::agents;
 use crate::extension::{self, Woke};
 
-/// At most so often an extension is asked again that said "not yet" or nothing: each time starts it twice.
-const NOT_YET: Duration = Duration::from_secs(60);
+/// So often in a row it may say nothing in time and is asked again by itself: a computer is busy for minutes, not
+/// for ever, and one that always hangs is not to be started for as long as the session is open. After that a later
+/// call is needed, as when it says "not yet".
+const SILENCES: u32 = 10;
 
 /// One of the two questions to the extension: whether it would wake the session, and to wake it.
 type Question = fn(&str, Option<&str>, &dyn Fn() -> bool) -> Woke;
@@ -45,6 +49,10 @@ pub struct Seen {
     thread: Sender<Thread>,
     /// Each time that the session has listed its inbox.
     listed: Sender<()>,
+    /// The handshake said that hooks wake this session. Not whether they do.
+    hooks: Sender<bool>,
+    /// The node said that one of them has reported. That holds for as long as this runs, also for a later node.
+    hooked: AtomicBool,
     /// Each time that the session has got a mailbox, again or another one.
     entered: Sender<()>,
     /// The server ends: what the extension is doing for it ends too.
@@ -81,6 +89,29 @@ impl Seen {
         let mut thread = self.thread.subscribe();
         // The sender is in here, so this does not fail.
         let _ = thread.wait_for(|its| matches!(its, Thread::Unsure)).await;
+    }
+
+    /// The first handshake has said which agent program it is.
+    pub fn is(&self, agent: &AgentName) {
+        self.hooks.send_replace(agents::hooks(agent));
+    }
+
+    /// For a session that somebody uses: tells the node that nothing wakes it, unless hooks do and one of them
+    /// has reported. Over this connection, as long as it is there. Ready when there is nothing more to say.
+    pub async fn says_that_no_hook_came(&self, node: &mut Client) {
+        if self.hooked.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut hooks = self.hooks.subscribe();
+        tokio::select! {
+            // The sender is in here, so this does not fail.
+            _ = hooks.wait_for(|has| *has) => {}
+            () = node.closed() => return,
+        }
+        let mut entered = self.enters();
+        if nothing_wakes(node, Unwoken::NoHook, &mut entered).await {
+            self.hooked.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn listed(&self) {
@@ -147,80 +178,90 @@ impl Seen {
             question(&agent, thread.as_deref(), &goes_on)
         });
         match asked.await.unwrap_or(Woke::No) {
-            Woke::No | Woke::NotYet if self.ending.load(Ordering::Relaxed) => None,
+            Woke::No | Woke::NotYet | Woke::Silent if self.ending.load(Ordering::Relaxed) => None,
             woke => Some(woke),
         }
     }
 }
 
-/// For as long as the server runs, unless the extension does not wake, or says that waking is turned off, or
-/// it is not certain any more which conversation this is.
+/// For as long as the server runs: has the extension wake the session, and tells the node when that is over.
 async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
-    let mut called = seen.called.subscribe();
-    let mut minds_signals = false;
-    loop {
-        let asking = seen.asking.lock().await;
-        let would = seen.asks(&agent, extension::would_wake).await;
-        drop(asking);
-        let after = match would {
-            Some(Woke::Yes) => {
-                if !minds_signals && ends_on_signals(&seen).is_err() {
-                    return;
-                }
-                minds_signals = true;
-                wakes(&seen, &session, &agent).await
-            }
-            Some(woke) => woke,
-            None => return,
-        };
-        if after != Woke::NotYet {
+    let is_off = wakes_while_it_can(&seen, &session, &agent).await;
+    // Of a session that hooks wake, this one knows only that its user turned that off.
+    if agents::hooks(&agent) && !is_off {
+        return;
+    }
+    while !seen.ending.load(Ordering::Relaxed) {
+        let mut entered = seen.enters();
+        let mut node = watch(&session).await;
+        if nothing_wakes(&mut node, Unwoken::Extension, &mut entered).await {
+            // Something waits for mail now: its user has turned waking on again.
             return;
         }
-        // What the extension needs comes from the session, and one that calls nothing does nothing. Any call since
-        // it was asked counts, so after a `wake` there mostly was one.
-        sleep(NOT_YET).await;
-        // The sender is in `seen`, so this does not fail.
-        let _ = called.changed().await;
+        node.closed().await;
+        sleep(AGAIN).await;
     }
 }
 
-/// Has the extension wake the session each time that mail has come. It ends with why that is over: it cannot for
-/// now, or not any more.
-async fn wakes(seen: &Seen, session: &Arc<Mutex<Session>>, agent: &AgentName) -> Woke {
-    let mut waiter = Waiter {
-        session: Arc::clone(session),
-        node: None,
-        listed: seen.listed.subscribe(),
-        entered: seen.enters(),
-        knows: false,
-    };
+/// Until the extension does not wake, or says that waking is turned off, or it is not certain any more which
+/// conversation this is. `true` when it was asked whether it would, and said that its user turned that off.
+async fn wakes_while_it_can(
+    seen: &Arc<Seen>,
+    session: &Arc<Mutex<Session>>,
+    agent: &AgentName,
+) -> bool {
+    let mut called = seen.called.subscribe();
+    let mut waiter = Waiter::new(seen, session);
+    let mut minds_signals = false;
+    let mut silences = 0;
     loop {
-        // With the connection, what `who` says of the session ends: that a message wakes it.
-        let mut node = tokio::select! {
-            biased;
-            () = seen.unsure() => return Woke::Off,
-            node = waiter.mail() => node,
+        called.borrow_and_update();
+        let asking = seen.asking.lock().await;
+        let would = seen.asks(agent, extension::would_wake).await;
+        drop(asking);
+        let mut last = Instant::now();
+        let needs_a_call = match would {
+            Some(Woke::Yes) => {
+                if !minds_signals && ends_on_signals(seen).is_err() {
+                    return false;
+                }
+                minds_signals = true;
+                silences = 0;
+                if waiter.wakes(seen, agent).await.is_none() {
+                    return false;
+                }
+                last = waiter.tries.last().unwrap_or(last);
+                false
+            }
+            // What it needs comes from the session, and one that calls nothing does nothing.
+            Some(Woke::NotYet) => true,
+            Some(Woke::Silent) => {
+                silences += 1;
+                silences >= SILENCES
+            }
+            Some(Woke::Off) => return true,
+            Some(Woke::No) | None => return false,
         };
-        // Only a list from after this has that mail in it.
-        waiter.listed.borrow_and_update();
-        // Held until the node has heard it: a server that ends waits for this, and one that ended in between
-        // would have the session woken twice.
-        let _asking = seen.asking.lock().await;
-        // Without `Heard`, the node tells the one that comes next about this mail: the next server, or this one
-        // when the extension can wake again.
-        let woke = match seen.asks(agent, extension::wake).await {
-            Some(Woke::NotYet) => return Woke::NotYet,
-            Some(woke) => woke,
-            None => return Woke::Off,
+        let pause = async {
+            sleep_until((last + NOT_YET).into()).await;
+            if needs_a_call {
+                // Any call since it was asked counts. The sender is in `seen`, so this does not fail.
+                let _ = called.changed().await;
+            }
         };
-        let _ = node.ask(&Request::Heard).await;
-        match woke {
-            Woke::Yes => waiter.knows = true,
-            // The node tells about this mail no more, so only later mail tries again.
-            Woke::No | Woke::NotYet => {}
-            Woke::Off => return Woke::Off,
+        tokio::select! {
+            () = pause => {}
+            () = stays(session) => {}
         }
-        waiter.node = Some(node);
+    }
+}
+
+/// Keeps the session in its mailbox while nothing waits for its mail, also when the node is started again. It does not
+/// end.
+async fn stays(session: &Mutex<Session>) {
+    loop {
+        watch(session).await.closed().await;
+        sleep(AGAIN).await;
     }
 }
 
@@ -246,19 +287,203 @@ fn ends_on_signals(seen: &Arc<Seen>) -> io::Result<()> {
     Ok(())
 }
 
-/// Waits for mail that the session was not told about.
+/// Tells the node this about the session, for as long as the connection is there. `true` once the node has said
+/// that a hook has reported.
+async fn nothing_wakes(node: &mut Client, why: Unwoken, entered: &mut Receiver<()>) -> bool {
+    loop {
+        entered.borrow_and_update();
+        match node.ask(&Request::NothingWakes(why)).await {
+            Ok(Reply::Noted) => return true,
+            // An older node. The one that comes after it hears it too.
+            Ok(Reply::Failed(said)) if said.starts_with(NOT_KNOWN) => return false,
+            // For the node the session has no mailbox now, or a newer connection has said it.
+            Ok(Reply::Replaced | Reply::Failed(_)) if may_ask_again(node, entered).await => {}
+            Ok(_) | Err(_) => return false,
+        }
+    }
+}
+
+/// Waits until the session has got a mailbox again, or for a while. `false` when this node is gone.
+async fn may_ask_again(node: &mut Client, entered: &mut Receiver<()>) -> bool {
+    tokio::select! {
+        _ = entered.changed() => true,
+        () = sleep(PAUSE) => true,
+        () = node.closed() => false,
+    }
+}
+
+/// Waits for mail that the session was not told about, and has the extension wake the session.
 struct Waiter {
     session: Arc<Mutex<Session>>,
     /// The second connection, while there is one.
     node: Option<Client>,
     listed: Receiver<()>,
     entered: Receiver<()>,
+    called: Receiver<Option<RequestId>>,
     /// The session was woken and has not listed its inbox since. It is not woken again before: it knows that
     /// there is mail, and what comes meanwhile is in the same list.
     knows: bool,
+    tries: Tries,
+}
+
+/// What comes after mail that the session was woken for.
+enum Next {
+    /// More mail, or the same from another node.
+    Mail,
+    /// The extension did not say what became of it. It has to say anew whether it wakes.
+    Asks,
+}
+
+/// What a session does in the minute between two wakes.
+enum Meanwhile {
+    /// Nothing that says that it knows of its mail.
+    Nothing,
+    Listed,
+    /// The node is gone. The next one tells of the same mail.
+    NodeGone,
 }
 
 impl Waiter {
+    fn new(seen: &Seen, session: &Arc<Mutex<Session>>) -> Self {
+        Self {
+            session: Arc::clone(session),
+            node: None,
+            listed: seen.listed.subscribe(),
+            entered: seen.enters(),
+            called: seen.called.subscribe(),
+            knows: false,
+            tries: Tries::default(),
+        }
+    }
+
+    /// Has the extension wake the session each time that mail has come. It ends when the extension did not say what became
+    /// of that: then it has to say anew whether it wakes. `None` if it wakes no more.
+    async fn wakes(&mut self, seen: &Seen, agent: &AgentName) -> Option<()> {
+        self.tries.would_wake();
+        loop {
+            let (mut listed, mut called) = (self.listed.clone(), self.called.clone());
+            let (goes_on, waits_for_a_call) = (self.tries.goes_on(), self.tries.waits_for_a_call());
+            // With the connection, what `who` says of the session ends: that a message wakes it.
+            let node = tokio::select! {
+                biased;
+                () = seen.unsure() => return None,
+                // While no node was there. The senders are in `seen`, so these do not fail.
+                _ = listed.changed(), if goes_on || waits_for_a_call => {
+                    self.listed.borrow_and_update();
+                    self.tries.is_over();
+                    match goes_on {
+                        true => return Some(()),
+                        false => continue,
+                    }
+                }
+                node = self.mail() => {
+                    self.tries.mail();
+                    Some(node)
+                }
+                _ = called.changed(), if waits_for_a_call => {
+                    self.tries.called();
+                    None
+                }
+            };
+            // Only a list from after this has that mail in it.
+            self.listed.borrow_and_update();
+            if let Next::Asks = self.tells(seen, agent, node).await? {
+                return Some(());
+            }
+        }
+    }
+
+    /// Has the session woken until the extension says what became of it, or often enough. `None` if it wakes no more.
+    /// The node is the one that told of the mail. Without one, the mail counts as told.
+    async fn tells(
+        &mut self,
+        seen: &Seen,
+        agent: &AgentName,
+        mut node: Option<Client>,
+    ) -> Option<Next> {
+        // Nothing is asked on this connection before `Heard`: with any question the mail counts as told.
+        loop {
+            match self.tries.next(Instant::now()) {
+                Try::Now => {
+                    let (woke, _asking) = self.wake(seen, agent).await?;
+                    if matches!(woke, Woke::Silent | Woke::NotYet) {
+                        continue;
+                    }
+                    self.tries.is_over();
+                    // Without `Heard`, the node tells the one that comes next about this mail.
+                    if let Some(mut node) = node.take() {
+                        let _ = node.ask(&Request::Heard).await;
+                        self.node = Some(node);
+                    }
+                    return (woke != Woke::Off).then_some(Next::Mail);
+                }
+                Try::At(at) => match self.meanwhile(seen, node.as_mut(), at).await? {
+                    Meanwhile::Nothing => {}
+                    Meanwhile::Listed => {
+                        self.tries.is_over();
+                        return Some(Next::Asks);
+                    }
+                    Meanwhile::NodeGone => return Some(Next::Mail),
+                },
+                Try::Enough => {
+                    if let Some(mut node) = node.take()
+                        && node.ask(&Request::Heard).await.is_ok()
+                    {
+                        self.tries.told();
+                        return Some(Next::Asks);
+                    }
+                    // The next node tells of it again, and then hears this.
+                    return Some(Next::Mail);
+                }
+                Try::Nothing => return Some(Next::Asks),
+            }
+        }
+    }
+
+    /// Until then, or until that is not needed any more.
+    async fn meanwhile(
+        &mut self,
+        seen: &Seen,
+        node: Option<&mut Client>,
+        until: Instant,
+    ) -> Option<Meanwhile> {
+        let gone = async {
+            match node {
+                Some(node) => node.closed().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            () = seen.unsure() => None,
+            // The sender is in `seen`, so this does not fail.
+            _ = self.listed.changed() => Some(Meanwhile::Listed),
+            () = gone => Some(Meanwhile::NodeGone),
+            () = sleep_until(until.into()) => Some(Meanwhile::Nothing),
+        }
+    }
+
+    /// Starts the extension once. With what is to be held until the node has heard of it: a server that ends waits for
+    /// that, and one that ended in between would have the session woken twice. `None` if it was not started, or was cut
+    /// off because the server ends.
+    async fn wake<'a>(
+        &mut self,
+        seen: &'a Seen,
+        agent: &AgentName,
+    ) -> Option<(Woke, MutexGuard<'a, ()>)> {
+        let asking = seen.asking.lock().await;
+        let woke = seen.asks(agent, extension::wake).await?;
+        // Only a call from after this is a later one.
+        self.called.borrow_and_update();
+        match woke {
+            Woke::Silent | Woke::NotYet => self.tries.unanswered(Instant::now()),
+            Woke::Yes => self.knows = true,
+            // The node tells about this mail no more, so only later mail tries again.
+            Woke::No | Woke::Off => {}
+        }
+        Some((woke, asking))
+    }
+
     /// The connection that told of it.
     async fn mail(&mut self) -> Client {
         loop {
@@ -294,11 +519,8 @@ impl Waiter {
                     return false;
                 }
                 // Another session has the mailbox, or this one has none for the node: until it has one again.
-                Ok(Reply::Replaced | Reply::Failed(_)) => tokio::select! {
-                    _ = self.entered.changed() => {}
-                    () = sleep(PAUSE) => {}
-                    () = node.closed() => return false,
-                },
+                Ok(Reply::Replaced | Reply::Failed(_))
+                    if may_ask_again(node, &mut self.entered).await => {}
                 Ok(_) | Err(_) => return false,
             }
         }

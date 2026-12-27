@@ -23,8 +23,8 @@ pub const NOT_INSTALLED: u8 = 4;
 /// How an extension's `wake` ends when its user turned waking off, beside 0 for a session that it woke. bark
 /// then asks it no more for that session.
 pub const WAKE_OFF: u8 = 3;
-/// And when it cannot wake this session yet, because it needs something from the session first. bark asks it again
-/// later. Not for one that never wakes: bark would start it again and again.
+/// And when it cannot wake this session for now: it needs something from the session first, or its agent program did
+/// not answer it in time. bark asks it again later. Not for one that never wakes: bark would start it again and again.
 pub const WAKE_NOT_YET: u8 = 5;
 
 /// What an extension says for `--version` after its name: which one it is, and on a second line that it is an

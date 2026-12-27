@@ -16,7 +16,7 @@ use bark_testkit::wait::{poll_until, poll_until_for};
 use place::{BARK, Place};
 use rustix::process::{Signal, kill_process};
 use serde_json::{Value, json};
-use server::{Server, as_claude};
+use server::{Other, Server, test_of};
 
 fn hook(place: &Place, what: &str) -> Command {
     place::extension("claude");
@@ -48,46 +48,6 @@ fn end(hook: Child) -> (Option<i32>, String, String) {
     said(process::output(hook))
 }
 
-/// From a session that this test did not start, so that it has another process.
-struct Other(Server);
-
-impl Other {
-    fn new(place: &Place) -> Self {
-        let mut command = Command::new("sh");
-        command
-            .args(["-c", "\"$0\" mcp; exit $?", BARK])
-            .envs(place.environment());
-        as_claude(&mut command, "cli", "/src/api");
-        let mut server = Server::session(command);
-        assert_eq!(server.name(), "api");
-        Self(server)
-    }
-
-    fn send(&mut self, text: &str) {
-        self.0.works("send", json!({"to": "web", "text": text}));
-    }
-
-    fn until_web_listens(&mut self) {
-        // After a kill its hook asks again after 1, 2 and 4 seconds, and a busy computer needs them all.
-        poll_until_for("web has a hook", process::LIMIT, || {
-            self.0
-                .works("who", json!({}))
-                .contains("A message wakes: web.")
-        });
-    }
-}
-
-impl Drop for Other {
-    /// The shell would go before its child.
-    fn drop(&mut self) {
-        drop(self.0.input.take());
-        if std::thread::panicking() {
-            let _ = self.0.child.kill();
-        }
-        process::ended(&mut self.0.child);
-    }
-}
-
 #[test]
 fn d21_a_message_ends_the_hook_which_starts_a_turn() {
     let place = Place::new();
@@ -99,13 +59,6 @@ fn d21_a_message_ends_the_hook_which_starts_a_turn() {
     api.send("SECRET");
     let expected = "bark: 1 new from session api. The tool `inbox` lists them.\n";
     assert_eq!(end(waits), (Some(2), String::new(), expected.into()));
-}
-
-fn test_of(place: &Place, name: &str) -> Command {
-    let mut command = Command::new(BARK);
-    command.args(["test", name]).envs(place.environment());
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    command
 }
 
 #[test]
@@ -143,7 +96,7 @@ fn a_test_says_why_a_session_cannot_be_woken() {
     assert!(why("web").contains("web runs, but nothing waits to wake it"));
     assert!(why("wep").contains("no session has the name wep"));
     drop(api);
-    poll_until("api is gone", || why("api").contains("api is not running"));
+    poll_until("api is gone", || why("api").contains("api is closed"));
 }
 
 /// Such as one of an older bark, which does not know what a test is.
@@ -168,7 +121,7 @@ fn a_test_counts_only_when_the_hook_has_heard_it() {
         let (code, _, stderr) = said(process::output(test));
         assert_eq!(code, Some(1));
         assert!(
-            stderr.contains("did not say in time that it heard the test"),
+            stderr.contains("nobody said in time that web heard the test"),
             "{stderr}"
         );
         assert_eq!(began.elapsed() < Duration::from_secs(3), is_killed);
@@ -331,7 +284,7 @@ fn a_session_can_be_reached_before_the_handshake_of_its_server() {
     let soon = Duration::from_secs(4).saturating_sub(started.elapsed());
     poll_until_for("web has a hook, before any handshake", soon, || {
         let who = api.0.works("who", json!({}));
-        who.contains("A message wakes: web.")
+        who.contains("Your message wakes: web.")
     });
     // A node that has just started sends nothing to everybody for some seconds, and says so.
     let mut to_all = String::new();
@@ -378,7 +331,7 @@ fn before_a_prompt_it_says_how_much_is_unread() {
     // The next session of this folder gets the same mailbox, and knows nothing of all this.
     drop(web);
     poll_until("web is gone", || {
-        api.0.works("who", json!({})).contains("Not running")
+        api.0.works("who", json!({})).contains("Not connected now")
     });
     let mut web = Server::ready(&place, "/src/web");
     assert_eq!(web.name(), "web");
@@ -479,10 +432,7 @@ async fn before_a_prompt_it_says_that_a_machine_was_paired() {
     let key = bark_node::store_key(&place.folders, None).unwrap();
     let own = bark_node::signing_key(&place.folders, None).unwrap();
     let mut store = Store::open(&place.folders.database(), &key).await.unwrap();
-    store
-        .enter(std::path::Path::new("/src/web"), None)
-        .await
-        .unwrap();
+    place::enter_here(&mut store).await;
     let partner = |machine: u8| Partner {
         machine: SigningKey::from_bytes(&[machine; 32]).machine_key(),
         link: [machine; 32],
@@ -512,10 +462,28 @@ async fn before_a_prompt_it_says_that_a_machine_was_paired() {
 
 /// A session of `/src/web` that goes on with that conversation, as after `claude --resume`.
 fn resumed(place: &Place, conversation: &str) -> Server {
-    let mut command = Command::new(BARK);
-    command.arg("mcp").envs(place.environment());
-    as_claude(&mut command, "cli", "/src/web").env("CLAUDE_CODE_SESSION_ID", conversation);
-    Server::session(command)
+    Server::of_this_window(place, "/src/web", "cli", conversation)
+}
+
+/// `claude --continue`: its MCP server is told a conversation that nobody has. The hook is there first, knows the
+/// right one, and wakes the session for the mail that waits there.
+#[test]
+fn a_session_whose_hook_knows_better_gets_the_mailbox_of_that_conversation() {
+    let place = Place::new();
+    let mut one = Server::of_another_window(&place, "/src/web", "cli", "one");
+    assert_eq!(one.name(), "web");
+    let mut api = Other::new(&place);
+    api.send("for the first");
+    one.end();
+    let waits = hook(&place, "wait")
+        .env("CLAUDE_CODE_SESSION_ID", "one")
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let mut web = resumed(&place, "wrong");
+    assert_eq!(web.name(), "web");
+    assert_eq!(end(waits).0, Some(2));
+    assert_eq!(web.inbox()["messages"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -532,18 +500,16 @@ fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
         .unwrap();
     poll_until("web-2 has a hook", || {
         let who = api.0.works("who", json!({}));
-        who.contains("A message wakes: web-2.")
+        who.contains("Your message wakes: web-2.")
     });
     waits.kill().unwrap();
     waits.wait().unwrap();
     one.end();
     two.end();
     // Other programs can tell whose mailbox it is while nobody is there.
-    let mut status = Command::new(BARK);
-    status.args(["status", "--json"]).envs(place.environment());
-    let status: Value = serde_json::from_slice(&process::run(&mut status).stdout).unwrap();
-    let mailboxes = status["mailboxes"].as_array().unwrap().iter();
+    let mailboxes = mailboxes(&place);
     let had: Vec<_> = mailboxes
+        .iter()
         .map(|it| (&it["name"], it.get("session")))
         .collect();
     let (one, two) = (json!("one"), json!("cleared"));
@@ -560,6 +526,139 @@ fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
     assert_eq!(two.name(), "web-2");
     let mut one = resumed(&place, "one");
     assert_eq!(one.name(), "web");
+}
+
+/// As other programs see them.
+fn mailboxes(place: &Place) -> Vec<Value> {
+    let mut status = Command::new(BARK);
+    status.args(["status", "--json"]).envs(place.environment());
+    let status: Value = serde_json::from_slice(&process::run(&mut status).stdout).unwrap();
+    status["mailboxes"].as_array().unwrap().clone()
+}
+
+/// The mailboxes whose session runs, each with its conversation.
+fn running(place: &Place) -> Vec<(String, Option<String>)> {
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    mailboxes(place)
+        .iter()
+        .filter(|it| it["state"] != "away")
+        .map(|it| (text(&it["name"]).unwrap(), text(&it["session"])))
+        .collect()
+}
+
+/// The hook of this window names the conversation that it has now, and its session is in that mailbox.
+fn has_now(place: &Place, name: &str, conversation: &str) {
+    let mut waits = hook(place, "wait")
+        .env("CLAUDE_CODE_SESSION_ID", conversation)
+        .spawn()
+        .unwrap();
+    let expected = (name.to_owned(), Some(conversation.to_owned()));
+    // The server may have said the same before. The hook has been heard when it waits, or was told of mail.
+    let mut told = None;
+    poll_until("the node knows the conversation", || {
+        told = waits.try_wait().unwrap();
+        running(place).contains(&expected) && (told.is_some() || is_listening(place, name))
+    });
+    if let Some(told) = told {
+        return assert_eq!(told.code(), Some(2), "there is mail");
+    }
+    waits.kill().unwrap();
+    waits.wait().unwrap();
+    // Or the next one would seem to wait already.
+    poll_until("the node knows that the hook is gone", || {
+        !is_listening(place, name)
+    });
+}
+
+fn is_listening(place: &Place, name: &str) -> bool {
+    let mailboxes = mailboxes(place);
+    let mut its = mailboxes.iter().filter(|it| it["name"] == name);
+    its.any(|it| it["state"] == "listening")
+}
+
+/// Its server says what it was started with, and in the middle of a turn no hook waits that knows better. Whoever
+/// opens that conversation in another window must not get its mailbox.
+#[test]
+fn a_server_that_starts_again_stays_where_the_last_hook_of_its_window_said() {
+    let place = Place::new();
+    let mut other = Server::of_another_window(&place, "/src/web", "cli", "older");
+    assert_eq!(other.name(), "web");
+    other.end();
+    let mut web = resumed(&place, "first");
+    assert_eq!(web.name(), "web-2");
+    has_now(&place, "web-2", "first");
+    has_now(&place, "web", "older");
+    for _ in 0..2 {
+        web.end();
+        web = resumed(&place, "first");
+        assert_eq!(web.name(), "web");
+        let mut other = Server::of_another_window(&place, "/src/web", "cli", "older");
+        assert_ne!(other.name(), "web", "the first window is still there");
+        other.end();
+    }
+    // That it was started with this one does not mean that it is there.
+    has_now(&place, "web-2", "first");
+}
+
+/// Somebody changes between two conversations in one window, and its server always says the first. Each mailbox keeps
+/// its mail, and the session is in the one whose conversation it has.
+#[test]
+fn a_window_that_changes_between_two_conversations_leaves_no_mail_behind() {
+    let place = Place::new();
+    let mut other = Server::of_another_window(&place, "/src/web", "cli", "older");
+    assert_eq!(other.name(), "web");
+    other.end();
+    let mut web = resumed(&place, "first");
+    assert_eq!(web.name(), "web-2");
+    has_now(&place, "web-2", "first");
+    let mut api = Other::new(&place);
+    for to in ["web", "web-2"] {
+        api.0
+            .works("send", json!({"to": to, "text": format!("for {to}")}));
+    }
+    for (name, conversation) in [("web", "older"), ("web-2", "first")].repeat(2) {
+        has_now(&place, name, conversation);
+        for _ in 0..2 {
+            assert_eq!(web.name(), name);
+            let inbox = web.inbox();
+            let messages = inbox["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 1, "{inbox}");
+            assert_eq!(messages[0]["text"], format!("for {name}"));
+            web.end();
+            web = resumed(&place, "first");
+        }
+    }
+    let who = api.0.works("who", json!({}));
+    assert!(!who.contains("web-3"), "{who}");
+}
+
+/// Its hook would have said it at the next prompt, but the node forgot that when it was started again. Without a
+/// word the agent goes on under a name that it does not know.
+#[test]
+fn a_session_hears_its_new_name_also_if_the_node_starts_again_before_that() {
+    let place = Place::new();
+    let mut one = Server::of_another_window(&place, "/src/web", "cli", "one");
+    assert_eq!(one.name(), "web");
+    let mut two = resumed(&place, "two");
+    assert_eq!(two.name(), "web-2");
+    has_now(&place, "web-2", "two");
+    one.end();
+    poll_until("the session of web is gone", || {
+        !two.works("who", json!({})).contains("Running: web")
+    });
+    has_now(&place, "web", "one");
+    place.kill();
+    let mut inbox = || {
+        let call = json!({"name": "inbox", "arguments": {}});
+        two.ask("tools/call", call)["result"]["content"].to_string()
+    };
+    let first = inbox();
+    assert!(first.contains("bark: you are web now."), "{first}");
+    let second = inbox();
+    assert!(!second.contains("bark: you are"), "only once: {second}");
+    // The server says what it was started with, and its hook has said a newer one.
+    let has = running(&place);
+    assert!(has.contains(&("web".into(), Some("one".into()))), "{has:?}");
 }
 
 /// The hook before a prompt, as Claude Code runs it in a session with this name.
@@ -601,7 +700,9 @@ fn a_session_gets_the_name_that_it_has_in_claude_code() {
 fn a_chosen_name_does_not_follow_the_title() {
     let place = Place::new();
     let mut web = Server::ready(&place, "/src/web");
-    prompt(&place, "front");
+    // Before it has a mailbox there may be no node yet, and then the hook does not read its input.
+    assert_eq!(web.name(), "web");
+    assert!(prompt(&place, "front").contains("you are front now"));
     web.works("rename", json!({"name": "front"}));
     assert_eq!(prompt(&place, "other"), "");
     assert_eq!(web.name(), "front");

@@ -9,7 +9,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Instant;
 
 use bark_testkit::process;
 use place::Place;
@@ -306,13 +305,14 @@ fn it_works_without_a_node() {
 #[test]
 fn it_works_when_the_node_is_silent() {
     let user = User::new();
-    let _silent = UnixListener::bind(user.place.folders.socket()).unwrap();
-    let began = Instant::now();
+    let silent = UnixListener::bind(user.place.folders.socket()).unwrap();
     has(
         &user.report(),
-        "the node does not answer. It may wait for a slow disk. `bark restart` starts another.",
+        "the node did not answer in 5 seconds. It runs, so this computer or its disk may be busy. Try again",
     );
-    assert!(began.elapsed().as_secs() < 12, "it asks only once");
+    silent.set_nonblocking(true).unwrap();
+    let asked = std::iter::from_fn(|| silent.accept().ok()).count();
+    assert_eq!(asked, 1, "it asks only once");
 }
 
 /// bark, its node and each extension say which one they are in the same form, and the same rule shows it:
@@ -1100,6 +1100,14 @@ fn what_the_extension_for_pi_says_is_shown_in_full() {
         json!({"mcpServers": {"bark": entry}}).to_string()
     };
     let (this, link) = (bark.to_str().unwrap(), link.to_str().unwrap());
+    // Whether it wakes, in the first of them.
+    let switches = [
+        ("wake = true\n", "on"),
+        ("wake = false\n", "off"),
+        ("zebra", "not understood"),
+    ];
+    let mut switches = switches.into_iter();
+    let mut waking = "off";
     for (file, file_stands, servers, server_stands) in [
         (script(this), "starts this bark", "{}".to_owned(), "none"),
         (
@@ -1147,12 +1155,16 @@ fn what_the_extension_for_pi_says_is_shown_in_full() {
     ] {
         fs::write(folder.join("extensions/bark.js"), file).unwrap();
         fs::write(folder.join("mcp.json"), servers).unwrap();
+        if let Some((switch, stands)) = switches.next() {
+            fs::write(folder.join("bark.toml"), switch).unwrap();
+            waking = stands;
+        }
         let report = user.report();
         has(&report, "bark-pi, agent program: 1.11.0");
         holds(
             &report,
             &format!(
-                "== bark-pi\n\nFile: {file_stands}\nServer in the settings: {server_stands}\n\n== "
+                "== bark-pi\n\nFile: {file_stands}\nServer in the settings: {server_stands}\nWaking: {waking}\n\n== "
             ),
         );
     }

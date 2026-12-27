@@ -13,3 +13,5 @@ workspace = true
 # With `pty`, for a terminal in tests. Only here: no program of bark is built with it.
 rustix = { workspace = true, features = ["pty"] }
 tempfile.workspace = true
+# What the database says while it works. Turso has it anyway.
+tracing.workspace = true

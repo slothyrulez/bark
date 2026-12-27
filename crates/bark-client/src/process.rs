@@ -2,6 +2,7 @@
 //! of the socket, and its parents lead to the session.
 
 use std::ffi::OsString;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +74,106 @@ impl Process {
         #[cfg(target_os = "macos")]
         true
     }
+
+    /// Whether the system says that it has ended. Not the contrary of `runs`: when the node cannot look, nobody
+    /// knows, and that is `false`. Only for processes of the own user: `/proc` may hide those of others.
+    #[cfg(target_os = "linux")]
+    pub fn has_ended(self) -> bool {
+        use rustix::io::Errno;
+        let its = std::fs::read_to_string(format!("/proc/{}/stat", self.pid));
+        match its {
+            Ok(stat) => read(self.pid, &stat).is_none_or(|(now, _)| now != self),
+            // The second one comes when it ends while somebody reads.
+            Err(why) => matches!(Errno::from_io_error(&why), Some(Errno::NOENT | Errno::SRCH)),
+        }
+    }
+
+    /// The same. One whose parent has not asked how it ended may still count as there.
+    #[cfg(target_os = "macos")]
+    pub fn has_ended(self) -> bool {
+        use rustix::io::Errno;
+        use rustix::process::{Pid, test_kill_process};
+        match find(self.pid) {
+            Some((now, _, is_zombie)) => is_zombie || now != self,
+            // 0 and less are no process, but a group of them.
+            None if self.pid <= 0 => true,
+            None => Pid::from_raw(self.pid)
+                .is_some_and(|its| test_kill_process(its) == Err(Errno::SRCH)),
+        }
+    }
+
+    /// For one that has ended, whichever it was. No process has this pid.
+    pub const ENDED: Self = Self {
+        pid: -1,
+        started: 0,
+    };
+}
+
+/// Who had a mailbox last, as it is kept for longer than the system may run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holder {
+    /// The process that lasts as long as the session.
+    pub session: Process,
+    /// The MCP server that had the mailbox for it. One session may start several, one after the other or side
+    /// by side. `None` if that is not known.
+    pub server: Option<Process>,
+}
+
+impl Holder {
+    /// Whoever it was, it has ended.
+    pub const ENDED: Self = Self {
+        session: Process::ENDED,
+        server: None,
+    };
+
+    pub fn stored(self) -> String {
+        let Self { session, server } = self;
+        let system = this_start().map(str::to_owned);
+        let stored = Stored {
+            session,
+            server,
+            system,
+        };
+        serde_json::to_string(&stored).expect("numbers and a text")
+    }
+
+    /// `None` for what is none. One from before the system started again has ended, although another process
+    /// may have its pid and its start time by now. An older bark did not say which start it was: then it
+    /// counts as this one.
+    pub fn restored(text: &str) -> Option<Self> {
+        let stored: Stored = serde_json::from_str(text).ok()?;
+        let is_earlier = match (stored.system.as_deref(), this_start()) {
+            (Some(its), Some(this)) => its != this,
+            _ => false,
+        };
+        Some(match is_earlier {
+            true => Self::ENDED,
+            false => Self {
+                session: stored.session,
+                server: stored.server,
+            },
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    #[serde(flatten)]
+    session: Process,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<Process>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
+}
+
+/// Which start of the system this is, if start times count from there. On a Mac they are times of day.
+fn this_start() -> Option<&'static str> {
+    static THIS: OnceLock<Option<String>> = OnceLock::new();
+    let read = || {
+        let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        Some(id.trim().to_owned())
+    };
+    THIS.get_or_init(read).as_deref()
 }
 
 /// Whether that process started this one, also through others, and still runs.
@@ -84,7 +185,15 @@ pub fn started_by(pid: i32) -> bool {
 /// A process that is there, and its parent.
 #[cfg(target_os = "linux")]
 fn look(pid: i32) -> Option<(Process, i32)> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    read(
+        pid,
+        &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?,
+    )
+}
+
+/// What `/proc/<pid>/stat` says. `None` if the process has ended.
+#[cfg(target_os = "linux")]
+fn read(pid: i32, stat: &str) -> Option<(Process, i32)> {
     // The name before this may hold anything, also a `)`.
     let (_, rest) = stat.rsplit_once(") ")?;
     let mut fields = rest.split(' ');
@@ -120,16 +229,22 @@ fn arguments(pid: i32) -> Option<Vec<OsString>> {
 /// A process that is there, and its parent.
 #[cfg(target_os = "macos")]
 fn look(pid: i32) -> Option<(Process, i32)> {
+    let (process, parent, is_zombie) = find(pid)?;
+    (!is_zombie).then_some((process, parent))
+}
+
+/// The same, and whether it has ended without its parent asking how. `None` if nothing is to be read of it.
+#[cfg(target_os = "macos")]
+fn find(pid: i32) -> Option<(Process, i32, bool)> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
     let id = Pid::from_u32(pid.try_into().ok()?);
     let mut system = System::new().ok()?;
     let nothing_more = ProcessRefreshKind::nothing();
     system.refresh_processes_specifics(ProcessesToUpdate::Some(&[id]), true, nothing_more);
     let found = system.process(id)?;
-    if found.status() == ProcessStatus::Zombie {
-        return None;
-    }
     let parent = found.parent().map_or(0, Pid::as_u32);
-    let started = found.start_time();
-    Some((Process { pid, started }, parent.try_into().ok()?))
+    // It says 0 when it could read only the name.
+    let started = Some(found.start_time()).filter(|started| *started > 0)?;
+    let is_zombie = found.status() == ProcessStatus::Zombie;
+    Some((Process { pid, started }, parent.try_into().ok()?, is_zombie))
 }

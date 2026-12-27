@@ -1,26 +1,84 @@
 //! The file that pi loads, run by the Node.js that pi runs on, with a stand-in for what pi gives it.
 
 use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
 use std::process::Command;
 
-use bark_testkit::process::run;
+use bark_testkit::process::{run, write_program};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
-/// What pi 1.11.0 has for an extension, as far as this file uses it. It starts a session with each of these ids and
-/// prints what was registered.
+/// What pi 1.11.0 has for an extension, as far as this file uses it. A test goes on with what its session does.
 const PI: &str = r#"
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import load from "./bark.mjs";
-let start;
-const registered = [];
+const does = {}, registered = [], sent = [];
+let idle = true, breaks = false;
 load({
-  on: (event, does) => { if (event !== "session_start" || start) throw new Error(event); start = does; },
+  on: (event, it) => { if (does[event]) throw new Error(event); does[event] = it; },
   registerMcpServer: (name, server) => registered.push([name, server]),
+  sendMessage: (message, options) => {
+    if (breaks) throw new Error("breaks");
+    if (!idle) throw new Error("not idle");
+    sent.push([message, options]);
+    idle = false;
+  },
 });
 if (registered.length) throw new Error("too early");
+// Who looks at the keys. pi gives them each one before it does anything with it itself.
+const looks = new Set();
+const onTerminalInput = (it) => { looks.add(it); return () => looks.delete(it); };
+const session = (id, mode) =>
+  ({ mode, ui: { onTerminalInput }, isIdle: () => idle, sessionManager: { getSessionId: () => id ?? undefined } });
+const press = (key) => looks.forEach((it) => same(it(key) ?? "as it was", "as it was"));
+const is = (event, ctx) => does[event]({ type: event }, ctx);
+const pause = (time) => new Promise((ready) => setTimeout(ready, time));
+// What `bark-pi` wrote down: how it was started, each word that it got, and its end.
+const log = () => (existsSync(process.env.LOG) ? readFileSync(process.env.LOG, "utf8").trim().split("\n") : []);
+const until = async (what, ok) => {
+  const begun = Date.now();
+  while (!ok()) {
+    if (Date.now() - begun > 30_000) throw new Error(`never ${what}: ${JSON.stringify([log(), sent])}`);
+    await pause(10);
+  }
+};
+const logged = (...lines) => until(lines.join(), () => log().map((it) => it.split(" ")[0]).join() === lines.join());
+const same = (one, other) => {
+  if (JSON.stringify(one) !== JSON.stringify(other)) throw new Error(`${JSON.stringify(one)} is not ${JSON.stringify(other)}`);
+};
+const turn = async (ctx) => { idle = false; await is("agent_start", ctx); idle = true; await is("agent_settled", ctx); };
+"#;
+
+/// Starts a session with each of these ids, in a mode where nobody waits, and prints what was registered.
+const REGISTERS: &str = r#"
 for (const [id, mode] of JSON.parse(process.argv[2])) {
-  start({}, { mode, sessionManager: { getSessionId: () => id ?? undefined } });
+  is("session_start", session(id, mode));
+  is("session_shutdown", session(id, mode));
 }
 console.log(JSON.stringify(registered));
+"#;
+
+/// The stand-in for `bark-pi`. It complains, which nobody may see. It says what the file `says` holds, if it is there, and ends when its input does, or
+/// at once with the number in the file `code`.
+const WAITS: &str = r#"#!/bin/sh
+echo "start $*" >> "$LOG"
+echo "bark: a complaint" >&2
+[ -e "$LOG.code" ] && exit "$(cat "$LOG.code")"
+[ -e "$LOG.says" ] && cat "$LOG.says"
+while read -r word; do echo "word:$word" >> "$LOG"; done
+echo end >> "$LOG"
+"#;
+
+/// The same, but it says its line only when the test puts that there. It ends too when the test is over, as one that
+/// failed does not say so.
+const WAITS_FOR_LINE: &str = r#"#!/bin/sh
+echo "start $*" >> "$LOG"
+until [ -e "$LOG.says" ]; do [ -e "$0" ] || exit; sleep 0.01; done
+cat "$LOG.says"
+echo said >> "$LOG"
+while read -r word; do echo "word:$word" >> "$LOG"; done
+echo end >> "$LOG"
 "#;
 
 const ID: &str = "019b5a3c-7d1e-7c42-9f0a-3b6d5e8f1a27";
@@ -34,16 +92,82 @@ fn has_node() -> bool {
     has
 }
 
+struct Pi {
+    folder: TempDir,
+}
+
+impl Pi {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("bin")).unwrap();
+        let pi = Self { folder };
+        write_program(&pi.path("bin/bark-pi"), WAITS);
+        pi
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    fn bark(&self) -> String {
+        self.path("bin/bark")
+            .into_os_string()
+            .into_string()
+            .unwrap()
+    }
+
+    /// With this in the place of `bark-pi`.
+    fn with(program: &str) -> Self {
+        let pi = Self::new();
+        write_program(&pi.path("bin/bark-pi"), program);
+        pi
+    }
+
+    /// The next one that waits says this.
+    fn says(self, text: &str) -> Self {
+        fs::write(self.path("log.says"), text).unwrap();
+        self
+    }
+
+    /// Runs this with pi's part before it. The pauses are short, and in the same order.
+    #[track_caller]
+    fn runs(&self, does: &str, args: &str) -> String {
+        self.runs_with(does, args, &self.bark(), 150)
+    }
+
+    #[track_caller]
+    fn runs_with(&self, does: &str, args: &str, bark: &str, typed: u32) -> String {
+        self.runs_after(50, does, args, bark, typed)
+    }
+
+    /// With this pause before the first one waits in a session.
+    #[track_caller]
+    fn runs_after(&self, first: u32, does: &str, args: &str, bark: &str, typed: u32) -> String {
+        let mut text = include_str!("../src/bark.js").replace("/the/path/of/bark", bark);
+        for (from, to) in [
+            ("FIRST = 1_000;", format!("FIRST = {first};")),
+            ("TYPED = 10_000;", format!("TYPED = {typed};")),
+            ("LOOK = 1_000;", "LOOK = 20;".to_owned()),
+            ("PAUSE = 60_000;", "PAUSE = 400;".to_owned()),
+        ] {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text = text.replace(from, &to);
+        }
+        fs::write(self.path("bark.mjs"), text).unwrap();
+        // It ends by itself only when nothing of bark's keeps it.
+        fs::write(self.path("pi.mjs"), format!("{PI}{does}")).unwrap();
+        let mut node = Command::new("node");
+        node.arg(self.path("pi.mjs")).arg(args);
+        let ran = run(node.env("LOG", self.path("log")));
+        assert!(ran.status.success() && ran.stderr.is_empty(), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    }
+}
+
 fn registered(sessions: &[(Value, &str)]) -> Vec<Value> {
-    let folder = tempfile::tempdir().unwrap();
-    let text = include_str!("../src/bark.js").replace("/the/path/of/bark", "/x/bark");
-    fs::write(folder.path().join("bark.mjs"), text).unwrap();
-    fs::write(folder.path().join("pi.mjs"), PI).unwrap();
-    let mut node = Command::new("node");
-    node.arg(folder.path().join("pi.mjs"));
-    let ran = run(node.arg(json!(sessions).to_string()));
-    assert!(ran.status.success(), "{ran:?}");
-    serde_json::from_slice(&ran.stdout).unwrap()
+    let pi = Pi::new();
+    let said = pi.runs_with(REGISTERS, &json!(sessions).to_string(), "/x/bark", 1);
+    serde_json::from_str(&said).unwrap()
 }
 
 fn server(id: &str, window: &str) -> Value {
@@ -107,4 +231,443 @@ fn an_id_that_pi_would_run_or_fill_in_goes_nowhere() {
     let longest = "a".repeat(100);
     let sessions = [(json!(longest), "tui")];
     assert_eq!(registered(&sessions), [server(&longest, "true")]);
+}
+
+/// A window from its start to its end.
+#[test]
+fn an_idle_window_waits_and_gets_a_turn_with_the_line() {
+    if !has_node() {
+        return;
+    }
+    let pi = Pi::new().says("bark: one line\nand no other\n");
+    let does = r#"
+const ctx = session("an-id", "tui");
+is("session_start", ctx);
+await logged("start", "word:taken");
+same(log()[0], `start --bark ${process.argv[2]} wait --session ${process.pid} --conversation an-id`);
+same(sent, [[{ customType: "bark", content: "bark: one line", display: true }, { triggerTurn: true }]]);
+await is("agent_start", ctx);
+await logged("start", "word:taken", "end");
+await pause(100);
+// One waits again when the turn has ended, and says what came in the meantime.
+idle = true;
+await is("agent_settled", ctx);
+await logged("start", "word:taken", "end", "start", "word:taken");
+same(sent.length, 2);
+await is("agent_start", ctx);
+is("session_shutdown", ctx);
+await logged("start", "word:taken", "end", "start", "word:taken", "end");
+// Whatever pi still says of a session that is over.
+await is("agent_settled", ctx);
+await pause(500);
+same([log().length, looks.size], [6, 0]);
+"#;
+    pi.runs(does, &pi.bark());
+}
+
+/// `pi -p` would not end before the one that waits does, and nobody has tried the others.
+#[test]
+fn nobody_waits_where_nobody_sits() {
+    if !has_node() {
+        return;
+    }
+    let pi = Pi::new().says("bark: a line\n");
+    let does = r#"
+for (const mode of ["print", "rpc", "json"]) {
+  const ctx = session("an-id", mode);
+  is("session_start", ctx);
+  await turn(ctx);
+  is("session_shutdown", ctx);
+}
+await pause(500);
+same([log(), sent], [[], []]);
+"#;
+    pi.runs(does, "");
+}
+
+/// One waits at a time, and none in a turn, however many there are.
+#[test]
+fn the_one_that_waits_ends_when_a_turn_starts() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+const ctx = session("", "tui");
+is("session_start", ctx);
+await logged("start");
+if (log()[0].includes("--conversation")) throw new Error(log()[0]);
+idle = false;
+await is("agent_start", ctx);
+await is("agent_start", ctx);
+await logged("start", "end");
+await pause(500);
+same(log().length, 2);
+idle = true;
+await is("agent_settled", ctx);
+await is("agent_settled", ctx);
+await until("one of two", () => log().filter((it) => it === "end").length === 2);
+await pause(500);
+same(log().filter((it) => it.startsWith("start")).length, 3);
+is("session_shutdown", ctx);
+await until("all", () => log().filter((it) => it === "end").length === 3);
+same(sent, []);
+"#;
+    Pi::new().runs(does, "");
+}
+
+/// pi refuses the prompt of the user if a turn of bark's comes between the two, and it is gone.
+#[test]
+fn a_prompt_that_is_on_its_way_goes_first() {
+    if !has_node() {
+        return;
+    }
+    // One that pi was started with, just after the start of the session.
+    let does = r#"
+const ctx = session("an-id", "tui");
+is("session_start", ctx);
+await logged("start");
+await is("input", ctx);
+writeFileSync(`${process.env.LOG}.says`, "bark: a line\n");
+await logged("start", "said");
+await pause(300);
+same(sent, []);
+await is("agent_start", ctx);
+await logged("start", "said", "end");
+idle = true;
+// The next line does not wait for it any more.
+const begun = Date.now();
+await is("agent_settled", ctx);
+await until("a turn", () => sent.length === 1);
+if (Date.now() - begun > 5_000) throw new Error("late");
+is("session_shutdown", ctx);
+"#;
+    let pi = Pi::with(WAITS_FOR_LINE);
+    pi.runs_with(does, "", &pi.bark(), 10_000);
+    // One of which no turn came, because another extension dealt with it: bark's line waits only so long.
+    let does = r#"
+const ctx = session("an-id", "tui");
+is("session_start", ctx);
+await is("input", ctx);
+await pause(60);
+same(sent, []);
+await until("a turn", () => sent.length === 1);
+is("session_shutdown", ctx);
+"#;
+    let pi = Pi::new().says("bark: a line\n");
+    pi.runs_with(does, "", &pi.bark(), 1_000);
+}
+
+/// Another extension may take its time over a prompt, or ask the user something first, before bark hears of it. So an
+/// Enter counts too.
+#[test]
+fn an_enter_holds_the_line_back() {
+    if !has_node() {
+        return;
+    }
+    // As terminals send it: also with the lock of the numbers on, the one next to those, when it is let go, and with Alt.
+    let does = r#"
+const ctx = session("an-id", "tui");
+const says = `${process.env.LOG}.says`;
+is("session_start", ctx);
+let turns = 0, expected = 0;
+const mail = async (does) => {
+  await until("one that waits", () => log().filter((it) => it.startsWith("start")).length === turns + 1);
+  await does();
+  writeFileSync(says, "bark: a line\n");
+  await until("the line", () => log().filter((it) => it === "said").length === turns + 1);
+};
+const next = async () => {
+  turns += 1;
+  idle = false;
+  await is("agent_start", ctx);
+  await until("the end", () => log().filter((it) => it === "end").length === turns);
+  rmSync(says);
+  press("\r");
+  idle = true;
+  await is("agent_settled", ctx);
+};
+for (const enter of ["\r", "\n", "\x1b[13u", "\x1b[13;129u", "\x1b[57414u", "\x1b[13;1:3u", "\x1bOM", "\x1b\r", "\x1b[27;3;13~"]) {
+  await mail(() => press(enter));
+  await pause(200);
+  same([enter, sent.length], [enter, expected]);
+  await next();
+}
+// Nothing else does, and an Enter in a turn does not either.
+for (const key of ["", "a", "13u", "\x1b", "\x1b[A", "\x1b[113u", "\x1bOA", "\x1b[27;3;113~", "\x1b[200~a\rb\x1b[201~", undefined]) {
+  const begun = Date.now();
+  await mail(() => key === undefined || press(key));
+  expected += 1;
+  await until(`a turn after ${JSON.stringify(key)}`, () => sent.length === expected);
+  if (Date.now() - begun > 10_000) throw new Error("late");
+  await next();
+}
+await until("the last one", () => log().filter((it) => it.startsWith("start")).length === turns + 1);
+writeFileSync(says, "");
+is("session_shutdown", ctx);
+press("\r");
+"#;
+    let pi = Pi::with(WAITS_FOR_LINE);
+    pi.runs_with(does, "", &pi.bark(), 20_000);
+    // A pi that shows nobody its keys.
+    let does = r#"
+for (const ui of [undefined, {}]) {
+  const ctx = { ...session("an-id", "tui"), ui };
+  const before = sent.length;
+  is("session_start", ctx);
+  await until("a turn", () => sent.length === before + 1);
+  is("session_shutdown", ctx);
+  idle = true;
+}
+"#;
+    Pi::new().says("bark: a line\n").runs(does, "");
+}
+
+/// Waking may be turned off, or another one may take its place, while the window is busy.
+#[test]
+fn a_line_that_is_held_goes_with_the_one_that_said_it() {
+    if !has_node() {
+        return;
+    }
+    let ends = |code: u8| {
+        format!(
+            r#"#!/bin/sh
+echo start >> "$LOG"
+echo 'bark: a line'
+echo said >> "$LOG"
+until [ -e "$LOG.off" ]; do [ -e "$0" ] || exit; sleep 0.01; done
+echo end >> "$LOG"
+exit {code}
+"#
+        )
+    };
+    let does = r#"
+const ctx = session("an-id", "tui");
+idle = false;
+is("session_start", ctx);
+await logged("start", "said");
+await pause(100);
+writeFileSync(`${process.env.LOG}.off`, "");
+await logged("start", "said", "end");
+await pause(100);
+idle = true;
+await pause(200);
+same([log().length, sent], [3, []]);
+is("session_shutdown", ctx);
+"#;
+    for code in [0, 3] {
+        Pi::with(&ends(code)).runs(does, "");
+    }
+}
+
+/// Then pi has the line, and nothing in the window tells that bark did not hear so.
+#[test]
+fn one_that_does_not_hear_the_word_is_no_fault_in_the_window() {
+    if !has_node() {
+        return;
+    }
+    let deaf = r#"#!/bin/sh
+echo start >> "$LOG"
+exec 0<&-
+echo 'bark: a line'
+until [ -e "$LOG.off" ]; do [ -e "$0" ] || exit; sleep 0.01; done
+echo end >> "$LOG"
+"#;
+    let does = r#"
+const ctx = session("an-id", "tui");
+is("session_start", ctx);
+await until("a turn", () => sent.length === 1);
+await pause(100);
+writeFileSync(`${process.env.LOG}.off`, "");
+await logged("start", "end");
+is("session_shutdown", ctx);
+"#;
+    Pi::with(deaf).runs(does, "");
+}
+
+/// pi may need a moment between the start of the session and the prompt that it was started with. So nobody waits
+/// yet, and with that prompt nobody has to.
+#[test]
+fn the_start_of_a_session_leaves_time_for_a_prompt() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+const ctx = session("an-id", "tui");
+is("session_start", ctx);
+await pause(300);
+same(log(), []);
+// The turn is long. One is started all the same, and ended: bark hears from it that this file runs here.
+idle = false;
+await is("agent_start", ctx);
+await logged("start", "end");
+await pause(300);
+same([log().length, sent], [2, []]);
+idle = true;
+await is("agent_settled", ctx);
+await logged("start", "end", "start", "word:taken");
+same(sent.length, 1);
+// Once is enough.
+await is("agent_start", ctx);
+await logged("start", "end", "start", "word:taken", "end");
+await pause(300);
+same(log().length, 5);
+is("session_shutdown", ctx);
+"#;
+    let pi = Pi::new().says("bark: a line\n");
+    pi.runs_after(20_000, does, "", &pi.bark(), 150);
+}
+
+/// It goes into the turn that runs, and no other one comes of it.
+#[test]
+fn what_is_typed_in_a_turn_holds_no_line_back() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+const ctx = session("an-id", "tui");
+idle = false;
+is("session_start", ctx);
+await is("agent_start", ctx);
+await is("input", ctx);
+idle = true;
+const begun = Date.now();
+await is("agent_settled", ctx);
+await until("a turn", () => sent.length === 1);
+if (Date.now() - begun > 10_000) throw new Error("late");
+is("session_shutdown", ctx);
+"#;
+    let pi = Pi::new().says("bark: a line\n");
+    pi.runs_with(does, "", &pi.bark(), 20_000);
+}
+
+/// Mail may come just when a turn starts. bark was not told that pi has it, so the next one that waits says it.
+#[test]
+fn a_line_of_one_that_was_ended_starts_no_turn() {
+    if !has_node() {
+        return;
+    }
+    let late = "#!/bin/sh\necho start >> \"$LOG\"\nread -r word\necho 'bark: late'\necho end >> \"$LOG\"\n";
+    let pi = Pi::with(late);
+    let does = r#"
+const ctx = session("an-id", "tui");
+is("session_start", ctx);
+await logged("start");
+await is("agent_start", ctx);
+await logged("start", "end");
+await pause(300);
+same(sent, []);
+is("session_shutdown", ctx);
+"#;
+    pi.runs(does, "");
+}
+
+/// As while pi makes the conversation shorter: no turn starts or ends then.
+#[test]
+fn a_line_waits_until_the_window_is_idle() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+const ctx = session("an-id", "tui");
+idle = false;
+is("session_start", ctx);
+await pause(400);
+same([log().length, sent], [1, []]);
+idle = true;
+await logged("start", "word:taken");
+same(sent.length, 1);
+is("session_shutdown", ctx);
+"#;
+    Pi::new().says("bark: a line\n").runs(does, "");
+}
+
+/// bark hears that pi has the line only if that is so. And it is not asked again and again.
+#[test]
+fn a_line_that_pi_does_not_take_is_not_confirmed() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+const ctx = session("an-id", "tui");
+breaks = true;
+is("session_start", ctx);
+await logged("start", "end");
+await pause(100);
+same(log().length, 2);
+breaks = false;
+await logged("start", "end", "start", "word:taken");
+is("session_shutdown", ctx);
+"#;
+    Pi::new().says("bark: a line\n").runs(does, "");
+}
+
+/// Whatever is wrong with it, the window has no fault from it, and it is not started in a loop.
+#[test]
+fn one_that_does_not_wait_is_started_again_after_a_pause() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+const ctx = session("an-id", "tui");
+is("session_start", ctx);
+await pause(1_000);
+const starts = log().length;
+if (starts > 3) throw new Error(`${starts} times`);
+same(starts > 1, process.argv[2] === "again");
+// The end of a turn is another reason to look.
+await turn(ctx);
+await until("again", () => log().length > starts);
+is("session_shutdown", ctx);
+"#;
+    // There is none, or it does not start.
+    let none = r#"
+const ctx = session("an-id", "tui");
+is("session_start", ctx);
+await pause(100);
+await turn(ctx);
+await pause(600);
+same([log(), sent], [[], []]);
+is("session_shutdown", ctx);
+"#;
+    // All at once, because most of it is pauses.
+    std::thread::scope(|all| {
+        for (code, says) in [("0", "again"), ("1", "again"), ("3", "not again")] {
+            all.spawn(move || {
+                let pi = Pi::new();
+                fs::write(pi.path("log.code"), code).unwrap();
+                pi.runs(does, says);
+            });
+        }
+        all.spawn(|| {
+            let pi = Pi::new();
+            fs::remove_file(pi.path("bin/bark-pi")).unwrap();
+            pi.runs(none, "");
+        });
+        all.spawn(|| {
+            let pi = Pi::new();
+            write_program(&pi.path("bin/bark-pi"), "#!/nowhere/none\n");
+            pi.runs(none, "");
+        });
+    });
+}
+
+/// As bark itself finds its parts.
+#[test]
+fn it_finds_the_one_next_to_the_real_bark() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+const ctx = session("an-id", "tui");
+is("session_start", ctx);
+await logged("start");
+is("session_shutdown", ctx);
+await logged("start", "end");
+"#;
+    let pi = Pi::new();
+    fs::write(pi.bark(), "").unwrap();
+    fs::create_dir(pi.path("links")).unwrap();
+    symlink(pi.bark(), pi.path("links/bark")).unwrap();
+    let link = pi.path("links/bark").into_os_string();
+    pi.runs_with(does, "", &link.into_string().unwrap(), 150);
 }

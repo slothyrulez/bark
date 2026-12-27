@@ -15,8 +15,8 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 
 ## What is different
 
-- **bark does not wake them**, except for [Codex](#wake-codex), and Antigravity if you [turn that on](#wake-antigravity). A
-  message waits until the agent looks. Tell it: *"Read your bark inbox."*
+- **bark does not wake them**, except for [Codex](#wake-codex), [pi](#wake-pi), and Antigravity if you
+  [turn that on](#wake-antigravity). A message waits until the agent looks. Tell it: *"Read your bark inbox."*
   With `bark-agy`, an Antigravity window is told at each prompt how much mail is unread.
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
   with: *"Who can you reach with bark?"* With `bark-pi`, a window of pi has its mailbox from its start on.
@@ -24,6 +24,16 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 - **Use one OpenCode session in each folder.** OpenCode starts bark once for each folder, so its sessions in one folder share a
   mailbox.
 - In Codex, Antigravity and pi, each session has its own.
+- **In Codex, a new conversation in the same window is a new session,** with a mailbox of its own, for example after `/new`. This
+  is only so in Codex. Go back to the old conversation, and the agent has the old mailbox again. An agent that wants the old
+  name takes it with `rename`.
+- **When you go on with an old conversation, Codex, Antigravity and pi with `bark-pi` get its mailbox back,** with the mail that
+  waits there. Hermes, OpenCode and pi without `bark-pi` do not tell bark which conversation it is: the next session of the same
+  program in that folder gets the mailbox, unless its name was chosen. A name that looks like one of bark's own, such as `web-9` in the
+  folder `web`, does not count as chosen. bark cannot tell Hermes from OpenCode, so there it may also be the next session of the
+  other one.
+- **A message in no hurry, or to everybody, wakes no agent**, also not one that bark can wake. Where bark says nothing at a
+  prompt, it waits until the agent looks into its inbox.
 
 ## Add bark
 
@@ -37,16 +47,6 @@ bark setup codex --write
 
 It has Codex add this bark. [`bark setup codex`](reference.md#bark-codex-setup) alone shows the command for that and changes
 nothing.
-
-Codex starts bark without `XDG_RUNTIME_DIR`. bark 0.2.0 does not start then, and Codex does not say so. Later versions do not
-need the variable. With 0.2.0, pass it on in `~/.codex/config.toml`:
-
-```toml
-[mcp_servers.bark]
-command = "/home/you/.local/bin/bark"
-args = ["mcp"]
-env_vars = ["XDG_RUNTIME_DIR"]
-```
 
 **Antigravity CLI**
 
@@ -65,7 +65,7 @@ bark setup pi --write
 
 It writes one small file, `~/.pi/agent/extensions/bark.js`, which pi loads by itself. [`bark setup pi`](reference.md#bark-pi-setup)
 alone shows the file and changes nothing. In a window that is open, `/reload` brings bark in, and `/mcp` shows it.
-`pi mcp list` does not.
+`pi mcp list` does not. bark then also [wakes an idle window](#wake-pi).
 
 With the file, a session that you go on with gets its mailbox back. If you wrote bark into pi's `mcp.json` before, as this page
 said, bark's setup has pi take that out.
@@ -99,6 +99,24 @@ bark-codex setup --write --no-wake
 That turns it off at once, whatever else is wrong, and it stays off when you run setup again, also if you took bark out in
 between. `--wake` in its place turns it on again. To have bark in Codex and never be woken, run this first, and then
 `bark setup codex --write`.
+
+## Wake pi
+
+Once `bark setup pi --write` has added bark, a message starts a turn in an idle window of pi. **Each one is a turn on the account
+that this window uses.** The window shows bark's line under `[bark]`, and what you have typed stays. While pi works, nothing comes:
+one line tells of all the mail when the turn has ended. Only windows are woken, not `pi -p` and not an editor that runs pi.
+
+bark waits while you send a prompt. But if another extension holds that prompt back for more than 10 seconds, such as with a
+question that you have not answered yet, a turn of bark's may start first. The same goes for any time that it takes, if you have
+changed pi's key for sending to one without Enter. pi then refuses the prompt: get it back with the Up key, and send it again.
+
+```
+bark-pi setup --write --no-wake
+```
+
+That turns it off at once, also in open windows, and it stays off when you run setup again. `--wake` in its place turns it on
+again: an open window is woken once its next turn has ended, or after `/reload`. To have bark in pi and never be woken, run this
+first, and then `bark setup pi --write`.
 
 ## Wake Antigravity
 

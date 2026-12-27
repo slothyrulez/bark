@@ -11,7 +11,7 @@ use std::slice::from_ref;
 use std::time::Duration;
 
 use bark_proto::{Draft, EXPIRY_MAX, MachineKey, MessageId, SigningKey, Text, Verified};
-use bark_store::{Limits, Part, Store, StoreKey};
+use bark_store::{Comer, Here, Limits, Part, Sent, Store, StoreKey};
 
 const DATABASE: &str = "BARK_CRASH_TEST_DATABASE";
 
@@ -47,7 +47,25 @@ fn long_migration() -> String {
     format!("CREATE TABLE many (a INTEGER); {rows} CREATE TABLE last (a INTEGER)")
 }
 
-/// Starts one of the two programs below, which are this same file.
+/// A session that goes on with one conversation, in the mailbox `web`. Whether it got that one, and no other.
+async fn has_its_mailbox(store: &mut Store) -> bool {
+    let (folder, conversation) = (Path::new("/web"), Some("one"));
+    let comer = Comer {
+        conversation,
+        ..Comer::default()
+    };
+    let name = store.enter_as(folder, &comer).await.unwrap();
+    store.leads_to(&name).await.unwrap() == Some(1) && name.as_str() == "web"
+}
+
+/// Its session has ended.
+async fn closes(store: &mut Store) {
+    let web = "web".parse().unwrap();
+    store.leave(&web).await.unwrap();
+    assert_eq!(store.close_empty(from_ref(&web)).await.unwrap(), 1);
+}
+
+/// Starts one of the programs below, which are this same file.
 fn start(program: &str, path: &Path) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args(["--exact", program, "--ignored", "--nocapture"])
@@ -85,6 +103,35 @@ async fn writer() {
     }
 }
 
+/// Sends as the node does, together with the delivery on this machine.
+#[tokio::test]
+#[ignore = "a program for the test below"]
+async fn sender() {
+    let mut store = Store::open(&path(), &key()).await.unwrap();
+    let web = store.enter(Path::new("/web"), None).await.unwrap();
+    let here = Here {
+        machine: here(),
+        limits: Limits {
+            message_bytes: 1000,
+            // Each kill may leave two behind.
+            mailbox_messages: 100,
+        },
+        hops_max: 1,
+    };
+    println!("\nready");
+    loop {
+        let messages = [message(), message()];
+        let ids = [0, 1].map(|at| messages[at].message().id);
+        let sent = store.send(&here, None, &messages, EXPIRY_MAX).await;
+        sent.unwrap().delivered.unwrap();
+        println!("stored {} {}", ids[0], ids[1]);
+        store.mailbox(&web, Part::ALL).await.unwrap();
+        let ended = store.done_with(&here, &web, &ids).await;
+        ended.unwrap().delivered.unwrap();
+        println!("ended {} {}", ids[0], ids[1]);
+    }
+}
+
 #[tokio::test]
 #[ignore = "a program for the test below"]
 async fn migrator() {
@@ -93,6 +140,41 @@ async fn migrator() {
         .await
         .unwrap();
     println!("done");
+}
+
+#[tokio::test]
+#[ignore = "a program for the test below"]
+async fn closer() {
+    let mut store = Store::open(&path(), &key()).await.unwrap();
+    println!("\nready");
+    loop {
+        assert!(has_its_mailbox(&mut store).await);
+        closes(&mut store).await;
+        println!("closed");
+    }
+}
+
+/// It is open or closed, and never both or neither: then its session would get another one.
+#[tokio::test]
+async fn a_mailbox_is_whole_when_the_process_is_killed_while_it_closes_or_opens() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("bark.db");
+    for round in 0..30 {
+        let mut child = start("closer", &path);
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let closed = lines.map(Result::unwrap).filter(|line| line == "closed");
+        assert_eq!(closed.take(3).count(), 3, "round {round}");
+        // Not always at the same place.
+        std::thread::sleep(Duration::from_micros(150) * round);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut store = Store::open(&path, &key()).await.unwrap();
+        assert!(has_its_mailbox(&mut store).await, "round {round}");
+        assert_eq!(store.mailboxes().await.unwrap().len(), 1, "round {round}");
+        closes(&mut store).await;
+        assert!(store.mailboxes().await.unwrap().is_empty());
+        store.close().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -136,7 +218,11 @@ async fn nothing_stored_is_lost_when_the_process_is_killed() {
         told = found;
 
         // Each step has its row, and each row its step.
-        assert_eq!(store.check().await.unwrap().broken, None, "round {round}");
+        assert_eq!(
+            store.check(&here()).await.unwrap().broken,
+            None,
+            "round {round}"
+        );
         let mut noted: HashMap<String, usize> = HashMap::new();
         for entry in store.history().await.unwrap() {
             *noted.entry(entry.id).or_default() += 1;
@@ -144,6 +230,52 @@ async fn nothing_stored_is_lost_when_the_process_is_killed() {
         let tracks = store.tracks(&here(), None, usize::MAX).await.unwrap();
         let steps = tracks.iter().map(|it| (it.id.to_string(), it.steps.len()));
         assert_eq!(noted, steps.collect(), "round {round}");
+    }
+}
+
+/// Each request is there as a whole or not at all: no message is found on its way, and what the session was told holds.
+#[tokio::test]
+async fn a_request_is_whole_or_not_there_when_the_process_is_killed() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("bark.db");
+    let mut last = HashMap::new();
+    for round in 0..12 {
+        let mut child = start("sender", &path);
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        // One request at least, however slow the machine is. The kill comes while it ends that, or later.
+        let first = lines.find(|line| line.as_ref().unwrap().starts_with("stored "));
+        assert!(first.is_some(), "round {round}: it ended by itself");
+        std::thread::sleep(Duration::from_millis(7 * round));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        for line in first.into_iter().chain(lines).map(Result::unwrap) {
+            let words: Vec<_> = line.split(' ').map(str::to_owned).collect();
+            // A last line may be cut short.
+            if let [what, one, two] = &words[..]
+                && two.len() == 36
+            {
+                last.insert([one.clone(), two.clone()], what.clone());
+            }
+        }
+
+        let store = Store::open(&path, &key()).await.unwrap();
+        let waits = store.queued(&here()).await.unwrap();
+        assert_eq!(waits, [], "round {round}");
+        assert_eq!(store.receipts(&here(), 10).await.unwrap(), []);
+        assert_eq!(
+            store.check(&here()).await.unwrap().broken,
+            None,
+            "round {round}"
+        );
+        for (ids, what) in &last {
+            let mut sent = Vec::new();
+            for id in ids {
+                sent.push(store.sent(id.parse().unwrap()).await.unwrap().unwrap());
+            }
+            assert_eq!(sent[0], sent[1], "round {round}: one without the other");
+            let ended = what == "ended";
+            assert!(!ended || sent[0] == Sent::Acked, "round {round}: {sent:?}");
+        }
     }
 }
 

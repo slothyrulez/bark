@@ -18,17 +18,29 @@ const LIMITS: Limits = Limits {
     mailbox_messages: 10,
 };
 
-fn message() -> Verified {
-    let machine = SigningKey::from_bytes(&[1; 32]);
-    machine.sign(Draft {
+fn machine(number: u8) -> SigningKey {
+    SigningKey::from_bytes(&[number; 32])
+}
+
+fn message(from: &SigningKey) -> Verified {
+    message_to("web", from)
+}
+
+fn message_to(to: &str, from: &SigningKey) -> Verified {
+    message_as(to, from, false)
+}
+
+/// To this machine.
+fn message_as(to: &str, from: &SigningKey, no_hurry: bool) -> Verified {
+    from.sign(Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
-        to: "web".parse().unwrap(),
-        to_machine: machine.machine_key(),
+        to: to.parse().unwrap(),
+        to_machine: machine(1).machine_key(),
         in_reply_to: None,
         depth: 0,
         broadcast: None,
-        no_hurry: false,
+        no_hurry,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from("x".repeat(600)),
@@ -58,7 +70,7 @@ async fn full_disk() {
         .await
         .unwrap();
     store.enter(Path::new("/web"), None).await.unwrap();
-    let (sent, coming) = (message(), message());
+    let (sent, coming) = (message(&machine(1)), message(&machine(2)));
     let here = sent.message().to_machine;
     let id = sent.message().id;
     let web = "web".parse().unwrap();
@@ -66,10 +78,19 @@ async fn full_disk() {
     let receipt = Receipt { id, end };
     store.queue(from_ref(&sent), EXPIRY_MAX).await.unwrap();
 
+    // Their sessions have ended. One of them is closed.
+    let (shop, yard) = ("shop".parse().unwrap(), "yard".parse().unwrap());
+    for folder in ["/shop", "/yard"] {
+        let its = store.enter(Path::new(folder), None).await.unwrap();
+        store.leave(&its).await.unwrap();
+    }
+    assert_eq!(store.close_empty(from_ref(&yard)).await.unwrap(), 1);
+    let mailboxes = store.mailboxes().await.unwrap();
+
     // Somebody else, whose pairing ends below.
-    let partner = |machine: u8| Partner {
-        machine: SigningKey::from_bytes(&[machine; 32]).machine_key(),
-        link: [machine; 32],
+    let partner = |number: u8| Partner {
+        machine: machine(number).machine_key(),
+        link: [number; 32],
         address: "192.0.2.7:4500".parse().unwrap(),
     };
     let [nook, attic] = ["nook", "attic"].map(|label| label.parse().unwrap());
@@ -88,10 +109,19 @@ async fn full_disk() {
             store.rename(&web, &"site".parse().unwrap()).await.err(),
             store.handed(&coming, EXPIRY_MAX, &LIMITS).await.err(),
             store.refused(&here, id, Refusal::TooLarge).await.err(),
-            store.queue(from_ref(&message()), EXPIRY_MAX).await.err(),
+            store
+                .queue(from_ref(&message(&machine(1))), EXPIRY_MAX)
+                .await
+                .err(),
             store.spend(&here, &[9; 16], &partner(3)).await.err(),
             store.pair(&here, &attic, &partner(3)).await.err(),
             store.unpair(&nook).await.err(),
+            store.close_empty(from_ref(&shop)).await.err(),
+            store.enter(Path::new("/yard"), None).await.err(),
+            store
+                .handed(&message_to("yard", &machine(1)), EXPIRY_MAX, &LIMITS)
+                .await
+                .err(),
         ];
         for error in failed {
             let error = error.expect("the disk is full");
@@ -111,15 +141,21 @@ async fn full_disk() {
             []
         );
         assert_eq!(store.queued(&here).await.unwrap().len(), 1);
+        // One mailbox did not close, and the other one did not open.
+        assert_eq!(store.mailboxes().await.unwrap(), mailboxes);
+        assert!(store.closed_for(&shop).await.unwrap().is_none());
+        assert!(store.closed_for(&yard).await.unwrap().is_some());
         let paired = store.machines().await.unwrap();
         assert_eq!((paired.len(), &paired[0].label), (1, &nook));
         // The step and its row fail together.
         assert_eq!(store.history().await.unwrap(), steps);
-        assert_eq!(store.check().await.unwrap().broken, None);
+        assert_eq!(store.check(&here).await.unwrap().broken, None);
     }
 
     let received = store.handed(&coming, EXPIRY_MAX, &LIMITS).await.unwrap();
     assert_eq!(received, Received::Accepted);
+    assert_eq!(store.close_empty(from_ref(&shop)).await.unwrap(), 1);
+    assert_eq!(store.enter(Path::new("/yard"), None).await.unwrap(), yard);
     // The invite was not used up.
     let paired = store.spend(&here, &[9; 16], &partner(4)).await.unwrap();
     assert_eq!(paired, Pairing::Done { before: None });
@@ -134,10 +170,49 @@ async fn full_disk() {
     );
     assert_eq!(store.sent(id).await.unwrap(), Some(Sent::Refused));
     let steps = store.history().await.unwrap();
-    // `coming` is from this machine too, so its outbox would note that it was delivered.
     let kinds: Vec<_> = steps.iter().map(|step| step.kind.as_str()).collect();
-    assert_eq!(kinds, ["queued", "paired", "paired", "refused", "listed"]);
-    assert_eq!(store.check().await.unwrap().broken, None);
+    assert_eq!(
+        kinds,
+        ["queued", "paired", "arrived", "paired", "refused", "listed"]
+    );
+    assert_eq!(store.check(&here).await.unwrap().broken, None);
+
+    // What a session has heard counts, although that cannot be written. Whatever comes next writes it.
+    for next in ["news", "announce", "sweep"] {
+        let new = message(&machine(1));
+        store.handed(&new, EXPIRY_MAX, &LIMITS).await.unwrap();
+        let (from, told) = store.news(&web).await.unwrap();
+        assert!(!from.is_empty(), "{next}");
+        limit_files(Some(log_size(&path)));
+        store.heard(&told).await.unwrap_err();
+        assert_eq!(store.news(&web).await.unwrap().0, [], "{next}");
+        store.announce(&web).await.unwrap_err();
+        limit_files(None);
+        match next {
+            "news" => assert_eq!(store.news(&web).await.unwrap().0, []),
+            "announce" => assert_eq!(store.announce(&web).await.unwrap(), []),
+            _ => store.sweep().await.unwrap(),
+        }
+        drop(store);
+        store = Store::open(&path, &StoreKey::from_bytes(&[7; 32]))
+            .await
+            .unwrap();
+        assert_eq!(store.news(&web).await.unwrap().0, [], "{next}");
+    }
+
+    // One in no hurry that came meanwhile wakes nobody by itself, also when that is all that is left to tell.
+    let [loud, quiet, later] =
+        [false, true, false].map(|quiet| message_as("web", &machine(1), quiet));
+    store.handed(&loud, EXPIRY_MAX, &LIMITS).await.unwrap();
+    let (_, told) = store.news(&web).await.unwrap();
+    store.handed(&quiet, EXPIRY_MAX, &LIMITS).await.unwrap();
+    limit_files(Some(log_size(&path)));
+    store.heard(&told).await.unwrap_err();
+    assert_eq!(store.news(&web).await.unwrap().0, []);
+    limit_files(None);
+    assert_eq!(store.news(&web).await.unwrap().0, []);
+    store.handed(&later, EXPIRY_MAX, &LIMITS).await.unwrap();
+    assert_eq!(store.news(&web).await.unwrap().0.len(), 2);
     println!("all checked");
 }
 
@@ -150,7 +225,10 @@ async fn the_work_can_move_between_threads() {
         let key = StoreKey::from_bytes(&[7; 32]);
         let mut store = Store::open(&path, &key).await.unwrap();
         store.enter(Path::new("/web"), None).await.unwrap();
-        store.handed(&message(), EXPIRY_MAX, &LIMITS).await.unwrap()
+        store
+            .handed(&message(&machine(2)), EXPIRY_MAX, &LIMITS)
+            .await
+            .unwrap()
     };
     assert_eq!(tokio::spawn(work).await.unwrap(), Received::Accepted);
 }

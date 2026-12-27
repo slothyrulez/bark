@@ -13,8 +13,8 @@ use crate::machines::INVITED;
 use crate::mailbox::expire_received;
 use crate::names::{FORWARDED, touch};
 use crate::outbox::expire_queued;
-use crate::values::milliseconds;
-use crate::{StoreKey, history, mailbox, outbox};
+use crate::values::{count, milliseconds};
+use crate::{StoreKey, history, mailbox};
 
 /// Each runs once, in this order, whole or not at all. The database's `user_version` counts them.
 /// Never change one that was released: add another.
@@ -150,7 +150,7 @@ CREATE INDEX outbox_notices ON outbox (from_mailbox)
     // The last step about a pairing that a mailbox was shown. One from before hears of them all once.
     "ALTER TABLE mailboxes ADD COLUMN pairings_seen INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX history_pairings ON history (position) WHERE kind IN ('paired', 'unpaired')",
-    // The conversation that its last session had. At most one mailbox of a folder has the same.
+    // The conversation that its last session had.
     "ALTER TABLE mailboxes ADD COLUMN conversation TEXT",
     // Of the message, whose text is deleted long before the row is. Only this id stays.
     "ALTER TABLE outbox ADD COLUMN in_reply_to TEXT;
@@ -172,13 +172,61 @@ INSERT INTO conversations SELECT DISTINCT conversation FROM mailboxes WHERE conv
     // Which agent program its last session was, in bark's own word for it. NULL: it did not say, or an older
     // bark did not ask.
     "ALTER TABLE mailboxes ADD COLUMN agent TEXT",
+    // The last step of a message that is not there any more, or 0. An older bark went by the time that a message ended,
+    // and forgot some before their steps, when the clock was wrong. A check lets those pass.
+    "ALTER TABLE history_ends ADD COLUMN gap INTEGER NOT NULL DEFAULT 0;
+UPDATE history_ends SET gap = coalesce((
+    SELECT max(position) FROM history WHERE position < 1152921504606846976 AND (
+        way = 'sent' AND NOT EXISTS (
+            SELECT 1 FROM outbox WHERE outbox.id = history.id AND to_machine = machine)
+        OR way = 'received' AND NOT EXISTS (
+            SELECT 1 FROM inbox WHERE inbox.id = history.id AND from_machine = machine)
+    )), 0)",
+    // Whose each mailbox is: that of the session that had these conversations. `mailboxes.conversation` is only
+    // what its last session said: a second session may say the same. Then the one used last has it.
+    "CREATE TABLE owners (
+    conversation TEXT NOT NULL,
+    -- That of the mailbox.
+    folder BLOB NOT NULL,
+    mailbox INTEGER NOT NULL,
+    -- Whether a hook has named it too. An MCP server may be told one that nobody has. Of those from before only
+    -- pi says its own, and it has no hook.
+    confirmed INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (conversation, folder)
+);
+CREATE INDEX owners_mailbox ON owners (mailbox);
+INSERT OR IGNORE INTO owners SELECT conversation, folder, position, agent IS NOT 'pi' FROM mailboxes
+    WHERE conversation IS NOT NULL ORDER BY used_at DESC, position DESC",
+    // Mailboxes whose session has ended and that had nothing left. Their rows move here, so their names are free.
+    // Messages and `owners` still name them by their number.
+    "CREATE TABLE closed (
+    position INTEGER PRIMARY KEY,
+    -- The one that it had.
+    name TEXT NOT NULL,
+    folder BLOB NOT NULL,
+    used_at INTEGER NOT NULL,
+    pairings_seen INTEGER NOT NULL,
+    conversation TEXT,
+    process TEXT,
+    titled TEXT,
+    agent TEXT,
+    unheard INTEGER NOT NULL
+);
+CREATE INDEX closed_name ON closed (name, used_at);
+-- 1 if its session does not know yet that this is its name.
+ALTER TABLE mailboxes ADD COLUMN unheard INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX outbox_open ON outbox (from_mailbox) WHERE ended_at IS NULL",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.
-const KEPT: Duration = EXPIRY_MAX;
+pub(crate) const KEPT: Duration = EXPIRY_MAX;
 
 /// How long a mailbox waits for a session.
 const ABANDONED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// How often it is noted that a mailbox still has a session. If the node ends, however it does, the mailbox waits up to
+/// that much less.
+const NOTED: Duration = Duration::from_secs(60 * 60);
 
 /// Where the store gets the time from.
 type Clock = Box<dyn Fn() -> SystemTime + Send + Sync>;
@@ -191,6 +239,11 @@ pub struct Store {
     pub(crate) live: HashSet<SessionName>,
     /// A look at a mailbox ended received messages by their time.
     pub(crate) ended: bool,
+    log: PathBuf,
+    /// The last time that a sweep emptied the log, it worked. What was written since is in it again.
+    emptied: bool,
+    /// What sessions have heard of and could not be marked so, as on a full disk. Nobody is told of these again.
+    pub(crate) unmarked: Vec<i64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -259,6 +312,9 @@ impl Store {
             clock: Box::new(SystemTime::now),
             live: HashSet::new(),
             ended: false,
+            log: log_of(path),
+            emptied: false,
+            unmarked: Vec::new(),
         })
     }
 
@@ -287,46 +343,26 @@ impl Store {
     }
 
     /// Ends the messages whose time ran out and the mailboxes nobody came back to, and forgets what
-    /// ended 30 days ago. Empties the log. The node calls it now and then.
+    /// ended 30 days ago. Empties the log. The node calls it now and then, and mostly there is nothing to do: then it
+    /// writes nothing, and does not wait for the disk.
     pub async fn sweep(&mut self) -> Result<(), StoreError> {
-        let (now, live) = (self.now(), &self.live);
-        whole(&mut self.connection, async |step| {
-            for name in live {
-                touch(step, name, now).await?;
-            }
-            // Times that this clock set while it was ahead. The history keeps them: it never changes.
-            let longest = now + milliseconds(EXPIRY_MAX);
-            for (table, column, latest) in [
-                ("outbox", "expires_at", longest),
-                ("outbox", "queued_at", now),
-                ("outbox", "held_at", now),
-                ("outbox", "delivered_at", now),
-                ("outbox", "ended_at", now),
-                ("inbox", "expires_at", longest),
-                ("inbox", "arrived_at", now),
-                ("inbox", "listed_at", now),
-                ("inbox", "ended_at", now),
-                ("mailboxes", "used_at", now),
-                ("forwards", "until", now + milliseconds(FORWARDED)),
-                ("machines", "since", now),
-                ("invite", "until", now + milliseconds(INVITED)),
-            ] {
-                let sql = format!("UPDATE {table} SET {column} = ?1 WHERE {column} > ?1");
-                step.execute(sql, (latest,)).await?;
-            }
-            expire_queued(step, now).await?;
-            expire_received(step, now).await?;
-            step.execute("DELETE FROM invite WHERE until <= ?1", (now,))
-                .await?;
-            mailbox::abandon(step, now, now - milliseconds(ABANDONED)).await?;
-            let old = now - milliseconds(KEPT);
-            outbox::forget(step, old).await?;
-            mailbox::forget(step, old).await?;
-            history::cut(step, now, old).await
-        })
-        .await?;
-        // Older parts of the log still hold the texts that were deleted since the last time.
-        checkpoint(&self.connection).await
+        self.mark_heard().await?;
+        let now = self.now();
+        let step = Transaction::new(&mut self.connection, TransactionBehavior::Deferred).await?;
+        let changed = tidy(&step, now, &self.live).await;
+        // Most of its statements find nothing. To save that would take a sync all the same.
+        let ends = match changed {
+            Ok(false) => "ROLLBACK",
+            _ => "COMMIT",
+        };
+        end(step, changed, ends).await?;
+        // Older parts of the log still hold the texts that were deleted since it was last emptied, whoever did that.
+        if !self.emptied || length(&self.log)? != Some(0) {
+            self.emptied = false;
+            checkpoint(&self.connection).await?;
+            self.emptied = true;
+        }
+        Ok(())
     }
 
     /// Whether there is a database, or what is left of one.
@@ -338,6 +374,58 @@ impl Store {
     pub async fn close(self) -> Result<(), StoreError> {
         checkpoint(&self.connection).await
     }
+}
+
+/// What a sweep does to the messages and mailboxes. Whether it changed anything.
+async fn tidy(
+    step: &Connection,
+    now: i64,
+    live: &HashSet<SessionName>,
+) -> Result<bool, StoreError> {
+    let changes = "SELECT total_changes()";
+    let before = count(step, changes, ()).await?;
+    let mut is_due = false;
+    for name in live {
+        let sql = "SELECT count(*) FROM mailboxes WHERE name = ?1 AND used_at <= ?2";
+        let values = (name.to_string(), now - milliseconds(NOTED));
+        is_due |= count(step, sql, values).await? > 0;
+    }
+    if is_due {
+        // All of them, so that they are due together the next time.
+        for name in live {
+            touch(step, name, now).await?;
+        }
+    }
+    // Times that this clock set while it was ahead. The history keeps them: it never changes.
+    let longest = now + milliseconds(EXPIRY_MAX);
+    for (table, column, latest) in [
+        ("outbox", "expires_at", longest),
+        ("outbox", "queued_at", now),
+        ("outbox", "held_at", now),
+        ("outbox", "delivered_at", now),
+        ("outbox", "ended_at", now),
+        ("inbox", "expires_at", longest),
+        ("inbox", "arrived_at", now),
+        ("inbox", "listed_at", now),
+        ("inbox", "ended_at", now),
+        ("mailboxes", "used_at", now),
+        ("closed", "used_at", now),
+        ("forwards", "until", now + milliseconds(FORWARDED)),
+        ("machines", "since", now),
+        ("invite", "until", now + milliseconds(INVITED)),
+    ] {
+        let sql = format!("UPDATE {table} SET {column} = ?1 WHERE {column} > ?1");
+        step.execute(sql, (latest,)).await?;
+    }
+    expire_queued(step, now).await?;
+    expire_received(step, now).await?;
+    step.execute("DELETE FROM invite WHERE until <= ?1", (now,))
+        .await?;
+    mailbox::abandon(step, now, now - milliseconds(ABANDONED)).await?;
+    let old = now - milliseconds(KEPT);
+    history::cut(step, now, old).await?;
+    history::forget(step, old).await?;
+    Ok(count(step, changes, ()).await? > before)
 }
 
 /// The second file. Turso keeps what is new in it, and moves it to the main file now and then.
@@ -406,14 +494,28 @@ async fn version(connection: &Connection) -> Result<i64, StoreError> {
 }
 
 /// Saves everything `work` writes, or nothing.
+///
+/// Deferred: with a statement that could write, it becomes a transaction that writes, and Turso may sync the log at
+/// the end of each of those, also when nothing was written. On a slow disk that takes long, so `work` looks first.
+/// No other writer can come between the two: only the node opens the database, once, while it holds the lock of the
+/// folder.
 pub(crate) async fn whole<T>(
     connection: &mut Connection,
     work: impl AsyncFnOnce(&Connection) -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
-    let mut step = Transaction::new(connection, TransactionBehavior::Immediate).await?;
-    let mut result = work(&step).await;
+    let step = Transaction::new(connection, TransactionBehavior::Deferred).await?;
+    let result = work(&step).await;
+    end(step, result, "COMMIT").await
+}
+
+/// Ends the transaction with this statement. If `result` is an error, nothing is saved.
+async fn end<T>(
+    mut step: Transaction<'_>,
+    mut result: Result<T, StoreError>,
+    ends: &str,
+) -> Result<T, StoreError> {
     if result.is_ok()
-        && let Err(error) = step.execute("COMMIT", ()).await
+        && let Err(error) = step.execute(ends, ()).await
     {
         result = Err(error.into());
     }

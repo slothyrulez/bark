@@ -22,8 +22,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use bark_node::{
-    ALREADY_RUNNING, Client, Folders, LOGGED, MachineName, MessageId, Node, NodeError, PairingCode,
-    SessionName, VERSION, launch, log_to_file,
+    ALREADY_RUNNING, Client, Folders, LOGGED, MachineName, MessageId, Node, NodeError, SessionName,
+    VERSION, launch, log_to_file,
 };
 use clap::{Parser, Subcommand};
 use tokio::signal::unix::{SignalKind, signal};
@@ -43,6 +43,18 @@ struct Cli {
     #[command(subcommand)]
     command: Command,
 }
+
+const JOIN_HELP: &str = "\
+{about}
+
+{usage-heading} {usage}
+
+Arguments:
+  [CODE]   What `bark invite` shows on the other machine. Without it, it is asked for, or read from the input: so it does not stay in the history of the shell
+  <LABEL>  What the other machine is called here
+
+Options:
+{options}";
 
 #[derive(Subcommand)]
 enum Command {
@@ -72,11 +84,13 @@ enum Command {
         label: MachineName,
     },
     /// Pair with the machine that showed the code.
+    // For clap both words may be missing: it has no rule for a first one that may, which also holds after a `--`.
+    // So its own list would say that the name may be left out.
+    #[command(override_usage = "bark join [CODE] <LABEL>", help_template = JOIN_HELP)]
     Join {
-        /// What `bark invite` shows on the other machine.
-        code: String,
-        /// What the other machine is called here.
-        label: MachineName,
+        code: Option<String>,
+        // As text: clap would repeat what is no `MachineName`, and that may be the code.
+        label: Option<String>,
     },
     /// Show the paired machines.
     Peers,
@@ -146,7 +160,12 @@ fn main() -> ExitCode {
     let command = match Cli::try_parse() {
         Ok(Cli { command }) => command,
         Err(error) => {
-            let _ = error.print();
+            // clap repeats what it does not understand.
+            if error.use_stderr() && !pair::given().is_empty() {
+                let _ = writeln!(io::stderr(), "bark: {}", pair::MISPLACED);
+            } else {
+                let _ = error.print();
+            }
             // Not clap's 2. From an outdated hook it would reject every prompt of the user.
             return ExitCode::from(u8::from(error.use_stderr()));
         }
@@ -161,7 +180,7 @@ fn main() -> ExitCode {
         Command::Status { json: false } => report::status(),
         Command::Peers => report::peers(),
         Command::Invite { label } => pair::invite(label),
-        Command::Join { code, label } => pair::join(PairingCode::new(code), label),
+        Command::Join { code, label } => pair::join(code, label),
         Command::Unpair { label } => pair::unpair(label),
         Command::Log { check: true, .. } => report::check(),
         Command::Log {
@@ -195,7 +214,13 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code,
         Err(error) => {
-            let _ = writeln!(io::stderr(), "bark: {error}");
+            let said = error.to_string();
+            // Such as one that repeats the name that it does not find.
+            let said = match pair::repeats_code(&said) {
+                true => pair::MISPLACED,
+                false => &said,
+            };
+            let _ = writeln!(io::stderr(), "bark: {said}");
             match error.downcast_ref() {
                 Some(NodeError::Running(_)) => ExitCode::from(ALREADY_RUNNING),
                 _ => ExitCode::FAILURE,

@@ -3,8 +3,46 @@
 - `bark status` says which version runs, and shows the mailboxes, what is queued and why, and where the node writes its log.
 - `bark peers` shows whether the other machines are connected, and if not, why.
 - An agent hears nothing? It must have started after `bark setup --write`.
+- "The node did not answer in 5 seconds" does not mean that it is broken. It runs, and bark says "the node is not running" when it
+  does not. While the disk is slow, for example during a big build, the node can be silent for some seconds. Try again: no
+  message is lost by that, and a restart does not make the disk faster. bark cannot tell a slow node from one that hangs. If
+  yours stays silent for minutes on a computer that has nothing to do, run `bark restart`.
 - `bark test web` wakes the idle session `web` on this machine, without a message. That session then says in its own terminal that
   the test arrived. If it cannot be woken, bark says why.
+
+## Nothing wakes my session
+
+`bark status` says `running, nothing wakes it`, `who` says it to other sessions, and `send` to whoever writes to it. A session of
+Claude Code hears it from `who` too. No message is lost: the session sees them when it calls `inbox`, so tell it to look there.
+
+**In Claude Code**, hooks wake a session. bark says this when its server has run there for a minute and no hook of bark has
+reported. Likely causes, and what to do:
+
+- **It was opened before `bark setup --write`**, or the hooks are not there: `bark setup claude` says what is missing. Then start
+  the session again.
+- **Hooks are turned off**, for example with `disableAllHooks` in the settings of Claude Code. `bark setup claude` says so.
+
+The mark goes away by itself as soon as a hook reports.
+
+**In pi**, bark's file there starts something that waits for mail. bark says this at once when you turned waking off with
+`bark-pi setup --write --no-wake`, as soon as the session has called a tool of bark for the first time. The mark goes away when
+waking is on again and the window waits: after `/reload`, or when its next turn has ended. bark also says it when that something
+has not reported for a minute, for example because `bark-pi` is not there any more: `bark setup pi` says what is missing.
+
+**In any other agent program**, the extension for it wakes a session. bark says this when there is no extension, when it does
+not wake sessions, or when you turned that off: as soon as the session has called a tool of bark for the first time.
+
+Where bark is not certain, it says only `running`:
+
+- in the first minute, and in another agent program before the session has called a tool of bark
+- for a session of an older bark or of a program that it does not know, and for `claude -p`
+- for a session of Claude Code that is older than bark's node, which is what keeps the messages: its hooks may have reported to
+  the node before. That is so for each session that was open when the node started again, as after an update, and for one that
+  started the node itself. A session that you start afterwards is marked if nothing wakes it
+- for a window of pi in which waking was on and was turned off later. After `/new` or `/reload`, bark knows it
+- for a session of pi that has bark's server from `mcp.json` and not from bark's file, while waking is on. Nothing wakes it:
+  `bark setup pi` says what to do
+- for a session on another machine, in `who` and `send`: look at `bark status` there
 
 ## Report a bug
 
