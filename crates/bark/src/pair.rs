@@ -2,10 +2,12 @@
 //! for it.
 
 use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write as _};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::Duration;
 
 use bark_node::{
-    Client, Folders, MachineKey, MachineName, PairingCode, Reply, Request, unexpected,
+    Client, Folders, MachineKey, MachineName, NAME_MAX, PairingCode, Reply, Request, unexpected,
 };
 use tokio::time::timeout;
 
@@ -17,6 +19,9 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// The node gives up on the other machine before that.
 const JOINING: Duration = Duration::from_secs(20);
 
+/// How long a script may take to give the code before `bark join` says that it waits.
+const MOMENT: Duration = Duration::from_secs(1);
+
 /// What every code starts with.
 const START: &str = "bark1_";
 
@@ -27,14 +32,53 @@ const LINE_MAX: u64 = 4096;
 pub const MISPLACED: &str = "this command does not take a code there. `bark join NAME` asks for it, where NAME is \
      what the other machine is called here";
 
-/// Whoever has it can pair, so nothing says it again.
-pub fn holds_code(text: &str) -> bool {
-    text.contains(START)
+/// How long every code is, in characters.
+const CODE: usize = 94;
+
+/// A shorter part of a broken code gives nothing away, and may be a name, whose letters any error can have.
+const PIECE: usize = 8;
+
+/// The code in the command line, wherever that is. Whoever has it can pair, so nothing says it again.
+/// Several words if it was broken when it was copied, and none if there is no code.
+pub fn given() -> Vec<String> {
+    // The first is the path of this program.
+    let arguments = std::env::args_os().skip(1);
+    let arguments: Vec<_> = arguments
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    let words = arguments.iter().flat_map(|it| it.split_whitespace());
+    code_in(&words.collect::<Vec<_>>())
 }
 
-/// Whether the command line has one in it, wherever that is.
-pub fn was_given_a_code() -> bool {
-    std::env::args_os().any(|argument| holds_code(&argument.to_string_lossy()))
+/// Whether an error has a piece of the code that is in the command line. It may show the code in another
+/// way than it was typed, such as with an invisible character escaped, but not how every code starts.
+pub fn repeats_code(said: &str) -> bool {
+    let parts = given();
+    let long = |part: &&String| part.len() >= PIECE;
+    !parts.is_empty()
+        && (said.contains(START) || parts.iter().filter(long).any(|part| said.contains(part)))
+}
+
+/// A name may hold what a code starts with, but it is never as long.
+fn code_in(words: &[&str]) -> Vec<String> {
+    for (first, word) in words.iter().enumerate() {
+        let Some(start) = word.find(START) else {
+            continue;
+        };
+        let mut long = word.len() - start;
+        let mut parts = vec![(*word).to_owned()];
+        for next in &words[first + 1..] {
+            if long >= CODE {
+                break;
+            }
+            long += next.len();
+            parts.push((*next).to_owned());
+        }
+        if long > NAME_MAX {
+            return parts;
+        }
+    }
+    Vec::new()
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -81,7 +125,7 @@ pub fn join(first: Option<String>, second: Option<String>) -> Done {
                 .into());
         }
     };
-    if holds_code(&label) {
+    if !code_in(&label.split_whitespace().collect::<Vec<_>>()).is_empty() {
         return Err(MISPLACED.into());
     }
     let label = label.parse()?;
@@ -92,17 +136,26 @@ pub fn join(first: Option<String>, second: Option<String>) -> Done {
     join_with(PairingCode::new(code), label)
 }
 
-/// One line. Somebody at a terminal is asked for it, or hears that it is waited for.
+/// One line. Somebody at a terminal is asked for it, or hears that it is waited for. Without a terminal, such
+/// as over ssh, that is said only after a moment: a script that gives the code at once hears nothing.
 fn read_code() -> Result<String, Box<dyn std::error::Error>> {
     let input = io::stdin().lock();
     let asks = input.is_terminal();
+    let (has_read, reads) = mpsc::channel::<()>();
     if asks {
         write!(io::stderr(), "The code: ")?;
     } else if io::stderr().is_terminal() {
         writeln!(io::stderr(), "Reading the code from the input.")?;
+    } else {
+        thread::spawn(move || {
+            if reads.recv_timeout(MOMENT) == Err(RecvTimeoutError::Timeout) {
+                let _ = writeln!(io::stderr(), "Reading the code from the input.");
+            }
+        });
     }
     let mut line = Vec::new();
     input.take(LINE_MAX).read_until(b'\n', &mut line)?;
+    drop(has_read);
     if asks && !line.ends_with(b"\n") {
         // The input ended there, so what comes next would stand behind the question.
         writeln!(io::stderr())?;
