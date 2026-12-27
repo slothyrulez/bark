@@ -8,6 +8,9 @@ wait.
 
 ## Not released yet
 
+- `bark restart` says to wait first when the old node does not stop in 10 seconds: it may still be writing to a slow disk. Before,
+  the first thing it named was `kill -KILL`
+
 ## 0.3.0 — 2026-12-28
 
 **The link between machines changes.** To update from 0.2.0, on all paired machines, one right after the other:

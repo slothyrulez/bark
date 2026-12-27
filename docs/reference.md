@@ -89,6 +89,10 @@ The node was restarted. It is bark 0.3.0 (1a2b3c4) now.
 Link: open at 192.168.1.5:7710
 ```
 
+bark waits 10 seconds for the old node to stop, and does not kill it. If it takes longer, it may still be writing to a slow disk:
+wait a few minutes. It then stops by itself, and the next session starts another. If the node is a [service](#bark-service), systemd
+has a limit of its own for that, by default 90 seconds, and kills it then.
+
 ### `bark invite`
 
 `bark invite LABEL` pairs with another machine. The label is what that one is called here. First [set `listen`](two-machines.md).
