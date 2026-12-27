@@ -34,7 +34,9 @@ that, so there is no way back to 0.2.0.
 - **`bark-pi`, a program of its own, puts bark into pi.** `bark setup pi --write` writes one file that pi loads by itself, and
   `--remove` takes it out again. With it, a session of pi that you go on with gets its mailbox back, and a window has one from its
   start on. If you wrote bark into pi's `mcp.json`, setup has pi take that entry out: it would come before the file. It comes with
-  the installer and `make install`. bark does not wake a window of pi yet
+  the installer and `make install`
+- **bark wakes an idle window of pi**, as a session of Codex. `bark setup pi --write` turns that on, and each time is a turn on your
+  account: the plan says so. `bark-pi setup --write --no-wake` turns it off at once, and it stays off when setup runs again
 - **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
   `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex, Antigravity or pi gives
   itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of

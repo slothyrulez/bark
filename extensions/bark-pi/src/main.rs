@@ -5,7 +5,9 @@
 mod loads;
 mod script;
 mod setup;
+mod wait;
 
+use std::error::Error;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -30,15 +32,32 @@ struct Cli {
 enum Command {
     /// Show what bark needs in pi, and add it only when asked.
     Setup {
-        /// Add bark's file to pi.
+        /// Add bark's file to pi. bark then also starts a turn in an idle window when mail comes for it, on your
+        /// account, unless you have turned that off.
         #[arg(long)]
         write: bool,
         /// Take it out again.
-        #[arg(long, conflicts_with = "write")]
+        // All of them by name: clap asks no more for what an option requires once something excludes that.
+        #[arg(long, conflicts_with_all = ["write", "wake", "no_wake"])]
         remove: bool,
+        /// Turn waking on again after `--no-wake`: bark starts a turn in an idle window when mail comes for it.
+        #[arg(long, requires = "write")]
+        wake: bool,
+        /// Turn that off again. This changes nothing else, and needs no pi.
+        #[arg(long, requires = "write", conflicts_with = "wake")]
+        no_wake: bool,
     },
     /// What `bark report` says about pi. bark asks for it.
     State,
+    /// Wait for mail for an idle window of pi, if waking is turned on. bark's file in pi starts it.
+    Wait {
+        /// The process of pi.
+        #[arg(long, value_name = "PID")]
+        session: i32,
+        /// The id of pi's session.
+        #[arg(long, value_name = "ID")]
+        conversation: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -50,26 +69,40 @@ fn main() -> ExitCode {
             return ExitCode::from(u8::from(error.use_stderr()));
         }
     };
-    let said = match command {
-        Command::State => Ok((setup::state(bark.as_deref()), 0)),
-        Command::Setup { write, remove } => {
+    // `setup` alone says with how it ends what `--write` would do.
+    let say = |(said, code): (String, u8)| {
+        let _ = io::stdout().write_all(said.as_bytes());
+        ExitCode::from(code)
+    };
+    let ended: Result<ExitCode, Box<dyn Error>> = match command {
+        Command::State => Ok(say((setup::state(bark.as_deref()), 0))),
+        // It does nothing else, so neither pi nor a bark has to be there.
+        Command::Setup { no_wake: true, .. } => setup::switch()
+            .map_err(Into::into)
+            .and_then(|switch| Ok(say((switch.turn_off()?, 0)))),
+        Command::Setup {
+            write,
+            remove,
+            wake,
+            ..
+        } => {
             let change = match (write, remove) {
-                (true, _) => Change::Write,
+                (true, _) => Change::Write { wake },
                 (_, true) => Change::Remove,
                 _ => Change::Show,
             };
-            setup::setup(change, bark.as_deref())
+            let done = setup::setup(change, bark.as_deref());
+            done.map(say).map_err(Into::into)
         }
+        Command::Wait {
+            session,
+            conversation,
+        } => setup::named_or_beside(bark.as_deref())
+            .map_err(Into::into)
+            .and_then(|bark| wait::wait(bark.as_ref(), session, conversation)),
     };
-    match said {
-        // `setup` alone says with how it ends what `--write` would do.
-        Ok((said, code)) => {
-            let _ = io::stdout().write_all(said.as_bytes());
-            ExitCode::from(code)
-        }
-        Err(error) => {
-            let _ = writeln!(io::stderr(), "bark: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    ended.unwrap_or_else(|error| {
+        let _ = writeln!(io::stderr(), "bark: {error}");
+        ExitCode::FAILURE
+    })
 }
