@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "extensions/*"]
+# Only scripts so far. This line goes when its crate comes.
+exclude = ["extensions/bark-opencode"]
 
 [workspace.package]
 version = "0.2.0"
