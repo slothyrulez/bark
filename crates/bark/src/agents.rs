@@ -15,7 +15,8 @@ pub struct Agent {
     /// The name under which each of its tool calls says, in `_meta`, from which conversation it comes. `None`
     /// for one whose calls do not say that.
     pub thread: Option<&'static str>,
-    /// Whether its hooks wake a session. Then its extension is not what counts.
+    /// Whether its hooks wake a session, or something that waits as they do. Then of its extension only counts when it
+    /// says that its user turned that off.
     pub hooks: bool,
 }
 
@@ -52,7 +53,7 @@ pub const AGENTS: [Agent; 4] = [
         program: "pi",
         client: "pi",
         thread: None,
-        hooks: false,
+        hooks: true,
     },
 ];
 
@@ -71,7 +72,7 @@ pub fn thread(agent: &AgentName) -> Option<&'static str> {
     known.thread
 }
 
-/// Whether the hooks of this agent program wake its sessions.
+/// Whether the hooks of this agent program wake its sessions, or something that waits as they do.
 pub fn hooks(agent: &AgentName) -> bool {
     let known = AGENTS.iter().find(|known| known.word == agent.as_str());
     known.is_some_and(|known| known.hooks)

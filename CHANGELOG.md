@@ -57,7 +57,7 @@ that, so there is no way back to 0.2.0.
   file alone
 - **bark says when nothing can wake a session.** `send` tells the sender at once, `who` tells the others, and in Claude Code the
   session itself, and `bark status`, `bark report` and `bark test` tell you: a session of Claude Code in which no hook of bark has
-  reported for a minute, or one whose agent program bark does not wake.
+  reported for a minute, or one whose agent program bark does not wake. In pi, bark says it at once when you turned waking off.
   [Nothing wakes my session](docs/troubleshooting.md#nothing-wakes-my-session) says why that can be and what to do. Of a session of
   Claude Code that was open before the update it says nothing: start that one again
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
