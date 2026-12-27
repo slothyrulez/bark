@@ -23,9 +23,15 @@ impl Store {
     /// Whether the session of this mailbox has to hear its name: it is another one than the session knows. It is
     /// said once, also if the node started again since.
     pub async fn is_named_anew(&mut self, name: &SessionName) -> Result<bool, StoreError> {
-        let sql = "UPDATE mailboxes SET unheard = 0 WHERE name = ?1 AND unheard = 1";
-        let changed = self.connection.execute(sql, (name.to_string(),)).await?;
-        Ok(changed > 0)
+        // Each prompt asks this, and mostly there is nothing to write.
+        let sql = "SELECT position FROM mailboxes WHERE name = ?1 AND unheard = 1";
+        let its = self.connection.query(sql, (name.to_string(),)).await?;
+        let Some(position) = first(its).await? else {
+            return Ok(false);
+        };
+        let sql = "UPDATE mailboxes SET unheard = 0 WHERE position = ?1";
+        self.connection.execute(sql, (position,)).await?;
+        Ok(true)
     }
 
     /// The mailbox in which this message from machine `by` lies.

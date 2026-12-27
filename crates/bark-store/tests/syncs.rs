@@ -79,7 +79,8 @@ async fn a_question_that_changes_nothing_does_not_wait_for_the_disk() {
     assert_eq!(SYNCS.swap(0, Ordering::Relaxed), 3, "they do too");
 
     let questions = [
-        "fate", "no fate", "notices", "pairings", "told", "announce", "mailbox", "pass on", "ack",
+        "fate", "no fate", "notices", "pairings", "told", "announce", "mailbox", "pass on", "name",
+        "closing", "ack",
     ];
     let mut syncs = Vec::new();
     store.accepted(&own, id).await.unwrap();
@@ -99,6 +100,8 @@ async fn a_question_that_changes_nothing_does_not_wait_for_the_disk() {
                 assert_eq!(page.messages.len(), 1);
             }
             "pass on" => drop(store.to_pass_on(&web, id).await.unwrap()),
+            "name" => assert!(!store.is_named_anew(&web).await.unwrap()),
+            "closing" => assert_eq!(store.close_empty(from_ref(&web)).await.unwrap(), 0),
             _ => drop(store.ack(&web, &own, MessageId::random()).await.unwrap()),
         }
         syncs.push((question, SYNCS.load(Ordering::Relaxed)));
