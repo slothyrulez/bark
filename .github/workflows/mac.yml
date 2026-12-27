@@ -43,4 +43,7 @@ jobs:
           tar -xzf /tmp/nextest.tar.gz -C ~/.cargo/bin
       - name: Give it the addresses that the tests use
         run: for n in 2 3 9 10 77; do sudo ifconfig lo0 alias 127.0.0.$n up; done
-      - run: cargo nextest run --workspace --locked --no-fail-fast
+      # What it knows of a node comes from `ps`, which says other things here than on Linux.
+      - run: scripts/end-nodes-test.sh
+        timeout-minutes: 5
+      - run: scripts/end-nodes.sh cargo nextest run --workspace --locked --no-fail-fast

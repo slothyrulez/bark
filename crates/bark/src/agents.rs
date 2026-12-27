@@ -18,6 +18,8 @@ pub struct Agent {
     /// Whether one process of it serves several sessions, each with an MCP server of its own. Then the parent of
     /// that server is no session.
     pub shares_parent: bool,
+    /// Whether its hooks wake a session. Then its extension is not what counts.
+    pub hooks: bool,
 }
 
 /// Only those whose handshake somebody measured, and that have a program that knows them: Claude Code
@@ -30,6 +32,7 @@ pub const AGENTS: [Agent; 4] = [
         client: "claude-code",
         conversation: None,
         shares_parent: false,
+        hooks: true,
     },
     Agent {
         word: "codex",
@@ -38,6 +41,7 @@ pub const AGENTS: [Agent; 4] = [
         client: "codex-mcp-client",
         conversation: Some("threadId"),
         shares_parent: true,
+        hooks: false,
     },
     Agent {
         word: "agy",
@@ -47,6 +51,7 @@ pub const AGENTS: [Agent; 4] = [
         // The one that the user started. An agent may start others for a part of its work.
         conversation: Some("antigravity.google/root_conversation_id"),
         shares_parent: false,
+        hooks: false,
     },
     Agent {
         word: "pi",
@@ -56,6 +61,7 @@ pub const AGENTS: [Agent; 4] = [
         // Its extension starts a server for each session, and tells it.
         conversation: None,
         shares_parent: false,
+        hooks: false,
     },
 ];
 
@@ -86,6 +92,11 @@ pub fn thread(agent: &AgentName) -> Option<&'static str> {
 /// Whether the parent of its MCP server serves other sessions too.
 pub fn shares_parent(agent: &AgentName) -> bool {
     known(agent).is_some_and(|known| known.shares_parent)
+}
+
+/// Whether the hooks of this agent program wake its sessions.
+pub fn hooks(agent: &AgentName) -> bool {
+    known(agent).is_some_and(|known| known.hooks)
 }
 
 /// What people call an agent program. A newer node may know one that this bark has no name for: then it is
