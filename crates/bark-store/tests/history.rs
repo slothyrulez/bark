@@ -681,6 +681,7 @@ async fn a_history_that_was_broken_is_whole_again_after_30_days() {
         "UPDATE history_ends SET cut = 9223372036854775807",
         "UPDATE history_ends SET cut_at = 9223372036854775807",
         "UPDATE history_ends SET last_hash = 1, cut_hash = 'none'",
+        "UPDATE history_ends SET gap = last + 9",
         "UPDATE history SET position = 9223372036854775807 WHERE position = 5",
     ] {
         let mut here = Here::new().await;
@@ -1064,6 +1065,9 @@ async fn ends_that_cannot_be_read_break_the_history() {
         "cut_at = 'soon'",
         "cut_hash = 1",
         "last_hash = x'07'",
+        "gap = 'none'",
+        "gap = -1",
+        "gap = last + 1",
     ] {
         let sql = format!("UPDATE history_ends SET {change}");
         let here = Here::new().await.edited(&sql).await;
@@ -1073,6 +1077,22 @@ async fn ends_that_cannot_be_read_break_the_history() {
         let here = here.edited(&sql).await;
         assert_ne!(here.check().await.broken, None, "with one: {change}");
     }
+}
+
+/// A check lets messages pass that an older bark forgot, up to a step that had been written by then. One that was not
+/// written yet lets nothing pass, also not once there is such a step.
+#[tokio::test]
+async fn what_an_older_bark_forgot_cannot_be_ahead_of_the_history() {
+    let mut here = Here::new().await;
+    let gone = here
+        .queue(START, &message((1, "web"), (2, "db")), EXPIRY_MAX)
+        .await;
+    here.fill([START + 1, START + 2]).await;
+    let sql = "UPDATE history_ends SET gap = last + 1; DELETE FROM outbox WHERE position = 1";
+    let mut here = here.edited(sql).await;
+    here.breaks_at(3, Why::Last).await;
+    here.fill([START + 3, START + 4]).await;
+    here.differs(gone, Why::Missing, sql).await;
 }
 
 /// `bark log` says of a message that its time is over as soon as it is. The step comes with the next sweep.

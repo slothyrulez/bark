@@ -241,7 +241,8 @@ impl Ends {
         let position = |column| number(column).filter(|it| (0..TOO_MANY).contains(it));
         let (cut, cut_at, last) = (position(0), number(1), position(2));
         let (cut_hash, last_hash) = (hash_in(&row, 3), hash_in(&row, 4));
-        let gap = position(5);
+        // It only ever named a step that was there. One that is still to come would let messages pass that go from now on.
+        let gap = position(5).filter(|gap| last.is_none_or(|last| *gap <= last));
         let are_numbers = cut.and(cut_at).and(last).and(gap).is_some();
         Ok(Self {
             is_whole: are_numbers && cut_hash.and(last_hash).is_some(),

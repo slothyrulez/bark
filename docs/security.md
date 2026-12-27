@@ -29,11 +29,15 @@ steps, in which each one is tied to the one before it. `bark log --check` looks 
 `bark log` shows the same messages, with the same names and steps. So it finds damage, and a careless change of either
 one. It does not find
 
-- a change by a program that runs as your user and makes everything fit again, or that empties all of it
-- what the history does not have of a message: its size, the message that it answers, whether it went to everybody, why it ran out,
-  until when it can wait, when it was last tried again, and in which mailbox it lies. Whoever sets the end of its time to an
-  earlier one makes it run out, and that is then a true step
+- a change by a program that runs as your user and makes everything fit again, or that empties all of it. Whoever can write into
+  the database has its key, and can do that
+- what the history does not have of a message: its size, the message that it answers, how many answers came before it, whether it
+  went to everybody or to a session here, why it ran out, until when it can wait, when it was last tried again, in which mailbox it
+  lies and at which place, whether a session was told of it, and whether the other side knows how it ended. Of one between two
+  sessions here, some times too. Whoever sets the end of its time to an earlier one makes it run out, and that is then a true step
 - a time in `bark log` that is too early. bark itself sets times back that your clock wrote while it was ahead
 - a message that somebody put in or took out, where the history has no step left that would show it. It drops its steps after
-  30 days, and the messages with them. Steps that a wrong clock wrote may stay for up to 60 days
-- a message that was gone already when you updated from bark 0.2.0. That one forgot some too early after a wrong clock
+  30 days, and the messages with them. So one that somebody put in before all others may pass, and if it still waits, bark sends
+  it. Steps that a clock wrote while it was ahead stay longer: until 30 days after the next message
+- a message that was gone already when you updated from bark 0.2.0. That one forgot some too early after a wrong clock. bark notes
+  up to which step that may be so. Whoever moves this note on can take out messages before it
