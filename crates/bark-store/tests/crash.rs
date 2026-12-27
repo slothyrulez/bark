@@ -189,7 +189,11 @@ async fn nothing_stored_is_lost_when_the_process_is_killed() {
         told = found;
 
         // Each step has its row, and each row its step.
-        assert_eq!(store.check().await.unwrap().broken, None, "round {round}");
+        assert_eq!(
+            store.check(&here()).await.unwrap().broken,
+            None,
+            "round {round}"
+        );
         let mut noted: HashMap<String, usize> = HashMap::new();
         for entry in store.history().await.unwrap() {
             *noted.entry(entry.id).or_default() += 1;

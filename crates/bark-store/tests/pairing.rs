@@ -27,7 +27,7 @@ const SOON: Duration = Duration::from_millis(1000);
 const MINUTE: u64 = 60 * 1000;
 const DAY: u64 = 24 * 60 * MINUTE;
 /// Any day that is not the first one.
-const START: u64 = 1000 * DAY;
+const START: u64 = 25_000 * DAY;
 const SECRET: [u8; 16] = *b"0123456789abcdef";
 const DONE: Pairing = Pairing::Done { before: None };
 
@@ -150,7 +150,7 @@ impl Here {
 
     /// The kind, the reason, the link key and the label of each row about a pairing.
     async fn noted(&self) -> Vec<[String; 4]> {
-        assert_eq!(self.store.check().await.unwrap().broken, None);
+        assert_eq!(self.store.check(&key(1)).await.unwrap().broken, None);
         let entries = self.store.history().await.unwrap().into_iter();
         let pairings = entries.filter(|entry| entry.kind.ends_with("paired"));
         let row = |entry: bark_store::Entry| [entry.kind, entry.reason, entry.id, entry.to];

@@ -7,15 +7,15 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use bark_node::{
-    Config, Folders, History, LinkState, MachineKey, NOT_KNOWN, Presence, Reply, Request, Status,
-    Step, Track, VERSION, shown,
+    Config, Folders, History, LinkState, MachineKey, NOT_KNOWN, Presence, Reply, Request,
+    SessionName, Status, Step, Track, VERSION, shown,
 };
 use jiff::Timestamp;
 use rustix::system::uname;
 
 use crate::extension;
 use crate::private::{self, HIDDEN, Names, own_version_or_hidden};
-use crate::report::{Done, ask_if_running, print};
+use crate::report::{Done, ask_if_running, print, unwoken};
 use crate::words::refused;
 
 const MESSAGES: usize = 50;
@@ -106,7 +106,7 @@ fn ask(names: &mut Names) -> (String, Lines, Lines) {
     let status = match ask_if_running(&Request::Status) {
         Ok(Some(Reply::Status(status))) => {
             own = Some(status.machine);
-            now(&status, names)
+            now(&status, &unwoken(), names)
         }
         other => vec![odd(other, names)],
     };
@@ -190,7 +190,7 @@ fn settings(folders: &Folders, names: &mut Names) -> Lines {
     ]
 }
 
-fn now(status: &Status, names: &mut Names) -> Lines {
+fn now(status: &Status, unwoken: &[SessionName], names: &mut Names) -> Lines {
     // First, so that it is the first machine.
     let own = names.machine(status.machine);
     let mut lines = vec![format!("This machine: {own}")];
@@ -219,6 +219,7 @@ fn now(status: &Status, names: &mut Names) -> Lines {
         let name = names.session(&load.name, status.machine);
         let presence = match presence {
             Presence::Away => "away",
+            Presence::Running if unwoken.contains(&load.name) => "running, nothing wakes it",
             Presence::Running => "running",
             Presence::Listening => "listening",
         };

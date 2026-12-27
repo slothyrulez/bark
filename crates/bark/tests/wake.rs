@@ -16,7 +16,7 @@ use bark_testkit::wait::{poll_until, poll_until_for};
 use place::{BARK, Place, beside, extension};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
-use server::{Server, listens, only_runs, sees};
+use server::{Server, listens, nothing_wakes, only_runs, sees};
 use standin::{StandIn, THREAD, calls};
 
 /// What Codex calls itself in the handshake.
@@ -142,7 +142,7 @@ fn an_extension_that_does_not_wake_is_asked_once_and_never_to_wake() {
         calls(&mut here, "who", &json!({}), Some(THREAD));
         sends(&mut api, "here", "1");
         std::thread::sleep(NEVER_YET);
-        only_runs(&mut api, "here");
+        nothing_wakes(&mut api, "here");
         let wake_asked = extension.got("wake --ask", Some(THREAD));
         assert_eq!(extension.asked(), vec![wake_asked; asks], "{case}");
         assert_eq!(extension.versions(), 1, "{case}");
@@ -370,7 +370,7 @@ fn a_session_without_an_extension_is_not_woken_and_works() {
     let mut api = other(&place);
     sends(&mut api, "here", "1");
     std::thread::sleep(NEVER_YET);
-    only_runs(&mut api, "here");
+    nothing_wakes(&mut api, "here");
     assert_eq!(elsewhere.versions(), 0);
     assert_eq!(here.inbox()["messages"][0]["text"], "1");
 }
@@ -412,7 +412,7 @@ fn a_session_that_was_not_woken_waits_again_and_one_whose_waking_is_off_waits_no
     extension.ends("wake", 3);
     sends(&mut api, "here", "3");
     asked(&extension, 4);
-    only_runs(&mut api, "here");
+    nothing_wakes(&mut api, "here");
     sends(&mut api, "here", "4");
     std::thread::sleep(NEVER);
     assert_eq!(extension.asked().len(), 4);
@@ -603,10 +603,10 @@ fn a_session_whose_calls_do_not_name_one_conversation_is_not_woken() {
         }
         calls(&mut here, "who", &json!({}), second);
         // From then on nobody is promised that a message wakes it, also before one comes.
-        only_runs(&mut api, "here");
+        nothing_wakes(&mut api, "here");
         sends(&mut api, "here", "1");
         std::thread::sleep(NEVER_YET);
-        only_runs(&mut api, "here");
+        nothing_wakes(&mut api, "here");
         let wake_asked = extension.got("wake --ask", Some(THREAD));
         assert_eq!(
             extension.asked(),
@@ -665,6 +665,24 @@ fn a_session_that_goes_on_with_another_conversation_over_the_same_server_is_stil
     looks("01a2a98a-1401-72b2-8781-e1867bc7a7ed", &mut api);
     sends(&mut api, "here", "2");
     assert_eq!(asked(&extension, 3)[2], extension.got("wake", None));
+}
+
+/// Only the hooks of Claude Code wake its sessions. Of every other agent program it is known with the answer of the
+/// extension, and nobody waits a minute for a hook.
+#[test]
+fn where_the_extension_wakes_nobody_it_is_known_at_once() {
+    for (agent, client) in [
+        ("codex", CODEX),
+        ("agy", "antigravity-client"),
+        ("pi", "pi"),
+    ] {
+        let place = Place::new();
+        let extension = StandIn::new(agent);
+        extension.ends("ask", 1);
+        let mut here = extension.session(&place, client);
+        calls(&mut here, "who", &json!({}), Some(THREAD));
+        nothing_wakes(&mut other(&place), "here");
+    }
 }
 
 /// An agent program that bark does not know has no extension that bark could name.
@@ -777,7 +795,7 @@ fn mail_puts_one_line_into_the_session_of_codex_until_its_user_turns_that_off() 
     listens(&mut api, "here");
     switch(false);
     sends(&mut api, "here", "4");
-    only_runs(&mut api, "here");
+    nothing_wakes(&mut api, "here");
     std::thread::sleep(NEVER_YET);
     assert_eq!(calls().len(), 2, "it was turned off");
 }

@@ -3,6 +3,7 @@
 #![deny(clippy::disallowed_methods)]
 
 mod closing;
+mod compare;
 mod history;
 mod key;
 mod machines;

@@ -13,6 +13,11 @@ The examples have two machines: `desk` with the sessions `web` and `api`, and `l
 
 `bark --help` lists them, and `bark --version` says which bark this is. A command that fails says why.
 
+`bark status`, `log`, `peers`, `test` and `unpair` wait 5 seconds for each answer of the node, `bark invite` 10 and `bark join` 20.
+Some ask more than once, and `invite` and `join` may have to start the node first, so a command can take longer than that. Then
+they say that the node did not answer, and end with 1. That node runs, but the computer or its disk may be busy:
+[try again](troubleshooting.md). After `bark join` and `bark unpair`, look at `bark peers` first: the node may still have done it.
+
 ### `bark status`
 
 Shows the paired machines, the mailboxes, and what is on its way. Look here first when something is wrong.
@@ -30,7 +35,7 @@ History: 26 steps since 2026-12-24 10:18:03, whole when checked just now
 
 Mailboxes:
   api (Claude Code): a message wakes it, 0 unread, 1 waiting for an acknowledgement
-  web (Codex): running
+  web (Codex): running, nothing wakes it
 
 Queued:
   for tests@laptop: 1 message, since 5 min ago
@@ -58,7 +63,7 @@ $ bark log --last 1
 |---|---|
 | `bark log ID` | only this message |
 | `--last N` | the newest N, 20 if you do not say, 1000 at most |
-| `--check` | looks for damage in the history instead: `The history is whole. It has 26 steps since …` |
+| `--check` | looks instead whether the history is whole and `bark log` shows the same: `The history is whole. It has 26 steps since …`. If not, it names the step or the message, or says that a message has an id that is none, and ends with 1. [What it does not find](security.md) |
 | `--json` | [for other programs](other-programs.md) |
 
 `waits for the one before it` means: messages of one session to one name on another machine keep their order, and an earlier
@@ -92,18 +97,25 @@ Link: open at 192.168.1.5:7710
 $ bark invite laptop
 Run this on laptop within 10 minutes, with the name that this machine gets there:
 
-  bark join CODE NAME
+  bark join NAME
 
+It asks for the code:
+
+  CODE
+
+`bark join CODE NAME` works too, but then the code stays in the history of the shell.
 Whoever has the code can pair, once. Ctrl-C takes it back. Waiting...
 Paired with laptop. Its key is 7a2d11ee…6f2e985d, as `bark status` says there.
 ```
 
 ### `bark join`
 
-`bark join CODE LABEL` is the other half, on the other machine. That one needs `listen` too.
+`bark join LABEL` is the other half, on the other machine. That one needs `listen` too. It asks for the code, or reads it from
+its input. `bark join CODE LABEL` works too, but then the code stays in the history of the shell.
 
 ```
-$ bark join CODE desk
+$ bark join desk
+The code: CODE
 Paired with desk. Its key is 62988d5c…3e92095c, as `bark status` says there.
 ```
 
@@ -595,7 +607,8 @@ Not connected now, messages wait for them: tests@laptop.
 | | |
 |---|---|
 | A message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: in Codex it then hears of the message when it is done |
-| Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it: at its next prompt |
+| Nothing wakes these, they see a message when they call `inbox` | when it looks there, for example because its user asks it to. [Why, and what to do](troubleshooting.md#nothing-wakes-my-session) |
+| Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it, and is not certain of that: at its next prompt, or when it calls `inbox` |
 | Not connected now, messages wait for them | when it is connected again. bark does not say more of a session on another machine. One on this machine runs, and is back soon: the node has just started, for example |
 | Closed, messages wait for them | when somebody goes on with that session. Only those in which something is left: an [empty mailbox](how-it-works.md) closes a minute after its session has ended, and is not shown |
 
@@ -658,9 +671,21 @@ And beside the messages:
 - **`pairings`**: a machine was paired, or its pairing ended. They need no `ack`
 - **`not_shown`**: messages that only a newer bark can show. `/mcp reconnect bark` in Claude Code gets the new tools
 
+With **`sent`**, the id of a message that you sent, it lists nothing and says what became of that one:
+
+```
+inbox {"sent": "d217763f-1a9a-4c1a-b817-9eed49ccdb00"}
+web: listed 5 min ago, not ended yet
+```
+
+It may wait, be delivered, listed or refused, have ended, or its time ran out. This asks only your own machine, and wakes
+nobody. Of a message to another machine, bark knows whether it was delivered and hears later that it ended, but not whether it
+was listed. If it ran out of time, or your user ended the pairing, the answer also says how far it had come. An ended message is
+forgotten after 30 days. For the id of somebody else's message, the answer is as for one that does not exist.
+
 ### `ack`
 
-Ends messages and notices, by their `ids`. What nobody ends is listed again.
+Ends messages and notices, by their `ids`, at most 1000 at once. What nobody ends is listed again.
 
 ```
 ack {"ids": ["d217763f-1a9a-4c1a-b817-9eed49ccdb00"]}
@@ -684,6 +709,13 @@ You are shop.
 ```
 send {"to": "api", "text": "Which fields does /login return now?"}
 api: delivered, maybe not seen yet, id 085a86cb-2e58-460b-a66a-dd28d5169d6e
+```
+
+If nothing wakes that session, `send` says so, and who can help: its user.
+
+```
+send {"to": "docs", "text": "Is the page on /login done?"}
+docs: delivered, but nothing wakes that session. It sees the message when it calls `inbox`, for example because its user asks it to, id 5f0c7d52-3e0b-4c39-9d3c-0b1f5f6c1c11
 ```
 
 **To another machine.** If that is off, the message waits, for up to 30 days.

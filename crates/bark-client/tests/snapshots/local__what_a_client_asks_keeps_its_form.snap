@@ -18,6 +18,8 @@ expression: lines(requests())
 {"wait":{"session":42,"conversation":"c1","says_heard":true}}
 "heard"
 "wait_for_mail"
+{"nothing_wakes":"no_hook"}
+{"nothing_wakes":"extension"}
 {"agent":"codex"}
 {"conversation":"c1"}
 {"unread":{"session":42}}
@@ -25,6 +27,7 @@ expression: lines(requests())
 "is_back"
 "status"
 "processes"
+"unwoken"
 "last_step"
 {"ended":["00000000-0000-4000-8000-000000000001"]}
 "version"

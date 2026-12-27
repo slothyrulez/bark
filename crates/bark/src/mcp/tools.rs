@@ -1,14 +1,15 @@
 //! What an agent sees of bark.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
-    MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page, PairingNews,
-    Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent, SessionAddress,
-    SessionName, Text, WENT_ON, Waiting, ago,
+    Folders, MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page,
+    PairingNews, Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent,
+    SessionAddress, SessionName, Text, Unwoken, WENT_ON, Waiting, ago,
 };
 use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
@@ -23,9 +24,10 @@ use serde_json::json;
 use tokio::sync::Mutex;
 
 use super::arrival::{Absent, ended, settle};
+use super::look_up::look_up;
 use super::shown::{clean, without_tags};
 use super::wake::Seen;
-use super::{Failure, News, RECONNECT, Said, Session, Unheard, failed, only_reads};
+use super::{Failure, News, RECONNECT, Said, Session, Unheard, failed, only_reads, unwoken};
 use crate::agents;
 use crate::words;
 
@@ -58,15 +60,18 @@ const NEWEST: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 
 pub async fn serve(
     session: Arc<Mutex<Session>>,
+    folders: Folders,
     news: News,
     agent: Said,
     wake: Arc<Seen>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = Server {
         session,
+        folders,
         news,
         agent,
         wake,
+        has_said_unwoken: AtomicBool::new(false),
     };
     let server = server.serve(rmcp::transport::stdio()).await?;
     server.waiting().await?;
@@ -74,12 +79,17 @@ pub async fn serve(
 }
 
 struct Server {
+    /// Another call may hold it for as long as the node is silent.
     session: Arc<Mutex<Session>>,
+    /// For connections besides that of the session.
+    folders: Folders,
     news: News,
     /// Which agent program the first handshake was from.
     agent: Said,
     /// Hears of each call, for the one that wakes the session when mail comes.
     wake: Arc<Seen>,
+    /// The agent was asked to tell its user that nothing wakes the session: once is enough for each server.
+    has_said_unwoken: AtomicBool,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -118,6 +128,9 @@ struct Inbox {
     /// To list more: the `next` of the call before.
     #[serde(default)]
     after: i64,
+    /// The id of a message that you sent, to hear what became of it. Then nothing is listed. Look once
+    /// when you need to know, not again and again.
+    sent: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -157,9 +170,12 @@ impl Server {
     #[tool(meta = upfront(), annotations(read_only_hint = true, open_world_hint = false))]
     async fn inbox(
         &self,
-        Parameters(Inbox { after }): Parameters<Inbox>,
+        Parameters(Inbox { after, sent }): Parameters<Inbox>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
+        if let Some(sent) = sent {
+            return self.result(self.try_sent(&sent, after, &context).await);
+        }
         self.result(match self.ask(&Request::Inbox { after }, &context).await {
             Ok(Reply::Inbox {
                 machine,
@@ -276,14 +292,13 @@ impl Server {
             other => return Err(unexpected(other)),
         };
         let mut closed = Vec::new();
-        if others.iter().any(|(_, is)| *is == Presence::Away) {
-            let folders = self.session.lock().await.folders.clone();
-            if let Ok(Reply::Ended { sessions, .. }) = ended(&folders, Vec::new()).await {
-                closed = sessions;
-            }
+        if others.iter().any(|(_, is)| *is == Presence::Away)
+            && let Ok(Reply::Ended { sessions, .. }) = ended(&self.folders, Vec::new()).await
+        {
+            closed = sessions;
         }
-        let mut said = sessions(&name, &others, &closed);
-        said.extend(match self.ask(&Request::Elsewhere, context).await {
+        let unwoken = unwoken(&self.folders).await;
+        let elsewhere = match self.ask(&Request::Elsewhere, context).await {
             Ok(Reply::Elsewhere(machines)) => elsewhere(&machines),
             other => {
                 let why = unexpected(other);
@@ -291,7 +306,14 @@ impl Server {
                     "The sessions on paired machines cannot be listed. {why}"
                 )]
             }
-        });
+        };
+        // As late as it goes: nobody hears the answer to a cancelled call, and there may be two calls at once.
+        let is_unwoken = unwoken.get(&name) == Some(&Unwoken::NoHook);
+        let tell_user = is_unwoken
+            && !context.ct.is_cancelled()
+            && !self.has_said_unwoken.swap(true, Ordering::Relaxed);
+        let mut said = sessions(&name, &others, &closed, &unwoken, tell_user);
+        said.extend(elsewhere);
         Ok(said.join("\n"))
     }
 
@@ -328,7 +350,7 @@ impl Server {
                     let to: Vec<_> = ids.collect();
                     let mut outcomes: Vec<_> = copies.into_iter().map(|(_, copy)| copy).collect();
                     let away = self.settled(&to, &mut outcomes, context).await;
-                    sent_to_all(&to, &outcomes, &away, &missed)
+                    sent_to_all(&to, &outcomes, away, &missed)
                 }
                 // An older node.
                 Ok(Reply::Broadcast(copies)) => {
@@ -339,7 +361,7 @@ impl Server {
                             ((SessionAddress { session, machine }, copy.id), copy)
                         })
                         .unzip();
-                    let said = sent_to_all(&to, &outcomes, &Absent::default(), &[]);
+                    let said = sent_to_all(&to, &outcomes, Absent::default(), &[]);
                     let only = "Only sessions on this machine got it: the node is older than this session.";
                     said.map(|said| format!("{said}\n{only}"))
                 }
@@ -387,10 +409,19 @@ impl Server {
                 too_deep,
             }) => {
                 let away = self.settled(&to, &mut outcomes, context).await;
+                // What wakes nobody has words of its own.
+                let wakes = !send.no_hurry && !too_deep;
+                let arrived_here = |((name, _), copy): (&(SessionAddress, _), &Outcome)| {
+                    name.machine.is_none() && copy.state == Sent::Delivered
+                };
+                let unwoken = match wakes && to.iter().zip(&outcomes).any(arrived_here) {
+                    true => unwoken(&self.folders).await,
+                    false => HashMap::new(),
+                };
                 sent(
                     &to,
                     &outcomes,
-                    &away,
+                    &Others { away, unwoken },
                     no_names,
                     answered,
                     too_deep,
@@ -411,12 +442,39 @@ impl Server {
         outcomes: &mut [Outcome],
         context: &RequestContext<RoleServer>,
     ) -> Absent {
-        let folders = self.session.lock().await.folders.clone();
         // Nobody hears the answer to a cancelled call.
         tokio::select! {
-            away = settle(&folders, to, outcomes) => away,
+            away = settle(&self.folders, to, outcomes) => away,
             () = context.ct.cancelled() => Absent::default(),
         }
+    }
+
+    async fn try_sent(
+        &self,
+        sent: &str,
+        after: i64,
+        context: &RequestContext<RoleServer>,
+    ) -> Answer {
+        if after != 0 {
+            return Err("Nothing was done: `sent` lists nothing, so not with `after`.".into());
+        }
+        let id = id(sent)?;
+        let folders = self.session.lock().await.folders.clone();
+        // The session's own `rename` may come between the two questions.
+        for _ in 0..2 {
+            let name = match self.ask(&Request::Who, context).await {
+                Ok(Reply::Who { name, .. }) => name,
+                other => return Err(unexpected(other)),
+            };
+            let said = tokio::select! {
+                said = look_up(&folders, &name, id) => said?,
+                () = context.ct.cancelled() => return Err(Failure::Cancelled.to_string()),
+            };
+            if let Some(said) = said {
+                return Ok(said);
+            }
+        }
+        Err("Your mailbox has just got another name. Call it again.".into())
     }
 
     async fn try_ack(&self, ids: &[String], context: &RequestContext<RoleServer>) -> Answer {
@@ -483,6 +541,9 @@ impl ServerHandler for Server {
             .set(agents::of_client(&request.client_info.name))
             .is_ok()
         {
+            if let Some(Some(agent)) = self.agent.get() {
+                self.wake.is(agent);
+            }
             let session = Arc::clone(&self.session);
             // Not awaited: the session may be starting a node, and the handshake must not wait for that.
             tokio::spawn(async move { session.lock().await.says().await });
@@ -523,7 +584,7 @@ fn json_type() -> ContentType {
 fn sent(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    away: &Absent,
+    others: &Others,
     no_names: Vec<String>,
     answered: Option<Acked>,
     too_deep: bool,
@@ -531,7 +592,7 @@ fn sent(
 ) -> Answer {
     let all_bad = outcomes.iter().all(is_bad);
     let some_bad = !no_names.is_empty() || outcomes.iter().any(is_bad);
-    let mut lines = each_became(to, outcomes, away);
+    let mut lines = each_became(to, outcomes, others);
     lines.extend(no_names);
     if some_bad && !all_bad {
         lines.push("Do not send it to the others again.".into());
@@ -564,23 +625,35 @@ fn sent(
     }
 }
 
+/// What is known of those that a message goes to.
+struct Others {
+    away: Absent,
+    /// The sessions here that nothing wakes.
+    unwoken: HashMap<SessionName, Unwoken>,
+}
+
 fn each_became(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    away: &Absent,
+    Others { away, unwoken }: &Others,
 ) -> Vec<String> {
     let each = to.iter().zip(outcomes);
-    each.map(|((name, _), copy)| became(name, away, copy))
-        .collect()
+    each.map(|((name, _), copy)| {
+        let is_unwoken = name.machine.is_none() && unwoken.contains_key(&name.session);
+        became(name, away, is_unwoken, copy)
+    })
+    .collect()
 }
 
 fn sent_to_all(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    away: &Absent,
+    away: Absent,
     missed: &[(MachineName, Missed)],
 ) -> Answer {
-    let mut lines = each_became(to, outcomes, away);
+    // It wakes nobody anyway, and says so.
+    let unwoken = HashMap::new();
+    let mut lines = each_became(to, outcomes, &Others { away, unwoken });
     if to.is_empty() {
         lines.push("Nobody got it: no other session runs on this machine.".into());
     }
@@ -610,19 +683,28 @@ fn sent_to_all(
     }
     lines.push(
         "A broadcast wakes nobody. The others hear of it at their user's next prompt, or when they call \
-         `inbox`. It ends after 24 hours at the latest, and you will not hear who read it."
+         `inbox`. It ends after 24 hours at the latest, and bark does not tell you on its own who read it."
             .into(),
     );
     Ok(lines.join("\n"))
 }
 
-fn became(name: &SessionAddress, away: &Absent, Outcome { id, state, reason }: &Outcome) -> String {
+fn became(
+    name: &SessionAddress,
+    away: &Absent,
+    is_unwoken: bool,
+    Outcome { id, state, reason }: &Outcome,
+) -> String {
     let machine = name.machine.as_ref();
     let away_machine = machine.filter(|machine| away.machines.contains(*machine));
     match state {
         Sent::Delivered if away.closed.contains(id) => format!(
             "{name}: its session is closed. The message waits until somebody goes on with that, or its \
              time runs out, id {id}"
+        ),
+        Sent::Delivered if is_unwoken => format!(
+            "{name}: delivered, but nothing wakes that session. It sees the message when it calls `inbox`, for \
+             example because its user asks it to, id {id}"
         ),
         Sent::Delivered => format!("{name}: delivered, maybe not seen yet, id {id}"),
         Sent::Acked => format!("{name}: delivered, id {id}"),
@@ -660,9 +742,19 @@ fn sessions(
     name: &SessionName,
     others: &[(SessionName, Presence)],
     ended: &[SessionName],
+    unwoken: &HashMap<SessionName, Unwoken>,
+    tell_user: bool,
 ) -> Vec<String> {
     let mut lines = vec![format!("You are {name}.")];
-    lines.extend(by_presence(others, ended, |name| name.to_string()));
+    // Where the extension does not wake, the user may have chosen that.
+    if unwoken.get(name) == Some(&Unwoken::NoHook) {
+        let state = "Nothing wakes you: no hook of bark has reported in this session.";
+        lines.push(match tell_user {
+            true => format!("{state} Tell your user: `bark test {name}` says what to do."),
+            false => state.into(),
+        });
+    }
+    lines.extend(by_presence(others, ended, unwoken, |name| name.to_string()));
     if others.is_empty() {
         lines.push("There is no other session on this machine.".into());
     }
@@ -678,7 +770,8 @@ fn elsewhere(machines: &[(MachineName, Elsewhere)]) -> Vec<String> {
             }
             Elsewhere::Sessions { sessions, more } => {
                 lines.push(format!("The machine {label} says that it has these:"));
-                lines.extend(by_presence(sessions, &[], |name| format!("{name}@{label}")));
+                let address = |name: &SessionName| format!("{name}@{label}");
+                lines.extend(by_presence(sessions, &[], &HashMap::new(), address));
                 if *more > 0 {
                     lines.push(format!("And {more} more."));
                 }
@@ -694,14 +787,23 @@ fn elsewhere(machines: &[(MachineName, Elsewhere)]) -> Vec<String> {
     lines
 }
 
-/// `ended` are those of them whose session has ended, where that is known.
+/// With those first that nothing wakes. `ended` are those whose session has ended. Of another machine nobody knows
+/// the one or the other.
 fn by_presence(
     sessions: &[(SessionName, Presence)],
     ended: &[SessionName],
+    unwoken: &HashMap<SessionName, Unwoken>,
     address: impl Fn(&SessionName) -> String,
 ) -> Vec<String> {
+    let is_unwoken = |name, presence| presence == Presence::Running && unwoken.contains_key(name);
+    let has_ended = |name, presence| presence == Presence::Away && ended.contains(name);
     let mut lines = Vec::new();
-    for (presence, has_ended, what) in [
+    for (presence, is_special, what) in [
+        (
+            Presence::Running,
+            true,
+            "Nothing wakes these, they see a message when they call `inbox`",
+        ),
         (Presence::Listening, false, "A message wakes"),
         (Presence::Running, false, "Running, sees a message later"),
         (
@@ -711,10 +813,9 @@ fn by_presence(
         ),
         (Presence::Away, true, "Closed, messages wait for them"),
     ] {
-        let is_so = |name, is| {
-            is == presence && (is == Presence::Away && ended.contains(name)) == has_ended
-        };
-        let its = sessions.iter().filter(|(name, is)| is_so(name, *is));
+        let its = sessions.iter().filter(|(name, is)| {
+            *is == presence && (is_unwoken(name, *is) || has_ended(name, *is)) == is_special
+        });
         let names: Vec<_> = its.map(|(name, _)| address(name)).collect();
         if !names.is_empty() {
             lines.push(format!("{what}: {}.", names.join(", ")));
@@ -723,9 +824,9 @@ fn by_presence(
     lines
 }
 
-const ENDED_HERE: &str = "your user ended the pairing with that machine. As far as bark knows, your \
+pub const ENDED_HERE: &str = "your user ended the pairing with that machine. As far as bark knows, your \
     message had not arrived there";
-const ENDED_THERE: &str = "your user ended the pairing with that machine. Your message had arrived \
+pub const ENDED_THERE: &str = "your user ended the pairing with that machine. Your message had arrived \
     there and may have been read, but no answer will come";
 
 /// JSON, so that a text cannot look like something that bark says about it.
