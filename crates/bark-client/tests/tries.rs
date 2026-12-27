@@ -86,16 +86,23 @@ fn one_more_comes_after_a_later_call_when_the_extension_says_that_it_wakes() {
     }
 }
 
-/// What came before the third one ended says nothing about it.
+/// What came before the third one ended says nothing about it: both have to come after it.
 #[test]
 fn a_call_from_before_the_third_one_is_not_a_later_one() {
-    let (mut tries, first) = once();
-    tries.unanswered(first + NOT_YET);
-    all_but_a_list(&mut tries);
-    let third = first + NOT_YET * 2;
-    tries.unanswered(third);
-    tries.told();
-    assert_eq!(tries.next(third + NOT_YET), Try::Nothing);
+    for only_call in [true, false] {
+        let (mut tries, first) = once();
+        tries.unanswered(first + NOT_YET);
+        all_but_a_list(&mut tries);
+        let third = first + NOT_YET * 2;
+        tries.unanswered(third);
+        tries.told();
+        assert_eq!(tries.next(third + NOT_YET), Try::Nothing);
+        match only_call {
+            true => tries.called(),
+            false => tries.would_wake(),
+        }
+        assert_eq!(tries.next(third + NOT_YET), Try::Nothing, "{only_call}");
+    }
 }
 
 #[test]
