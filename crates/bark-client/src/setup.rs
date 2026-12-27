@@ -248,21 +248,55 @@ pub fn can_write_beside(file: &Path) -> Result<(), Blocker> {
     Err(Blocker { what, then })
 }
 
+/// So often in all it begins with a file that others write at the same time.
+const TRIES: u32 = 3;
+
+/// Changes a file that others write too, such as the settings of an agent program, and loses nothing of theirs. `make` gets
+/// what the file holds, or `None` where there is none, and gives the new text with whatever its caller wants back, or `None`
+/// if nothing is to change. The new text is on the disk before the last look at the file, and only its name is missing then.
+/// Who has saved something until that look finds it there: `make` is asked again, with that, and what it gave before is
+/// dropped. The file keeps its mode, and a new one gets `0o600`.
+pub fn change<T>(
+    file: &Path,
+    most: u64,
+    mut make: impl FnMut(Option<&[u8]>) -> Result<Option<(String, T)>, String>,
+) -> Result<Option<T>, String> {
+    let named = shown::path(file);
+    for _ in 0..TRIES {
+        let had = read_file(file, most).map_err(|error| {
+            let why = match error {
+                NotRead::TooLong => "is too long".into(),
+                NotRead::NotAFile => "is not a file".into(),
+                NotRead::Failed(error) => format!("cannot be read: {error}"),
+            };
+            format!("{named} {why}")
+        })?;
+        let mode = fs::metadata(file).map_or(0o600, |it| it.permissions().mode() & 0o777);
+        let Some((text, made)) = make(had.as_deref())? else {
+            return Ok(None);
+        };
+        let is_same = || read_file(file, most).is_ok_and(|now| now == had);
+        if put_while(file, &text, mode, is_same)? {
+            return Ok(Some(made));
+        }
+    }
+    Err(format!("somebody keeps changing {named}"))
+}
+
 /// Puts the file there whole or not at all: an agent program may load it at any time. So all of it is written under
 /// another name first, which only this run has, and which no agent program takes for one of its files. It runs what is in
 /// it, so with `0o600` for `mode` nobody else may write it, whatever was allowed before.
 pub fn put(file: &Path, text: &str, mode: u32) -> Result<(), String> {
-    put_if(file, text, mode, || Ok(()))
+    put_while(file, text, mode, || true).map(drop)
 }
 
-/// The same for a file that others write too. `is_still` looks at it once more when the new text is on the disk already, and
-/// only its name is missing. With an error everything stays as it is.
-pub fn put_if(
+/// The same, but `false` and nothing changed if it `may` not any more when only the name is missing.
+fn put_while(
     file: &Path,
     text: &str,
     mode: u32,
-    is_still: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+    may: impl FnOnce() -> bool,
+) -> Result<bool, String> {
     let cannot =
         |path: &Path, error: io::Error| format!("cannot write {}: {error}", shown::path(path));
     if let Some(folder) = file.parent() {
@@ -287,9 +321,13 @@ pub fn put_if(
         written.sync_all()
     };
     let put = write().map_err(|error| cannot(&new, error));
-    let put = put.and_then(|()| is_still());
-    let put = put.and_then(|()| fs::rename(&new, file).map_err(|error| cannot(file, error)));
-    if put.is_err() {
+    let put = put.and_then(|()| match may() {
+        true => fs::rename(&new, file)
+            .map(|()| true)
+            .map_err(|error| cannot(file, error)),
+        false => Ok(false),
+    });
+    if put != Ok(true) {
         let _ = fs::remove_file(&new);
     }
     put

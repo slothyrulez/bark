@@ -67,7 +67,13 @@ impl Settings {
                 return Err(format!("{named} cannot be read: {error}").into());
             }
         };
+        Self::of(file, text).map(Some)
+    }
+
+    /// What is in this file, for one who has read it.
+    pub fn of(file: &Path, text: Vec<u8>) -> Result<Self, Unread> {
         let odd = |line: String| {
+            let named = shown::path(file);
             Unread::from(format!(
                 "{named} is not the JSON that OpenCode keeps there{line}"
             ))
@@ -81,13 +87,13 @@ impl Settings {
         // Only the place: what serde says about a wrong value repeats that value.
         let all = serde_json::from_str(&plain)
             .map_err(|error| odd(format!(", at line {}", error.line())))?;
-        Ok(Some(Self {
+        Ok(Self {
             file: file.into(),
             has_mark,
             is_plain: plain == text,
             text,
             all,
-        }))
+        })
     }
 
     /// This text as it stands in the file.

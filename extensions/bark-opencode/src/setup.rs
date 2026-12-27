@@ -9,16 +9,17 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::slice;
 use std::time::Duration;
 
 use bark_client::setup::{
-    AGAIN, Blocker, Lies, NOTHING, Texts, Unread, beside, can_write_beside, checked,
-    named_or_beside, put, put_if,
+    AGAIN, Blocker, Lies, NOTHING, Texts, Unread, beside, can_write_beside, change, checked,
+    named_or_beside, put,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{
-    NOT_INSTALLED, NOTHING_TO_DO, STATE_READS, Unanswered, ask, is_version, on_path, read_file,
-    same_program, shown, state_fits,
+    NOT_INSTALLED, NOTHING_TO_DO, STATE_READS, Unanswered, ask, is_version, on_path, same_program,
+    shown, state_fits,
 };
 use rustix::fs::{Access, access};
 
@@ -316,9 +317,18 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
             let then = blocker.then.strip_suffix(AGAIN).unwrap_or(&blocker.then);
             format!("{}: {then}", blocker.what)
         });
-        match gone.and_then(|cut| cut.carry_out()) {
+        // The same once more, if somebody writes there meanwhile.
+        let cut = |now: &Settings| {
+            let own: Vec<_> = now.servers().filter(|it| it.entry.is_ok()).collect();
+            match own.is_empty() {
+                true => Ok(None),
+                false => Cut::of(now, &own).map(Some),
+            }
+        };
+        match gone.and_then(|_| Cut::carry_out(&path, cut)) {
             Err(why) => left.push(why),
-            Ok(copy) => {
+            Ok(None) => {}
+            Ok(Some(copy)) => {
                 server = true;
                 // Somebody set that, and it is gone with the entry. The keys, never what they hold.
                 let more = own.iter().find_map(|its| its.entry.as_ref().ok()?.more());
@@ -534,15 +544,11 @@ impl Cut {
         can_write_beside(&self.file)
     }
 
-    /// The name of the copy, as it may be said. The copy comes first, and everything else stays as it is when that cannot
-    /// be written.
-    fn carry_out(&self) -> Result<String, String> {
-        let file = shown::path(&self.file);
-        let mode = fs::metadata(&self.file).map_err(|error| format!("cannot read {file}: {error}"));
-        let mode = mode?.permissions().mode() & 0o777;
+    /// Keeps the file as it was. That comes first, and everything else stays as it is when it cannot be written.
+    fn keep(&self) -> Result<Kept, String> {
         let copy = self.copy();
-        let named = shown::path(&copy);
-        let keep = || {
+        let write = || {
+            let mode = fs::metadata(&self.file)?.permissions().mode() & 0o777;
             let mut options = File::options();
             // Never one that is there by now.
             let mut kept = options
@@ -550,25 +556,57 @@ impl Cut {
                 .create_new(true)
                 .mode(mode)
                 .open(&copy)?;
+            // From here on it is bark's, and goes when anything fails.
+            let copy = Kept {
+                copy: copy.clone(),
+                stays: false,
+            };
             kept.write_all(self.was.as_bytes())?;
-            kept.sync_all()
+            kept.sync_all()?;
+            Ok(copy)
         };
-        keep().map_err(|error: io::Error| {
-            if error.kind() != io::ErrorKind::AlreadyExists {
-                let _ = fs::remove_file(&copy);
-            }
-            format!("cannot write {named}: {error}")
+        write().map_err(|error: io::Error| format!("cannot write {}: {error}", shown::path(&copy)))
+    }
+
+    /// Takes what `cut` says out of the file as it is by then: OpenCode or its user may write there at the same time. The name
+    /// of the copy, as it may be said. `None` when there is nothing to take out any more.
+    fn carry_out(
+        file: &Path,
+        cut: impl Fn(&Settings) -> Result<Option<Self>, Blocker>,
+    ) -> Result<Option<String>, String> {
+        let kept = change(file, LONGEST, |now| {
+            let Some(now) = now else {
+                return Ok(None);
+            };
+            let settings = Settings::of(file, now.into()).map_err(|error| error.why)?;
+            let Some(cut) = cut(&settings).map_err(|blocker| blocker.what)? else {
+                return Ok(None);
+            };
+            let kept = cut.keep()?;
+            Ok(Some((cut.new, kept)))
         })?;
-        // OpenCode may have written there since it was read, or its user.
-        let is_still = || match read_file(&self.file, LONGEST) {
-            Ok(Some(now)) if now == self.was.as_bytes() => Ok(()),
-            _ => Err(format!("somebody has changed {file} just now")),
-        };
-        let done = put_if(&self.file, &self.new, mode, is_still);
-        if done.is_err() {
-            let _ = fs::remove_file(&copy);
+        Ok(kept.map(Kept::stays))
+    }
+}
+
+/// The copy of the file from before. It goes again unless the new file is in its place.
+struct Kept {
+    copy: PathBuf,
+    stays: bool,
+}
+
+impl Kept {
+    fn stays(mut self) -> String {
+        self.stays = true;
+        shown::path(&self.copy)
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if !self.stays {
+            let _ = fs::remove_file(&self.copy);
         }
-        done.map(|()| named)
     }
 }
 
@@ -801,12 +839,21 @@ impl Plan {
         if let ServerStep::Go(cuts) = &self.servers {
             for (cut, other) in cuts {
                 let file = shown::path(&cut.file);
-                let copy = cut.carry_out().map_err(|why| {
+                // The same once more, if somebody writes there meanwhile.
+                let again = |now: &Settings| match ServerStep::of(slice::from_ref(now), &self.bark)
+                {
+                    ServerStep::Blocked(blocker) => Err(blocker),
+                    ServerStep::Go(cuts) => Ok(cuts.into_iter().next().map(|(cut, _)| cut)),
+                };
+                let copy = Cut::carry_out(&cut.file, again).map_err(|why| {
                     format!(
                         "{why}. The plugin is in, and the server `bark` is still in {file}, so a second bark runs for \
                         each folder: take the server out by hand, or run `bark setup opencode --write` again"
                     )
                 })?;
+                let Some(copy) = copy else {
+                    continue;
+                };
                 let started = other.map(|(_, was)| format!(", which {was},"));
                 said += &format!(
                     "The server `bark`{} is gone from {file}: the plugin does its work. The file from before is {copy}.\n",
