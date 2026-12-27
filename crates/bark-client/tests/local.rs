@@ -9,7 +9,8 @@ use bark_client::{
     Acked, Break, Broadcast, Change, Checked, Elsewhere, End, History, LinkState, Load, Machine,
     MachineKey, MachineName, Message, MessageId, Missed, Notice, Notices, Outcome, Page,
     PairingCode, PairingNews, Presence, Process, Queue, Reason, Refusal, Renamed, Reply, Request,
-    Sent, SessionAddress, SessionName, Share, Status, Step, Text, Track, Unread, Waiting, Why,
+    Sent, SessionAddress, SessionName, Share, Status, Step, Text, Track, Unread, Unwoken, Waiting,
+    Why,
 };
 use bark_proto::{Draft, SigningKey};
 use serde::Serialize;
@@ -134,6 +135,8 @@ fn requests() -> Vec<Request> {
         },
         Request::Heard,
         Request::WaitForMail,
+        Request::NothingWakes(Unwoken::NoHook),
+        Request::NothingWakes(Unwoken::Extension),
         Request::Agent("codex".parse().unwrap()),
         Request::Unread { session: 42 },
         Request::Titled {
@@ -143,6 +146,7 @@ fn requests() -> Vec<Request> {
         Request::IsBack,
         Request::Status,
         Request::Processes,
+        Request::Unwoken,
         Request::LastStep,
         Request::Version,
         Request::Log {
@@ -174,12 +178,14 @@ fn requests() -> Vec<Request> {
             | Request::Wait { .. }
             | Request::Heard
             | Request::WaitForMail
+            | Request::NothingWakes(_)
             | Request::Agent(_)
             | Request::Unread { .. }
             | Request::Titled { .. }
             | Request::IsBack
             | Request::Status
             | Request::Processes
+            | Request::Unwoken
             | Request::LastStep
             | Request::Version
             | Request::Log { .. }
@@ -338,7 +344,11 @@ fn replies() -> Vec<Reply> {
         Reply::Checked(Checked {
             steps: 3,
             since: Some(5),
-            broken: Some(Break { position: 2, why }),
+            broken: Some(Break {
+                position: 2,
+                why,
+                message: None,
+            }),
         })
     };
     let refusals = [
@@ -444,6 +454,7 @@ fn replies() -> Vec<Reply> {
                     Some(Break {
                         position: 2,
                         why: Why::Changed,
+                        message: Some(id(1)),
                     }),
                 )),
             }),
@@ -452,6 +463,7 @@ fn replies() -> Vec<Reply> {
             ..status()
         }),
         Reply::Processes(vec![(name("web"), PROCESS)]),
+        Reply::Unwoken(vec![(name("web"), Unwoken::NoHook)]),
         Reply::LastStep(7),
         Reply::Version("0.2.0".into()),
         Reply::Log(vec![
@@ -502,6 +514,7 @@ fn replies() -> Vec<Reply> {
             | Reply::Test
             | Reply::Status(_)
             | Reply::Processes(_)
+            | Reply::Unwoken(_)
             | Reply::LastStep(_)
             | Reply::Version(_)
             | Reply::Log(_)
@@ -807,4 +820,17 @@ fn words_in_an_answer() {
     let _ = |it: Broadcast| match it {
         Broadcast::Quiet => {}
     };
+}
+
+/// A node that was started before the update says only which step it is, and the other way round.
+#[test]
+fn what_is_broken_is_understood_across_versions() {
+    let old = r#"{"position":2,"why":"changed"}"#;
+    let broken = Break {
+        position: 2,
+        why: Why::Changed,
+        message: None,
+    };
+    assert_eq!(serde_json::from_str::<Break>(old).unwrap(), broken);
+    assert_eq!(serde_json::to_string(&broken).unwrap(), old);
 }

@@ -81,6 +81,7 @@ column
 comes
 comma
 command
+compare
 computer
 config
 connected
