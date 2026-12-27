@@ -155,7 +155,12 @@ class Calls(unittest.TestCase):
         with Hermes().load().ready() as hermes:
             hermes.turn("a").call("who")
             got = [it["got"] for it in hermes.lines() if "got" in it]
-            self.assertEqual(got[0], {"version": 1})
+            self.assertEqual(got[0]["version"], 1)
+
+    def test_half_a_character_does_not_make_the_call_unreadable(self):
+        with Hermes().load().ready() as hermes:
+            said = hermes.turn("a").call("send", text="half \ud83d, whole \U0001f600, in two \ud83d\ude00, line\u2028end\n")
+            self.assertEqual(said, "sent half \ufffd, whole \U0001f600, in two \U0001f600, line\u2028end\n")
 
     def test_with_bark_of_another_release_it_says_so_and_does_nothing(self):
         with Hermes().load().ready() as hermes:
@@ -265,6 +270,28 @@ class Waking(unittest.TestCase):
             later()
             self.assertEqual(hermes.got("wait"), [])
 
+    def test_it_says_at_once_whether_the_conversation_can_be_woken(self):
+        for surface, viewers, wakes in [("tui", 1, True), ("acp", 1, True), ("cli", 1, False), ("tui", 0, False)]:
+            with self.subTest(surface=surface, viewers=viewers), Hermes().load().ready() as hermes:
+                hermes.open("a", viewers=viewers)
+                hermes.turn("a", surface=surface).begin().call("who")
+                self.assertEqual(hermes.got("version"), [{"version": 1, "wakes": wakes}])
+
+    # Hermes may start the turn before it comes back. bark would say the same mail again to one that waits too early.
+    def test_it_does_not_wait_again_before_bark_has_heard_of_the_last_line(self):
+        with Hermes().load().ready() as hermes:
+
+            def meanwhile():
+                hermes.turn("a").begin().end()
+                later(20)
+
+            hermes.meanwhile = meanwhile
+            self.idle(hermes)
+            hermes.set("mail", "bark: mail")
+            until("the next wait", lambda: len(hermes.got("wait")) == 2)
+            got = [it["got"] for it in hermes.lines() if "got" in it]
+            self.assertEqual(got[1:], [{"wait": True}, {"told": 1}, {"wait": True}])
+
     def test_one_that_nobody_looks_at_is_not_woken(self):
         with Hermes(KEPT=60).load().ready() as hermes:
             self.idle(hermes)
@@ -291,6 +318,42 @@ class Ends(unittest.TestCase):
             hermes.finalize("a")
             until("the end", lambda: hermes.ended() == 1)
             self.assertEqual(hermes.turn("a", first=False).call("who"), "you are a")
+
+    # With both alive the new one would get another mailbox, and mail for that would stay there.
+    def test_a_conversation_that_comes_back_waits_for_the_end_of_its_old_process(self):
+        with Hermes(CALL=20).load().ready() as hermes:
+            hermes.set("lingers", "0.3")
+            hermes.turn("a").call("who")
+            hermes.finalize("a")
+            begun = time.monotonic()
+            turn = hermes.turn("a").begin()
+            hermes.turn("b").begin().call("who")
+            self.assertLess(time.monotonic() - begun, 0.25)
+            self.assertEqual(turn.call("who"), "you are a")
+            its = [next(iter(it.keys() - {"pid"})) for it in hermes.lines() if it.keys() & {"start", "end"}]
+            # The tools, `a`, `b`, and `a` again.
+            self.assertEqual((len(its), its[3]), (5, "end"), its)
+
+    def test_one_that_comes_back_twice_meanwhile_starts_once(self):
+        with Hermes(CALL=20, ENDS=0.2).load().ready() as hermes:
+            hermes.set("lingers", "0.5")
+            hermes.turn("a").call("who")
+            for _ in range(2):
+                hermes.finalize("a")
+                turn = hermes.turn("a")
+                hermes.open("a")
+                turn.begin()
+            self.assertEqual(turn.call("who"), "you are a")
+            self.assertEqual(hermes.started(), ["a", "a"])
+
+    def test_an_old_process_that_does_not_end_is_ended(self):
+        with Hermes(CALL=20, ENDS=0.2).load().ready() as hermes:
+            hermes.set("lingers", "60")
+            hermes.turn("a").call("who")
+            hermes.finalize("a")
+            self.assertEqual(hermes.turn("a").call("who"), "you are a")
+            self.assertEqual(hermes.ended(), 0)
+            hermes.unset("lingers")
 
     def test_one_that_a_window_shows_stays(self):
         with Hermes(KEPT=0.1).load().ready() as hermes:

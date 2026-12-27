@@ -32,6 +32,8 @@ PAUSE = 60
 LIST = 10
 # How long a call may take. Hermes does not tell a plugin that the user has stopped a turn.
 CALL = 120
+# How long a process may take to end once its input is closed. bark's own limits are shorter.
+ENDS = 30
 
 # Which conversations are woken: a turn costs, and `hermes chat` would not show it, nor a question for permission in it.
 WOKEN = ("tui", "acp")
@@ -79,6 +81,12 @@ def _environment(**more):
     return {**its, **more}
 
 
+def _line(its):
+    """A text of Hermes may hold half of a character that has two. bark could not read a line with that."""
+    text = json.dumps(its, ensure_ascii=False) + "\n"
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
 class Turn:
     """What only a turn knows of its session. Its context stays good for asking who looks at the session."""
 
@@ -92,6 +100,15 @@ class Turn:
         self.folder = ctx.session_cwd()
 
 
+class Child:
+    """A process of a conversation, from before it runs until it has ended."""
+
+    def __init__(self):
+        self.lines = queue.SimpleQueue()
+        self.ended = threading.Event()
+        self.runs = None
+
+
 class Conversation:
     """One mailbox. Hermes gives a session a new id when it compresses it, and one to each subagent. The conversation stays."""
 
@@ -100,16 +117,17 @@ class Conversation:
         self.turn = None
         self.turns = set()
         self.child = None
-        self.lines = None
         self.calls = {}
         self.last = 0
+        # Whether Hermes is getting a line of which bark has not heard yet.
+        self.tells = False
         self.waits = self.is_off = False
         self.used = time.monotonic()
         self.started = self.told = None
 
     def write(self, **line):
         if self.child:
-            self.lines.put(line)
+            self.child.lines.put(line)
 
     def is_paused(self, since):
         return since is not None and time.monotonic() - since < PAUSE
@@ -122,6 +140,8 @@ class Bark:
         # For all that is below, and for what is in a conversation. Nobody asks Hermes or waits for bark while holding it.
         self.lock = threading.Lock()
         self.conversations = {}
+        # The last process of each, by the same id. It may run on for a while after its conversation has ended.
+        self.children = {}
         # By the id of a session: its conversation, and the last turn of one whose conversation is not known yet.
         self.roots = {}
         self.unknown = {}
@@ -190,24 +210,13 @@ class Bark:
             return
         its.waits = its.is_off = False
         its.started = time.monotonic()
+        folder = its.turn.folder if its.turn else folder
         more = {"BARK_CONVERSATION": its.id, "BARK_WINDOW": "true" if is_seen else "false"}
-        try:
-            its.child = subprocess.Popen(
-                [_program(), "--bark", BARK, "session"],
-                cwd=(its.turn.folder if its.turn else folder) or None,
-                env=_environment(**more),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                encoding="utf-8",
-                errors="replace",
-            )
-        except OSError:
-            return
-        its.lines = queue.SimpleQueue()
-        its.write(version=VERSION)
-        _thread(self._writes, its.child, its.lines)
-        _thread(self._reads, its, its.child)
+        its.child = Child()
+        # Others hear at once when nothing will wake this one. That holds until it waits for the first time.
+        its.write(version=VERSION, wakes=bool(is_seen and its.turn and its.turn.surface in WOKEN))
+        old, self.children[its.id] = self.children.get(its.id), its.child
+        _thread(self._runs, its, its.child, old, folder or None, _environment(**more))
 
     def _end(self, its):
         if not its:
@@ -217,45 +226,76 @@ class Bark:
 
     def _gone(self, its, words=NOT_CERTAIN):
         if its.child:
-            its.lines.put(None)
+            its.child.lines.put(None)
         its.child = None
         for answer in its.calls.values():
             answer.put((words, True))
         its.calls.clear()
 
+    def _runs(self, its, child, old, folder, environment):
+        # While the old one has the mailbox, a new one would get another, and mail for that would never be read.
+        while old and not old.ended.wait(ENDS):
+            if old.runs:
+                old.runs.kill()
+        words = NOT_DONE
+        # It may have been ended before it began.
+        if its.child is child:
+            try:
+                child.runs = subprocess.Popen(
+                    [_program(), "--bark", BARK, "session"],
+                    cwd=folder,
+                    env=environment,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+            except OSError:
+                pass
+        if child.runs:
+            _thread(self._writes, child)
+            words = self._reads(its, child)
+        with self.lock:
+            if its.child is child:
+                self._gone(its, words)
+        if child.runs:
+            child.runs.wait()
+        with self.lock:
+            if self.children.get(its.id) is child:
+                del self.children[its.id]
+        child.ended.set()
+
     @staticmethod
-    def _writes(child, lines):
+    def _writes(child):
+        input = child.runs.stdin
         try:
-            while (line := lines.get()) is not None:
-                child.stdin.write(json.dumps(line) + "\n")
-                child.stdin.flush()
+            while (line := child.lines.get()) is not None:
+                input.write(_line(line))
+                input.flush()
         except OSError:
             pass
         try:
-            child.stdin.close()
+            input.close()
         except OSError:
             pass
 
     def _reads(self, its, child):
-        words = NOT_CERTAIN
+        """Until it ends. Gives the words for the calls that have no answer then."""
         is_first = True
-        with child.stdout:
+        with child.runs.stdout as lines:
             # Of any length: Hermes itself says so when it shortens what a tool gives back.
-            for line in child.stdout:
+            for line in lines:
                 try:
                     said = json.loads(line)
                 except ValueError:
                     said = None
                 if is_first and not (isinstance(said, dict) and said.get("version") == VERSION):
-                    words = OTHER_VERSION
-                    break
+                    return OTHER_VERSION
                 is_first = False
                 if isinstance(said, dict):
                     self._hears(its, child, said)
-        with self.lock:
-            if its.child is child:
-                self._gone(its, words)
-        child.wait()
+        return NOT_CERTAIN
 
     def _hears(self, its, child, said):
         with self.lock:
@@ -270,6 +310,7 @@ class Bark:
             if "mail" not in said or not its.waits:
                 return
             its.waits = False
+            its.tells = True
             its.told = time.monotonic()
             key = its.turn.key
         try:
@@ -277,6 +318,7 @@ class Bark:
         except Exception:
             is_told = False
         with self.lock:
+            its.tells = False
             its.write(told=said["mail"], **({} if is_told else {"failed": True}))
 
     def _wait(self, its, waits):
@@ -309,7 +351,7 @@ class Bark:
             return self._end(its)
         if is_seen and not its.child and not its.is_paused(its.started):
             self._start(its, True)
-        is_idle = not its.turns and not its.is_off and not its.is_paused(its.told)
+        is_idle = not its.turns and not its.is_off and not its.tells and not its.is_paused(its.told)
         self._wait(its, is_seen and is_idle and its.turn.surface in WOKEN)
 
     def offers(self):

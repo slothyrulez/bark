@@ -14,7 +14,7 @@ import types
 from pathlib import Path
 
 PLUGIN = Path(__file__).parent.parent / "src" / "plugin" / "__init__.py"
-TIMES = {"VERSION": 1, "LOOK": 0.01, "KEPT": 0.4, "PAUSE": 0.3, "LIST": 2, "CALL": 0.4}
+TIMES = {"VERSION": 1, "LOOK": 0.01, "KEPT": 0.4, "PAUSE": 0.3, "LIST": 2, "CALL": 0.4, "ENDS": 5}
 
 # It writes down how it was started and each line that it got. Files beside its log say what it does. A copy of it also stands
 # in for bark when the plugin is tried in the real Hermes.
@@ -49,8 +49,11 @@ def mail():
             os.remove(LOG + ".mail")
             say(mail=last, line=line)
 threading.Thread(target=mail, daemon=True).start()
-for line in sys.stdin:
+for line in open(0, encoding="utf-8"):
     got = json.loads(line)
+    # As in Rust, where half a character makes the whole line unreadable. bark passes over such a line.
+    try: json.dumps(got, ensure_ascii=False).encode()
+    except UnicodeEncodeError: continue
     log(got=got)
     if "wait" in got:
         waits = got["wait"] and not has("off")
@@ -59,9 +62,11 @@ for line in sys.stdin:
     tool = got.get("tool")
     if tool == "who": say(answer=got["call"], text="you are " + os.environ["BARK_CONVERSATION"], news="unknown")
     if tool == "send" and "long" in got["input"]: say(answer=got["call"], text="x" * 3_000_000)
+    if tool == "send" and "text" in got["input"]: say(answer=got["call"], text="sent " + got["input"]["text"])
     if tool == "ack": say(answer=got["call"], text="no such message", failed=True)
     if tool == "rename": sys.exit(1)
     if tool == "inbox": print("no JSON"); say(unknown=1); say(answer=99, text="nobody asked"); say(answer=got["call"], text="empty")
+if has("lingers"): time.sleep(float(open(LOG + ".lingers").read()))
 log(end=True)
 """
 
@@ -101,6 +106,8 @@ class Hermes:
         self.log = self.home / "log"
         self.hooks, self.tools, self.sections, self.unloads = {}, {}, {}, []
         self.viewers, self.injected, self.accepts, self.turns = {}, [], True, 0
+        # What happens before `inject_message` comes back.
+        self.meanwhile = lambda: None
         (self.home / "bin").mkdir()
         self.program = self.home / "bin" / "bark-hermes"
         self.program.write_text(PROGRAM.replace("THE_PYTHON", sys.executable).replace("THE_LOG", str(self.log)))
@@ -158,6 +165,7 @@ class Hermes:
 
     def inject_message(self, content, *, session_key):
         self.injected.append((session_key, content))
+        self.meanwhile()
         return self.accepts
 
     # What happens in it.
