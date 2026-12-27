@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bark_client::{
     Change, Client, ClientError, Folders, MachineName, NAMED, Reply, Request, WENT_ON, Waited,
-    unexpected, wait_for_news, went_to,
+    before_prompt, unexpected, wait_for_news, went_to,
 };
 
 use crate::PATIENCE;
@@ -94,8 +94,8 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     parts.push(labels(&pairings, what));
                 }
             }
-            if !parts.is_empty() {
-                println!("bark: {}. The tool `inbox` lists them.", parts.join(", "));
+            if let Some(line) = before_prompt(&parts, unread.listed) {
+                println!("{line}");
             }
             if !unread.pairings.is_empty() {
                 // If this fails, the next prompt names them again.

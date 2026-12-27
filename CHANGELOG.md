@@ -8,6 +8,9 @@ wait.
 
 ## Not released yet
 
+- **With nothing unread, the line before a prompt no longer sends an agent to its inbox.** For messages that it has listed and not
+  acknowledged, it now says that `inbox` lists them again if the agent does not know them. Some agents called it for nothing
+
 ## 0.3.0 — 2026-12-28
 
 **The link between machines changes.** To update from 0.2.0, on all paired machines, one right after the other:
