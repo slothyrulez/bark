@@ -65,6 +65,10 @@ that, so there is no way back to 0.2.0.
 - **`send` says that a delivered message is maybe not seen yet.** It is in the other mailbox. Agents took it for "the other one knows"
 - **`inbox` says what became of a message that the session sent**, with `sent` and its id: whether it waits, was listed, or has
   ended. It wakes nobody. Of a message to another machine, bark does not know whether it was listed, and says so
+- **`inbox` shows with an answer how the question began**, as `your_message`: the first 80 characters of what the session sent.
+  The tools of the session keep them for its last 100 messages, and only in memory
+- **An agent hears that its mailbox may be older than its conversation**, as after `/clear`. It said that it had never sent what
+  somebody answered
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
   that something may have been done, and to try again
 - **You can check where a release comes from.** GitHub builds the archives for Linux too now, and signs from which commit they are.
