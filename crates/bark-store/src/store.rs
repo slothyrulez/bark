@@ -190,7 +190,8 @@ pub(crate) const KEPT: Duration = EXPIRY_MAX;
 /// How long a mailbox waits for a session.
 const ABANDONED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// How often it is noted that a mailbox still has a session. If the node is killed, the mailbox waits that much less.
+/// How often it is noted that a mailbox still has a session. If the node ends, however it does, the mailbox waits up to
+/// that much less.
 const NOTED: Duration = Duration::from_secs(60 * 60);
 
 /// Where the store gets the time from.
