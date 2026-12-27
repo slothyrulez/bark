@@ -67,6 +67,8 @@ that, so there is no way back to 0.2.0.
   ended. It wakes nobody. Of a message to another machine, bark does not know whether it was listed, and says so
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
   that something may have been done, and to try again
+- **You can check where a release comes from.** GitHub builds the archives for Linux too now, and signs from which commit they are.
+  [Install bark](docs/install.md#a-ready-made-bark) says how to check that. `SHA256SUMS` has a line for `install.sh`
 - **`bark restart` stops the node and starts the installed one**, after an update or a change of the configuration. It says which
   version runs then, and whether the link is open. It also restarts the service, and hands a node that a session started over to it
 - **`inbox` shows the exact time of each message** as `sent_at`, next to "5 h ago", and says that the news of a pairing needs no

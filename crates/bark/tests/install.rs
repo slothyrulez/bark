@@ -67,7 +67,8 @@ impl Place {
 
     fn sums(&self) {
         let mut sum = Command::new("sh");
-        let either = "sha256sum bark-* || shasum -a 256 bark-*";
+        // As in a release: install.sh is in it too, after the archives.
+        let either = "sha256sum bark-* install.sh || shasum -a 256 bark-* install.sh";
         sum.args(["-c", either]).current_dir(self.path("release"));
         fs::write(self.path("release/SHA256SUMS"), run(&mut sum).stdout).unwrap();
     }
