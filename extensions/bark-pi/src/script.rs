@@ -5,7 +5,8 @@ use std::path::Path;
 use bark_client::shown;
 
 /// Each text that a bark has written, the one of now first. When it changes, the old one goes to the end of this
-/// list: a bark that did not know it any more would leave its own file behind, and take it for somebody else's.
+/// list: a bark that did not know it any more would leave its own file behind, and take it for somebody else's. One that
+/// went out with a release stays there word for word, so take it from the tag, not from the branch that you began on.
 const TEXTS: [&str; 3] = [
     include_str!("bark.js"),
     include_str!("bark-2.js"),

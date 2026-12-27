@@ -592,6 +592,10 @@ await costs();
 await until("the word after that", () => gave_up() === 4);
 await pause(1_000);
 same(sent.length, turns);
+// Also when no turn comes of it. Then it waits after a pause.
+does.input({ type: "input", source: "interactive" }, ctx);
+begun = Date.now();
+await costs();
 // And another session.
 is("session_shutdown", ctx);
 is("session_start", ctx);

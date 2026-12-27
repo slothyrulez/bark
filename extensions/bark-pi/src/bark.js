@@ -165,7 +165,10 @@ export default function (pi) {
   pi.on("input", (event, now) => {
     if (now.isIdle()) typed = Date.now();
     // Somebody is there, so bark begins anew. An extension that sends a prompt is nobody.
-    if (event.source === "interactive") unsure = 0;
+    if (event.source !== "interactive") return;
+    // Maybe no turn comes of it, such as when the model has no key.
+    if (unsure >= MOST && now.isIdle()) later();
+    unsure = 0;
   });
   // While it works nobody waits: what comes then is told when the turn has ended.
   pi.on("agent_start", () => {
