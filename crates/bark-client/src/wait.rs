@@ -82,9 +82,9 @@ pub async fn wait_for_news(
 }
 
 impl Told {
-    /// The session has it. If this fails, the next one that waits tells it again.
-    pub async fn heard(mut self) {
-        let _ = self.node.ask(&Request::Heard).await;
+    /// The session has it. Says whether the node knows that now. If not, the next one that waits tells it again.
+    pub async fn heard(mut self) -> bool {
+        matches!(self.node.ask(&Request::Heard).await, Ok(Reply::Noted))
     }
 }
 

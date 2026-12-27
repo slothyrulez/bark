@@ -6,7 +6,7 @@ use bark_client::shown;
 
 /// Each text that a bark has written, the one of now first. When it changes, the old one goes to the end of this
 /// list: a bark that did not know it any more would leave its own file behind, and take it for somebody else's.
-const TEXTS: [&str; 1] = [include_str!("bark.js")];
+const TEXTS: [&str; 2] = [include_str!("bark.js"), include_str!("bark-1.js")];
 /// What stands in them for the path.
 const PATH: &str = "\"/the/path/of/bark\"";
 

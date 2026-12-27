@@ -19,6 +19,9 @@ const TYPED = 10_000;
 const LOOK = 1_000;
 // Before it waits again when no turn came of the last time, so that nothing that is wrong becomes a loop.
 const PAUSE = 60_000;
+// So many lines in a row of which bark has not said that it knows pi has them. The same mail comes with each, and each
+// is a turn that somebody pays for.
+const MOST = 3;
 // An Enter, as terminals send it, also with Alt or from the number pad.
 const ENTER = /^(\x1b?\r|\n|\x1bOM|\x1b\[(13|57414)[;:\d]*u|\x1b\[27;\d+;13~)$/;
 
@@ -29,6 +32,8 @@ export default function (pi) {
   let waiter, timer;
   // Whether one has been started. It tells bark that this file runs in the window, also when it ends at once.
   let ran = false;
+  // The lines that pi has got since bark last said so.
+  let unsure = 0;
   // When somebody sent a prompt of which no turn has come yet, or may have.
   let typed = 0;
   // Ends the look at the keys.
@@ -53,6 +58,7 @@ export default function (pi) {
         timer = setTimeout(tell, LOOK, line);
         return;
       }
+      unsure += 1;
       pi.sendMessage({ customType: "bark", content: line, display: true }, { triggerTurn: true });
       waiter.stdin.write("taken\n");
     } catch {
@@ -62,7 +68,7 @@ export default function (pi) {
 
   const wait = () => {
     end();
-    if (ctx?.mode !== "tui") return;
+    if (ctx?.mode !== "tui" || unsure >= MOST) return;
     try {
       // Next to bark, or next to the real file when bark is a link.
       const beside = (bark) => join(dirname(bark), "bark-pi");
@@ -77,6 +83,8 @@ export default function (pi) {
         if (own === waiter) tell(line);
       });
       const ended = (code) => {
+        // Only when bark knows it. The window may be in a turn by then.
+        if (code === 0) unsure = 0;
         if (own !== waiter) return;
         if (code === OFF) end();
         else later();
@@ -101,6 +109,7 @@ export default function (pi) {
 
   pi.on("session_start", (_event, now) => {
     ctx = now;
+    unsure = 0;
     // pi runs a value of `env` that starts with `!`, and puts variables into one with `$`. The id can come from the
     // file of a session that somebody else wrote. Without a plain one, bark takes this for a session of its own.
     const its = ctx.sessionManager.getSessionId();
@@ -129,7 +138,8 @@ export default function (pi) {
     if (!ran) wait();
     end();
   });
-  pi.on("agent_settled", wait);
+  // If bark does not know yet that pi had the line, it would say the same again.
+  pi.on("agent_settled", () => (unsure ? later() : wait()));
   pi.on("session_shutdown", () => {
     ctx = undefined;
     unlook?.();

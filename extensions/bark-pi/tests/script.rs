@@ -484,6 +484,64 @@ is("session_shutdown", ctx);
     Pi::with(deaf).runs(does, "");
 }
 
+/// Such as a node that ends each time just then. bark then says the same line again, and each is a turn on somebody's
+/// account.
+#[test]
+fn a_word_that_is_lost_each_time_costs_three_turns_and_no_more() {
+    if !has_node() {
+        return;
+    }
+    let loses = r#"#!/bin/sh
+echo start >> "$LOG"
+echo 'bark: a line'
+while read -r word; do :; done
+echo end >> "$LOG"
+[ -e "$LOG.hears" ]
+"#;
+    let does = r#"
+const ctx = session("an-id", "tui");
+const hears = `${process.env.LOG}.hears`;
+let turns = 0, begun = 0;
+const costs = async () => {
+  turns += 1;
+  await until(`turn ${turns}`, () => sent.length === turns);
+  // Not one straight after the other.
+  if (Date.now() - begun < 390) throw new Error(`turn ${turns} came at once`);
+  await is("agent_start", ctx);
+  await until("the end", () => log().filter((it) => it === "end").length === turns);
+  await pause(100);
+  begun = Date.now();
+  idle = true;
+  await is("agent_settled", ctx);
+};
+const is_over = async () => {
+  await pause(1_000);
+  await turn(ctx);
+  await pause(1_000);
+  same([sent.length, log().length], [turns, 2 * turns]);
+};
+is("session_start", ctx);
+await costs();
+await costs();
+// A word that comes sets the count back, and nothing holds up the next line.
+writeFileSync(hears, "");
+await costs();
+begun = 0;
+rmSync(hears);
+await costs();
+await costs();
+await costs();
+await is_over();
+// Another session begins anew.
+is("session_shutdown", ctx);
+is("session_start", ctx);
+begun = 0;
+await costs();
+is("session_shutdown", ctx);
+"#;
+    Pi::with(loses).runs(does, "");
+}
+
 /// pi may need a moment between the start of the session and the prompt that it was started with. So nobody waits
 /// yet, and with that prompt nobody has to.
 #[test]
