@@ -128,11 +128,17 @@ impl Waiter {
         self.lines.recv_timeout(LIMIT).expect("it says nothing")
     }
 
+    /// pi has the line, and the node knows it.
+    #[track_caller]
+    fn taken(self) {
+        assert_eq!(self.ends_taken(), Some(0));
+    }
+
     /// pi has the line.
     #[track_caller]
-    fn taken(mut self) {
+    fn ends_taken(mut self) -> Option<i32> {
         self.pi.as_mut().unwrap().write_all(TAKEN).unwrap();
-        assert_eq!(self.ends(), Some(0));
+        self.ends()
     }
 
     /// How it ends, without a line more.
@@ -143,11 +149,11 @@ impl Waiter {
         code
     }
 
-    /// pi ends it.
+    /// pi ends it, and nobody was told.
     #[track_caller]
     fn closes(mut self) {
         drop(self.pi.take());
-        assert_eq!(self.ends(), Some(0));
+        assert_eq!(self.ends(), Some(1));
     }
 }
 
@@ -227,7 +233,7 @@ fn it_ends_when_pi_is_killed() {
     pi.kill().unwrap();
     pi.wait().unwrap();
     assert!(runs, "it ended before pi did");
-    assert!(ended_within(&mut waiter.child, LIMIT).success());
+    assert_eq!(ended_within(&mut waiter.child, LIMIT).code(), Some(1));
 }
 
 /// Also while it pauses, because no node starts.
@@ -251,7 +257,7 @@ fn a_newer_one_ends_the_older_one_without_a_line() {
     let mut window = Window::new();
     let first = window.listens();
     let second = window.waits();
-    assert_eq!(first.ends(), Some(0));
+    assert_eq!(first.ends(), Some(1));
     window.api.send("SECRET");
     assert_eq!(second.line(), ONE);
 }
@@ -360,7 +366,7 @@ fn it_does_not_wait_for_a_node_that_hangs() {
     assert_eq!(waiter.line(), ONE);
     let node = window.place.the_node();
     kill_process(node, Signal::STOP).unwrap();
-    waiter.taken();
+    assert_eq!(waiter.ends_taken(), Some(1));
     kill_process(node, Signal::CONT).unwrap();
     window.api.send("SECRET");
     assert_eq!(window.waits().line(), ONE, "the first one is told again");
@@ -375,6 +381,11 @@ fn a_line_that_pi_holds_when_the_node_ends_is_told_again() {
     assert_eq!(waiter.line(), ONE);
     window.place.kill();
     waiter.closes();
+    // Or just when pi has taken it: the next node tells it once more.
+    let waiter = window.waits();
+    assert_eq!(waiter.line(), ONE);
+    window.place.kill();
+    assert_eq!(waiter.ends_taken(), Some(1));
     let waiter = window.waits();
     assert_eq!(waiter.line(), ONE);
     waiter.taken();

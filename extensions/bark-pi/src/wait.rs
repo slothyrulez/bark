@@ -20,14 +20,17 @@ const LOOK: Duration = Duration::from_millis(500);
 /// What pi's file writes when pi has the line.
 const TAKEN: &str = "taken";
 
-/// It says one line, when there is mail for the session. It ends with 3 when waking is turned off, and then has told
-/// nobody.
+/// It says one line, when there is mail for the session. It ends with 0 only when pi has the line and the node knows that.
+/// Else the next one says it again, and pi's file counts how often. It ends with 3 when waking is turned off, and then has
+/// told nobody.
 #[tokio::main(flavor = "current_thread")]
 pub async fn wait(
     bark: &Path,
     session: i32,
     conversation: Option<String>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    // Before all else: what pi says meanwhile is there then, also that it has gone.
+    let mut pi = pi();
     let switch = setup::switch()?;
     let folders = Folders::locate(|name| std::env::var_os(name))?;
     // Also when waking is turned off, or a turn has begun already: else bark would tell the user after a minute that
@@ -37,17 +40,16 @@ pub async fn wait(
     if switch.stands() != Waking::On {
         return Ok(WAKE_OFF.into());
     }
-    let mut pi = pi();
     let waited = tokio::select! {
         // When pi has gone already, this need not ask for mail. No mail depends on that: without `heard`, the next one
         // that waits is told of it.
         biased;
-        () = gone(&mut pi) => return Ok(ExitCode::SUCCESS),
+        () = gone(&mut pi) => return Ok(ExitCode::FAILURE),
         waited = wait_for_news(&folders, bark, PATIENCE, session, conversation) => waited,
     };
     let told = match waited {
         Waited::Told(told) => told,
-        Waited::Replaced => return Ok(ExitCode::SUCCESS),
+        Waited::Replaced => return Ok(ExitCode::FAILURE),
         Waited::Orphan => {
             return Err("the session did not start this program, or has ended".into());
         }
@@ -67,11 +69,12 @@ pub async fn wait(
         // pi holds it while the window is busy, and drops it when this ends.
         () = turned_off(&switch) => return Ok(WAKE_OFF.into()),
     };
-    if has_taken {
-        // pi has the line, so a node that hangs must not keep this here. It hears the word when it goes on.
-        let _ = timeout(PATIENCE, told.heard()).await;
-    }
-    Ok(ExitCode::SUCCESS)
+    // pi has the line, so a node that hangs must not keep this here. It hears the word when it goes on.
+    let has_heard = has_taken && timeout(PATIENCE, told.heard()).await.unwrap_or(false);
+    Ok(match has_heard {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    })
 }
 
 /// pi gives it to the model as a line of the user, so it says that it is not.
