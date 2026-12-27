@@ -707,11 +707,34 @@ Server in the settings: none
 Waking: on
 ```
 
+### `bark-opencode tools`
+
+Prints which tools bark has, with its instructions, as one line of JSON. bark's plugin in OpenCode asks for it, with `--bark PATH`; you do
+not need it. It takes no mailbox. `bark-opencode --version` says which one this is.
+
+### `bark-opencode session`
+
+Is one session of OpenCode for bark: it has the mailbox, passes on the calls of the tools, and waits for mail. bark's plugin in OpenCode
+starts one for each session, with `--bark PATH` naming the bark that it starts, and speaks with it in [lines](extensions.md); you do not
+need it. It ends when its input closes. `bark-opencode --version` says which one this is.
+
+### `bark-opencode wait`
+
+Waits for mail for one idle session of OpenCode. `bark-opencode session` starts it; you do not need it. It ends with 3 when waking is
+turned off.
+
+- `--session PID` is the process of `bark-opencode session`, which must have started it
+- `--conversation ID` is the id of the session in OpenCode
+- `--bark PATH` names the bark that it starts as the node, if none runs
+
+When there is mail it prints one line, and the mail counts as told once it reads `taken`, as with [`bark-pi wait`](#bark-pi-wait).
+`bark-opencode --version` says which one this is.
+
 ### `bark-opencode wake`
 
 Wakes nothing: bark's plugin in OpenCode does. bark asks with `bark-opencode wake --ask` whether waking is turned off, with
-`--bark PATH` naming itself; you do not need it. It ends with 3 when waking is off, and with 1 otherwise. `bark-opencode --version`
-says which one this is.
+`--bark PATH` naming itself; you do not need it. It ends with 3 when waking is off, or in a session that no window shows, and with 1
+otherwise. `bark-opencode --version` says which one this is.
 
 
 ## Tools

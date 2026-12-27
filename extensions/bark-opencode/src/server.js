@@ -175,7 +175,8 @@ export default {
       // It may be gone when a word comes.
       own.stdin.on("error", () => {});
       own.on("error", () => gone(NOT_DONE)).on("close", () => gone(NOT_CERTAIN));
-      write(its, { version: VERSION });
+      // Others hear at once that nothing wakes a session without a window, until one waits for its mail.
+      write(its, { version: VERSION, wakes: hasWindow });
     };
 
     const session = async (id) => {

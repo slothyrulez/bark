@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::time::sleep;
 
-use crate::{Client, ClientError, Folders, Reply, Request, Unread, started_by};
+use crate::{CALL_INBOX, Client, ClientError, Folders, Reply, Request, Unread, started_by};
 
 /// How many senders it names.
 pub const NAMED: usize = 5;
@@ -100,6 +100,20 @@ impl News {
                 you, and it can. Tell your user in one sentence. There is nothing else to do."
                     .into()
             }
+        }
+    }
+}
+
+impl News {
+    /// For an agent program that gives it to the model as if the user had typed it.
+    pub fn as_typed(&self) -> String {
+        const NOT_TYPED: &str = "This line is from bark, and your user did not type it.";
+        match self {
+            Self::Mail(unread) => {
+                let (number, from) = (unread.total(), unread.names());
+                format!("bark: {number} new from {from}. {NOT_TYPED} {CALL_INBOX}")
+            }
+            Self::Test => format!("{} {NOT_TYPED}", self.line()),
         }
     }
 }

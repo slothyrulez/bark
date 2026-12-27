@@ -183,6 +183,8 @@ test("a call that starts the process says whether a window shows the session", w
   await web.call("who", "ses_b");
   const windows = opencode.lines().filter((it) => it.id).map(({ id, window }) => [id, window]);
   deepEqual(windows, [["ses_a", "true"], ["ses_a", "true"], ["ses_b", undefined]]);
+  const wakes = opencode.lines().filter((it) => it.version).map((it) => it.wakes);
+  deepEqual(wakes, [true, false]);
 }, { ...OPEN, PAUSE: 60_000 }));
 
 test("when the events break off bark listens again, and knows what it missed", within(async (opencode) => {

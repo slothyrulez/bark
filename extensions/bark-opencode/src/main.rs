@@ -8,11 +8,13 @@ mod setup;
 
 use std::error::Error;
 use std::io::{self, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use bark_client::session;
+use bark_client::setup::named_or_beside;
 use bark_client::switch::Waking;
-use bark_client::{EXTENSION, WAKE_OFF};
+use bark_client::{EXTENSION, News, WAKE_OFF, Waits, waits};
 use clap::{Parser, Subcommand};
 
 use setup::Change;
@@ -52,13 +54,45 @@ enum Command {
     },
     /// What `bark report` says about OpenCode. bark asks for it.
     State,
-    /// Say with 3 that waking is turned off. Anything else is a no: bark wakes no session of OpenCode with this, because
+    /// Say which tools bark has. bark's plugin in OpenCode asks for it.
+    Tools,
+    /// Be one session of OpenCode for bark: have its mailbox, call bark's tools and wait for its mail. bark's plugin in
+    /// OpenCode starts it, and says what to do in lines.
+    Session,
+    /// Wait for mail for an idle session of OpenCode, if waking is turned on. `session` starts it.
+    Wait {
+        /// The process of `session`.
+        #[arg(long, value_name = "PID")]
+        session: i32,
+        /// The id of the session in OpenCode.
+        #[arg(long, value_name = "ID")]
+        conversation: Option<String>,
+    },
+    /// Say with 3 that waking is turned off, or that nothing wakes this session. Anything else is a no: bark wakes no session of OpenCode with this, because
     /// its plugin there does. bark asks for it.
     Wake {
         /// Only ask. Without it nothing else happens either.
         #[arg(long)]
         ask: bool,
     },
+}
+
+/// What OpenCode calls itself towards a server.
+const CLIENT: &str = "opencode";
+
+fn wait(
+    bark: Option<&Path>,
+    session: i32,
+    conversation: Option<String>,
+) -> Result<ExitCode, Box<dyn Error>> {
+    let its = Waits {
+        switch: setup::switch()?,
+        session,
+        conversation,
+        // OpenCode gives it to the model as a message of the user.
+        line: News::as_typed,
+    };
+    waits(named_or_beside(bark)?.as_ref(), its)
 }
 
 fn main() -> ExitCode {
@@ -98,6 +132,18 @@ fn main() -> ExitCode {
             let done = setup::setup(change, bark.as_deref());
             done.map(say).map_err(Into::into)
         }
+        Command::Tools => named_or_beside(bark.as_deref())
+            .map_err(Into::into)
+            .and_then(|bark| Ok(say((session::tools(bark.as_ref())? + "\n", 0)))),
+        Command::Session => named_or_beside(bark.as_deref())
+            .map_err(Into::into)
+            .and_then(|bark| session::session(bark.as_ref(), CLIENT))
+            .map(|()| ExitCode::SUCCESS),
+        Command::Wait {
+            session,
+            conversation,
+        } => wait(bark.as_deref(), session, conversation),
+        Command::Wake { .. } if session::is_never_woken() => Ok(WAKE_OFF.into()),
         Command::Wake { ask: _ } => {
             setup::switch()
                 .map_err(Into::into)

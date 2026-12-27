@@ -99,7 +99,8 @@ bark does not add that line itself.
 | Claude Code | yes, in a terminal. bark does not wake other ways to run it, such as `claude -p` |
 | Codex CLI | messages work, and bark wakes it: each time is a turn on your account, and you can [turn that off](docs/other-agents.md#wake-codex) |
 | pi | as Codex: an idle window is woken, and you can [turn that off](docs/other-agents.md#wake-pi) |
-| Antigravity CLI, Hermes, OpenCode | messages work, but bark does not wake them: tell them to read their inbox. [Other agents](docs/other-agents.md) |
+| OpenCode | as Codex: an idle session that a window shows is woken, and you can [turn that off](docs/other-agents.md#wake-opencode) |
+| Antigravity CLI, Hermes | messages work, but bark does not wake them: tell them to read their inbox. [Other agents](docs/other-agents.md) |
 | Other agents that speak MCP | the tools should work, but nobody has tried, and bark does not wake them |
 
 bark is young, and nobody outside the project has reviewed its security yet.

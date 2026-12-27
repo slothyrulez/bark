@@ -35,7 +35,7 @@ if (args[2] === "tools") {
   }, 5);
   createInterface({ input: process.stdin }).on("line", (line) => {
     const got = JSON.parse(line);
-    if (got.version) return log({ version: got.version });
+    if (got.version) return log(got);
     if (version === 2) return;
     log({ got });
     if ("wait" in got) waits = got.wait && !has("off");

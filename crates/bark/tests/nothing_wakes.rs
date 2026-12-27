@@ -392,3 +392,37 @@ fn a_pi_that_was_started_with_a_prompt_is_not_said_to_wake_for_nothing() {
         }
     }
 }
+
+/// A session of OpenCode that begins with a long turn: nothing waits for its mail then, and nobody shall hear that nothing
+/// wakes it. This test is bark's plugin in there.
+#[test]
+fn an_opencode_that_begins_with_a_turn_is_not_said_to_wake_for_nothing() {
+    let place = Place::new();
+    let node = Timed::start(&place);
+    let mut api = without_hooks(&place, "/src/api");
+    assert_eq!(api.name(), "api");
+    let settings = tempfile::tempdir().unwrap();
+    std::fs::write(settings.path().join("bark.toml"), "wake = true\n").unwrap();
+    let folder = place.folders.data.with_file_name("web");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut command = Command::new(extension("opencode"));
+    command.args(["--bark", BARK, "session"]);
+    command.envs(place.environment());
+    as_another(&mut command, &folder)
+        .env("OPENCODE_CONFIG_DIR", settings.path())
+        .env("BARK_CONVERSATION", "ses_d485d6fe4ffey7pO9Dp5qkCtcq")
+        .env("BARK_WINDOW", "true")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+    let mut session = command.spawn().unwrap();
+    let mut plugin = session.stdin.take().unwrap();
+    std::io::Write::write_all(&mut plugin, b"{\"version\":1}\n").unwrap();
+    poll_until("web", || sees(&mut api, RUNS));
+    // It says that by a program of its own, which takes a moment.
+    std::thread::sleep(Duration::from_secs(2));
+    node.goes_on(1000);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(sees(&mut api, RUNS));
+    drop(plugin);
+    assert!(process::ended(&mut session).success());
+}

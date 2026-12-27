@@ -3,11 +3,11 @@
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
-# Some of these wait for the minute after which bark asks an extension again, and
+# Some of these wait for the minute after which bark asks an extension again, or tells of the same mail, and
 # on a very busy computer for a second one. Those that are started by hand alone take
 # four, five and twelve.
 [[profile.default.overrides]]
-filter = "package(bark) & binary(wake)"
+filter = "package(bark) & (binary(wake) | binary(opencode))"
 slow-timeout = { period = "60s", terminate-after = 15 }
 
 # `make test-ci`: run everything and never retry, so a flaky test fails.
