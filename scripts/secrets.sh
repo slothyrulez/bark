@@ -36,8 +36,9 @@ new() {
     # shellcheck disable=SC2086
     git -c core.quotePath=false log --no-color --no-ext-diff --no-textconv "$@" "$object" $known
 }
-new --format='%H%n%an <%ae>%n%cn <%ce>%n%B' >> "$work/around"
-new --format=%H --merges --cc --text --unified=0 >> "$work/around"
+# Not a bare hash: after some words gitleaks takes one for a key.
+new --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' >> "$work/around"
+new --format='commit %H' --merges --cc --text --unified=0 >> "$work/around"
 
 leaks() {
     gitleaks "$@" --no-banner --no-color --redact --verbose --log-level error >&2 ||
