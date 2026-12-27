@@ -24,7 +24,7 @@ Shows the paired machines, the mailboxes, and what is on its way. Look here firs
 
 ```
 $ bark status
-Node: bark 0.2.0
+Node: bark 0.3.0
 Machine: 62988d5c…3e92095c
 Link: open at 192.168.1.5:7710
 Paired machines:
@@ -84,7 +84,7 @@ again by themselves, and no message is lost.
 
 ```
 $ bark restart
-The node was restarted. It is bark 0.2.0 (1a2b3c4) now.
+The node was restarted. It is bark 0.3.0 (1a2b3c4) now.
 Link: open at 192.168.1.5:7710
 ```
 

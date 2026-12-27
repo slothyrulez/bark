@@ -54,7 +54,7 @@ else:
 
 ```
 $ bark-codex --version
-bark-codex 0.2.0 (1a2b3c4)
+bark-codex 0.3.0 (1a2b3c4)
 bark extension 1
 ```
 
