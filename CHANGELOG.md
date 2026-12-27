@@ -116,6 +116,10 @@ that, so there is no way back to 0.2.0.
 - **`bark log` keeps the order of messages from the same millisecond.** They were the wrong way round
 - **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on
   and the next one shows the mail
+- **bark no longer tells you to stop a node that is only slow.** When the node did not answer in time, `bark status` and the other
+  commands said to stop it. Now they say that it runs, that the computer or its disk may be busy, and to try again. `bark join`
+  and `bark unpair` send you to `bark peers`, because the node may still have done it, and `bark test` tells you to try again before
+  you start a session again
 - **`bark setup` shows only what is missing, and says what `--write` would then say.** Where it needs `claude` and does not
   find it, `bark setup claude` says so in one line and ends well, also when Claude Code's files cannot be read: it showed what
   it would add, or failed. With the server there it shows only the hooks, and `--write` renews them without a `claude`, as before. It says

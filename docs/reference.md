@@ -13,6 +13,11 @@ The examples have two machines: `desk` with the sessions `web` and `api`, and `l
 
 `bark --help` lists them, and `bark --version` says which bark this is. A command that fails says why.
 
+`bark status`, `log`, `peers`, `test` and `unpair` wait 5 seconds for each answer of the node, `bark invite` 10 and `bark join` 20.
+Some ask more than once, and `invite` and `join` may have to start the node first, so a command can take longer than that. Then
+they say that the node did not answer, and end with 1. That node runs, but the computer or its disk may be busy:
+[try again](troubleshooting.md). After `bark join` and `bark unpair`, look at `bark peers` first: the node may still have done it.
+
 ### `bark status`
 
 Shows the paired machines, the mailboxes, and what is on its way. Look here first when something is wrong.
