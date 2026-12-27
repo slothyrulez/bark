@@ -3902,6 +3902,60 @@ async fn the_mailbox_of_a_session_that_closed_before_the_update_can_be_taken_ove
     assert_eq!(texts(&inbox(&mut new).await), ["web"]);
 }
 
+/// Of two that want it only the first one gets it, and it keeps it: also from the session that had it, which comes
+/// back with its old name and its conversation.
+#[tokio::test]
+async fn a_mailbox_of_nobody_known_is_taken_over_once_and_for_good() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    // It makes the key of the database.
+    let node = start(&folders);
+    drop(node.client().await);
+    node.stop();
+    // As an older bark wrote it: without a process, but a hook had named the conversation.
+    let mut older = store(&folders).await;
+    let comer = Comer {
+        conversation: Some("1"),
+        ..Comer::default()
+    };
+    let web = older.enter_as(Path::new("/src/web"), &comer).await.unwrap();
+    older.confirms(&web, "1").await.unwrap();
+    older.close().await.unwrap();
+
+    let has_ended = Arc::new(AtomicBool::new(false));
+    let node = start_closing(&folders, &has_ended, Duration::ZERO);
+    let (mut api, _) = node.session("/src/api").await;
+    assert_eq!(
+        send(&mut api, "web", "old", None).await.state,
+        Sent::Delivered
+    );
+    let mut first = node.client().await;
+    assert_eq!(resume(&mut first, "/src/web", "2").await.as_str(), "web-2");
+    let mut second = node.client().await;
+    assert_eq!(resume(&mut second, "/src/web", "3").await.as_str(), "web-3");
+    let takes = Request::Rename(web.clone());
+    for (who, client, expected) in [
+        ("from another folder", &mut api, Renamed::Taken),
+        ("the first", &mut first, Renamed::Done),
+        ("the second", &mut second, Renamed::Taken),
+    ] {
+        let renamed = client.ask(&takes).await.unwrap();
+        assert_eq!(renamed, Reply::Renamed(expected), "{who}");
+    }
+
+    let mut late = node.client().await;
+    let name = comes_back(&mut late, "/src/web", Some("web"), "1").await;
+    assert_ne!(name, web);
+    assert_eq!(
+        send(&mut api, "web", "new", None).await.state,
+        Sent::Delivered
+    );
+    assert_eq!(texts(&inbox(&mut first).await), ["old", "new"]);
+    for other in [&mut second, &mut late] {
+        assert_eq!(texts(&inbox(other).await), [""; 0]);
+    }
+}
+
 /// Mail waits for whoever goes on with the session, and an answer for who asked. When that is over, the mailbox
 /// closes without anybody coming back.
 #[tokio::test]
