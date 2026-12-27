@@ -481,10 +481,19 @@ impl Stub {
     }
 
     /// Before the answers of `who` and `send` it asks which sessions nothing wakes, over a connection for that
-    /// alone.
+    /// alone. Before that, `send` asks in the same way whose session has ended: here none has.
     fn says_unwoken(&self, reply: &Reply) {
         let mut aside = Line(BufReader::new(self.accept()));
-        assert_eq!(aside.hear(), Request::Unwoken);
+        let mut asked = aside.hear();
+        if let Request::Ended(_) = asked {
+            aside.say(&Reply::Ended {
+                sessions: vec![],
+                messages: vec![],
+            });
+            aside = Line(BufReader::new(self.accept()));
+            asked = aside.hear();
+        }
+        assert_eq!(asked, Request::Unwoken);
         aside.say(reply);
     }
 
