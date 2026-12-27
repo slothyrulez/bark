@@ -55,7 +55,8 @@ The 30 days begin when the session was there last. A message or an answer that o
 and ends with it if nobody comes back in time.
 
 **The agent hears its new name once**, when its mailbox has another one than it knew: at the next prompt in Claude Code and
-Antigravity, and in the answer to its next call in Codex. In pi and in all others, only `who` shows it.
+Antigravity, and in the answer to its next call in Codex. In pi and in all others, only `who` shows it. So it is
+everywhere for a session that you go on with after another one has taken over its mailbox: it gets a new one, and is not told.
 
 - After `/clear`, or a new conversation in the same window, it is still the same session. Whoever goes on with any of its
   conversations gets the mailbox. Only in Codex, a new conversation in the same window is a new session, with a mailbox of its
@@ -70,8 +71,9 @@ Antigravity, and in the answer to its next call in Codex. In pi and in all other
   folder `web`, does not count as chosen. All programs that bark does not know, such as Hermes and OpenCode, count as one: the
   next session gets the mailbox also if it is of another such program.
 
-**An answer goes to the mailbox that asked**, whatever its name is by then, for 30 days after the question ended. After that, or
-if that mailbox is gone, the name decides.
+**An answer goes to the mailbox that asked**, whatever its name is by then, for 30 days after the question ended. After the
+30 days, or if that mailbox is gone, the name decides. So a session that has taken over a mailbox also gets the answers to what
+the one before it asked.
 
 If you move a session to the background with the left arrow, its mailbox goes along, and bark tells the agent. The old terminal
 only shows it from then on. If an agent uses bark from there again, it counts as another session of that folder.
