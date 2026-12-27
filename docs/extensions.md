@@ -220,7 +220,7 @@ After the first tool call of a session, its `bark mcp` asks the extension of its
 | Ends with | `wake --ask` | `wake` |
 |---|---|---|
 | 0 | It wakes sessions. `bark mcp` waits at the node for mail, and `who` tells other sessions that a message wakes this one | The session was told. bark does not wake it again before it has listed its inbox: until then it knows that there is mail |
-| 3 | It would, but its user turned that off. bark asks no more | The same |
+| 3 | It would, but its user turned that off, or what wakes the others does not run in this session. bark asks no more | The same |
 | 5 | Not yet. bark asks again after a later tool call, at most once a minute | Not now. bark starts `wake` again after a minute, for the same mail at most four times: see below |
 | nothing in time | bark ends it, and asks again a minute later, also without a tool call. After ten times in a row it needs a later one | bark ends it. It may have told the session or not. The same as 5 |
 | anything else | It does not wake sessions. bark asks no more | It could not, and that will not change by itself. The mail stays in the inbox, and only mail that comes later makes bark start `wake` again |

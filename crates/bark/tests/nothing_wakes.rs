@@ -296,6 +296,11 @@ fn of_a_claude_in_an_editor_everybody_hears_at_once_that_nothing_wakes_it() {
             status.contains("web (Claude Code): running, nothing wakes it"),
             "{status}"
         );
+        let test = bark(&place, &["test", "web"]);
+        assert!(
+            test.contains("or it is Claude Code outside of a terminal"),
+            "{test}"
+        );
     }
 }
 
