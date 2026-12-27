@@ -144,6 +144,7 @@ fn requests() -> Vec<Request> {
         Request::Conversation("c1".into()),
         Request::Unread { session: 42 },
         Request::Runs { session: 42 },
+        Request::GaveUp { session: 42 },
         Request::Titled {
             session: 42,
             title: "Web".into(),
@@ -189,6 +190,7 @@ fn requests() -> Vec<Request> {
             | Request::Conversation(_)
             | Request::Unread { .. }
             | Request::Runs { .. }
+            | Request::GaveUp { .. }
             | Request::Titled { .. }
             | Request::IsBack
             | Request::Status

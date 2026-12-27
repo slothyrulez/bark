@@ -21,7 +21,7 @@ const LOOK = 1_000;
 // Before it waits again when no turn came of the last time, so that nothing that is wrong becomes a loop.
 const PAUSE = 60_000;
 // So many lines in a row of which bark has not said that it knows pi has them. The same mail comes with each, and each
-// is a turn that somebody pays for.
+// is a turn that somebody pays for. Then `bark-pi wait` only says to bark that nothing wakes this window any more.
 const MOST = 3;
 // An Enter, as terminals send it, also with Alt or from the number pad.
 const ENTER = /^(\x1b?\r|\n|\x1bOM|\x1b\[(13|57414)[;:\d]*u|\x1b\[27;\d+;13~)$/;
@@ -69,13 +69,14 @@ export default function (pi) {
 
   const wait = () => {
     end();
-    if (ctx?.mode !== "tui" || unsure >= MOST) return;
+    if (ctx?.mode !== "tui") return;
     try {
       // Next to bark, or next to the real file when bark is a link.
       const beside = (bark) => join(dirname(bark), "bark-pi");
       const program = existsSync(beside(BARK)) ? beside(BARK) : beside(realpathSync(BARK));
       const args = ["--bark", BARK, "wait", "--session", String(process.pid)];
       if (id) args.push("--conversation", id);
+      if (unsure >= MOST) args.push("--gave-up");
       const own = spawn(program, args, { stdio: ["pipe", "pipe", "ignore"] });
       waiter = own;
       ran = true;
@@ -157,7 +158,7 @@ export default function (pi) {
     end();
   });
   // If bark does not know yet that pi had the line, it would say the same again.
-  pi.on("agent_settled", () => (unsure ? later() : wait()));
+  pi.on("agent_settled", () => (unsure && unsure < MOST ? later() : wait()));
   pi.on("session_shutdown", () => {
     ctx = undefined;
     unlook?.();

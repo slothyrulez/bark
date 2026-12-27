@@ -59,6 +59,9 @@ enum Command {
         /// The id of pi's session.
         #[arg(long, value_name = "ID")]
         conversation: Option<String>,
+        /// Wait for no mail. Say to the node that nothing wakes this window any more, as long as this runs.
+        #[arg(long)]
+        gave_up: bool,
     },
     /// Say with 3 that waking is turned off. Anything else is a no: bark wakes no window of pi with this, because `wait`
     /// does. bark asks for it.
@@ -106,9 +109,10 @@ fn main() -> ExitCode {
         Command::Wait {
             session,
             conversation,
+            gave_up,
         } => named_or_beside(bark.as_deref())
             .map_err(Into::into)
-            .and_then(|bark| wait::wait(bark.as_ref(), session, conversation)),
+            .and_then(|bark| wait::wait(bark.as_ref(), session, conversation, gave_up)),
         Command::Wake { ask: _ } => {
             setup::switch()
                 .map_err(Into::into)

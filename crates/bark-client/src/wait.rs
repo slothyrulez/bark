@@ -47,6 +47,29 @@ pub async fn says_that_it_runs(
     }
 }
 
+/// Tells the node that nothing wakes the session of this process any more, for as long as this goes on. It ends when
+/// something waits for the mail of the session again, or with the session.
+pub async fn says_that_it_gave_up(
+    folders: &Folders,
+    program: &Path,
+    patience: Duration,
+    session: i32,
+) {
+    let mut pause = Duration::from_secs(1);
+    while started_by(session) {
+        if let Ok(mut node) = Client::connect_or_start(folders, program, patience).await {
+            match node.ask(&Request::GaveUp { session }).await {
+                Ok(Reply::Noted) => return,
+                Err(ClientError::Lost(_)) => pause = Duration::from_secs(1),
+                // The server of the session may not have its mailbox yet, or the node is an older one.
+                _ => {}
+            }
+        }
+        sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_secs(30));
+    }
+}
+
 /// For the session of this process, which must have started this one. `program` is bark, which it starts as the node
 /// if none runs, and gives `patience` for that.
 pub async fn wait_for_news(

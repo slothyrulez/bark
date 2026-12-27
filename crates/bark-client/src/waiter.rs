@@ -12,7 +12,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::timeout;
 
 use crate::switch::{Switch, Waking};
-use crate::{Folders, News, WAKE_OFF, Waited, says_that_it_runs, wait_for_news};
+use crate::{
+    Folders, News, WAKE_OFF, Waited, says_that_it_gave_up, says_that_it_runs, wait_for_news,
+};
 
 /// How long the node may take to start, and to answer that it has heard.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -28,6 +30,8 @@ pub struct Waits {
     /// The process of the session, which must have started this one.
     pub session: i32,
     pub conversation: Option<String>,
+    /// Its starter has given up. Then it says no line, and tells the node so for as long as it runs.
+    pub gave_up: bool,
     /// One line, with everything that an agent has to know of it: it may never have heard of bark.
     pub line: fn(&News) -> String,
 }
@@ -41,6 +45,7 @@ pub async fn waits(bark: &Path, its: Waits) -> Result<ExitCode, Box<dyn Error>> 
         switch,
         session,
         conversation,
+        gave_up,
         line,
     } = its;
     // Before all else: what its starter says meanwhile is there then, also that it has gone.
@@ -52,6 +57,14 @@ pub async fn waits(bark: &Path, its: Waits) -> Result<ExitCode, Box<dyn Error>> 
     let _ = timeout(PATIENCE, says).await;
     if switch.stands() != Waking::On {
         return Ok(WAKE_OFF.into());
+    }
+    if gave_up {
+        tokio::select! {
+            () = gone(&mut words) => {}
+            () = turned_off(&switch) => return Ok(WAKE_OFF.into()),
+            () = says_that_it_gave_up(&folders, bark, PATIENCE, session) => {}
+        }
+        return Ok(ExitCode::FAILURE);
     }
     let waited = tokio::select! {
         // When its starter has gone already, this need not ask for mail. No mail depends on that: without `heard`, the

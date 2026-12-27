@@ -89,6 +89,8 @@ fn wait(
         switch: setup::switch()?,
         session,
         conversation,
+        // `session` tells the node itself when it was enough.
+        gave_up: false,
         // OpenCode gives it to the model as a message of the user.
         line: News::as_typed,
     };

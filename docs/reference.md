@@ -613,7 +613,13 @@ Waits for mail for one idle window of pi. bark's file in pi starts it; you do no
 When there is mail it prints one line: from which sessions, and nothing of a message. The mail counts as told only once pi has the
 line, which bark's file says by writing `taken` to its input. It ends when that input closes, so also when pi is killed. While pi
 works it does not run, but for once: when pi was started with a prompt, it tells the node that it is there, and ends. When bark's
-file has started it and no turn came of it, the next one comes after a minute. `bark-pi --version` says which one this is.
+file has started it and no turn came of it, the next one comes after a minute. So it does when the node has not heard that pi has the
+line: then the same line comes once more. It ends with 0 only when the node has heard that.
+
+- `--gave-up` is for after three such lines in a row. It waits for no mail, and tells the node that nothing wakes the window any
+  more, for as long as that is idle. A new session or `/reload` begins anew
+
+`bark-pi --version` says which one this is.
 
 ### `bark-pi wake`
 

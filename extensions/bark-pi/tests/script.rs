@@ -531,7 +531,7 @@ fn a_word_that_is_lost_each_time_costs_three_turns_and_no_more() {
     }
     let loses = r#"#!/bin/sh
 echo start >> "$LOG"
-echo 'bark: a line'
+case "$*" in *--gave-up*) echo "gave up" >> "$LOG" ;; *) echo 'bark: a line' ;; esac
 while read -r word; do :; done
 echo end >> "$LOG"
 [ -e "$LOG.hears" ]
@@ -552,11 +552,15 @@ const costs = async () => {
   idle = true;
   await is("agent_settled", ctx);
 };
+// From then on it only says so, whenever the window is idle.
+const gave_up = () => log().filter((it) => it === "gave up").length;
 const is_over = async () => {
+  await until("the word", () => gave_up() === 1);
   await pause(1_000);
   await turn(ctx);
+  await until("the word again", () => gave_up() === 2);
   await pause(1_000);
-  same([sent.length, log().length], [turns, 2 * turns]);
+  same([sent.length, gave_up()], [turns, 2]);
 };
 is("session_start", ctx);
 await costs();
@@ -573,9 +577,9 @@ await is_over();
 // Another session begins anew.
 is("session_shutdown", ctx);
 is("session_start", ctx);
-begun = 0;
-await costs();
+await until("a turn", () => sent.length === turns + 1);
 is("session_shutdown", ctx);
+same(gave_up(), 2);
 "#;
     Pi::with(loses).runs(does, "");
 }

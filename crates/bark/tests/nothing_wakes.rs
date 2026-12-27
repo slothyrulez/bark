@@ -362,6 +362,56 @@ fn in_pi_it_is_so_as_long_as_its_user_has_turned_waking_off() {
     assert!(sees(&mut api, RUNS));
 }
 
+/// When each word that pi has the line was lost, `bark-pi` wakes the window no more, and says so for as long as it is idle.
+#[test]
+fn in_pi_it_is_so_when_waking_was_given_up() {
+    let place = Place::new();
+    let node = Timed::start(&place);
+    let mut window = Window::new(&place, true);
+    let mut api = without_hooks(&place, "/src/api");
+    assert_eq!(window.web.name(), "web");
+    api.works("send", json!({"to": "web", "text": "hello"}));
+    let gives_up = |window: &Window| window.waits().arg("--gave-up").spawn().unwrap();
+    let mut gave_up = gives_up(&window);
+    nothing_wakes(&mut api, "web");
+    // As where its user turned that off, the session itself is not told: it reads this in a turn, and then it is not so.
+    let who = window.web.works("who", json!({}));
+    assert!(!who.contains("Nothing wakes you"), "{who}");
+    // The next node hears it too.
+    drop(node);
+    let _node = Timed::start(&place);
+    assert_eq!(api.name(), "api");
+    nothing_wakes(&mut api, "web");
+    // In a turn nobody says so.
+    drop(gave_up.stdin.take());
+    let ended = gave_up.wait_with_output().unwrap();
+    assert_eq!(ended.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(ended.stdout).unwrap(),
+        "",
+        "it told of mail"
+    );
+    only_runs(&mut api, "web");
+
+    // Until something waits for the mail again, or waking is turned off. What the session has read wakes nobody.
+    window.web.works("inbox", json!({}));
+    let mut gave_up = gives_up(&window);
+    nothing_wakes(&mut api, "web");
+    let mut waiter = window.waits().spawn().unwrap();
+    listens(&mut api, "web");
+    // `ended` closes the input, which would end it too.
+    let input = gave_up.stdin.take();
+    assert_eq!(process::ended(&mut gave_up).code(), Some(1));
+    drop(input);
+    drop(waiter.stdin.take());
+    process::ended(&mut waiter);
+    let mut gave_up = gives_up(&window);
+    nothing_wakes(&mut api, "web");
+    window.wakes(false);
+    let _input = gave_up.stdin.take();
+    assert_eq!(process::ended(&mut gave_up).code(), Some(3));
+}
+
 /// Then none waits before the first turn has ended. The one that pi's file starts and ends at once is enough, whether
 /// waking is on or not, and it is told of no mail.
 #[test]
