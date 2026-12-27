@@ -4,6 +4,7 @@ mod place;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -88,6 +89,63 @@ async fn a_node_started_on_demand_leaves_its_starter() {
     assert_eq!(folder, Path::new("/"));
     drop(client);
     assert!(Client::connect(&place.folders).await.is_ok());
+}
+
+/// As under systemd. There is nothing to leave.
+#[tokio::test]
+#[cfg_attr(not(target_os = "linux"), ignore = "it needs setsid")]
+async fn in_the_background_one_that_leads_its_session_stays_in_it() {
+    let place = Place::new();
+    let mut command = Command::new("setsid");
+    command.args([BARK, "node", "--background"]);
+    command.envs(place.environment());
+    let mut node = command.stderr(Stdio::null()).spawn().unwrap();
+    let until = Instant::now() + DEADLINE;
+    while Client::connect(&place.folders).await.is_err() {
+        assert!(Instant::now() < until, "the node did not start");
+        tokio::time::sleep(bark_testkit::wait::INTERVAL).await;
+    }
+    assert_eq!(place.the_node(), pid(&node), "this one, and no other");
+    assert_eq!(getsid(Some(pid(&node))).unwrap(), pid(&node));
+    kill_process(pid(&node), Signal::TERM).unwrap();
+    process::ended(&mut node);
+}
+
+/// As when somebody types it in a shell. It cannot leave the terminal, so it says so and does not run on in it.
+#[test]
+fn in_the_background_one_that_cannot_leave_its_session_does_not_run() {
+    let place = Place::new();
+    let mut command = Command::new(BARK);
+    command
+        .args(["node", "--background"])
+        .envs(place.environment());
+    command.process_group(0);
+    let ran = process::run(&mut command);
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(said.contains("not permitted"), "{said}");
+    assert!(!place.folders.socket().exists());
+}
+
+/// As in some containers. For the kernel its session has the number 0 there, which is no process.
+#[test]
+#[ignore = "it needs bubblewrap, and a kernel that lets it make namespaces"]
+fn in_the_background_it_runs_where_the_leader_of_its_session_is_not_seen() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let mut command = Command::new("bwrap");
+    command.args(["--dev-bind", "/", "/", "--unshare-pid", "--die-with-parent"]);
+    command.args([BARK, "node", "--background"]);
+    let mut node = command.envs(place.environment()).spawn().unwrap();
+    // Nobody out here can connect: a node trusts only processes that it sees.
+    let socket = place.folders.socket();
+    poll_until("the node listens", || {
+        let ended = node.try_wait().unwrap();
+        assert_eq!(ended, None, "it does not run");
+        socket.exists()
+    });
+    node.kill().unwrap();
+    node.wait().unwrap();
 }
 
 #[tokio::test]

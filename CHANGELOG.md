@@ -8,6 +8,8 @@ wait.
 
 ## Not released yet
 
+- **The node starts in a container whose session began outside of it.** Before, that was not certain
+
 ## 0.3.0 — 2026-12-28
 
 **The link between machines changes.** To update from 0.2.0, on all paired machines, one right after the other:

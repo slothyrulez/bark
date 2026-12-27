@@ -247,10 +247,13 @@ async fn start_node() -> Result<ExitCode, Box<dyn std::error::Error>> {
 async fn node(background: bool) -> Result<(), Box<dyn std::error::Error>> {
     if background {
         // Its own session, so closing the terminal or Ctrl-C in it does not reach the node. systemd
-        // starts it in one already.
-        let leads = rustix::process::getsid(None).is_ok_and(|it| it == rustix::process::getpid());
-        if !leads {
-            rustix::process::setsid()?;
+        // starts it in one already: that is refused too, and is well. Not the look first: in a container the leader of the
+        // session may be outside, and rustix must not get the 0 that the kernel says then.
+        if let Err(error) = rustix::process::setsid() {
+            let session = rustix::process::getsid(None);
+            if session != Ok(rustix::process::getpid()) {
+                return Err(error.into());
+            }
         }
     }
     // Before the node starts, so that a signal never finds it half started.
