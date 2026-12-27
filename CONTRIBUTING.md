@@ -19,7 +19,7 @@ Ubuntu that needs the package `locales`.
 
 **`crates/` is bark, `extensions/` holds programs of their own** for one agent each. An extension uses only `bark-client`, and a test
 checks that. `bark` starts `bark-claude`, which lies next to it, so run bark's tests with `--workspace`. With `-p bark` alone,
-Cargo does not build the other one, or leaves an old one there, and the tests that need it say so.
+Cargo does not build the extensions, or leaves old ones there, and the tests that need them say so.
 
 **Give each working copy its own target folder.** In a shared one, Cargo may run the tests or the `bark` of the other copy.
 

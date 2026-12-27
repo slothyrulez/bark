@@ -353,7 +353,8 @@ Runs the node, which keeps and delivers the messages. You do not need it: a sess
 
 ### `bark mcp`
 
-Gives one session its tools. Claude Code starts it. For [other agents](other-agents.md) you name it in their configuration.
+Gives one session its tools. The agent program starts it. `bark setup` adds it to those that it knows. For
+[the others](other-agents.md#add-bark) you name it in their configuration.
 An extension can say [which session it is for](extensions.md#which-session-a-server-is-for).
 
 ### `bark hook`
@@ -606,7 +607,7 @@ Not running, messages wait for them: tests@laptop.
 | | |
 |---|---|
 | A message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: in Codex it then hears of the message when it is done |
-| Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it: at its next prompt |
+| Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it: at its next prompt, or, [where nothing tells it then](other-agents.md#what-is-different), when it looks into its inbox |
 | Not running, messages wait for them | when it is open again |
 
 ### `send`
@@ -745,7 +746,8 @@ A broadcast wakes nobody. …
 ```
 
 **In no hurry.** For a thank-you or a report. The other session sees it at its user's next prompt, or with the next message that
-wakes it.
+wakes it. Not every agent program tells of mail at a prompt: [where it does not](other-agents.md#what-is-different), the message
+waits until the agent looks into its inbox.
 
 ```
 send {"to": "web", "text": "Thanks, that helped.", "no_hurry": true}

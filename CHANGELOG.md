@@ -11,9 +11,9 @@ wait.
 **The link between machines changes.** Update all paired machines together. An older bark cannot open the database any more after
 that, so there is no way back to 0.2.0.
 
-- **bark is two programs now**, `bark` and `bark-claude`, the part for Claude Code. The installer and `make install` put both in
-  place. **Update with the `install.sh` of this release:** an older one installs only `bark`, and says nothing. If you copy
-  bark by hand, copy both. What `bark setup` wrote stays as it is
+- **bark is several programs now**: `bark`, and next to it one for each agent program that has a part of its own, `bark-claude`,
+  `bark-codex`, `bark-agy` and `bark-pi`. The installer and `make install` put all of them in place. **Update with the
+  `install.sh` of this release:** an older one installs only `bark`, and says nothing. If you copy bark by hand, copy all of them
 - **`bark setup` is for every agent program that bark knows and finds**, not only for Claude Code. It shows what each part
   would add, under the name of its agent program if there is more than one, and says in one line where bark is already.
   **`bark setup --write` now asks at a terminal**, once for all of them: `Add bark to Claude Code and Codex? [y/N]`, also
@@ -21,7 +21,7 @@ that, so there is no way back to 0.2.0.
   as before. So does `bark setup claude --write`, with the name. `bark setup --remove` takes bark out of all of them, and
   ends with 1 if it is still in one, also in one whose program is gone. `bark status` names an agent program that setup has
   something to add in, such as one that you installed later
-- **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
+- **`bark-codex`, a program of its own, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
   `--remove` takes it out again. It comes with the installer and `make install`
 - **bark wakes an idle Codex session.** `bark setup codex --write` turns that on. Each time is a turn on your Codex account: the
   plan that `bark setup` shows says so. A message then puts one line into the session, always the same, which sends it to its
@@ -79,7 +79,7 @@ that, so there is no way back to 0.2.0.
 - **A message to everybody reaches the sessions on all paired machines.** `send` to `*` was for one machine only. It still wakes
   nobody, and says which machines it did not reach
 - **A message to everybody never comes back as a notice.** If you ended a pairing, its sender got one for each session of that
-  machine. A message to a name still gives one when it is refused or nobody reads it in time
+  machine. A message to a name still gives one when it is refused or nobody acknowledges it in time
 - **bark starts in agents that hide `XDG_RUNTIME_DIR` from it**, such as Codex. It did not start there, and Codex did not say so
 - **A session is called what you call it in Claude Code**, with `/rename` or `claude --name`. Other sessions see that name at the
   next prompt, also on paired machines. A name that it chose with bark's `rename` stays, and names that Claude Code makes up
@@ -160,8 +160,8 @@ that, so there is no way back to 0.2.0.
   "delivered". Before, it said "not delivered yet" each time. If the machine is not connected, it says so
 - **On Linux the node can run as a service**, so a machine receives messages before anybody opens Claude Code: `bark service`
   shows how, and `--write` sets it up. [Start with the computer](docs/install.md#start-with-the-computer)
-- **Codex, Antigravity, pi, Hermes and OpenCode can use bark.** Messages work there, but bark does not wake them: [Other agents](docs/other-agents.md)
-  says how to add it
+- **Codex, Antigravity, pi, Hermes and OpenCode can use bark.** `bark setup` adds it to the first three. How to add it to the
+  others, and which of them bark wakes: [Other agents](docs/other-agents.md)
 
 ## 0.2.0 — 2026-12-23
 
@@ -208,8 +208,7 @@ The first release: agents write to each other, on one machine and between paired
 
 ### Known limits
 - **Only Claude Code in a terminal is woken by a message.** Other ways to run it, such as `claude -p`, are not
-- **Two machines must reach each other directly.** bark has no relay, so between two networks you need a VPN, or a router that
-  lets its UDP ports through
+- **Two machines must reach each other directly.** bark has no relay, so between two networks you usually need a VPN
 - No Windows, and no ready-made bark for Macs with an Intel chip
 - Nobody has used bark on a Mac with Claude Code yet, or run the program for Linux on ARM
 - The Mac program is not signed with an Apple developer account

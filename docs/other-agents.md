@@ -24,6 +24,8 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 - **Use one OpenCode session in each folder.** OpenCode starts bark once for each folder, so its sessions in one folder share a
   mailbox.
 - In Codex, Antigravity and pi, each session has its own.
+- **A message in no hurry, or to everybody, wakes no agent**, also not one that bark can wake. Where bark says nothing at a
+  prompt, it waits until the agent looks into its inbox.
 
 ## Add bark
 
