@@ -871,24 +871,38 @@ impl Node {
     async fn rename(
         &mut self,
         from: &SessionName,
-        to: SessionName,
+        to: &SessionName,
         own: Option<Holder>,
     ) -> Result<Renamed, StoreError> {
-        let mut renamed = self.store.rename(from, &to).await?;
+        let mut renamed = self.store.rename(from, to).await?;
         if renamed == Renamed::Taken {
-            let is_free = match self.last_in(&to).await? {
+            let is_free = match self.last_in(to).await? {
                 Some(its) => !is_held(&its, own),
                 // An older bark did not write down who it was.
                 None => self.closing.has_ended(None),
             };
             if is_free {
-                renamed = self.store.take_over(from, &to).await?;
+                renamed = self.store.take_over(from, to).await?;
             }
         }
         if renamed == Renamed::Done {
-            self.moved(from, &to).await;
+            self.moved(from, to).await;
         }
         Ok(renamed)
+    }
+
+    /// Whether `from` could take over the mailbox `to`, if it were longer ago that the node started.
+    async fn may_be_free_soon(
+        &self,
+        from: &SessionName,
+        to: &SessionName,
+    ) -> Result<bool, StoreError> {
+        if self.closing.has_ended(None) {
+            return Ok(false);
+        }
+        let mut absent = self.absent().await?.into_iter();
+        let is_of_nobody_known = absent.any(|(name, holder)| name == *to && holder.is_none());
+        Ok(is_of_nobody_known && self.store.are_side_by_side(from, to).await?)
     }
 
     async fn moved(&mut self, from: &SessionName, to: &SessionName) {
@@ -1462,7 +1476,16 @@ impl Node {
                     return Ok(Reply::Rejected(reason));
                 }
                 let own = self.sessions.get(&number).and_then(|its| its.holder);
-                Ok(Reply::Renamed(self.rename(&name, to, own).await?))
+                let renamed = self.rename(&name, &to, own).await?;
+                if renamed == Renamed::Taken && self.may_be_free_soon(&name, &to).await? {
+                    let reason = format!(
+                        "nobody knows yet whether the session that had {to} still runs, because an older bark \
+                         did not write down whose it was. If that is not back soon, the name is free: try again \
+                         in some minutes"
+                    );
+                    return Ok(Reply::Rejected(reason));
+                }
+                Ok(Reply::Renamed(renamed))
             }
             Request::Send {
                 to,

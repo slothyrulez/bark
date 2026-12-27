@@ -350,7 +350,8 @@ fn in_pi_it_is_so_as_long_as_its_user_has_turned_waking_off() {
     let mut waiter = window.waits().spawn().unwrap();
     listens(&mut api, "web");
     drop(waiter.stdin.take());
-    assert!(process::ended(&mut waiter).success());
+    // It had no word that pi has a line.
+    assert_eq!(process::ended(&mut waiter).code(), Some(1));
     only_runs(&mut api, "web");
     drop(node);
     let node = Timed::start(&place);
@@ -374,7 +375,7 @@ fn a_pi_that_was_started_with_a_prompt_is_not_said_to_wake_for_nothing() {
         poll_until("web", || sees(&mut api, RUNS));
         api.works("send", json!({"to": "web", "text": "hello"}));
         let ran = process::run(&mut window.waits());
-        assert_eq!(ran.status.code(), Some(if wakes { 0 } else { 3 }));
+        assert_eq!(ran.status.code(), Some(if wakes { 1 } else { 3 }));
         assert_eq!(String::from_utf8(ran.stdout).unwrap(), "");
         node.goes_on(1000);
         std::thread::sleep(Duration::from_secs(1));

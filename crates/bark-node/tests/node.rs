@@ -3880,9 +3880,19 @@ async fn the_mailbox_of_a_session_that_closed_before_the_update_can_be_taken_ove
     let mut new = node.client().await;
     assert_eq!(resume(&mut new, "/src/web", "1").await.as_str(), "web-3");
     let takes = |name: &str| Request::Rename(name.parse().unwrap());
+    let mut elsewhere = node.client().await;
+    assert_eq!(enter(&mut elsewhere, "/src/db", None).await.as_str(), "db");
     let early = new.ask(&takes("web")).await.unwrap();
+    let of_one_that_is_back = new.ask(&takes("web-2")).await.unwrap();
+    let from_elsewhere = elsewhere.ask(&takes("web")).await.unwrap();
     if started.elapsed() < unknown {
-        assert_eq!(early, Reply::Renamed(Renamed::Taken));
+        // Only here does it help to wait.
+        let Reply::Rejected(why) = early else {
+            panic!("{early:?}");
+        };
+        assert!(why.contains("try again in some minutes"), "{why}");
+        assert_eq!(of_one_that_is_back, Reply::Renamed(Renamed::Taken));
+        assert_eq!(from_elsewhere, Reply::Renamed(Renamed::Taken));
         assert_eq!(texts(&inbox(&mut new).await), [""; 0]);
     }
     tokio::time::sleep((unknown + SOON).saturating_sub(started.elapsed())).await;
