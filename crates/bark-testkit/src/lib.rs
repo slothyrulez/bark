@@ -1,9 +1,11 @@
 //! Shared fixtures for the tests of every crate.
 
+pub mod clock;
 pub mod network;
 pub mod nodes;
 pub mod process;
 pub mod reference;
+pub mod syncs;
 pub mod terminal;
 pub mod wait;
 

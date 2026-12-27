@@ -236,14 +236,17 @@ fn a_codex_that_does_not_start_is_a_fault_and_not_a_not_yet() {
     assert_eq!(why, "bark: `codex` does not start\n");
 }
 
-/// A Codex that hangs is ended before bark's patience is over: bark may be gone by then.
+/// A Codex that hangs is ended before bark's patience is over: bark may be gone by then. It may only have been slow, on a
+/// busy computer, so that is no "no".
 #[test]
 fn it_ends_a_codex_that_hangs_in_time() {
     let user = User::new("echo $$ > \"$HOME/pid\"; exec sleep 60");
     let started = Instant::now();
     let ran = user.wakes(&["--thread", THREAD]);
     let took = started.elapsed();
-    assert_eq!(code(&ran), 1, "{ran:?}");
+    assert_eq!(code(&ran), i32::from(WAKE_NOT_YET), "{ran:?}");
+    let why = String::from_utf8(ran.stderr).unwrap();
+    assert_eq!(why, "bark: Codex did not answer in time\n");
     assert!(took > Duration::from_secs(5), "{took:?}");
     assert!(
         took < WAKE_PATIENCE - ASK_SLACK + Duration::from_secs(2),

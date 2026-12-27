@@ -13,7 +13,8 @@ use bark_proto::{
     Draft, EXPIRY_MAX, End, MachineKey, MessageId, Refusal, SessionName, SigningKey, Text, Verified,
 };
 use bark_store::{
-    Acked, Break, Checked, Entry, Limits, Part, Receipt, Received, Renamed, Store, StoreKey, Why,
+    Acked, Break, Checked, Comer, Entry, Limits, Part, Receipt, Received, Renamed, Store, StoreKey,
+    Why,
 };
 use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
@@ -444,6 +445,34 @@ async fn a_new_name_of_a_mailbox_is_a_step() {
     assert_eq!(names, ("web", "site"));
     let rest = [&entry.reason, &entry.id, &entry.way, &entry.machine];
     assert_eq!(rest, [""; 4]);
+    here.is_whole().await;
+}
+
+/// That a mailbox closes and opens is none. If it gets another name with that, that is one.
+#[tokio::test]
+async fn a_closed_mailbox_that_opens_under_another_name_is_a_step() {
+    let mut here = Here::new().await;
+    let (web, folder) = (name("web"), Path::new("/web"));
+    for (time, new_one, expected) in [(100, false, "web"), (200, true, "web-2")] {
+        let store = here.at(time);
+        store.leave(&web).await.unwrap();
+        assert_eq!(store.close_empty(from_ref(&web)).await.unwrap(), 1);
+        if new_one {
+            let comer = Comer {
+                conversation: Some("another"),
+                ..Comer::default()
+            };
+            assert_eq!(store.enter_as(folder, &comer).await.unwrap(), web);
+        }
+        let opened = store.enter(folder, None).await.unwrap();
+        assert_eq!(opened, name(expected));
+    }
+    let entries = here.entries().await;
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|it| (it.at, it.kind.as_str(), it.from.as_str(), it.to.as_str()))
+        .collect();
+    assert_eq!(entries, [(200, "renamed", "web", "web-2")]);
     here.is_whole().await;
 }
 
@@ -1184,6 +1213,13 @@ async fn a_message_here_that_ended_in_a_mailbox_that_forgot_it_breaks_nothing() 
     assert_eq!(here.store.tracks(&key(1), None, 9).await.unwrap(), []);
 }
 
+/// What a bark that comes after an older one does with the steps of messages that are gone.
+fn sets_the_gap() -> &'static str {
+    let mut all = Store::migrations().iter();
+    let its = all.find(|sql| sql.contains("ADD COLUMN gap")).unwrap();
+    its.split_once(';').unwrap().1
+}
+
 /// The node stopped before the outbox had it as delivered, and somebody read it first when it was back. Then the step that
 /// ended it is the older one of the two, and is dropped first. An older bark then forgot the message in the mailbox.
 #[tokio::test]
@@ -1203,7 +1239,7 @@ async fn a_message_here_that_was_read_before_it_was_noted_as_delivered_breaks_no
     here.at(START + 32 * DAY).sweep().await.unwrap();
     assert_eq!(here.kinds().await, ["delivered"]);
     here.is_whole().await;
-    let (_, update) = Store::migrations().last().unwrap().split_once(';').unwrap();
+    let update = sets_the_gap();
     let mut here = here.edited(&format!("DELETE FROM inbox; {update}")).await;
     here.is_whole().await;
     here.at(START + 33 * DAY).sweep().await.unwrap();
@@ -1367,8 +1403,7 @@ async fn a_message_that_stays_with_its_steps_keeps_no_other() {
 /// An older bark forgot a message by its own time, also when its steps were still there.
 #[tokio::test]
 async fn what_an_older_bark_forgot_too_early_breaks_nothing() {
-    let update = Store::migrations().last().unwrap();
-    let (_, update) = update.split_once(';').unwrap();
+    let update = sets_the_gap();
     for (table, from, to, is_missed) in [
         ("outbox", 1, 2, false),
         ("outbox", 1, 2, true),

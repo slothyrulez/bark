@@ -1068,6 +1068,14 @@ fn what_the_extension_for_pi_says_is_shown_in_full() {
         json!({"mcpServers": {"bark": entry}}).to_string()
     };
     let (this, link) = (bark.to_str().unwrap(), link.to_str().unwrap());
+    // Whether it wakes, in the first of them.
+    let switches = [
+        ("wake = true\n", "on"),
+        ("wake = false\n", "off"),
+        ("zebra", "not understood"),
+    ];
+    let mut switches = switches.into_iter();
+    let mut waking = "off";
     for (file, file_stands, servers, server_stands) in [
         (script(this), "starts this bark", "{}".to_owned(), "none"),
         (
@@ -1115,12 +1123,16 @@ fn what_the_extension_for_pi_says_is_shown_in_full() {
     ] {
         fs::write(folder.join("extensions/bark.js"), file).unwrap();
         fs::write(folder.join("mcp.json"), servers).unwrap();
+        if let Some((switch, stands)) = switches.next() {
+            fs::write(folder.join("bark.toml"), switch).unwrap();
+            waking = stands;
+        }
         let report = user.report();
         has(&report, "bark-pi, agent program: 1.11.0");
         holds(
             &report,
             &format!(
-                "== bark-pi\n\nFile: {file_stands}\nServer in the settings: {server_stands}\n\n== "
+                "== bark-pi\n\nFile: {file_stands}\nServer in the settings: {server_stands}\nWaking: {waking}\n\n== "
             ),
         );
     }

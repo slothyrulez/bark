@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BadSignature, ContentType, MachineKey, MessageId, SessionName, Signature, SigningKey, Text,
+    BadSignature, ContentType, MachineKey, MessageId, Refusal, SessionName, Signature, SigningKey,
+    Text,
 };
 
 /// Starts everything that is signed, so a signature made for something else never fits a message.
@@ -93,6 +94,17 @@ pub enum Unverified {
 impl From<BadSignature> for Unverified {
     fn from(_: BadSignature) -> Self {
         Self::BadSignature
+    }
+}
+
+/// What to answer for it.
+impl From<Unverified> for Refusal {
+    fn from(why: Unverified) -> Self {
+        match why {
+            Unverified::BadSignature => Self::BadSignature,
+            Unverified::TooDeep => Self::TooDeep,
+            Unverified::NotTheirs => Self::NotTheirs,
+        }
     }
 }
 

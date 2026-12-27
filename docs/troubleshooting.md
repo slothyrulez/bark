@@ -24,7 +24,12 @@ reported. Likely causes, and what to do:
 
 The mark goes away by itself as soon as a hook reports.
 
-**In another agent program**, the extension for it wakes a session. bark says this when there is no extension, when it does
+**In pi**, bark's file there starts something that waits for mail. bark says this at once when you turned waking off with
+`bark-pi setup --write --no-wake`, as soon as the session has called a tool of bark for the first time. The mark goes away when
+waking is on again and the window waits: after `/reload`, or when its next turn has ended. bark also says it when that something
+has not reported for a minute, for example because `bark-pi` is not there any more: `bark setup pi` says what is missing.
+
+**In any other agent program**, the extension for it wakes a session. bark says this when there is no extension, when it does
 not wake sessions, or when you turned that off: as soon as the session has called a tool of bark for the first time.
 
 Where bark is not certain, it says only `running`:
@@ -34,6 +39,9 @@ Where bark is not certain, it says only `running`:
 - for a session of Claude Code that is older than bark's node, which is what keeps the messages: its hooks may have reported to
   the node before. That is so for each session that was open when the node started again, as after an update, and for one that
   started the node itself. A session that you start afterwards is marked if nothing wakes it
+- for a window of pi in which waking was on and was turned off later. After `/new` or `/reload`, bark knows it
+- for a session of pi that has bark's server from `mcp.json` and not from bark's file, while waking is on. Nothing wakes it:
+  `bark setup pi` says what to do
 - for a session on another machine, in `who` and `send`: look at `bark status` there
 
 ## Report a bug

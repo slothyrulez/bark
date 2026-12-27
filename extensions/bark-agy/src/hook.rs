@@ -5,7 +5,7 @@ use std::io::{IsTerminal as _, Read as _};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bark_client::{Client, Folders, Reply, Request, Unread};
+use bark_client::{Client, Folders, Reply, Request, Unread, went_to};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -92,7 +92,7 @@ fn input(until: Instant) -> Option<Input> {
     serde_json::from_slice(&text).ok()
 }
 
-/// The line about the mailbox of the window, from the node.
+/// What there is to say about the mailbox of the window, from the node.
 ///
 /// The window is the process right above this one: Antigravity starts a hook through a shell, and `setup` writes
 /// the command so that the hook takes the place of that shell, whichever shell it is. The node knows whether
@@ -128,5 +128,10 @@ fn line(unread: &Unread) -> Option<String> {
     if unread.listed > 0 {
         parts.push(format!("{} listed before, not acknowledged", unread.listed));
     }
-    (!parts.is_empty()).then(|| format!("bark: {}. The tool `inbox` lists them.", parts.join(", ")))
+    let mail = (!parts.is_empty())
+        .then(|| format!("bark: {}. The tool `inbox` lists them.", parts.join(", ")));
+    // The node says it only once.
+    let named = unread.went_to.as_ref().map(went_to);
+    let lines: Vec<_> = named.into_iter().chain(mail).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }

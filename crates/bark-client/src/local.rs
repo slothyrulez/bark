@@ -43,6 +43,10 @@ pub enum Request {
         /// A node that does not know this refuses it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<AgentName>,
+        /// Its parent serves other sessions too, so that is not the session: it lasts as long as the process on
+        /// this connection. A node that does not know this refuses it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shares_parent: bool,
     },
     /// All of it is done, or nothing. Asked again with the same ids, it sends nothing again.
     Send {
@@ -107,17 +111,26 @@ pub enum Request {
     /// session: the node takes the one of the process that asks. A node that does not know this refuses it.
     WaitForMail,
     /// From the server of a session too, on such a second connection: as far as it knows, nothing wakes its
-    /// session. That holds as long as this waits. The reply comes when a hook of the session has reported,
-    /// which it may have done before, or when a newer connection says this. A node that does not know this
-    /// refuses it.
+    /// session. That holds as long as this waits. The reply comes when a newer connection says the same, or when
+    /// it is over: for `NoHook` when a hook of the session has reported, which it may have done before, and for
+    /// `Extension` when one waits. A node that does not know this refuses it.
     NothingWakes(Unwoken),
     /// Which agent program the session is, which it may learn only after it entered. The mailbox of this
     /// connection gets the word, and the answer is `Noted`. Not a part of `Enter` alone: a session must
     /// not wait for the word before it can be reached.
     Agent(AgentName),
+    /// Which conversation the session on this connection has now, as its own calls say. It may change while the
+    /// session runs. The answer is `Noted`, or `Entered` if that conversation has another mailbox, where the
+    /// session is from then on.
+    Conversation(String),
     /// From a hook too. This changes nothing. The news of pairings in the answer come again until it says
     /// `Heard`.
     Unread {
+        session: i32,
+    },
+    /// From a hook too, or from what waits like one: it runs in this session. That is all, so nothing counts as
+    /// told, and nobody who waits is replaced. The answer is `Noted`. A node that does not know this refuses it.
+    Runs {
         session: i32,
     },
     /// From a hook too: what Claude Code calls the session, if somebody gave it that name. The mailbox
@@ -137,6 +150,9 @@ pub enum Request {
     Unwoken,
     /// The number of the newest step of any message. Not a part of `Status`, for the same reason.
     LastStep,
+    /// The mailboxes whose session has ended, and which of these messages from this machine lie in one. `Away` does
+    /// not say that: after a start of the node, a session that runs is away until it connects again.
+    Ended(Vec<MessageId>),
     /// Which bark the node is. Not in `Status`, which an older command could not read any more then.
     Version,
     Log {
@@ -186,6 +202,11 @@ impl Request {
         {
             return Some(older);
         }
+        if let Self::Enter { shares_parent, .. } = &mut older
+            && std::mem::take(shares_parent)
+        {
+            return Some(older);
+        }
         if let Self::Enter { agent, .. } = &mut older
             && agent.take().is_some()
         {
@@ -213,7 +234,7 @@ impl Request {
 }
 
 /// Why nothing wakes a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Unwoken {
     /// Its agent program would run the hooks of bark, and none has reported. A node that started after the session
@@ -342,6 +363,10 @@ pub enum Reply {
     Unwoken(Vec<(SessionName, Unwoken)>),
     /// It only goes up. Whoever saw the same number before has missed no step.
     LastStep(i64),
+    Ended {
+        sessions: Vec<SessionName>,
+        messages: Vec<MessageId>,
+    },
     Version(String),
     /// The oldest first.
     Log(Vec<Track>),
@@ -435,6 +460,10 @@ pub struct Unread {
     /// The session moved to the background with its mailbox, and has not heard it yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub went_on: bool,
+    /// The session goes on with a conversation that had a mailbox before, so that is its mailbox now. This is
+    /// its name, if it has not heard it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub went_to: Option<SessionName>,
 }
 
 fn is_zero(number: &usize) -> bool {
