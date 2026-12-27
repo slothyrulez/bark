@@ -539,7 +539,8 @@ fn wake_looks_at_the_address_and_the_conversation_again() {
     }
 }
 
-/// It has 8 seconds, because bark ends this program after 10. The token may be good, and the line may have come.
+/// It has 8 seconds, because bark ends this program after 10. The token may be good, and the line may have come: so it
+/// is "not now", and bark tries again.
 #[test]
 fn an_agy_that_does_not_answer_is_ended_and_the_token_stays() {
     let it = Woken::new();
@@ -548,7 +549,7 @@ fn an_agy_that_does_not_answer_is_ended_and_the_token_stays() {
     let started = Instant::now();
     let said = ended(&mut it.below(1, "wake"));
     let took = started.elapsed();
-    assert_eq!(said, (1, "bark: `agy` did not answer in time\n".into()));
+    assert_eq!(said, (5, String::new()));
     assert!(took < Duration::from_secs(10), "{took:?}");
     let pid = fs::read_to_string(it.home("pid")).unwrap();
     poll_until("agy to be ended", || {
@@ -780,7 +781,7 @@ fn mail_for_an_idle_window_brings_the_line_to_its_conversation() {
     let mut web = window::Server::start(it.with(it.place.mcp()));
     assert_eq!(web.name(), "web");
     let mut api = it.place.other();
-    let wakes = "A message wakes: web.";
+    let wakes = "Your message wakes: web.";
     poll_until("the window to wait for mail", || {
         api.call("who", &json!({})).contains(wakes)
     });
@@ -919,7 +920,7 @@ fn after_the_last_refusal_nobody_is_told_any_more_that_a_message_wakes_the_windo
     let mut api = it.place.other();
     let is_woken = |api: &mut window::Server| {
         let all = api.call("who", &json!({}));
-        all.contains("A message wakes: web.")
+        all.contains("Your message wakes: web.")
     };
     poll_until("the window to wait for mail", || is_woken(&mut api));
     api.send("web", "zebra crossing");

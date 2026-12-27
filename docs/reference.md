@@ -555,14 +555,20 @@ of what it keeps.
 ### `bark-agy wake`
 
 Tells a window of Antigravity that it has mail. bark starts it when mail comes; you do not need it. It ends with 3 when waking
-is turned off, and with 5 as long as it does not know how to reach the window. After the third token that did not work, `--ask`
-ends with 1, and `who` says no more that a message wakes the window.
+is turned off, and with 5 as long as it does not know how to reach the window, or when `agy` did not answer in 8 seconds. After a
+5 bark tries again a minute later, three times in all, as for [Codex](#bark-codex-wake). After the third token that did not
+work, `--ask` ends with 1, and `who` says no more that a message wakes the window.
 
 - `--ask` only says whether it would, and starts nothing
 - `--bark PATH` is the bark that asks, as for `state`
 
 `agy agentapi send-message` puts one line into the conversation of the window's last turn. The line is always the same: that it
 is from bark and not from you, and to call `inbox`. No name and no text of a message is in it.
+If `agy` handed the line over and did not answer in time, the window may get it more than once.
+
+After `/new` the window keeps its mailbox, and the line goes to the new conversation. If you go back to an older conversation
+that has a mailbox of its own, the window is in that one from the next call of a bark tool on. A message to the one before may
+bring the line meanwhile, and `inbox` does not list it there: it waits until you go on with the conversation that it was for.
 
 ### `bark-pi setup`
 

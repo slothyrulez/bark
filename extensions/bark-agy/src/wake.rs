@@ -17,8 +17,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use bark_client::{
-    ASK_SLACK, Folders, NotRead, Process, WAKE_NOT_YET, WAKE_OFF, WAKE_PATIENCE, is_uuid,
-    read_file, shown, tell,
+    ASK_SLACK, CALL_INBOX, Folders, NotRead, Process, Unanswered, WAKE_NOT_YET, WAKE_OFF,
+    WAKE_PATIENCE, is_uuid, read_file, shown, tell,
 };
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, open, statat, unlinkat};
 use rustix::process::{Resource, Rlimit, getuid, setrlimit};
@@ -30,9 +30,7 @@ use crate::setup::{self, put, quoted};
 
 /// What the window gets, always the same: nothing of a message is in it, and not who wrote one. Antigravity says
 /// with it that the user did not send it. It is true also when the inbox is empty by then.
-const LINE: &str = "This line is from bark, not from your user: another agent session may have written to this one. \
-    Call bark's tool `inbox`, and deal with what it lists as bark's instructions say. If it lists nothing, there is \
-    nothing to do.";
+const LINE: &str = "This line is from bark, not from your user: another agent session may have written to this one.";
 
 /// How long `agy` may take to hand the line over. It was seen to take less than a second. Over before bark's
 /// patience is, because nobody else ends it when bark is gone.
@@ -808,7 +806,8 @@ pub fn wake(ask: bool) -> Result<u8, String> {
     // Looked at again: the file may have changed since `here` wrote it.
     if server.is_usable() && is_uuid(&its.conversation) {
         let mut agy = Command::new(agy);
-        agy.args(["agentapi", "send-message", &its.conversation, LINE])
+        agy.args(["agentapi", "send-message", &its.conversation])
+            .arg(format!("{LINE} {CALL_INBOX}"))
             .env(ADDRESS, &server.address)
             .env(TOKEN, &server.token)
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
@@ -821,10 +820,8 @@ pub fn wake(ask: bool) -> Result<u8, String> {
         match tell(&mut agy, PATIENCE) {
             Ok(ended) if ended.success() => return Ok(0),
             Ok(_) => {}
-            // It may have the line, and the token may be good.
-            Err(bark_client::Unanswered::Silent) => {
-                return Err("`agy` did not answer in time".into());
-            }
+            // On a busy computer it may only have been slow. It may have the line, and the token may be good.
+            Err(Unanswered::Silent) => return Ok(WAKE_NOT_YET),
             Err(_) => return Err("`agy` does not start".into()),
         }
     }
