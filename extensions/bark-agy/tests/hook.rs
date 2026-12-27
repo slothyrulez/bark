@@ -460,7 +460,8 @@ fn it_also_says_what_was_listed_and_not_acknowledged() {
     api.send("web", "one");
     api.send("web", "two");
     let listed = web.inbox();
-    let expected = "bark: 2 listed before, not acknowledged. The tool `inbox` lists them.";
+    let expected = "bark: 2 listed before, not acknowledged. If you do not know them, the tool `inbox` \
+        lists them again.";
     assert_eq!(place.says(&turn()), tells(expected));
     api.send("web", "three");
     let expected =

@@ -5,7 +5,7 @@ use std::io::{IsTerminal as _, Read as _};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bark_client::{Client, Folders, Reply, Request, Unread, went_to};
+use bark_client::{Client, Folders, Reply, Request, Unread, before_prompt, went_to};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -128,8 +128,7 @@ fn line(unread: &Unread) -> Option<String> {
     if unread.listed > 0 {
         parts.push(format!("{} listed before, not acknowledged", unread.listed));
     }
-    let mail = (!parts.is_empty())
-        .then(|| format!("bark: {}. The tool `inbox` lists them.", parts.join(", ")));
+    let mail = before_prompt(&parts, unread.listed);
     // The node says it only once.
     let named = unread.went_to.as_ref().map(went_to);
     let lines: Vec<_> = named.into_iter().chain(mail).collect();
