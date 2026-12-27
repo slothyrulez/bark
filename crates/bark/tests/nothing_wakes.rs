@@ -270,6 +270,35 @@ fn of_sessions_that_nobody_uses_and_of_unknown_programs_it_says_nothing() {
     assert!(sees(&mut api, "Running, sees a message later: db, web."));
 }
 
+/// An editor, or another program that uses Claude, goes on after the answer. The hook that would wake it ends at once there,
+/// but others report, so nobody would hear of it.
+#[test]
+fn of_a_claude_in_an_editor_everybody_hears_at_once_that_nothing_wakes_it() {
+    for entry in ["sdk-ts", "claude-vscode"] {
+        let place = Place::new();
+        let _node = Timed::start(&place);
+        let mut api = without_hooks(&place, "/src/api");
+        assert_eq!(api.name(), "api");
+        let mut web = Server::start_as(entry, &place, "/src/web");
+        web.initialize("2025-11-25");
+        assert_eq!(web.name(), "web");
+        nothing_wakes(&mut api, "web");
+        // This one says only how much is unread.
+        hook(&place, "unread");
+        nothing_wakes(&mut api, "web");
+        let said = api.works("send", json!({"to": "web", "text": "hello"}));
+        assert!(
+            said.starts_with("web: delivered, but nothing wakes that session."),
+            "{said}"
+        );
+        let status = bark(&place, &["status"]);
+        assert!(
+            status.contains("web (Claude Code): running, nothing wakes it"),
+            "{status}"
+        );
+    }
+}
+
 /// A window of pi: this test is pi, and starts bark's server and the one that waits.
 struct Window {
     web: Server,

@@ -29,7 +29,7 @@ starts the extension in the folder that its user is in, which may be a project w
 | `setup` | What bark needs in the agent program, or that nothing is missing. It changes nothing | 0, 3 or 4, or 1 with the reason on stderr: see below |
 | `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
 | `setup --remove` | What it took out, or that there was nothing | 0 or 4, or 1 with the reason on stderr: see below |
-| `wake --ask` | Nothing that bark reads | 0 if it wakes sessions, 3 if it would but its user turned that off, 5 if not yet, anything else if it does not |
+| `wake --ask` | Nothing that bark reads | 0 if it wakes sessions, 3 if it would but its user turned that off, or if what wakes the others does not run in this session, 5 if not yet, anything else if it does not |
 | `wake` | Nothing that bark reads | 0 if the session was told that it has mail, 3 if its user turned that off, 5 if it cannot for now, anything else if it could not |
 
 An extension may have more commands. `bark setup <agent>` starts `bark-<agent> --bark … setup`, with `--write` or `--remove` if
@@ -209,7 +209,8 @@ a session that runs. `bark-codex` does, with `codex queue`, unless its user has 
 
 An agent program that can run something of the extension while its session is idle needs none of this: `bark-pi wait` waits at
 the node as the hook of Claude Code does. Of `bark-pi wake --ask` only a 3 counts: the user of pi has turned waking off, and
-bark says at once that nothing wakes the session, until something waits for its mail again. In Rust, `wait_for_news` of
+bark says at once that nothing wakes the session, until something waits for its mail again. `bark-claude wake --ask` says 3 for
+a session in an editor, where its hook does not wait. In Rust, `wait_for_news` of
 `bark-client` waits, `says_that_it_runs` keeps bark from saying that nothing does, and `Switch` there keeps whether the user
 wants it.
 
