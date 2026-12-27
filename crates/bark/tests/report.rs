@@ -1121,7 +1121,8 @@ fn an_older_node_still_gives_json() {
     let node = std::thread::spawn(move || {
         let unknown = "not a request that this version of bark knows (column 11)";
         let unknown = json!({"failed": unknown});
-        for reply in [&unknown, &status, &unknown, &unknown, &log, &status] {
+        let of_status = [&unknown, &status, &unknown, &unknown, &unknown];
+        for reply in of_status.into_iter().chain([&log, &status]) {
             let (mut client, _) = listener.accept().unwrap();
             let mut request = String::new();
             let mut lines = BufReader::new(client.try_clone().unwrap());
@@ -1161,6 +1162,8 @@ fn status_says_which_agent_program_each_mailbox_has() {
     let mailboxes = |status: &str| -> Vec<String> {
         let lines = status.lines().skip_while(|line| *line != "Mailboxes:");
         let lines = lines.skip(1).take_while(|line| !line.is_empty());
+        // Whether anything wakes them is another question, and the answer to that comes a moment later.
+        let lines = lines.map(|line| line.trim_end_matches(", nothing wakes it"));
         lines.map(str::to_owned).collect()
     };
     let status = works(&place, &["status"]);
