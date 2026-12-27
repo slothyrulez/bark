@@ -74,6 +74,7 @@ claude
 client
 close
 closed
+closing
 cloud
 code
 codex
@@ -401,6 +402,7 @@ stream
 string
 subtract
 such
+switch
 symbolic
 system
 table
@@ -431,6 +433,7 @@ tools
 tracks
 trailing
 transport
+tries
 try
 turn
 turned

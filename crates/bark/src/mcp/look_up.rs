@@ -2,12 +2,12 @@
 
 use bark_node::{
     Client, ClientError, Folders, LOGGED, MessageId, Reason, Reply, Request, SessionName, Status,
-    Step, Track,
+    Step, Track, ago,
 };
 
 use super::Failure;
 use super::tools::{ENDED_HERE, ENDED_THERE};
-use crate::words::{ago, refused};
+use crate::words::refused;
 
 /// Over a connection of its own: the node answers these only on one that has no mailbox. `None` if no
 /// mailbox has this name any more.

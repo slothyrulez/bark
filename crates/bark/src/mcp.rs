@@ -3,18 +3,17 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bark_node::{
     AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
-    Unwoken, unexpected,
+    Unwoken, named_now, unexpected, went_to,
 };
 use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
-use crate::starter;
+use crate::{agents, starter};
 
 mod arrival;
 mod look_up;
@@ -30,9 +29,28 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// program that bark does not know. Empty before the handshake. A later handshake changes nothing.
 type Said = Arc<OnceLock<Option<AgentName>>>;
 
+/// What the agent does not know yet about its mailbox. Not in `Session`, because that is locked while the node
+/// is asked, and an answer that is ready must not wait for the next one.
+#[derive(Clone, Default)]
+struct News(Arc<std::sync::Mutex<Unheard>>);
+
+#[derive(Default)]
+struct Unheard {
+    /// The session moved to the background with it.
+    went_on: bool,
+    /// Its mailbox has another name now, in words for the agent.
+    named: Option<String>,
+}
+
+impl News {
+    fn unheard(&self) -> MutexGuard<'_, Unheard> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    let went_on = Arc::new(AtomicBool::new(false));
+    let news = News::default();
     let said = Said::default();
     let seen = Arc::new(wake::Seen::default());
     let folders = Folders::locate(|name| std::env::var_os(name))?;
@@ -42,7 +60,8 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         folder: starter::folder()?,
         name: None,
         moved: None,
-        went_on: Arc::clone(&went_on),
+        conversation: Conversation::default(),
+        news: news.clone(),
         agent: Arc::clone(&said),
         wake: Arc::clone(&seen),
         used_after: None,
@@ -53,7 +72,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if starter::is_interactive() {
         tokio::spawn(stay(Arc::clone(&session), Arc::clone(&seen)));
     }
-    let served = tools::serve(session, folders, went_on, said, Arc::clone(&seen)).await;
+    let served = tools::serve(session, folders, news, said, Arc::clone(&seen)).await;
     seen.end().await;
     served
 }
@@ -157,6 +176,17 @@ enum Failure {
     Moved { to: SessionName, asked: bool },
 }
 
+/// Which conversation the session goes on with, for a program whose calls say that.
+#[derive(Default)]
+struct Conversation {
+    /// By its last call.
+    now: Option<String>,
+    /// What the node heard last. When it was started again it hears that first, to give the same mailbox back.
+    heard: Option<String>,
+    /// The node has to hear it over this connection.
+    is_new: bool,
+}
+
 struct Session {
     folders: Folders,
     program: PathBuf,
@@ -166,9 +196,8 @@ struct Session {
     name: Option<SessionName>,
     /// It came back to another mailbox, and the agent does not know yet.
     moved: Option<SessionName>,
-    /// It moved to the background, and the agent does not know yet. Shared, because `Session` is locked while
-    /// the node is asked, and an answer that is ready must not wait for the next one.
-    went_on: Arc<AtomicBool>,
+    conversation: Conversation,
+    news: News,
     /// Shared, because the handshake does not wait for `Session` either.
     agent: Said,
     /// Hears when the session has got a mailbox.
@@ -179,6 +208,15 @@ struct Session {
 }
 
 impl Session {
+    /// Its call says that it is from this conversation. It may change while the session runs.
+    fn is_in(&mut self, conversation: String) {
+        let conversation = Some(conversation);
+        if self.conversation.now != conversation {
+            self.conversation.now = conversation;
+            self.conversation.is_new = true;
+        }
+    }
+
     /// For the agent.
     async fn call(
         &mut self,
@@ -210,11 +248,15 @@ impl Session {
                 self.client = Some(client);
                 return Err(Failure::Cancelled);
             }
-            match self.ask_over(client, request).await {
-                Ok(reply) => return known(reply, asked),
-                // It would say the same again.
-                Err(error @ ClientError::OtherVersion) => return Err(failed(error, !reads)),
-                Err(_) => asked = !reads,
+            match self.names(client).await {
+                Ok(client) => match self.ask_over(client, request).await {
+                    Ok(reply) => return known(reply, asked),
+                    // It would say the same again.
+                    Err(error @ ClientError::OtherVersion) => return Err(failed(error, !reads)),
+                    Err(_) => asked = !reads,
+                },
+                Err(error @ ClientError::OtherVersion) => return Err(failed(error, false)),
+                Err(_) => {}
             }
         }
         let before = self.name.clone();
@@ -230,15 +272,40 @@ impl Session {
         if let Some(before) = before
             && before != name
             && !renamed
-            && !is_back(&mut client).await
         {
-            self.client = Some(client);
-            return Err(Failure::Moved { to: name, asked });
+            if !is_back(&mut client).await {
+                self.client = Some(client);
+                return Err(Failure::Moved { to: name, asked });
+            }
+            // A hook would have told the agent, but the node may have stopped before that.
+            self.news.unheard().named = Some(named_now(&name));
         }
+        let named = self.names(client).await;
+        let client = named.map_err(|error| failed(error, asked))?;
         match self.ask_over(client, request).await {
             Ok(reply) => known(reply, asked),
             Err(error) => Err(failed(error, !reads)),
         }
+    }
+
+    /// Before a request the node hears from which conversation it comes, if it has not yet. That may have another
+    /// mailbox, and what is asked is meant for that one.
+    async fn names(&mut self, mut client: Client) -> Result<Client, ClientError> {
+        if !self.conversation.is_new {
+            return Ok(client);
+        }
+        let Some(conversation) = self.conversation.now.clone() else {
+            return Ok(client);
+        };
+        let asked = Request::Conversation(conversation.clone());
+        // An older node says that it does not know this, and the session stays where it is.
+        if let Reply::Entered(name) = client.ask(&asked).await? {
+            self.name = Some(name.clone());
+            self.news.unheard().named = Some(went_to(&name));
+        }
+        self.conversation.heard = Some(conversation);
+        self.conversation.is_new = false;
+        Ok(client)
     }
 
     /// Goes on with this connection, unless it is lost.
@@ -283,18 +350,23 @@ impl Session {
             .await
             .ok()
             .flatten();
+        // If the handshake comes later, `says` tells this node.
+        let agent = self.agent.get().cloned().flatten();
+        let Conversation { now, heard, .. } = &self.conversation;
+        let first = heard.as_ref().or(now.as_ref()).cloned();
+        self.conversation.is_new = true;
         let enter = Request::Enter {
             folder: self.folder.clone().into(),
             before: self.name.clone(),
-            conversation: starter::conversation(),
+            conversation: first.or_else(starter::conversation),
             window,
-            // If the handshake comes later, `says` tells this node.
-            agent: self.agent.get().cloned().flatten(),
+            shares_parent: agent.as_ref().is_some_and(agents::shares_parent),
+            agent,
         };
         let name = match client.ask(&enter).await? {
             Reply::Entered(name) => name,
             Reply::WentOn(name) => {
-                self.went_on.store(true, Ordering::Relaxed);
+                self.news.unheard().went_on = true;
                 name
             }
             other => return Err(unexpected(other)),

@@ -220,8 +220,8 @@ async fn a_window_that_is_used_again_takes_nothing_back() {
     assert_eq!(old.name(), "web");
 }
 
-/// A default name is free for others as soon as its session ends. So the one in the background may come back
-/// without a mailbox, and what is in the window by then belongs to somebody else.
+/// Another session may take over the name and the mail of one that has ended. So the one in the background may
+/// come back without a mailbox, and what is in the window by then belongs to somebody else.
 #[tokio::test]
 async fn a_session_that_lost_its_mailbox_does_not_get_a_later_one_of_its_window() {
     for name in [None, Some("review")] {
@@ -238,14 +238,15 @@ async fn a_session_that_lost_its_mailbox_does_not_get_a_later_one_of_its_window(
         }
         new.end();
         let mut other = terminal(&place, &claude, "/src/web");
-        assert_eq!(other.name(), "web");
+        other.works("rename", json!({"name": "web"}));
         let mut new = background_apart(&place, &claude, "/src/web");
-        assert_eq!(new.name(), "web-3", "{name:?}");
+        let own = new.name();
+        assert!(own.starts_with("web-") && own != "web-2", "{own}, {name:?}");
         assert_eq!(old.name(), name.unwrap_or("web-2"));
     }
 }
 
-/// Here the window itself takes the free name.
+/// Here the window itself takes over that name.
 #[tokio::test]
 async fn a_session_does_not_take_its_old_name_back_from_its_window() {
     let (place, claude) = (Place::new(), Claude::new());
@@ -255,9 +256,10 @@ async fn a_session_does_not_take_its_old_name_back_from_its_window() {
     let mut new = background_apart(&place, &claude, "/src/web");
     assert_eq!(new.name(), "web");
     new.end();
-    assert_eq!(old.name(), "web");
+    old.fails("who", json!({}));
+    old.works("rename", json!({"name": "web"}));
     let mut new = background_apart(&place, &claude, "/src/web");
-    assert_eq!(new.name(), "web-2");
+    assert_ne!(new.name(), "web");
     assert_eq!(old.name(), "web");
 }
 
@@ -271,10 +273,11 @@ async fn a_session_that_bark_knows_already_gets_nothing_of_its_window() {
     assert_eq!(new.name(), "web-2");
     new.end();
     let mut other = terminal(&place, &claude, "/src/web");
-    assert_eq!(other.name(), "web-2");
+    other.works("rename", json!({"name": "web-2"}));
     claude.write(process_of(&place, "web").await, json!({}));
     let mut new = background_apart(&place, &claude, "/src/web");
-    assert_eq!(new.name(), "web-3");
+    let own = new.name();
+    assert!(own != "web" && own != "web-2", "{own}");
     assert_eq!(old.name(), "web");
 }
 

@@ -14,7 +14,7 @@ use tempfile::TempDir;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-pi");
 const SCRIPT: &str = include_str!("../src/bark.js");
-const NONE: &str = "File: missing\nServer in the settings: none\n";
+const NONE: &str = "File: missing\nServer in the settings: none\nWaking: off\n";
 
 struct User {
     root: TempDir,
@@ -143,12 +143,13 @@ fn it_says_how_the_file_of_bark_stands() {
         (String::new(), "another file has the name"),
     ] {
         fs::write(user.file(), text).unwrap();
-        let expected = format!("agent: 1.11.0\nFile: {stands}\nServer in the settings: none\n");
+        let expected =
+            format!("agent: 1.11.0\nFile: {stands}\nServer in the settings: none\nWaking: off\n");
         assert_eq!(user.state(), expected);
     }
     fs::remove_file(user.file()).unwrap();
     make_pipe(&user.file());
-    let expected = "agent: 1.11.0\nFile: another file has the name\nServer in the settings: none\n";
+    let expected = "agent: 1.11.0\nFile: another file has the name\nServer in the settings: none\nWaking: off\n";
     assert_eq!(user.state(), expected);
 }
 
@@ -190,12 +191,15 @@ fn it_says_what_the_settings_have_beside_the_file() {
         ),
     ] {
         fs::write(user.servers(), text).unwrap();
-        let expected = format!("agent: 1.11.0\nFile: missing\nServer in the settings: {stands}\n");
+        let expected = format!(
+            "agent: 1.11.0\nFile: missing\nServer in the settings: {stands}\nWaking: off\n"
+        );
         assert_eq!(user.state(), expected);
     }
     fs::remove_file(user.servers()).unwrap();
     make_pipe(&user.servers());
-    let expected = "agent: 1.11.0\nFile: missing\nServer in the settings: not understood\n";
+    let expected =
+        "agent: 1.11.0\nFile: missing\nServer in the settings: not understood\nWaking: off\n";
     assert_eq!(user.state(), expected);
 }
 
@@ -243,8 +247,9 @@ fn it_says_when_pi_does_not_load_the_file() {
                 true => fs::write(user.file(), &script).unwrap(),
                 false => fs::remove_file(user.file()).unwrap(),
             }
-            let expected =
-                format!("agent: 1.11.0\nFile: {stands}{how}\nServer in the settings: none\n");
+            let expected = format!(
+                "agent: 1.11.0\nFile: {stands}{how}\nServer in the settings: none\nWaking: off\n"
+            );
             assert_eq!(user.state(), expected, "{file}");
         }
         fs::remove_file(path).unwrap();
@@ -257,7 +262,8 @@ fn it_looks_where_pi_keeps_its_files() {
     fs::create_dir(user.path("other")).unwrap();
     fs::write(user.path("other/mcp.json"), "zebra").unwrap();
     let state = |place: &str| said(user.command().env("PI_CODING_AGENT_DIR", place));
-    let other = "agent: 1.11.0\nFile: missing\nServer in the settings: not understood\n";
+    let other =
+        "agent: 1.11.0\nFile: missing\nServer in the settings: not understood\nWaking: off\n";
     assert_eq!(state(&user.text("other")), other);
     assert_eq!(state("~/other"), other);
     let lost = "agent: 1.11.0\nSettings: not found\n";
@@ -280,6 +286,25 @@ fn without_a_name_for_bark_it_takes_the_one_beside_it() {
         .env_clear()
         .env("HOME", user.root.path());
     command.env("PATH", user.path("bin"));
-    let expected = "agent: 1.11.0\nFile: starts this bark\nServer in the settings: none\n";
+    let expected =
+        "agent: 1.11.0\nFile: starts this bark\nServer in the settings: none\nWaking: off\n";
     assert_eq!(said(&mut command), expected);
+}
+
+#[test]
+fn it_says_whether_bark_wakes_a_window() {
+    let user = User::new();
+    let switch = user.path(".pi/agent/bark.toml");
+    for (text, stands) in [
+        ("wake = true\n", "on"),
+        ("wake = false\n", "off"),
+        ("", "not understood"),
+        ("wake = true\nzebra = 1\n", "not understood"),
+        ("zebra", "not understood"),
+    ] {
+        fs::write(&switch, text).unwrap();
+        let state = user.state();
+        assert!(state.ends_with(&format!("\nWaking: {stands}\n")), "{state}");
+        assert!(!state.contains("zebra"), "{state}");
+    }
 }

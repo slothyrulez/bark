@@ -322,6 +322,8 @@ async fn a_text_that_was_deleted_is_not_in_an_older_part_of_the_log() {
     let (folder, path) = folder();
     let mut store = Store::open(&path, &key()).await.unwrap();
     let (gone, waits) = (message("gone"), message("waits"));
+    // The next one has nothing to do but to empty the log.
+    store.sweep().await.unwrap();
     store.queue(from_ref(&gone), EXPIRY_MAX).await.unwrap();
     store.accepted(&here(), gone.message().id).await.unwrap();
     store.sweep().await.unwrap();

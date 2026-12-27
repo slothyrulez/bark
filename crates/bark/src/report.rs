@@ -8,15 +8,15 @@ use std::time::Duration;
 
 use bark_node::{
     Client, ClientError, Folders, History, LinkState, Load, Machine, MachineKey, MessageId,
-    NOT_KNOWN, Presence, Queue, Reply, Request, SessionName, Status, Step, Track, VERSION, shown,
-    unexpected,
+    NOT_KNOWN, Presence, Queue, Reply, Request, SessionName, Status, Step, Track, VERSION, ago,
+    shown, unexpected,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use tokio::time::timeout;
 
 use crate::agents;
-use crate::words::{ago, refused};
+use crate::words::refused;
 
 /// How long to wait for the node.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -26,7 +26,16 @@ pub type Done = Result<ExitCode, Box<dyn std::error::Error>>;
 pub fn status() -> Done {
     match ask(&Request::Status)? {
         Reply::Status(status) => {
-            print(&(node() + &now(&status, &unwoken()) + &crate::setup::missing()))
+            let node = node();
+            let mut ended = Vec::new();
+            if status.mailboxes.iter().any(|(_, is)| *is == Presence::Away)
+                // An older node does not know the question.
+                && let Ok(Some(Reply::Ended { sessions, .. })) =
+                    ask_if_running(&Request::Ended(Vec::new()))
+            {
+                ended = sessions;
+            }
+            print(&(node + &now(&status, &ended, &unwoken()) + &crate::setup::missing()))
         }
         other => Err(unexpected(other).into()),
     }
@@ -224,7 +233,7 @@ pub fn link(status: &Status) -> Option<String> {
     })
 }
 
-fn now(status: &Status, unwoken: &[SessionName]) -> String {
+fn now(status: &Status, ended: &[SessionName], unwoken: &[SessionName]) -> String {
     let own = &status.machine;
     let mut lines = vec![format!("Machine: {own}")];
     lines.extend(link(status));
@@ -244,7 +253,7 @@ fn now(status: &Status, unwoken: &[SessionName]) -> String {
         [] => lines.push("Mailboxes: none".into()),
         mailboxes => {
             lines.push("Mailboxes:".into());
-            lines.extend(mailboxes.iter().map(|it| mailbox(it, unwoken)));
+            lines.extend(mailboxes.iter().map(|it| mailbox(it, ended, unwoken)));
         }
     }
     lines.push(String::new());
@@ -322,9 +331,14 @@ fn steps(steps: usize, since: Option<i64>) -> String {
     }
 }
 
-fn mailbox((load, presence): &(Load, Presence), unwoken: &[SessionName]) -> String {
+fn mailbox(
+    (load, presence): &(Load, Presence),
+    ended: &[SessionName],
+    unwoken: &[SessionName],
+) -> String {
     let presence = match presence {
-        Presence::Away => "not running",
+        Presence::Away if ended.contains(&load.name) => "closed",
+        Presence::Away => "not connected",
         Presence::Running if unwoken.contains(&load.name) => "running, nothing wakes it",
         Presence::Running => "running",
         Presence::Listening => "a message wakes it",

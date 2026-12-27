@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use turso::Row;
 
 use crate::mailbox::State;
-use crate::names::resolve;
 use crate::values::{from_word, parsed, size, word};
 use crate::{Store, StoreError};
 
@@ -52,7 +51,7 @@ impl Store {
                 Some((_, Step::Acked | Step::Expired | Step::Refused(_)))
             );
             if track.to_mailbox.is_none() && track.to_machine == *own && !has_ended {
-                track.to_mailbox = resolve(&self.connection, now, &track.to).await?;
+                track.to_mailbox = self.goes_to(&track.to, own, track.in_reply_to).await?;
             }
             tracks.push(track);
         }

@@ -29,12 +29,14 @@ wait.
 - A message wakes an idle session of Codex. Each time is a turn on your account, and you can turn that off
 - A session has the name that you give it in Claude Code, and keeps its mailbox when you move it to the background with the left
   arrow, or when bark starts again
+- A mailbox is that of one session. A new session in the same folder no longer gets the mail of a closed one, and an empty mailbox
+  closes by itself
 - A message to everybody reaches all paired machines. One that is in no hurry wakes nobody. And an agent can ask what became of
   a message that it sent
 - bark says when nothing can wake a session: to you, and to whoever writes to it. And an agent sees with an answer how its question
   began
 - On Linux, bark can run as a service: then messages arrive before you open an agent
-- A computer that is only slow is not taken for a broken bark any more
+- bark is quicker on a slow or busy disk, and a computer that is only slow is not taken for a broken bark any more
 - GitHub builds the archives and signs from which commit they are. You can [check that](docs/install.md#a-ready-made-bark)
 
 **All of it:**
@@ -49,6 +51,24 @@ wait.
   as before. So does `bark setup claude --write`, with the name. `bark setup --remove` takes bark out of all of them, and
   ends with 1 if it is still in one, also in one whose program is gone. `bark status` names an agent program that setup has
   something to add in, such as one that you installed later
+- **A new session no longer gets the mail of a closed one.** Before, it took the oldest free mailbox of its folder, with all
+  that waited there. Now a mailbox waits for its own session: the one that goes on with the same conversation, also with one from
+  before a `/clear`. A new session gets a new mailbox, so there are more names such as `web-2`. With `rename`, a new session can
+  still take over the name and the mail of a closed one. After `claude --continue`, and after `/resume` in a running session, the
+  session goes to the mailbox of that conversation. Codex, Antigravity and pi are recognised by their conversation too, and in
+  Codex a new conversation in the same window gets a mailbox of its own. No Codex session gets a mailbox from before this update by itself,
+  because nothing says whose it was: `rename` to its name takes it over, with its mail. For programs that do not name their
+  conversation, the next session of the same program gets the mailbox, as before
+- **A window keeps its mailbox when its agent program starts bark's server again**, also one with a chosen name
+- **An empty mailbox closes a minute after its session has ended**, and its name is free again. `who` shows only sessions that run,
+  and closed ones for which something still waits. Whoever goes on with the conversation gets the mailbox back. A message to a
+  closed session says that it is closed, and waits. If its mailbox is closed too, the message opens it again for up to 7 days
+  after the session has ended. After that nothing is sent, and the answer says when that was. `who`, `bark status`
+  and `bark test` say "closed" only of a session that has ended, and "not connected" of others that they called "not running"
+- **An answer goes to the session that asked**, also if its mailbox was renamed long ago and another session has the old name.
+  Before, the name decided alone. The machine that asked needs this version for it
+- **A mailbox no longer counts as in use after a restart of the computer** because another process has the number of the old one.
+  That holds for mailboxes that a session has used since the update
 - **`bark-codex`, a program of its own, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
   `--remove` takes it out again. It comes with the installer and `make install`
 - **bark wakes an idle Codex session.** `bark setup codex --write` turns that on. Each time is a turn on your Codex account: the
@@ -62,7 +82,9 @@ wait.
 - **`bark-pi`, a program of its own, puts bark into pi.** `bark setup pi --write` writes one file that pi loads by itself, and
   `--remove` takes it out again. With it, a session of pi that you go on with gets its mailbox back, and a window has one from its
   start on. If you wrote bark into pi's `mcp.json`, setup has pi take that entry out: it would come before the file. It comes with
-  the installer and `make install`. bark does not wake a window of pi yet
+  the installer and `make install`
+- **bark wakes an idle window of pi**, as a session of Codex. `bark setup pi --write` turns that on, and each time is a turn on your
+  account: the plan says so. `bark-pi setup --write --no-wake` turns it off at once, and it stays off when setup runs again
 - **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
   `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex, Antigravity or pi gives
   itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of
@@ -83,7 +105,7 @@ wait.
   file alone
 - **bark says when nothing can wake a session.** `send` tells the sender at once, `who` tells the others, and in Claude Code the
   session itself, and `bark status`, `bark report` and `bark test` tell you: a session of Claude Code in which no hook of bark has
-  reported for a minute, or one whose agent program bark does not wake.
+  reported for a minute, or one whose agent program bark does not wake. In pi, bark says it at once when you turned waking off.
   [Nothing wakes my session](docs/troubleshooting.md#nothing-wakes-my-session) says why that can be and what to do. Of a session of
   Claude Code that was open before the update it says nothing: start that one again
 - **A message can be in no hurry.** With `no_hurry`, `send` wakes nobody: the other session sees the message at its user's next
@@ -95,6 +117,8 @@ wait.
   ended. It wakes nobody. Of a message to another machine, bark does not know whether it was listed, and says so
 - **`inbox` shows with an answer how the question began**, as `your_message`: the first 80 characters of what the session sent.
   The tools of the session keep them for its last 100 messages, and only in memory
+- **`inbox` tells an agent how to answer**: with `send` and `in_reply_to`, because the other session does not see what it writes to
+  its user. Some models answered only there, and whoever had asked heard nothing
 - **An agent hears that its mailbox may be older than its conversation**, as after `/clear`. It said that it had never sent what
   somebody answered
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
@@ -120,15 +144,16 @@ wait.
   message still goes to all or to nobody, because it also ends the question
 - **A message to everybody reaches the sessions on all paired machines.** `send` to `*` was for one machine only. It still wakes
   nobody, and says which machines it did not reach
+- **bark is quicker on a slow or busy disk.** A message between two sessions of one machine waited for the disk five times before
+  `send` answered, an answer to one six times, and an `ack` three times. Now each of them waits once, or twice
+  if it is the first after some minutes. And the node no longer writes every five minutes when there is nothing to tidy up. That a
+  session is open it notes once an hour
 - **A message to everybody never comes back as a notice.** If you ended a pairing, its sender got one for each session of that
   machine. A message to a name still gives one when it is refused or nobody acknowledges it in time
 - **bark starts in agents that hide `XDG_RUNTIME_DIR` from it**, such as Codex. It did not start there, and Codex did not say so
 - **A session is called what you call it in Claude Code**, with `/rename` or `claude --name`. Other sessions see that name at the
   next prompt, also on paired machines. A name that it chose with bark's `rename` stays, and names that Claude Code makes up
   itself are not used
-- **A mailbox with a chosen name waits for its own session.** A new session in the same folder could take the mailbox of a closed
-  one, with its name and its mail. Now it does so only if the name is the default one, such as `web-2`, or if it takes the same
-  name with `rename`. A mailbox that was closed before this update cannot be taken over like that
 - **A session that you move to the background with the left arrow keeps its name and its mail.** It goes on in another process and
   got another mailbox there, while its mail stayed with the old terminal. The agent hears that it moved. After `/background` it still
   has to take its old name with `rename`. So does a session that you moved before this update, once its old terminal is closed
