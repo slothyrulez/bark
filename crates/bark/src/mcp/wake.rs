@@ -182,23 +182,30 @@ impl Seen {
 
 /// For as long as the server runs: has the extension wake the session, and tells the node when that is over.
 async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
-    wakes_while_it_can(&seen, &session, &agent).await;
-    // Of a session that hooks wake, this one knows nothing.
-    if agents::hooks(&agent) {
+    let is_off = wakes_while_it_can(&seen, &session, &agent).await;
+    // Of a session that hooks wake, this one knows only that its user turned that off.
+    if agents::hooks(&agent) && !is_off {
         return;
     }
     while !seen.ending.load(Ordering::Relaxed) {
         let mut entered = seen.enters();
         let mut node = watch(&session).await;
-        nothing_wakes(&mut node, Unwoken::Extension, &mut entered).await;
+        if nothing_wakes(&mut node, Unwoken::Extension, &mut entered).await {
+            // Something waits for mail now: its user has turned waking on again.
+            return;
+        }
         node.closed().await;
         sleep(AGAIN).await;
     }
 }
 
 /// Until the extension does not wake, or says that waking is turned off, or it is not certain any more which
-/// conversation this is.
-async fn wakes_while_it_can(seen: &Arc<Seen>, session: &Arc<Mutex<Session>>, agent: &AgentName) {
+/// conversation this is. `true` when it was asked whether it would, and said that its user turned that off.
+async fn wakes_while_it_can(
+    seen: &Arc<Seen>,
+    session: &Arc<Mutex<Session>>,
+    agent: &AgentName,
+) -> bool {
     let mut called = seen.called.subscribe();
     let mut minds_signals = false;
     loop {
@@ -208,16 +215,17 @@ async fn wakes_while_it_can(seen: &Arc<Seen>, session: &Arc<Mutex<Session>>, age
         let after = match would {
             Some(Woke::Yes) => {
                 if !minds_signals && ends_on_signals(seen).is_err() {
-                    return;
+                    return false;
                 }
                 minds_signals = true;
                 wakes(seen, session, agent).await
             }
+            Some(Woke::Off) => return true,
             Some(woke) => woke,
-            None => return,
+            None => return false,
         };
         if after != Woke::NotYet {
-            return;
+            return false;
         }
         // What the extension needs comes from the session, and one that calls nothing does nothing. Any call since
         // it was asked counts, so after a `wake` there mostly was one.
