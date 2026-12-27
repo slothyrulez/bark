@@ -560,7 +560,11 @@ const is_over = async () => {
   await turn(ctx);
   await until("the word again", () => gave_up() === 2);
   await pause(1_000);
-  same([sent.length, gave_up()], [turns, 2]);
+  // An extension that sends a prompt is nobody.
+  does.input({ type: "input", source: "extension" }, ctx);
+  await turn(ctx);
+  await until("the word once more", () => gave_up() === 3);
+  same([sent.length, gave_up()], [turns, 3]);
 };
 is("session_start", ctx);
 await costs();
@@ -574,14 +578,61 @@ await costs();
 await costs();
 await costs();
 await is_over();
-// Another session begins anew.
+// A prompt of the user begins anew: somebody is there. It costs three more turns and no more.
+does.input({ type: "input", source: "interactive" }, ctx);
+idle = false;
+await is("agent_start", ctx);
+idle = true;
+begun = 0;
+is("agent_settled", ctx);
+await costs();
+await costs();
+await costs();
+await until("the word after that", () => gave_up() === 4);
+await pause(1_000);
+same(sent.length, turns);
+// And another session.
 is("session_shutdown", ctx);
 is("session_start", ctx);
 await until("a turn", () => sent.length === turns + 1);
 is("session_shutdown", ctx);
-same(gave_up(), 2);
+same(gave_up(), 4);
 "#;
     Pi::with(loses).runs(does, "");
+}
+
+/// A slow node hears the third word only when a short turn is over, and bark has given up meanwhile. Then bark knows after
+/// all that pi had the line, so something waits for new mail again.
+#[test]
+fn a_word_that_bark_hears_late_ends_the_giving_up() {
+    if !has_node() {
+        return;
+    }
+    let slow = r#"#!/bin/sh
+case "$*" in *--gave-up*) echo "gave up" >> "$LOG" ;; *) echo start >> "$LOG"; echo 'bark: a line' ;; esac
+while read -r word; do :; done
+case "$*" in *--gave-up*) exit 1 ;; esac
+[ "$(grep -c start "$LOG")" = 3 ] || { echo end >> "$LOG"; exit 1; }
+sleep 1
+echo heard >> "$LOG"
+"#;
+    let does = r#"
+const ctx = session("an-id", "tui");
+const count = (what) => log().filter((it) => it === what).length;
+is("session_start", ctx);
+for (const turns of [1, 2, 3]) {
+  await until(`turn ${turns}`, () => sent.length === turns);
+  await is("agent_start", ctx);
+  if (turns < 3) await until("the end", () => count("end") === turns);
+  idle = true;
+  await is("agent_settled", ctx);
+}
+await until("the word", () => count("gave up") === 1);
+await until("the node", () => count("heard") === 1);
+await until("one that waits", () => count("start") === 4);
+is("session_shutdown", ctx);
+"#;
+    Pi::with(slow).runs(does, "");
 }
 
 /// pi may need a moment between the start of the session and the prompt that it was started with. So nobody waits

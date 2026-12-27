@@ -617,7 +617,7 @@ file has started it and no turn came of it, the next one comes after a minute. S
 line: then the same line comes once more. It ends with 0 only when the node has heard that.
 
 - `--gave-up` is for after three such lines in a row. It waits for no mail, and tells the node that nothing wakes the window any
-  more, for as long as that is idle. A new session or `/reload` begins anew
+  more, for as long as that is idle. A prompt of the user, a new session or `/reload` begins anew
 
 `bark-pi --version` says which one this is.
 

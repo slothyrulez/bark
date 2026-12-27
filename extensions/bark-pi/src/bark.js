@@ -86,8 +86,13 @@ export default function (pi) {
       });
       const ended = (code) => {
         // Only when bark knows it. The window may be in a turn by then.
+        const gaveUp = unsure >= MOST;
         if (code === 0) unsure = 0;
-        if (own !== waiter) return;
+        if (own !== waiter) {
+          // A slow node says so late, when the one that runs now tells it already that bark gave up.
+          if (code === 0 && gaveUp && waiter) wait();
+          return;
+        }
         if (code === OFF) end();
         else later();
       };
@@ -147,8 +152,10 @@ export default function (pi) {
     end();
     timer = setTimeout(wait, FIRST);
   });
-  pi.on("input", (_event, now) => {
+  pi.on("input", (event, now) => {
     if (now.isIdle()) typed = Date.now();
+    // Somebody is there, so three more turns are worth it. An extension that sends a prompt is nobody.
+    if (event.source === "interactive" && unsure >= MOST) unsure = 0;
   });
   // While it works nobody waits: what comes then is told when the turn has ended.
   pi.on("agent_start", () => {

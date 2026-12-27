@@ -30,7 +30,8 @@ waking is on again and the window waits: after `/reload`, or when its next turn 
 has not reported for a minute, for example because `bark-pi` is not there any more: `bark setup pi` says what is missing.
 
 And it says so when it has given up: three times in a row it woke the window, and the node did not hear that pi had the line. Each time
-would cost a turn. `/new` or `/reload` begins anew. The log of the node, which `bark status` names, may say what is wrong.
+would cost a turn. New mail does not wake it then either. A prompt that you send there begins anew, and so does `/new` or
+`/reload`. The log of the node, which `bark status` names, may say what is wrong.
 
 **In any other agent program**, the extension for it wakes a session. bark says this when there is no extension, when it does
 not wake sessions, or when you turned that off: as soon as the session has called a tool of bark for the first time.
