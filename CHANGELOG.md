@@ -31,6 +31,7 @@ wait.
   a message that it sent
 - On Linux, bark can run as a service: then messages arrive before you open an agent
 - A computer that is only slow is not taken for a broken bark any more
+- GitHub builds the archives and signs from which commit they are. You can [check that](docs/install.md#a-ready-made-bark)
 
 **All of it:**
 
