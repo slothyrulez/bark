@@ -29,6 +29,10 @@ The mark goes away by itself as soon as a hook reports.
 waking is on again and the window waits: after `/reload`, or when its next turn has ended. bark also says it when that something
 has not reported for a minute, for example because `bark-pi` is not there any more: `bark setup pi` says what is missing.
 
+bark also stops waking a window of pi after three turns in a row for which it got no word that pi has the line, because each one costs
+a turn. New mail does not wake the window then either. A prompt that you send there begins anew, and so does `/new` or `/reload`.
+bark does not say so by itself: `who` and `bark status` show the window as `running`.
+
 **In any other agent program**, the extension for it wakes a session. bark says this when there is no extension, when it does
 not wake sessions, or when you turned that off: as soon as the session has called a tool of bark for the first time.
 

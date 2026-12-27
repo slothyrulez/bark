@@ -611,9 +611,15 @@ Waits for mail for one idle window of pi. bark's file in pi starts it; you do no
 - `--bark PATH` names the bark that it starts as the node, if none runs
 
 When there is mail it prints one line: from which sessions, and nothing of a message. The mail counts as told only once pi has the
-line, which bark's file says by writing `taken` to its input. It ends when that input closes, so also when pi is killed. While pi
-works it does not run, but for once: when pi was started with a prompt, it tells the node that it is there, and ends. When bark's
-file has started it and no turn came of it, the next one comes after a minute. `bark-pi --version` says which one this is.
+line, which bark's file says by writing `taken` to its input. Before that it ends when the input closes, so also when pi is killed.
+After it, it waits up to a minute for the node to say that it knows, and no longer than pi runs.
+
+It ends with 0 when the node knows that pi has the line. With 1 it does not: nobody was told, or the word was lost, and the next one
+prints the same mail again. After three such words in a row bark's file starts no more of them, until the user sends a prompt, or
+after `/new` or `/reload`.
+
+While pi works, none waits for mail. When pi was started with a prompt, one tells the node that it is there, and ends. When bark's
+file has started one and no turn came of it, the next one comes after a minute. `bark-pi --version` says which one this is.
 
 ### `bark-pi wake`
 

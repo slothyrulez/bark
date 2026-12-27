@@ -7,27 +7,35 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use bark_client::switch::{Switch, Waking};
-use bark_client::{CALL_INBOX, Folders, News, WAKE_OFF, Waited, says_that_it_runs, wait_for_news};
+use bark_client::{
+    CALL_INBOX, Folders, News, WAKE_OFF, Waited, says_that_it_runs, started_by, wait_for_news,
+};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::timeout;
 
 use crate::setup;
 
-/// How long the node may take to start, and to answer that it has heard.
+/// How long the node may take to start.
 const PATIENCE: Duration = Duration::from_secs(10);
-/// How often it looks whether waking is still on while pi holds the line back.
+/// How long the node may take to answer that it has heard. As long as pi's file pauses when it did not: a word that is late
+/// must not count as lost, and a busy computer can keep the node silent for longer than it takes to start one.
+const HEARS: Duration = Duration::from_secs(60);
+/// How often it looks whether waking is still on while pi holds the line back, and then whether pi is still there.
 const LOOK: Duration = Duration::from_millis(500);
 /// What pi's file writes when pi has the line.
 const TAKEN: &str = "taken";
 
-/// It says one line, when there is mail for the session. It ends with 3 when waking is turned off, and then has told
-/// nobody.
+/// It says one line, when there is mail for the session. It ends with 0 only when pi has the line and the node knows that.
+/// Else the next one says it again, and pi's file counts how often. It ends with 3 when waking is turned off, and then has
+/// told nobody.
 #[tokio::main(flavor = "current_thread")]
 pub async fn wait(
     bark: &Path,
     session: i32,
     conversation: Option<String>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    // Before all else: what pi says meanwhile is there then, also that it has gone.
+    let mut pi = pi();
     let switch = setup::switch()?;
     let folders = Folders::locate(|name| std::env::var_os(name))?;
     // Also when waking is turned off, or a turn has begun already: else bark would tell the user after a minute that
@@ -37,17 +45,16 @@ pub async fn wait(
     if switch.stands() != Waking::On {
         return Ok(WAKE_OFF.into());
     }
-    let mut pi = pi();
     let waited = tokio::select! {
         // When pi has gone already, this need not ask for mail. No mail depends on that: without `heard`, the next one
         // that waits is told of it.
         biased;
-        () = gone(&mut pi) => return Ok(ExitCode::SUCCESS),
+        () = gone(&mut pi) => return Ok(ExitCode::FAILURE),
         waited = wait_for_news(&folders, bark, PATIENCE, session, conversation) => waited,
     };
     let told = match waited {
         Waited::Told(told) => told,
-        Waited::Replaced => return Ok(ExitCode::SUCCESS),
+        Waited::Replaced => return Ok(ExitCode::FAILURE),
         Waited::Orphan => {
             return Err("the session did not start this program, or has ended".into());
         }
@@ -67,11 +74,17 @@ pub async fn wait(
         // pi holds it while the window is busy, and drops it when this ends.
         () = turned_off(&switch) => return Ok(WAKE_OFF.into()),
     };
-    if has_taken {
-        // pi has the line, so a node that hangs must not keep this here. It hears the word when it goes on.
-        let _ = timeout(PATIENCE, told.heard()).await;
-    }
-    Ok(ExitCode::SUCCESS)
+    // pi's file has closed the input by now, as the turn has begun, so that does not tell whether pi is there. A node that
+    // hangs must not keep this here without pi. It hears the word when it goes on.
+    let has_heard = has_taken
+        && tokio::select! {
+            heard = timeout(HEARS, told.heard()) => heard.unwrap_or(false),
+            () = ended(session) => false,
+        };
+    Ok(match has_heard {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    })
 }
 
 /// pi gives it to the model as a line of the user, so it says that it is not.
@@ -103,6 +116,12 @@ fn pi() -> UnboundedReceiver<String> {
 
 async fn gone(pi: &mut UnboundedReceiver<String>) {
     while pi.recv().await.is_some() {}
+}
+
+async fn ended(session: i32) {
+    while started_by(session) {
+        tokio::time::sleep(LOOK).await;
+    }
 }
 
 async fn turned_off(switch: &Switch) {

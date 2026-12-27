@@ -381,7 +381,7 @@ pub enum Reply {
         is_confirmed: bool,
     },
     Unpaired,
-    /// Something in the request is wrong. Nothing was done, and asking again does not help.
+    /// Something in the request is wrong. Nothing was done, and asking again does not help, unless the text says so.
     Rejected(String),
     /// Why it failed. Only an `Ack` may have done a part of it.
     Failed(String),

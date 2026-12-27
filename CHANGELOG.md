@@ -59,7 +59,8 @@ wait.
   Codex a new conversation in the same window gets a mailbox of its own. No Codex session gets a mailbox from before this update by itself,
   because nothing says whose it was: `rename` to its name takes it over, with its mail. For programs that do not name their
   conversation, the next session of the same program gets the mailbox, as before. A mailbox that was closed before this update
-  can be taken over from five minutes after the node has started: until then its session may still come back
+  can be taken over from five minutes after the node has started. Until then its session may still come back, and `rename` says
+  that trying again later helps
 - **A window keeps its mailbox when its agent program starts bark's server again**, also one with a chosen name
 - **An empty mailbox closes a minute after its session has ended**, and its name is free again. `who` shows only sessions that run,
   and closed ones for which something still waits. Whoever goes on with the conversation gets the mailbox back. A message to a
@@ -85,7 +86,9 @@ wait.
   start on. If you wrote bark into pi's `mcp.json`, setup has pi take that entry out: it would come before the file. It comes with
   the installer and `make install`
 - **bark wakes an idle window of pi**, as a session of Codex. `bark setup pi --write` turns that on, and each time is a turn on your
-  account: the plan says so. `bark-pi setup --write --no-wake` turns it off at once, and it stays off when setup runs again
+  account: the plan says so. `bark-pi setup --write --no-wake` turns it off at once, and it stays off when setup runs again. After
+  three turns in a row of which bark did not hear that pi has the line, it does not wake that window any more, also not for new
+  mail, until you send a prompt there. `/new` and `/reload` begin anew too
 - **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
   `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex, Antigravity or pi gives
   itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of
