@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "bark"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bark-node",
  "bark-proto",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "bark-agy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bark-client",
  "bark-testkit",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "bark-claude"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bark-client",
  "bark-testkit",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "bark-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bark-proto",
  "insta",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "bark-codex"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bark-client",
  "bark-testkit",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "bark-link"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bark-proto",
  "bark-testkit",
@@ -349,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "bark-node"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bark-client",
  "bark-link",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "bark-pi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bark-client",
  "bark-testkit",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "bark-proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "bark-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bark-proto",
  "bark-testkit",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "bark-testkit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rustix 1.1.6",
  "tempfile",

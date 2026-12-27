@@ -24,7 +24,7 @@ Shows the paired machines, the mailboxes, and what is on its way. Look here firs
 
 ```
 $ bark status
-Node: bark 0.2.0
+Node: bark 0.3.0
 Machine: 62988d5c…3e92095c
 Link: open at 192.168.1.5:7710
 Paired machines:
@@ -85,7 +85,7 @@ again by themselves, and no message is lost.
 
 ```
 $ bark restart
-The node was restarted. It is bark 0.2.0 (1a2b3c4) now.
+The node was restarted. It is bark 0.3.0 (1a2b3c4) now.
 Link: open at 192.168.1.5:7710
 ```
 
@@ -354,7 +354,8 @@ Runs the node, which keeps and delivers the messages. You do not need it: a sess
 
 ### `bark mcp`
 
-Gives one session its tools. Claude Code starts it. For [other agents](other-agents.md) you name it in their configuration.
+Gives one session its tools. The agent program starts it. `bark setup` adds it to those that it knows. For
+[the others](other-agents.md#add-bark) you name it in their configuration.
 An extension can say [which session it is for](extensions.md#which-session-a-server-is-for).
 
 ### `bark hook`
@@ -639,7 +640,7 @@ Not connected now, messages wait for them: tests@laptop.
 |---|---|
 | Your message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: in Codex it then hears of the message when it is done |
 | Nothing wakes these, they see a message when they call `inbox` | when it looks there, for example because its user asks it to. [Why, and what to do](troubleshooting.md#nothing-wakes-my-session) |
-| Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it, and is not certain of that: at its next prompt, or when it calls `inbox` |
+| Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it, and is not certain of that: at its next prompt, or, [where nothing tells it then](other-agents.md#what-is-different), when it looks into its inbox |
 | Not connected now, messages wait for them | when it is connected again. bark does not say more of a session on another machine. One on this machine runs, and is back soon: the node has just started, for example |
 | Closed, messages wait for them | when somebody goes on with that session. Only those in which something is left: an [empty mailbox](how-it-works.md) closes a minute after its session has ended, and is not shown |
 
@@ -792,7 +793,8 @@ A broadcast wakes nobody. …
 ```
 
 **In no hurry.** For a thank-you or a report. The other session sees it at its user's next prompt, or with the next message that
-wakes it.
+wakes it. Not every agent program tells of mail at a prompt: [where it does not](other-agents.md#what-is-different), the message
+waits until the agent looks into its inbox.
 
 ```
 send {"to": "web", "text": "Thanks, that helped.", "no_hurry": true}

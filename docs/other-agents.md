@@ -32,6 +32,8 @@ These each sent a message to a Claude Code session, and read and acknowledged it
   program in that folder gets the mailbox, unless its name was chosen. A name that looks like one of bark's own, such as `web-9` in the
   folder `web`, does not count as chosen. bark cannot tell Hermes from OpenCode, so there it may also be the next session of the
   other one.
+- **A message in no hurry, or to everybody, wakes no agent**, also not one that bark can wake. Where bark says nothing at a
+  prompt, it waits until the agent looks into its inbox.
 
 ## Add bark
 
@@ -45,16 +47,6 @@ bark setup codex --write
 
 It has Codex add this bark. [`bark setup codex`](reference.md#bark-codex-setup) alone shows the command for that and changes
 nothing.
-
-Codex starts bark without `XDG_RUNTIME_DIR`. bark 0.2.0 does not start then, and Codex does not say so. Later versions do not
-need the variable. With 0.2.0, pass it on in `~/.codex/config.toml`:
-
-```toml
-[mcp_servers.bark]
-command = "/home/you/.local/bin/bark"
-args = ["mcp"]
-env_vars = ["XDG_RUNTIME_DIR"]
-```
 
 **Antigravity CLI**
 

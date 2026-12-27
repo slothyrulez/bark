@@ -84,9 +84,45 @@ An older release has fewer programs. The script leaves those that it does not br
 The node of the old one runs on, and `bark status` says so. `bark restart` stops it and starts the new one, also if it runs as a
 service. The sessions connect again by themselves, and no message is lost.
 
+Then run `bark setup --write`. It renews what bark needs in your agent programs, if that has changed. Sessions that are open go
+on with their old tools until you start them again, or in Claude Code run `/mcp reconnect bark` there.
+
 If it runs as a service and you moved bark, run `bark service --write` first.
 
 Update all paired machines together if the release says that the link has changed.
+
+## The way back
+
+An older bark does not open the database of a newer one. So make a copy before you update, on all paired machines. Close all
+sessions first, because an open one starts the node again. With the place of your bark, if it is another one:
+
+```
+pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
+mkdir -m 700 ~/bark-before
+cp -a ~/.config/bark ~/bark-before/config
+cp -a ~/.local/share/bark ~/bark-before/data
+cp ~/.local/bin/bark ~/bark-before/bark
+```
+
+Your keys are in it: keep it to yourself, and delete it when you do not need it any more.
+
+To go back, take the new bark out of your agent programs, and out of systemd if it runs as a service: `bark setup --remove`,
+`bark service --remove`. Then close all sessions, and on all paired machines:
+
+```
+pkill -u "$USER" -fx "$HOME/.local/bin/bark node --background"
+mkdir -m 700 ~/bark-after
+mv ~/.config/bark ~/bark-after/config
+mv ~/.local/share/bark ~/bark-after/data
+mv ~/.local/bin/bark ~/.local/bin/bark-* ~/bark-after/
+cp -a ~/bark-before/config ~/.config/bark
+cp -a ~/bark-before/data ~/.local/share/bark
+cp ~/bark-before/bark ~/.local/bin/bark
+bark setup --write
+```
+
+**bark then stands where it stood at the copy.** Messages since then are gone. One that waited for another machine is sent
+again, also if it was answered in the meantime: tell your agents.
 
 ## Remove
 

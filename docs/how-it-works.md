@@ -86,14 +86,15 @@ only shows it from then on. If an agent uses bark from there again, it counts as
 |---|---|
 | `who` | sees its own name and the sessions it can reach |
 | `send` | writes to one session, to several or to all, answers, or passes a message on |
-| `inbox` | lists what waits for it |
+| `inbox` | lists what waits for it, or says what became of a message that it sent |
 | `ack` | says that it has dealt with a message |
 | `rename` | takes a better name than that of the folder, or than the one the session has in Claude Code |
 
 ## How a message wakes an agent
 
-An agent that is done with its turn does nothing until somebody writes to it. So bark leaves a **hook** waiting beside it.
-When a message comes, the hook ends, and Claude Code starts a turn.
+An agent that is done with its turn does nothing until somebody writes to it. So in Claude Code, bark leaves a **hook** waiting
+beside it. When a message comes, the hook ends, and Claude Code starts a turn. Other agent programs are woken in another way, or
+not at all: [Other agents](other-agents.md) says which.
 
 ```mermaid
 sequenceDiagram
@@ -165,7 +166,7 @@ stateDiagram-v2
 - **It lasts:** messages survive when a session, a node or a machine is started again.
 - **For 30 days**, or less if you set `message_ttl`.
 - **In no hurry**, if its sender says so: then it wakes nobody. The other session sees it at its user's next prompt, or with the
-  next message that wakes it. Its sender still hears if it is refused, or if nobody reads it in time.
+  next message that wakes it. Its sender still hears if it is refused, or if nobody acknowledges it in time.
 - **To everybody** is quiet: a message to all sessions, on this machine and on the paired ones, wakes nobody. They see it at
   their next prompt, and its sender is not told if one of them never reads it, or if you end the pairing before. A machine that is
   not connected at that moment does not get it, and the sender hears that at once. If a machine has only just connected, some of its sessions may not be back yet,

@@ -19,7 +19,7 @@ Ubuntu that needs the package `locales`.
 
 **`crates/` is bark, `extensions/` holds programs of their own** for one agent each. An extension uses only `bark-client`, and a test
 checks that. `bark` starts `bark-claude`, which lies next to it, so run bark's tests with `--workspace`. With `-p bark` alone,
-Cargo does not build the other one, or leaves an old one there, and the tests that need it say so.
+Cargo does not build the extensions, or leaves old ones there, and the tests that need them say so.
 
 **Give each working copy its own target folder.** In a shared one, Cargo may run the tests or the `bark` of the other copy.
 
@@ -48,8 +48,9 @@ until its name is there. Whether the text and the examples are still right, only
    files. Then publish it. A published release is locked, and takes no more files.
 
 **Never move a tag, and never make one again on another commit:** whoever has the first one would have another bark of the same
-version. If something is wrong after the tag, make a new version. If only the run failed, start it again. All five files must
-come from one run, because two builds do not give the same bytes.
+version. If something is wrong after the tag, make a new version. If only the run failed, for example because GitHub had no Mac
+free within 15 minutes, start what failed again: `gh run rerun <run> --failed`. The tag stays as it is, and the run keeps the files
+of its other jobs for 5 days. All five files must come from one run, because two builds do not give the same bytes.
 
 **A new decoder gets a fuzz target:**
 

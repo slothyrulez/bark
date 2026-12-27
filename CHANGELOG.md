@@ -8,12 +8,42 @@ wait.
 
 ## Not released yet
 
-**The link between machines changes.** Update all paired machines together. An older bark cannot open the database any more after
-that, so there is no way back to 0.2.0.
+## 0.3.0 — 2026-12-28
 
-- **bark is two programs now**, `bark` and `bark-claude`, the part for Claude Code. The installer and `make install` put both in
-  place. **Update with the `install.sh` of this release:** an older one installs only `bark`, and says nothing. If you copy
-  bark by hand, copy both. What `bark setup` wrote stays as it is
+**The link between machines changes.** To update from 0.2.0, on all paired machines, one right after the other:
+
+1. Run the `install.sh` of this release, with its archive
+2. `bark restart`
+3. `bark setup --write`
+4. Start the sessions of your agents again. Until then they go on with their old tools and hooks. In Claude Code,
+   `/mcp reconnect bark` brings the new tools at once. Do one of the two soon: a message with `no_hurry` closes the inbox to the
+   old ones. They then say `the node is another version of bark: restart it`. It is the session that has to be started again,
+   not the node
+
+0.2.0 cannot open the new database. If you may want to go back, [make a copy](docs/install.md#the-way-back) before the first step.
+
+**In short:**
+
+- Codex, Antigravity and pi can use bark too: `bark setup` finds them and adds it
+- A message wakes an idle window of pi, on your account too, and you can turn that off
+- A message wakes an idle session of Codex. Each time is a turn on your account, and you can turn that off
+- A session has the name that you give it in Claude Code, and keeps its mailbox when you move it to the background with the left
+  arrow, or when bark starts again
+- A mailbox is that of one session. A new session in the same folder no longer gets the mail of a closed one, and an empty mailbox
+  closes by itself
+- A message to everybody reaches all paired machines. One that is in no hurry wakes nobody. And an agent can ask what became of
+  a message that it sent
+- bark says when nothing can wake a session: to you, and to whoever writes to it. And an agent sees with an answer how its question
+  began
+- On Linux, bark can run as a service: then messages arrive before you open an agent
+- bark is quicker on a slow or busy disk, and a computer that is only slow is not taken for a broken bark any more
+- GitHub builds the archives and signs from which commit they are. You can [check that](docs/install.md#a-ready-made-bark)
+
+**All of it:**
+
+- **bark is several programs now**: `bark`, and next to it one for each agent program that has a part of its own, `bark-claude`,
+  `bark-codex`, `bark-agy` and `bark-pi`. The installer and `make install` put all of them in place. **Update with the
+  `install.sh` of this release:** an older one installs only `bark`, and says nothing. If you copy bark by hand, copy all of them
 - **`bark setup` is for every agent program that bark knows and finds**, not only for Claude Code. It shows what each part
   would add, under the name of its agent program if there is more than one, and says in one line where bark is already.
   **`bark setup --write` now asks at a terminal**, once for all of them: `Add bark to Claude Code and Codex? [y/N]`, also
@@ -24,9 +54,9 @@ that, so there is no way back to 0.2.0.
 - **A new session no longer gets the mail of a closed one.** Before, it took the oldest free mailbox of its folder, with all
   that waited there. Now a mailbox waits for its own session: the one that goes on with the same conversation, also with one from
   before a `/clear`. A new session gets a new mailbox, so there are more names such as `web-2`. With `rename`, a new session can
-  still take over the name and the mail of a closed one. After `claude --continue`, and after `/resume` in a running session, the session goes
-  to the mailbox of that conversation. Codex, Antigravity and pi are recognised by their conversation too, and in Codex a new
-  conversation in the same window gets a mailbox of its own. No Codex session gets a mailbox from before this update by itself,
+  still take over the name and the mail of a closed one. After `claude --continue`, and after `/resume` in a running session, the
+  session goes to the mailbox of that conversation. Codex, Antigravity and pi are recognised by their conversation too, and in
+  Codex a new conversation in the same window gets a mailbox of its own. No Codex session gets a mailbox from before this update by itself,
   because nothing says whose it was: `rename` to its name takes it over, with its mail. For programs that do not name their
   conversation, the next session of the same program gets the mailbox, as before. A mailbox that was closed before this update
   can be taken over from five minutes after the node has started: until then its session may still come back
@@ -40,7 +70,7 @@ that, so there is no way back to 0.2.0.
   Before, the name decided alone. The machine that asked needs this version for it
 - **A mailbox no longer counts as in use after a restart of the computer** because another process has the number of the old one.
   That holds for mailboxes that a session has used since the update
-- **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
+- **`bark-codex`, a program of its own, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
   `--remove` takes it out again. It comes with the installer and `make install`
 - **bark wakes an idle Codex session.** `bark setup codex --write` turns that on. Each time is a turn on your Codex account: the
   plan that `bark setup` shows says so. A message then puts one line into the session, always the same, which sends it to its
@@ -88,6 +118,8 @@ that, so there is no way back to 0.2.0.
   ended. It wakes nobody. Of a message to another machine, bark does not know whether it was listed, and says so
 - **`inbox` shows with an answer how the question began**, as `your_message`: the first 80 characters of what the session sent.
   The tools of the session keep them for its last 100 messages, and only in memory
+- **`inbox` tells an agent how to answer**: with `send` and `in_reply_to`, because the other session does not see what it writes to
+  its user. Some models answered only there, and whoever had asked heard nothing
 - **An agent hears that its mailbox may be older than its conversation**, as after `/clear`. It said that it had never sent what
   somebody answered
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
@@ -118,14 +150,11 @@ that, so there is no way back to 0.2.0.
   if it is the first after some minutes. And the node no longer writes every five minutes when there is nothing to tidy up. That a
   session is open it notes once an hour
 - **A message to everybody never comes back as a notice.** If you ended a pairing, its sender got one for each session of that
-  machine. A message to a name still gives one when it is refused or nobody reads it in time
+  machine. A message to a name still gives one when it is refused or nobody acknowledges it in time
 - **bark starts in agents that hide `XDG_RUNTIME_DIR` from it**, such as Codex. It did not start there, and Codex did not say so
 - **A session is called what you call it in Claude Code**, with `/rename` or `claude --name`. Other sessions see that name at the
   next prompt, also on paired machines. A name that it chose with bark's `rename` stays, and names that Claude Code makes up
   itself are not used
-- **A mailbox with a chosen name waits for its own session.** A new session in the same folder could take the mailbox of a closed
-  one, with its name and its mail. Now it does so only if the name is the default one, such as `web-2`, or if it takes the same
-  name with `rename`
 - **A session that you move to the background with the left arrow keeps its name and its mail.** It goes on in another process and
   got another mailbox there, while its mail stayed with the old terminal. The agent hears that it moved. After `/background` it still
   has to take its old name with `rename`. So does a session that you moved before this update, once its old terminal is closed
@@ -136,8 +165,8 @@ that, so there is no way back to 0.2.0.
 - **A session whose mailbox is somebody else's now hears what to do**: what became of the messages, and whether to call the tool
   again
 - **After an update, one message that a session's older tools cannot read no longer hides the others.** The inbox shows those, and
-  says what to do: `/mcp reconnect bark` in that session. This helps from the next update on. **For this update, do that once in each open
-  session,** because the bark they still run cannot do it yet: one message with `no_hurry` closes the whole inbox to them
+  says what to do: `/mcp reconnect bark` in that session. This helps from the next update on. **For this update, start each open
+  session again:** the bark they still run cannot do it yet, and one message with `no_hurry` closes the whole inbox to them
 - **`bark status` names a paired machine by its label** in the list of what is queued, as everywhere else. It showed the long key
 - **`bark service --write` no longer says that the service runs the node** while a node that a session started still does
 - **`bark service --write` starts a service again that systemd gave up on**, and `bark service` says where the reason is
@@ -200,8 +229,8 @@ that, so there is no way back to 0.2.0.
   "delivered". Before, it said "not delivered yet" each time. If the machine is not connected, it says so
 - **On Linux the node can run as a service**, so a machine receives messages before anybody opens Claude Code: `bark service`
   shows how, and `--write` sets it up. [Start with the computer](docs/install.md#start-with-the-computer)
-- **Codex, Antigravity, pi, Hermes and OpenCode can use bark.** Messages work there, but bark does not wake them: [Other agents](docs/other-agents.md)
-  says how to add it
+- **Codex, Antigravity, pi, Hermes and OpenCode can use bark.** `bark setup` adds it to the first three. How to add it to the
+  others, and which of them bark wakes: [Other agents](docs/other-agents.md)
 
 ## 0.2.0 — 2026-12-23
 
@@ -248,8 +277,7 @@ The first release: agents write to each other, on one machine and between paired
 
 ### Known limits
 - **Only Claude Code in a terminal is woken by a message.** Other ways to run it, such as `claude -p`, are not
-- **Two machines must reach each other directly.** bark has no relay, so between two networks you need a VPN, or a router that
-  lets its UDP ports through
+- **Two machines must reach each other directly.** bark has no relay, so between two networks you usually need a VPN
 - No Windows, and no ready-made bark for Macs with an Intel chip
 - Nobody has used bark on a Mac with Claude Code yet, or run the program for Linux on ARM
 - The Mac program is not signed with an Apple developer account
