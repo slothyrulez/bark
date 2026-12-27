@@ -34,6 +34,8 @@ pub async fn wait(
     session: i32,
     conversation: Option<String>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    // Before all else: what pi says meanwhile is there then, also that it has gone.
+    let mut pi = pi();
     let switch = setup::switch()?;
     let folders = Folders::locate(|name| std::env::var_os(name))?;
     // Also when waking is turned off, or a turn has begun already: else bark would tell the user after a minute that
@@ -43,7 +45,6 @@ pub async fn wait(
     if switch.stands() != Waking::On {
         return Ok(WAKE_OFF.into());
     }
-    let mut pi = pi();
     let waited = tokio::select! {
         // When pi has gone already, this need not ask for mail. No mail depends on that: without `heard`, the next one
         // that waits is told of it.
