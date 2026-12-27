@@ -2,10 +2,12 @@
 //! with the program itself.
 
 use std::fs::{self, Permissions};
-use std::io;
+use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::net::Shutdown;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -2312,6 +2314,87 @@ async fn a_session_that_comes_back_by_name_keeps_the_newer_conversation() {
     let mut web = node.client().await;
     let back = resume(&mut web, "/src/web", "cleared").await;
     assert_eq!(back.as_str(), "web-2");
+}
+
+/// It is back in the mailbox of the conversation that its hook named last, and its server still says the first one.
+/// When the hook names that one again, it goes there.
+#[tokio::test]
+async fn a_session_that_is_back_goes_to_its_first_conversation_when_its_hook_names_that() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let mut old = node.client().await;
+    assert_eq!(resume(&mut old, "/src/web", "1").await.as_str(), "web");
+    let mut web = node.client().await;
+    assert_eq!(resume(&mut web, "/src/web", "2").await.as_str(), "web-2");
+    drop(old);
+    until(&mut web, "web", Presence::Away).await;
+    has_now(&node, "2").await;
+    has_now(&node, "1").await;
+    drop(web);
+    node.stop();
+
+    let node = start(&folders);
+    let mut web = node.client().await;
+    let back = comes_back(&mut web, "/src/web", Some("web"), "2").await;
+    assert_eq!(back.as_str(), "web");
+    assert_eq!(others(&mut web).await, ["web-2"]);
+    has_now(&node, "2").await;
+    assert_eq!(others(&mut web).await, ["web"]);
+}
+
+/// A server that enters, says its name and ends, while its connection stays open for as long as the node runs.
+#[test]
+#[ignore = "a program for the test below"]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the other process has to outlive this one"
+)]
+fn server_that_ends_before_its_connection() {
+    let socket = std::env::var_os(SOCKET).expect("only the test below starts this");
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let enter = Request::Enter {
+        folder: "/src/web".into(),
+        before: None,
+        conversation: Some("1".into()),
+        window: None,
+        agent: None,
+        shares_parent: false,
+    };
+    let mut line = serde_json::to_vec(&enter).unwrap();
+    line.push(b'\n');
+    stream.write_all(&line).unwrap();
+    let mut answer = String::new();
+    let mut lines = BufReader::new(stream.try_clone().unwrap());
+    lines.read_line(&mut answer).unwrap();
+    println!("\nanswer {answer}");
+    let mut other = Command::new("cat");
+    other.stdin(Stdio::from(OwnedFd::from(stream)));
+    let other = other.stdout(Stdio::null()).stderr(Stdio::null());
+    other.spawn().unwrap();
+}
+
+const SOCKET: &str = "BARK_TEST_SOCKET";
+
+/// An agent program starts the next server when the old one has ended. The node may hear of the new one first,
+/// because it still had something to do for the old one.
+#[tokio::test]
+async fn a_server_gets_the_mailbox_of_one_that_has_ended_also_before_its_connection_has() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    for _ in 0..3 {
+        let mut server = Command::new(std::env::current_exe().unwrap());
+        let program = "server_that_ends_before_its_connection";
+        server
+            .args(["--exact", program, "--ignored", "--nocapture"])
+            .env(SOCKET, node.folders.socket());
+        let output = String::from_utf8(server.output().unwrap().stdout).unwrap();
+        let answer = output.lines().find_map(|line| line.strip_prefix("answer "));
+        let entered = serde_json::to_string(&Reply::Entered("web".parse().unwrap())).unwrap();
+        assert_eq!(answer, Some(entered.as_str()), "{output}");
+        assert_eq!(others(&mut api).await, ["web"]);
+    }
 }
 
 /// It refuses a request with a field that it does not know, and it may run on after an update.

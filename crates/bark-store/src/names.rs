@@ -52,6 +52,8 @@ struct Free {
     agent: Option<String>,
     /// Whether it is that of some conversation.
     is_owned: bool,
+    /// Whether a hook has named one.
+    is_confirmed: bool,
 }
 
 impl Comer<'_> {
@@ -131,11 +133,13 @@ impl Store {
             let is_back = at(had);
             let of_conversation = at(its);
             let of_window = comer.of_window(&free);
-            // It says what it was started with. The hooks of its window may have told a newer one since.
-            let knows_newer = is_back.is_some() || comer.is_lost && of_window.is_some();
+            // It says what it was started with. The hooks of its window may have told a newer one since, and moved
+            // it to the mailbox of that.
+            let by_hook = of_window.filter(|its| its.is_confirmed);
+            let knows_newer = is_back.or(by_hook).is_some() || comer.is_lost && of_window.is_some();
             let own = match comer.is_lost {
                 true => of_window.or(of_conversation),
-                false => is_back.or(of_conversation).or(of_window),
+                false => is_back.or(by_hook).or(of_conversation).or(of_window),
             };
             let mailbox = own.or_else(|| free.iter().find(|it| comer.follows(folder, it)));
             let (position, name) = match mailbox {
@@ -234,6 +238,14 @@ impl Store {
             self.live.remove(left);
         }
         Ok(())
+    }
+
+    /// Whether this is the newest conversation of the mailbox. Whoever enters may say an older one.
+    pub async fn is_now(&self, name: &SessionName, conversation: &str) -> Result<bool, StoreError> {
+        let sql = "SELECT 1 FROM mailboxes WHERE name = ?1 AND conversation = ?2";
+        let row = (name.to_string(), conversation);
+        let mut rows = self.connection.query(sql, row).await?;
+        Ok(rows.next().await?.is_some())
     }
 
     pub async fn is_in(&self, folder: &Path, name: &SessionName) -> Result<bool, StoreError> {
@@ -594,7 +606,8 @@ async fn all_in(step: &Connection, folder: &[u8]) -> Result<Vec<Free>, StoreErro
     ] {
         let sql = format!(
             "SELECT position, name, used_at, conversation, agent,
-                EXISTS (SELECT 1 FROM owners WHERE mailbox = position)
+                EXISTS (SELECT 1 FROM owners WHERE mailbox = position),
+                EXISTS (SELECT 1 FROM owners WHERE mailbox = position AND confirmed = 1)
             FROM {table} WHERE folder = ?1 ORDER BY {order}"
         );
         let mut rows = step.query(&sql, (folder,)).await?;
@@ -607,6 +620,7 @@ async fn all_in(step: &Connection, folder: &[u8]) -> Result<Vec<Free>, StoreErro
                 conversation: row.get(3)?,
                 agent: row.get(4)?,
                 is_owned: row.get::<i64>(5)? != 0,
+                is_confirmed: row.get::<i64>(6)? != 0,
             });
         }
     }

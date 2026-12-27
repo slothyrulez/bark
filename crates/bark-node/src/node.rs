@@ -513,8 +513,6 @@ impl Node {
                     self.end_invite().await;
                 }
                 self.waiting.retain(|_, waiting| waiting.number != number);
-                // With its session, nothing is left to wake: the connection that waits for it ends.
-                self.waiting.remove(&Woken::Server(number));
                 // Whoever tests it hears that from the end of the reply.
                 self.tests.remove(&number);
                 if let Some((woken, mailbox)) = self.told.remove(&number)
@@ -526,12 +524,33 @@ impl Node {
                     }
                     self.wake().await;
                 }
-                if let Some(session) = self.sessions.remove(&number)
-                    && let Err(error) = self.store.leave(&session.mailbox).await
-                {
-                    log(&error.to_string());
-                }
+                self.leaves(number).await;
             }
+        }
+    }
+
+    /// The session on this connection is gone, if it had one.
+    async fn leaves(&mut self, number: u64) {
+        // Nothing is left to wake: the connection that waits for it ends.
+        self.waiting.remove(&Woken::Server(number));
+        if let Some(session) = self.sessions.remove(&number)
+            && let Err(error) = self.store.leave(&session.mailbox).await
+        {
+            log(&error.to_string());
+        }
+    }
+
+    /// The node hears that a connection has ended only after all that was asked before. Its server may have ended
+    /// long ago, and whoever comes back for the mailbox must not find it in use.
+    async fn ended_leave(&mut self) {
+        let has_ended = |its: &Session| its.server().is_some_and(Process::has_ended);
+        let all = self.sessions.iter();
+        let ended: Vec<_> = all
+            .filter(|(_, its)| has_ended(its))
+            .map(|(number, _)| *number)
+            .collect();
+        for number in ended {
+            self.leaves(number).await;
         }
     }
 
@@ -1040,6 +1059,7 @@ impl Node {
                 None => false,
             };
             let written = holder.map(Holder::stored);
+            self.ended_leave().await;
             let all = self.holders().await?;
             let mut held = held(&all, holder);
             let (own, others): (Vec<_>, Vec<_>) = all
@@ -1093,6 +1113,11 @@ impl Node {
             };
             let name = self.store.enter_as(folder, &comer).await?;
             let went_on = left == Some(&name);
+            // If it said an older one, a hook that names that one later moves it.
+            let conversation = match conversation {
+                Some(its) if self.store.is_now(&name, &its).await? => Some(its),
+                _ => None,
+            };
             let mailbox = self.store.leads_to(&name).await?;
             let is_back = match is_lost {
                 true => own.contains(&name),

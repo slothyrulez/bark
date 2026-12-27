@@ -179,12 +179,13 @@ INSERT INTO conversations SELECT DISTINCT conversation FROM mailboxes WHERE conv
     -- That of the mailbox.
     folder BLOB NOT NULL,
     mailbox INTEGER NOT NULL,
-    -- Whether a hook has named it too. An MCP server may be told one that nobody has.
+    -- Whether a hook has named it too. An MCP server may be told one that nobody has. Of those from before only
+    -- pi says its own, and it has no hook.
     confirmed INTEGER NOT NULL DEFAULT 0,
     UNIQUE (conversation, folder)
 );
 CREATE INDEX owners_mailbox ON owners (mailbox);
-INSERT OR IGNORE INTO owners SELECT conversation, folder, position, 1 FROM mailboxes
+INSERT OR IGNORE INTO owners SELECT conversation, folder, position, agent IS NOT 'pi' FROM mailboxes
     WHERE conversation IS NOT NULL ORDER BY used_at DESC, position DESC",
     // Mailboxes whose session has ended and that had nothing left. Their rows move here, so their names are free.
     // Messages and `owners` still name them by their number.
