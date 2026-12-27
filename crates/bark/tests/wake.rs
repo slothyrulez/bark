@@ -988,7 +988,7 @@ fn mail_puts_one_line_into_the_session_of_codex_until_its_user_turns_that_off() 
     listens(&mut api, "here");
     switch(false);
     sends(&mut api, "here", "4");
-    only_runs(&mut api, "here");
+    nothing_wakes(&mut api, "here");
     std::thread::sleep(NEVER_YET);
     assert_eq!(calls().len(), 2, "it was turned off");
 }

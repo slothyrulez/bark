@@ -81,6 +81,8 @@ column
 comes
 comma
 command
+compare
+computer
 config
 connected
 connection
@@ -355,6 +357,7 @@ s
 same
 say
 says
+seconds
 secret
 sees
 send
@@ -430,6 +433,7 @@ tracks
 trailing
 transport
 tries
+try
 turn
 turned
 turns

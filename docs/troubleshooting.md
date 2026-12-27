@@ -3,6 +3,10 @@
 - `bark status` says which version runs, and shows the mailboxes, what is queued and why, and where the node writes its log.
 - `bark peers` shows whether the other machines are connected, and if not, why.
 - An agent hears nothing? It must have started after `bark setup --write`.
+- "The node did not answer in 5 seconds" does not mean that it is broken. It runs, and bark says "the node is not running" when it
+  does not. While the disk is slow, for example during a big build, the node can be silent for some seconds. Try again: no
+  message is lost by that, and a restart does not make the disk faster. bark cannot tell a slow node from one that hangs. If
+  yours stays silent for minutes on a computer that has nothing to do, run `bark restart`.
 - `bark test web` wakes the idle session `web` on this machine, without a message. That session then says in its own terminal that
   the test arrived. If it cannot be woken, bark says why.
 

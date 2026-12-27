@@ -2,6 +2,7 @@
 
 #![deny(clippy::disallowed_methods)]
 
+mod compare;
 mod history;
 mod key;
 mod machines;

@@ -128,8 +128,9 @@ pub fn test(name: &SessionName) -> Done {
         Some(Reply::Failed(why)) if why.starts_with(NOT_KNOWN) => Err(TOO_OLD.into()),
         Some(other) => Err(unexpected(other).into()),
         None => Err(format!(
-            "what waits to wake {name} did not say in time that it heard the test. If {name} says \
-            nothing about a test either, it may be from an older bark: start {name} again"
+            "nobody said in time that {name} heard the test. This computer or its disk may be busy: try \
+            again. If you see this each time, and {name} says nothing about a test either, {name} may be \
+            from an older bark: start it again"
         )
         .into()),
     }
@@ -138,7 +139,7 @@ pub fn test(name: &SessionName) -> Done {
 const TOO_OLD: &str = "the node is an older bark, which knows no test. `bark restart` starts the \
     new one";
 
-/// `None` if its hook has not said in time that it has heard it, or is gone.
+/// `None` if its hook has not said in time that it has heard it, or is gone, or if the node is slow.
 #[tokio::main(flavor = "current_thread")]
 async fn wake(name: &SessionName) -> Result<Option<Reply>, Box<dyn std::error::Error>> {
     let folders = Folders::locate(|name| std::env::var_os(name))?;
@@ -176,11 +177,34 @@ pub async fn ask_if_running(
     };
     match timeout(PATIENCE, node.ask(request)).await {
         Ok(reply) => Ok(Some(reply?)),
-        Err(_) => Err(
-            "the node does not answer. It may wait for a slow disk. `bark restart` starts another."
-                .into(),
-        ),
+        Err(_) => Err(match request {
+            Request::Unpair(_) => unsure(PATIENCE),
+            _ => slow(PATIENCE),
+        }
+        .into()),
     }
+}
+
+/// The node did not answer after so long, and nothing was asked that matters when it comes late. Something holds
+/// its socket, so it runs. Nothing tells from here whether it is only slow, or hangs: a restart would mostly end a
+/// node that works.
+pub fn slow(waited: Duration) -> String {
+    format!("{} Try again", busy(waited))
+}
+
+/// The same for what the node may still do, although nobody waits for its answer any more.
+pub fn unsure(waited: Duration) -> String {
+    format!(
+        "{} The node may still do what you asked: `bark peers` shows whether it did",
+        busy(waited)
+    )
+}
+
+fn busy(waited: Duration) -> String {
+    format!(
+        "the node did not answer in {} seconds. It runs, so this computer or its disk may be busy.",
+        waited.as_secs()
+    )
 }
 
 /// Whoever reads it may stop early, as `head` does.

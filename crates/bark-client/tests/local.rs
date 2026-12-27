@@ -346,7 +346,11 @@ fn replies() -> Vec<Reply> {
         Reply::Checked(Checked {
             steps: 3,
             since: Some(5),
-            broken: Some(Break { position: 2, why }),
+            broken: Some(Break {
+                position: 2,
+                why,
+                message: None,
+            }),
         })
     };
     let refusals = [
@@ -452,6 +456,7 @@ fn replies() -> Vec<Reply> {
                     Some(Break {
                         position: 2,
                         why: Why::Changed,
+                        message: Some(id(1)),
                     }),
                 )),
             }),
@@ -817,4 +822,17 @@ fn words_in_an_answer() {
     let _ = |it: Broadcast| match it {
         Broadcast::Quiet => {}
     };
+}
+
+/// A node that was started before the update says only which step it is, and the other way round.
+#[test]
+fn what_is_broken_is_understood_across_versions() {
+    let old = r#"{"position":2,"why":"changed"}"#;
+    let broken = Break {
+        position: 2,
+        why: Why::Changed,
+        message: None,
+    };
+    assert_eq!(serde_json::from_str::<Break>(old).unwrap(), broken);
+    assert_eq!(serde_json::to_string(&broken).unwrap(), old);
 }

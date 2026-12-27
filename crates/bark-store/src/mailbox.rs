@@ -443,13 +443,6 @@ pub async fn abandon(connection: &Connection, now: i64, old: i64) -> Result<(), 
     Ok(())
 }
 
-/// Never before the sender's machine knows the end: it would send the message again, as new.
-pub async fn forget(connection: &Connection, old: i64) -> Result<(), StoreError> {
-    let sql = "DELETE FROM inbox WHERE confirmed = 1 AND ended_at <= ?1";
-    connection.execute(sql, (old,)).await?;
-    Ok(())
-}
-
 pub async fn acknowledge(
     connection: &Connection,
     now: i64,

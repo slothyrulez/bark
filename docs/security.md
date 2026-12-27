@@ -14,7 +14,9 @@
 **What it does not do**
 
 - It does not protect you from programs that run **as your own user**. They can read the keys, as they can read your files.
-- It proves which **machine** a message is from. The name of the **session** is what that machine says.
+- It proves which **machine** a message is from. The name of the **session** is what that machine says. Through bark's tools a
+  session writes only in its own name. But one that can run commands runs them as you, so it can also write in the name of
+  another session on that machine.
 - It cannot stop an agent from believing what it reads. It says where a text is from, not whether it is true.
 - **A message can start a turn in an idle session**, in Claude Code, in Codex and in pi, and that turn is on your account. Only what runs
   as your user on this computer, and the machines that you have paired, can send one. After 20 answers in a row the next ones wake
@@ -22,6 +24,20 @@
   Codex, `bark-codex setup --write --no-wake` turns waking off, and for pi `bark-pi setup --write --no-wake`.
 - Anybody who can reach the port for invites can spoil an open invite. They cannot pair. You invite again.
 
-`bark log` shows what happened to each message in the last 30 days, never what it said. `bark log --check` finds
-damage in that history, or a careless change. It does not find a change by a program that runs as your user and makes the whole
-history fit again.
+`bark log` shows what happened to each message in the last 30 days, never what it said. bark also keeps a history of these
+steps, in which each one is tied to the one before it. `bark log --check` looks whether that history is whole, and whether
+`bark log` shows the same messages, with the same names and steps. So it finds damage, and a careless change of either
+one. It does not find
+
+- a change by a program that runs as your user and makes everything fit again, or that empties all of it. Whoever can write into
+  the database has its key, and can do that
+- what the history does not have of a message: its size, the message that it answers, how many answers came before it, whether it
+  went to everybody or to a session here, why it ran out, until when it can wait, when it was last tried again, in which mailbox it
+  lies and at which place, whether a session was told of it, and whether the other side knows how it ended. Of one between two
+  sessions here, some times too. Whoever sets the end of its time to an earlier one makes it run out, and that is then a true step
+- a time in `bark log` that is too early. bark itself sets times back that your clock wrote while it was ahead
+- a message that somebody put in or took out, where the history has no step left that would show it. It drops its steps after
+  30 days, and the messages with them. So one that somebody put in before all others may pass, and if it still waits, bark sends
+  it. Steps that a clock wrote while it was ahead stay longer: until 30 days after the next message
+- a message that was gone already when you updated from bark 0.2.0. That one forgot some too early after a wrong clock. bark notes
+  up to which step that may be so. Whoever moves this note on can take out messages before it
