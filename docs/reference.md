@@ -617,8 +617,8 @@ After it, it waits up to a minute for the node to say that it knows, and no long
 It ends with 0 when the node knows that pi has the line. With 1 it does not: nobody was told, or the word was lost, and the next one
 prints the same mail again.
 
-- `--gave-up` is for after three such words in a row. It waits for no mail, and tells the node that nothing wakes the window any more,
-  for as long as that is idle. bark's file begins anew when the user sends a prompt, and after `/new` or `/reload`
+- `--gave-up` is for after three such words in a row. It waits for no mail, and tells the node that nothing wakes the window any
+  more, for as long as that is idle. A prompt of the user begins anew, and so does `/new` or `/reload`
 
 While pi works, none waits for mail. When pi was started with a prompt, one tells the node that it is there, and ends. When bark's
 file has started one and no turn came of it, the next one comes after a minute. `bark-pi --version` says which one this is.

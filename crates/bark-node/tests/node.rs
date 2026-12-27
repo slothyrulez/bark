@@ -2563,6 +2563,7 @@ async fn a_session_from_before_the_system_started_again_has_ended() {
     let root = tempfile::tempdir().unwrap();
     let folders = folders(&root);
     let node = start(&folders);
+    drop(node.session("/src/web").await);
     node.stop();
 
     // As an older bark wrote it, which did not say which start it was. This is a process that runs, and

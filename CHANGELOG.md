@@ -15,7 +15,9 @@ wait.
   `bark-opencode setup --write --no-wake` turns that off, also before you add bark.
 - **In pi, the model reads what bark says about its tools**, as in Claude Code and Codex. pi shows it only the tools of a server. Run
   `bark setup pi --write` once more, and `/reload` in open windows
-- **bark says that nothing wakes a window of pi when it has given up on that**, after three turns for the same mail
+- **bark says that nothing wakes a window of pi when it has given up on that**, as it does after three turns in a row of which it
+  did not hear that pi has the line: in `who`, `send` and `bark status`. New mail does not wake the window then either, until you
+  send a prompt there
 
 ## 0.3.0 — 2026-12-28
 

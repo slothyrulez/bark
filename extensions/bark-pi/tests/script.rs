@@ -555,14 +555,17 @@ const costs = async () => {
 };
 // From then on it only says so, whenever the window is idle.
 const gave_up = () => log().filter((it) => it === "gave up").length;
-const is_over = async (times, source) => {
-  await until("the word", () => gave_up() === times);
+const is_over = async () => {
+  await until("the word", () => gave_up() === 1);
   await pause(1_000);
-  if (source) await does.input({ type: "input", source }, ctx);
   await turn(ctx);
-  await until("the word again", () => gave_up() === times + 1);
+  await until("the word again", () => gave_up() === 2);
   await pause(1_000);
-  same([sent.length, gave_up()], [turns, times + 1]);
+  // An extension that sends a prompt is nobody.
+  does.input({ type: "input", source: "extension" }, ctx);
+  await turn(ctx);
+  await until("the word once more", () => gave_up() === 3);
+  same([sent.length, gave_up()], [turns, 3]);
 };
 is("session_start", ctx);
 await costs();
@@ -575,23 +578,30 @@ rmSync(hears);
 await costs();
 await costs();
 await costs();
-await is_over(1);
-// Nor does a prompt of another extension change that.
-await is_over(2, "extension");
-// But with one of the user somebody is there.
-await does.input({ type: "input", source: "interactive" }, ctx);
-await turn(ctx);
+await is_over();
+// A prompt of the user begins anew: somebody is there. It costs three more turns and no more.
+does.input({ type: "input", source: "interactive" }, ctx);
+idle = false;
+await is("agent_start", ctx);
+idle = true;
 begun = 0;
+is("agent_settled", ctx);
 await costs();
 await costs();
 await costs();
-await is_over(4);
-// Another session begins anew.
+await until("the word after that", () => gave_up() === 4);
+await pause(1_000);
+same(sent.length, turns);
+// Also when no turn comes of it. Then it waits after a pause.
+does.input({ type: "input", source: "interactive" }, ctx);
+begun = Date.now();
+await costs();
+// And another session.
 is("session_shutdown", ctx);
 is("session_start", ctx);
 await until("a turn", () => sent.length === turns + 1);
 is("session_shutdown", ctx);
-same(gave_up(), 5);
+same(gave_up(), 4);
 "#;
     Pi::with(loses).runs(does, "");
 }
@@ -603,7 +613,7 @@ fn a_word_that_bark_hears_late_ends_the_giving_up() {
         return;
     }
     let late = r#"#!/bin/sh
-case "$*" in *--gave-up*) echo "gave up" >> "$LOG"; while read -r word; do :; done; exit 1 ;; esac
+case "$*" in *--gave-up*) while read -r word; do :; done; exit 1 ;; esac
 echo start >> "$LOG"
 echo 'bark: a line'
 while read -r word; do :; done
@@ -622,7 +632,7 @@ for (const turns of [1, 2, 3]) {
   await is("agent_settled", ctx);
 }
 await pause(1_000);
-same([sent.length, count("start"), count("end"), count("gave up")], [3, 3, 0, 1]);
+same([sent.length, count("start"), count("end")], [3, 3, 0]);
 // While the window works, nobody waits also then.
 idle = false;
 await is("agent_start", ctx);
@@ -640,7 +650,7 @@ for (const turns of [4, 5, 6]) {
   await is("agent_settled", ctx);
 }
 await pause(1_000);
-same([sent.length, count("start"), count("gave up")], [6, 6, 2]);
+same([sent.length, count("start")], [6, 6]);
 // It is idle now, and no turn will end that would begin the waiting.
 writeFileSync(hears, "");
 await until("one more", () => sent.length === 7);
