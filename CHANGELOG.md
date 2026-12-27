@@ -8,6 +8,9 @@ wait.
 
 ## Not released yet
 
+- **In pi, the model reads what bark says about its tools**, as in Claude Code and Codex. pi shows it only the tools of a server. Run
+  `bark setup pi --write` once more, and `/reload` in open windows
+
 ## 0.3.0 — 2026-12-28
 
 **The link between machines changes.** To update from 0.2.0, on all paired machines, one right after the other:

@@ -14,9 +14,12 @@ const PI: &str = r#"
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import load from "./bark.mjs";
 const does = {}, registered = [], sent = [];
+let tools = [], active = [];
 let idle = true, breaks = false;
 load({
   on: (event, it) => { if (does[event]) throw new Error(event); does[event] = it; },
+  getAllTools: () => tools,
+  getActiveTools: () => active,
   registerMcpServer: (name, server) => registered.push([name, server]),
   sendMessage: (message, options) => {
     if (breaks) throw new Error("breaks");
@@ -482,6 +485,41 @@ await logged("start", "end");
 is("session_shutdown", ctx);
 "#;
     Pi::with(deaf).runs(does, "");
+}
+
+/// pi shows the model a server's tools, but not what the server says about them.
+#[test]
+fn the_prompt_has_what_the_server_says_about_its_tools() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+const begins = () => {
+  const systemPromptOptions = { sections: { other: "stays" } };
+  same(does.before_agent_start({ systemPromptOptions }, session("an-id", "tui")) ?? "nothing", "nothing");
+  return systemPromptOptions;
+};
+// As pi reads it, which is after the last extension had its say.
+const written = (its) => ({ ...its.sections });
+const of = (server, instructions) => ({ name: `mcp__${server}__inbox`, namespace: { name: `mcp__${server}`, instructions } });
+// The server is there only after bark's file was asked, as before the first turn.
+const its = begins();
+same(written(its), { other: "stays" });
+tools = [{ name: "read" }, of("docs", "Of docs."), of("bark", "The rule.")];
+active = ["read", "mcp__docs__inbox"];
+same(written(its), { other: "stays" });
+active.push("mcp__bark__inbox");
+same(written(its), { other: "stays", bark: "The rule." });
+// Again, or from a second copy of the file: still one.
+does.before_agent_start({ systemPromptOptions: its });
+same(written(its), { other: "stays", bark: "The rule." });
+tools = [of("bark")];
+same(written(begins()), { other: "stays" });
+// Whatever is wrong with pi, the turn goes on.
+tools = undefined;
+same(written(begins()), { other: "stays" });
+"#;
+    Pi::new().runs(does, "");
 }
 
 /// Such as a node that ends each time just then. bark then says the same line again, and each is a turn on somebody's

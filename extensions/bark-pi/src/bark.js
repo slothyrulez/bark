@@ -1,4 +1,5 @@
-// bark's part in pi: it gives each session bark's server, and tells the server which session it is for. In a window
+// bark's part in pi: it gives each session bark's server, and tells the server which session it is for. It shows the model
+// what the server says about its tools, which pi itself does not. In a window
 // that is idle it also waits for mail, and starts a turn when some comes. `bark-pi setup --write --no-wake` turns
 // that off. `bark setup pi --write` wrote this file, and `bark setup pi --remove` takes it out again. bark knows its
 // file by the whole text, so it leaves one alone that somebody changed.
@@ -107,6 +108,23 @@ export default function (pi) {
     }
   };
 
+  // What bark's server says about its tools. Nothing where the model does not have them.
+  const instructions = () => {
+    try {
+      const active = pi.getActiveTools();
+      const its = pi.getAllTools().find((it) => it.namespace?.name === "mcp__bark" && active.includes(it.name));
+      return its?.namespace.instructions;
+    } catch {
+      // The tools explain themselves well enough.
+    }
+  };
+
+  // A section of the prompt has one text, however often this runs, and goes when nobody gives it any more. pi reads it
+  // when it writes the prompt. Now would be too early: before the first turn, pi waits for bark's server after this.
+  pi.on("before_agent_start", (event) => {
+    const { sections } = event.systemPromptOptions;
+    Object.defineProperty(sections, "bark", { configurable: true, enumerable: true, get: instructions });
+  });
   pi.on("session_start", (_event, now) => {
     ctx = now;
     unsure = 0;
