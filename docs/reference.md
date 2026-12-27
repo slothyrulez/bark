@@ -666,6 +666,18 @@ And beside the messages:
 - **`pairings`**: a machine was paired, or its pairing ended. They need no `ack`
 - **`not_shown`**: messages that only a newer bark can show. `/mcp reconnect bark` in Claude Code gets the new tools
 
+With **`sent`**, the id of a message that you sent, it lists nothing and says what became of that one:
+
+```
+inbox {"sent": "d217763f-1a9a-4c1a-b817-9eed49ccdb00"}
+web: listed 5 min ago, not ended yet
+```
+
+It may wait, be delivered, listed or refused, have ended, or its time ran out. This asks only your own machine, and wakes
+nobody. Of a message to another machine, bark knows whether it was delivered and hears later that it ended, but not whether it
+was listed. If it ran out of time, or your user ended the pairing, the answer also says how far it had come. An ended message is
+forgotten after 30 days. For the id of somebody else's message, the answer is as for one that does not exist.
+
 ### `ack`
 
 Ends messages and notices, by their `ids`, at most 1000 at once. What nobody ends is listed again.
