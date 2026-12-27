@@ -647,6 +647,7 @@ async fn new_in(
     // It hears only of pairings that come after it.
     let sql = "INSERT INTO mailboxes (name, folder, used_at, process, agent, pairings_seen)
         VALUES (?1, ?2, ?3, ?4, ?5, (SELECT last FROM history_ends))";
+    leads_nowhere(step, &name).await?;
     let folder = folder.as_os_str().as_bytes().to_vec();
     let agent = comer.agent.map(AgentName::as_str);
     let values = (name.to_string(), folder, now, comer.process, agent);
@@ -714,8 +715,7 @@ async fn change(
     let sql = "UPDATE mailboxes SET name = ?2, titled = ?3, unheard = 0 WHERE position = ?1";
     step.execute(sql, (mailbox, to.to_string(), titled)).await?;
     if from != to {
-        let sql = "DELETE FROM forwards WHERE name = ?1";
-        step.execute(sql, (to.to_string(),)).await?;
+        leads_nowhere(step, to).await?;
         forward(step, now, from, mailbox).await?;
         renaming(step, now, from, to).await?;
     }
@@ -736,6 +736,13 @@ pub async fn renaming(
     history::add(step, now, "renamed", "", vec![names]).await
 }
 
+/// Not as an old name any more. Whoever gets a name has it last, also after giving it back.
+pub async fn leads_nowhere(step: &Connection, name: &SessionName) -> Result<(), StoreError> {
+    let sql = "DELETE FROM forwards WHERE name = ?1";
+    step.execute(sql, (name.to_string(),)).await?;
+    Ok(())
+}
+
 /// Mail to this name goes to that mailbox for some days.
 async fn forward(
     step: &Connection,
@@ -744,8 +751,7 @@ async fn forward(
     mailbox: i64,
 ) -> Result<(), StoreError> {
     // An old one may have run out, and is not swept yet.
-    step.execute("DELETE FROM forwards WHERE name = ?1", (name.to_string(),))
-        .await?;
+    leads_nowhere(step, name).await?;
     let sql = "INSERT INTO forwards (name, mailbox, until) VALUES (?1, ?2, ?3)";
     let until = now + milliseconds(FORWARDED);
     step.execute(sql, (name.to_string(), mailbox, until))

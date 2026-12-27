@@ -1995,6 +1995,60 @@ async fn an_old_name_leads_on_to_a_closed_mailbox_unless_somebody_takes_it() {
     }
 }
 
+/// Whoever has a name last gets the mail for it, whether or not those who had it are closed.
+#[tokio::test]
+async fn an_old_name_leads_to_whoever_had_it_last() {
+    let web = name("web");
+    // The first one gave the name up, and is back when the second one closes.
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    assert!(node.ends("front").await);
+    node.wait(DAY).await;
+    assert_eq!(node.resume("/src/web", "two").await, "web");
+    let second = node.store.leads_to(&web).await.unwrap();
+    assert_eq!(node.resume("/src/web", "one").await, "front");
+    assert!(node.ends("web").await);
+    let leads = node.store.goes_to(&web, &other(), None).await.unwrap();
+    assert_eq!(leads, second);
+    let (_, id) = node.handed("web").await;
+    assert!(node.waiting("front").await.is_empty());
+    assert_eq!(node.resume("/src/web", "two").await, "web");
+    assert_eq!(node.waiting("web").await, [id]);
+
+    // The second one gave it up, and both are closed.
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    assert!(node.ends("web").await);
+    node.wait(DAY).await;
+    assert_eq!(node.resume("/src/web", "two").await, "web");
+    let second = node.store.leads_to(&web).await.unwrap();
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    for closes in [false, true] {
+        assert!(!closes || node.ends("front").await);
+        let leads = node.store.goes_to(&web, &other(), None).await.unwrap();
+        assert_eq!(leads, second, "closed: {closes}");
+    }
+}
+
+/// A closed one that opens with a name has it last too.
+#[tokio::test]
+async fn a_name_that_a_closed_mailbox_opens_with_leads_nowhere_else_afterwards() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    let first = node.store.leads_to(&name("web")).await.unwrap();
+    assert!(node.ends("web").await);
+    assert_eq!(node.resume("/src/web", "two").await, "web");
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    assert!(node.ends("front").await);
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    assert_eq!(node.resume("/src/web", "two").await, "front");
+    node.wait(DAY).await;
+    assert!(node.ends("web").await);
+    let leads = node.store.goes_to(&name("web"), &other(), None).await;
+    assert_eq!(leads.unwrap(), first);
+}
+
 /// Mail does not make it younger, or a name that somebody writes to each day would never be over.
 #[tokio::test]
 async fn the_7_days_begin_when_the_session_was_there_last() {

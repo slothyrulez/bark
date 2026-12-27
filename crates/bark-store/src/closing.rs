@@ -10,7 +10,7 @@ use std::time::Duration;
 use bark_proto::{MachineKey, MessageId, SessionName};
 use turso::Connection;
 
-use crate::names::{free_name, may_have, name_of, renaming};
+use crate::names::{free_name, leads_nowhere, may_have, name_of, renaming};
 use crate::outbox::NOTICES;
 use crate::store::whole;
 use crate::values::{first, parsed, unreadable};
@@ -120,6 +120,7 @@ pub async fn open(step: &Connection, now: i64, position: i64) -> Result<(), Stor
             free_name(step, now, folder, &HashSet::new()).await?
         }
     };
+    leads_nowhere(step, &name).await?;
     // What says where its name came from holds only for that name.
     let sql = format!(
         "INSERT INTO mailboxes (position, name, titled, unheard, {REST})
@@ -141,21 +142,21 @@ pub async fn opened(step: &Connection, now: i64, position: i64) -> Result<Sessio
     name_of(step, position).await?.ok_or_else(unreadable)
 }
 
-/// The one that closed last with this name, if its session was there after `since`. Or else the one that had it
-/// before, for as long as an old name leads on.
+/// The one that had this name last: it gave the name up, for as long as an old name leads on, and nobody has taken
+/// it since. Or else the one that closed last with it, if its session was there after `since`.
 pub async fn closed_as(
     connection: &Connection,
     now: i64,
     name: &SessionName,
     since: i64,
 ) -> Result<Option<i64>, StoreError> {
-    let sql = "SELECT position FROM closed WHERE name = ?1 AND used_at > ?2
-        ORDER BY used_at DESC, position DESC LIMIT 1";
-    let its = first(connection.query(sql, (name.to_string(), since)).await?).await?;
+    let sql = "SELECT position FROM forwards JOIN closed ON position = mailbox
+        WHERE forwards.name = ?1 AND until > ?2";
+    let its = first(connection.query(sql, (name.to_string(), now)).await?).await?;
     if its.is_some() {
         return Ok(its);
     }
-    let sql = "SELECT position FROM forwards JOIN closed ON position = mailbox
-        WHERE forwards.name = ?1 AND until > ?2";
-    first(connection.query(sql, (name.to_string(), now)).await?).await
+    let sql = "SELECT position FROM closed WHERE name = ?1 AND used_at > ?2
+        ORDER BY used_at DESC, position DESC LIMIT 1";
+    first(connection.query(sql, (name.to_string(), since)).await?).await
 }
