@@ -31,14 +31,20 @@ until its name is there. Whether the text and the examples are still right, only
 
 **A release** is built by GitHub (`.github/workflows/release.yml`), and published by hand:
 
-1. Raise the version in `Cargo.toml`, build once, so that `Cargo.lock` has it too, and give it its part in `CHANGELOG.md`. All three
-   go into one pull request. To try the workflow, push a branch `try-release/<name>`: it does everything but sign.
-2. After the merge, tag `main` as GitHub has it, not what is checked out, and look at it before you push it:
-   `git fetch origin && git tag v0.3.0 origin/main && git show --stat v0.3.0`, then `git push origin v0.3.0`.
-3. When the whole run has ended, with the job `attest`, take its files into an empty folder:
+1. Raise the version in `Cargo.toml`. Run `cargo update --workspace` here and in `fuzz/`, so that both `Cargo.lock` have it too, and
+   nothing else in them changes. Give the version its part in `CHANGELOG.md`. All of it goes into one pull request, the last one
+   before the release.
+2. After the merge, try the very commit that gets the tag. `git fetch origin && git rev-parse origin/main` gives its hash, and
+   `git push origin <hash>:refs/heads/try-release/0.3.0` builds it: everything but the signing. Wait until the run is green. If none
+   starts, the message of that commit may have `[skip ci]` in it, and then the tag would start none either.
+3. Tag the same hash, written out, because `main` may have moved: `git tag v0.3.0 <hash>`. Before you push it,
+   `git show v0.3.0:Cargo.toml | grep '^version'` must say `0.3.0`. Then `git push origin v0.3.0`.
+4. When the whole run has ended, with the job `attest`, take its files into an empty folder:
    `gh run download <run> --name bark-release --dir dist`.
-4. Check them there as [Install bark](docs/install.md#a-ready-made-bark) says.
-5. `gh release create v0.3.0 --draft --verify-tag dist/*`, with the part of the changelog as its text. Look at it: there are five
+5. Check them there as [Install bark](docs/install.md#a-ready-made-bark) says. Then unpack each archive in a folder outside of `dist`,
+   and look at its programs with `file bark*`: for Linux they must be `statically linked`, and each for the processor in the name
+   of its archive. No script looks at that.
+6. `gh release create v0.3.0 --draft --verify-tag dist/*`, with the part of the changelog as its text. Look at it: there are five
    files. Then publish it. A published release is locked, and takes no more files.
 
 **Never move a tag, and never make one again on another commit:** whoever has the first one would have another bark of the same
