@@ -137,7 +137,8 @@ that, so there is no way back to 0.2.0.
   refuses at once what `--write` refused only after you had read the plan: a server `bark` of another bark with variables in
   its `env`
 - **`bark join` asks for the code**, or reads it from its input: `bark join NAME`. In the command line it stayed in the history of
-  the shell. `bark join CODE NAME` works as before. No error repeats a whole code any more
+  the shell. `bark join CODE NAME` works as before. No error repeats a whole code any more. A name may hold `bark1_`, which a
+  code starts with
 - **A file of another user in bark's folders gets a warning in the log**, also when its mode lets nobody else open it: its owner
   can
 - **`ack` takes at most 1000 ids at once**, and says so. Tens of thousands in one call held up all sessions for seconds
