@@ -16,7 +16,7 @@ mod values;
 pub use history::Entry;
 pub use key::StoreKey;
 pub use machines::{INVITED, Paired, Pairing, Partner};
-pub use mailbox::{Held, Limits, Part, Receipt, Received, Sender, Unread};
+pub use mailbox::{Held, Limits, Part, Receipt, Received, Sender, Told, Unread};
 pub use names::title_name;
 pub use outbox::Offer;
 pub use store::{Store, StoreError};

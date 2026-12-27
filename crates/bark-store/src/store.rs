@@ -201,6 +201,8 @@ pub struct Store {
     pub(crate) live: HashSet<SessionName>,
     /// A look at a mailbox ended received messages by their time.
     pub(crate) ended: bool,
+    /// What sessions have heard of and could not be marked so, as on a full disk. Nobody is told of these again.
+    pub(crate) unmarked: Vec<i64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -269,6 +271,7 @@ impl Store {
             clock: Box::new(SystemTime::now),
             live: HashSet::new(),
             ended: false,
+            unmarked: Vec::new(),
         })
     }
 
@@ -299,6 +302,7 @@ impl Store {
     /// Ends the messages whose time ran out and the mailboxes nobody came back to, and forgets what
     /// ended 30 days ago. Empties the log. The node calls it now and then.
     pub async fn sweep(&mut self) -> Result<(), StoreError> {
+        self.mark_heard().await?;
         let (now, live) = (self.now(), &self.live);
         whole(&mut self.connection, async |step| {
             for name in live {

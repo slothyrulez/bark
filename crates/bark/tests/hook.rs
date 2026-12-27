@@ -16,7 +16,7 @@ use bark_testkit::wait::{poll_until, poll_until_for};
 use place::{BARK, Place};
 use rustix::process::{Signal, kill_process};
 use serde_json::{Value, json};
-use server::{Server, as_claude};
+use server::{Other, Server, as_claude, test_of};
 
 fn hook(place: &Place, what: &str) -> Command {
     place::extension("claude");
@@ -48,46 +48,6 @@ fn end(hook: Child) -> (Option<i32>, String, String) {
     said(process::output(hook))
 }
 
-/// From a session that this test did not start, so that it has another process.
-struct Other(Server);
-
-impl Other {
-    fn new(place: &Place) -> Self {
-        let mut command = Command::new("sh");
-        command
-            .args(["-c", "\"$0\" mcp; exit $?", BARK])
-            .envs(place.environment());
-        as_claude(&mut command, "cli", "/src/api");
-        let mut server = Server::session(command);
-        assert_eq!(server.name(), "api");
-        Self(server)
-    }
-
-    fn send(&mut self, text: &str) {
-        self.0.works("send", json!({"to": "web", "text": text}));
-    }
-
-    fn until_web_listens(&mut self) {
-        // After a kill its hook asks again after 1, 2 and 4 seconds, and a busy computer needs them all.
-        poll_until_for("web has a hook", process::LIMIT, || {
-            self.0
-                .works("who", json!({}))
-                .contains("A message wakes: web.")
-        });
-    }
-}
-
-impl Drop for Other {
-    /// The shell would go before its child.
-    fn drop(&mut self) {
-        drop(self.0.input.take());
-        if std::thread::panicking() {
-            let _ = self.0.child.kill();
-        }
-        process::ended(&mut self.0.child);
-    }
-}
-
 #[test]
 fn d21_a_message_ends_the_hook_which_starts_a_turn() {
     let place = Place::new();
@@ -99,13 +59,6 @@ fn d21_a_message_ends_the_hook_which_starts_a_turn() {
     api.send("SECRET");
     let expected = "bark: 1 new from session api. The tool `inbox` lists them.\n";
     assert_eq!(end(waits), (Some(2), String::new(), expected.into()));
-}
-
-fn test_of(place: &Place, name: &str) -> Command {
-    let mut command = Command::new(BARK);
-    command.args(["test", name]).envs(place.environment());
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    command
 }
 
 #[test]
@@ -331,7 +284,7 @@ fn a_session_can_be_reached_before_the_handshake_of_its_server() {
     let soon = Duration::from_secs(4).saturating_sub(started.elapsed());
     poll_until_for("web has a hook, before any handshake", soon, || {
         let who = api.0.works("who", json!({}));
-        who.contains("A message wakes: web.")
+        who.contains("Your message wakes: web.")
     });
     // A node that has just started sends nothing to everybody for some seconds, and says so.
     let mut to_all = String::new();
@@ -532,7 +485,7 @@ fn a_resumed_session_finds_its_mailbox_also_after_a_clear() {
         .unwrap();
     poll_until("web-2 has a hook", || {
         let who = api.0.works("who", json!({}));
-        who.contains("A message wakes: web-2.")
+        who.contains("Your message wakes: web-2.")
     });
     waits.kill().unwrap();
     waits.wait().unwrap();
