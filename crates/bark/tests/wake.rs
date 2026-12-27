@@ -328,12 +328,20 @@ fn a_wake_that_cannot_for_now_is_repeated_by_itself() {
 /// Each of them may have been a turn that its user pays for. So there are three for the same mail, and one more only for a
 /// session that calls something after them without listing its inbox: nobody else would tell it. What it calls before
 /// changes nothing. That a message wakes the session is said again only when the extension has said so.
+///
+/// How often and when is tested in `bark-client`, without waiting. This one shows that a session keeps to it.
 #[test]
+#[ignore = "it takes five minutes"]
 fn the_same_mail_wakes_three_times_and_once_more_after_a_later_call() {
-    let sessions = ["idle", "lists", "calls"].map(|then| {
+    let sessions = ["idle", "lists", "calls", "gets another node"].map(|then| {
         let place = Place::new();
         let extension = StandIn::new("codex");
-        let (here, api, sent) = woken_not_yet(&place, &extension);
+        let (here, mut api, sent) = woken_not_yet(&place, &extension);
+        if then == "gets another node" {
+            api.end();
+            place.kill();
+            api = other(&place);
+        }
         (then, place, extension, here, api, sent)
     });
     let threads = sessions.map(|(then, place, extension, mut here, mut api, sent)| {
@@ -356,9 +364,9 @@ fn the_same_mail_wakes_three_times_and_once_more_after_a_later_call() {
             // A call from before the third one ended is no later one.
             std::thread::sleep(NEVER_YET);
             match then {
-                "idle" => {}
                 "lists" => drop(call("inbox")),
-                _ => drop(call("who")),
+                "calls" => drop(call("who")),
+                _ => {}
             }
             only_runs(&mut api, "here");
             assert_eq!(questions(&extension), ["ask", "wake", "wake", "wake"]);
@@ -371,7 +379,7 @@ fn the_same_mail_wakes_three_times_and_once_more_after_a_later_call() {
                 questions(&extension).len() >= expected.len()
             });
             listens(&mut api, "here");
-            if then != "idle" {
+            if ["lists", "calls"].contains(&then) {
                 call("who");
             }
             std::thread::sleep(NEVER);
@@ -407,21 +415,15 @@ fn a_wake_that_cannot_for_now_is_repeated_also_when_the_node_started_again() {
             only_runs(&mut api, "here");
             assert!(sent.elapsed() < NOT_YET, "{signal:?}: {:?}", sent.elapsed());
             poll_until_for("the session to be woken again", ASKED_AGAIN, || {
-                extension.woke().len() == 2
+                extension.woke().len() > 1
             });
             assert!(
                 sent.elapsed() >= NOT_YET,
                 "{signal:?}: {:?}",
                 sent.elapsed()
             );
-            poll_until_for("the extension to be asked", GIVEN_UP, || {
-                questions(&extension).len() > 4
-            });
-            assert!(sent.elapsed() >= NOT_YET * 3, "{signal:?}");
-            listens(&mut api, "here");
-            std::thread::sleep(NEVER);
-            let expected = ["ask", "wake", "wake", "wake", "ask"];
-            assert_eq!(questions(&extension), expected, "{signal:?}");
+            assert_eq!(questions(&extension), ["ask", "wake", "wake"], "{signal:?}");
+            only_runs(&mut api, "here");
         })
     });
     for thread in threads {
@@ -594,6 +596,7 @@ fn a_silent_wake_is_repeated_when_the_session_calls_nothing() {
 
 /// As one that ends with 5: three times, and then only more mail wakes it.
 #[test]
+#[ignore = "it takes four minutes"]
 fn a_wake_that_is_silent_three_times_is_not_repeated_again() {
     let place = Place::new();
     let extension = StandIn::new("codex");

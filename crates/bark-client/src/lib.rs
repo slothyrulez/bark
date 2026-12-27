@@ -12,6 +12,7 @@ mod process;
 mod program;
 pub mod shown;
 pub mod switch;
+mod tries;
 mod version;
 mod wait;
 mod words;
@@ -29,6 +30,7 @@ pub use local::{
 };
 pub use process::{Process, started_by};
 pub use program::on_path;
+pub use tries::{NOT_YET, Tries, Try};
 pub use version::{
     CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, WAKE_NOT_YET, WAKE_OFF, is_uuid,
     is_version,
