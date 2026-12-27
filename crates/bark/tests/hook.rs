@@ -143,7 +143,7 @@ fn a_test_says_why_a_session_cannot_be_woken() {
     assert!(why("web").contains("web runs, but nothing waits to wake it"));
     assert!(why("wep").contains("no session has the name wep"));
     drop(api);
-    poll_until("api is gone", || why("api").contains("api is not running"));
+    poll_until("api is gone", || why("api").contains("api is closed"));
 }
 
 /// Such as one of an older bark, which does not know what a test is.

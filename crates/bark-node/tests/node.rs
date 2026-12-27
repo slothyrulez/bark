@@ -3130,6 +3130,37 @@ async fn a_test_of_a_session_that_its_server_waits_for_says_how_to_try_it() {
     assert!(is_quiet(&mut asked).await);
 }
 
+/// The same words as in `who`, which tells a session that has ended from one that may come back.
+#[tokio::test]
+async fn a_test_of_a_session_that_is_not_there_says_whether_it_has_ended() {
+    let root = tempfile::tempdir().unwrap();
+    let has_ended = Arc::new(AtomicBool::new(false));
+    let node = start_closing(&folders(&root), &has_ended, NEVER);
+    let (mut api, _) = node.session("/src/api").await;
+    let mut web = node.client().await;
+    resume(&mut web, "/src/web", "1").await;
+    send(&mut api, "web", "stays", None).await;
+    drop(web);
+    until(&mut api, "web", Presence::Away).await;
+    let test = async || {
+        let test = Request::Test("web".parse().unwrap());
+        match node.client().await.ask(&test).await.unwrap() {
+            Reply::Rejected(why) => why,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(test().await, "web is not connected");
+    has_ended.store(true, Ordering::Relaxed);
+    assert_eq!(test().await, "web is closed");
+    let mut web = node.client().await;
+    resume(&mut web, "/src/web", "1").await;
+    let waiting = inbox(&mut web).await;
+    ack(&mut web, &waiting[0]).await;
+    drop(web);
+    until_others_are(&mut api, &[]).await;
+    assert_eq!(test().await, "the session web ended just now");
+}
+
 /// How long after the end of its session an empty mailbox closes, in these tests.
 const SOON: Duration = Duration::from_millis(400);
 

@@ -636,19 +636,10 @@ impl Node {
             return;
         }
         let why = match self.presence(&name) {
-            Presence::Away => match self.store.mailboxes().await {
-                Ok(all) if all.iter().any(|(its, _)| *its == name) => {
-                    format!("{name} is not running")
-                }
-                Ok(_) => self.nowhere(&name).await.unwrap_or_else(|error| {
-                    log(&error.to_string());
-                    error.to_string()
-                }),
-                Err(error) => {
-                    log(&error.to_string());
-                    error.to_string()
-                }
-            },
+            Presence::Away => self.why_away(&name).await.unwrap_or_else(|error| {
+                log(&error.to_string());
+                error.to_string()
+            }),
             // No hook, so its server: that has an extension wake the session, with a sentence that says that
             // there is mail.
             Presence::Listening => format!(
@@ -1691,6 +1682,16 @@ impl Node {
             )));
         }
         Ok(Ok(message))
+    }
+
+    /// Why a session is not there that has this name, in the words of `who`.
+    async fn why_away(&self, name: &SessionName) -> Result<String, StoreError> {
+        let absent = self.absent().await?;
+        match absent.into_iter().find(|(its, _)| its == name) {
+            Some((_, holder)) if self.closing.has_ended(holder) => Ok(format!("{name} is closed")),
+            Some(_) => Ok(format!("{name} is not connected")),
+            None => self.nowhere(name).await,
+        }
     }
 
     /// Why a name on this machine leads nowhere.
