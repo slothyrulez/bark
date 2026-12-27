@@ -15,6 +15,7 @@ use tokio::time::sleep;
 use crate::starter;
 
 mod arrival;
+mod look_up;
 mod shown;
 mod tools;
 mod wake;

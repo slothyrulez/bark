@@ -58,6 +58,8 @@ that, so there is no way back to 0.2.0.
 - **A message that was passed on names the machine of its author.** If that was another one than the one that passed it on, the
   text said that it is not paired with yours, also when it is. This is the work of the node, so it starts after `bark restart`
 - **`send` says that a delivered message is maybe not seen yet.** It is in the other mailbox. Agents took it for "the other one knows"
+- **`inbox` says what became of a message that the session sent**, with `sent` and its id: whether it waits, was listed, or has
+  ended. It wakes nobody. Of a message to another machine, bark does not know whether it was listed, and says so
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
   that something may have been done, and to try again
 - **`bark restart` stops the node and starts the installed one**, after an update or a change of the configuration. It says which
@@ -119,12 +121,21 @@ that, so there is no way back to 0.2.0.
 - **`bark log` keeps the order of messages from the same millisecond.** They were the wrong way round
 - **A busy computer no longer gives "UserPromptSubmit hook failed".** If bark does not answer within two seconds, the prompt goes on
   and the next one shows the mail
+- **bark no longer tells you to stop a node that is only slow.** When the node did not answer in time, `bark status` and the other
+  commands said to stop it. Now they say that it runs, that the computer or its disk may be busy, and to try again. `bark join`
+  and `bark unpair` send you to `bark peers`, because the node may still have done it, and `bark test` tells you to try again before
+  you start a session again
 - **`bark setup` shows only what is missing, and says what `--write` would then say.** Where it needs `claude` and does not
   find it, `bark setup claude` says so in one line and ends well, also when Claude Code's files cannot be read: it showed what
   it would add, or failed. With the server there it shows only the hooks, and `--write` renews them without a `claude`, as before. It says
   that it would replace the server of another bark, and that all hooks are turned off, which only `--write` said. And it
   refuses at once what `--write` refused only after you had read the plan: a server `bark` of another bark with variables in
   its `env`
+- **`bark join` asks for the code**, or reads it from its input: `bark join NAME`. In the command line it stayed in the history of
+  the shell. `bark join CODE NAME` works as before. No error repeats a whole code any more
+- **A file of another user in bark's folders gets a warning in the log**, also when its mode lets nobody else open it: its owner
+  can
+- **`ack` takes at most 1000 ids at once**, and says so. Tens of thousands in one call held up all sessions for seconds
 - **`bark setup --write` leaves alone a server of another bark that has more than Claude Code writes by itself**, such as a
   `timeout`, and names it. It replaced the entry, and that was gone. It tries whether it can write the settings before it changes the
   server: where they could not be written, the server was added and the hooks were not. When it stops half way, it says what
