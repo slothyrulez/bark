@@ -26,8 +26,9 @@ that, so there is no way back to 0.2.0.
   before a `/clear`. A new session gets a new mailbox, so there are more names such as `web-2`. With `rename`, a new session can
   still take over the name and the mail of a closed one. After `claude --continue`, and after `/resume` in a running session, the session goes
   to the mailbox of that conversation. Codex, Antigravity and pi are recognised by their conversation too, and in Codex a new
-  conversation in the same window gets a mailbox of its own. For programs that do not name it, the next session of the same
-  program gets the mailbox, as before
+  conversation in the same window gets a mailbox of its own. No Codex session gets a mailbox from before this update by itself,
+  because nothing says whose it was: `rename` to its name takes it over, with its mail. For programs that do not name their
+  conversation, the next session of the same program gets the mailbox, as before
 - **A window keeps its mailbox when its agent program starts bark's server again**, also one with a chosen name
 - **An answer goes to the session that asked**, also if its mailbox was renamed long ago and another session has the old name.
   Before, the name decided alone. The machine that asked needs this version for it

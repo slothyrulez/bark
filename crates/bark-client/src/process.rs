@@ -44,6 +44,33 @@ impl Process {
         look(self.pid).is_some_and(|(now, _)| now == self)
     }
 
+    /// Whether the system says that it has ended. Not the contrary of `runs`: when the node cannot look, nobody
+    /// knows, and that is `false`. Only for processes of the own user: `/proc` may hide those of others.
+    #[cfg(target_os = "linux")]
+    pub fn has_ended(self) -> bool {
+        use rustix::io::Errno;
+        let its = std::fs::read_to_string(format!("/proc/{}/stat", self.pid));
+        match its {
+            Ok(stat) => read(self.pid, &stat).is_none_or(|(now, _)| now != self),
+            // The second one comes when it ends while somebody reads.
+            Err(why) => matches!(Errno::from_io_error(&why), Some(Errno::NOENT | Errno::SRCH)),
+        }
+    }
+
+    /// The same. One whose parent has not asked how it ended may still count as there.
+    #[cfg(target_os = "macos")]
+    pub fn has_ended(self) -> bool {
+        use rustix::io::Errno;
+        use rustix::process::{Pid, test_kill_process};
+        match find(self.pid) {
+            Some((now, _, is_zombie)) => is_zombie || now != self,
+            // 0 and less are no process, but a group of them.
+            None if self.pid <= 0 => true,
+            None => Pid::from_raw(self.pid)
+                .is_some_and(|its| test_kill_process(its) == Err(Errno::SRCH)),
+        }
+    }
+
     /// For one that has ended, whichever it was. No process has this pid.
     pub const ENDED: Self = Self {
         pid: -1,
@@ -127,7 +154,15 @@ pub fn started_by(pid: i32) -> bool {
 /// A process that is there, and its parent.
 #[cfg(target_os = "linux")]
 fn look(pid: i32) -> Option<(Process, i32)> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    read(
+        pid,
+        &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?,
+    )
+}
+
+/// What `/proc/<pid>/stat` says. `None` if the process has ended.
+#[cfg(target_os = "linux")]
+fn read(pid: i32, stat: &str) -> Option<(Process, i32)> {
     // The name before this may hold anything, also a `)`.
     let (_, rest) = stat.rsplit_once(") ")?;
     let mut fields = rest.split(' ');
@@ -143,16 +178,22 @@ fn look(pid: i32) -> Option<(Process, i32)> {
 /// A process that is there, and its parent.
 #[cfg(target_os = "macos")]
 fn look(pid: i32) -> Option<(Process, i32)> {
+    let (process, parent, is_zombie) = find(pid)?;
+    (!is_zombie).then_some((process, parent))
+}
+
+/// The same, and whether it has ended without its parent asking how. `None` if nothing is to be read of it.
+#[cfg(target_os = "macos")]
+fn find(pid: i32) -> Option<(Process, i32, bool)> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
     let id = Pid::from_u32(pid.try_into().ok()?);
     let mut system = System::new().ok()?;
     let nothing_more = ProcessRefreshKind::nothing();
     system.refresh_processes_specifics(ProcessesToUpdate::Some(&[id]), true, nothing_more);
     let found = system.process(id)?;
-    if found.status() == ProcessStatus::Zombie {
-        return None;
-    }
     let parent = found.parent().map_or(0, Pid::as_u32);
-    let started = found.start_time();
-    Some((Process { pid, started }, parent.try_into().ok()?))
+    // It says 0 when it could read only the name.
+    let started = Some(found.start_time()).filter(|started| *started > 0)?;
+    let is_zombie = found.status() == ProcessStatus::Zombie;
+    Some((Process { pid, started }, parent.try_into().ok()?, is_zombie))
 }

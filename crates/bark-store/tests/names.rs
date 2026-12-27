@@ -862,17 +862,65 @@ async fn a_session_that_lost_its_mailbox_gets_the_only_one_of_its_window() {
     }
 }
 
+/// It says what it was started with. After a `/clear` its window has told a newer conversation, which its mailbox
+/// keeps, but only a hook is believed more than what a server says when it starts. One that is not in its mailbox yet
+/// says the newest that anybody knows.
+#[tokio::test]
+async fn a_session_that_is_back_does_not_bring_back_an_older_conversation() {
+    let folder = Path::new("/src/web");
+    for (by_hook, is_known, is_lost, own, expected) in [
+        (true, true, false, "web", "newer"),
+        (true, false, true, "web", "newer"),
+        (true, false, true, "nobody", "older"),
+        (true, false, false, "web", "newer"),
+        (false, true, false, "web", "newer"),
+        (false, false, true, "web", "newer"),
+        (false, false, false, "web", "older"),
+    ] {
+        let mut node = Node::new().await;
+        let window = Some("window");
+        let entered = node.comes("/src/web", Some("older"), window, &[]).await;
+        assert_eq!(entered, "web");
+        if by_hook {
+            assert_eq!(node.goes_on("web", "newer", &[]).await, None);
+        } else {
+            node.leave("web").await;
+            let entered = node.comes("/src/web", Some("newer"), window, &[]).await;
+            assert_eq!(entered, "web");
+        }
+        node = node.reopen().await;
+        let (web, own) = (name("web"), [name(own)]);
+        let comer = Comer {
+            conversation: Some("older"),
+            before: is_known.then_some(&web),
+            is_lost,
+            own: &own,
+            ..Comer::default()
+        };
+        let entered = node.store.enter_as(folder, &comer).await.unwrap();
+        assert_eq!(entered, web);
+        let all = node.store.unended(&other()).await.unwrap().mailboxes;
+        let has = all[0].conversation.as_deref();
+        let case = (by_hook, is_known, is_lost, &own);
+        assert_eq!(has, Some(expected), "{case:?}");
+    }
+}
+
 /// Nobody of the window comes back for what it left, so another window may have it. But one that its window did not
 /// leave waits: a server of that window may only start again.
 #[tokio::test]
 async fn a_window_lets_go_of_its_mailboxes_only_when_it_goes_on_in_another_one() {
     let folder = Path::new("/src/web");
-    for (conversation, is_lost, before, leaves) in [
-        ("older", false, None, true),
-        ("first", false, None, false),
-        ("new", false, None, false),
-        ("older", true, None, false),
-        ("older", false, Some("web-3"), false),
+    for (conversation, by_hook, is_lost, before, leaves) in [
+        ("older", false, false, None, true),
+        // The hook of the window has named another one since the server was started with this.
+        ("older", true, false, None, false),
+        ("first", false, false, None, false),
+        ("new", false, false, None, false),
+        ("older", false, true, None, false),
+        ("older", false, false, Some("web-3"), false),
+        // An older bark did not say of this one whose it was.
+        ("older", false, false, Some("web"), false),
     ] {
         let mut node = Node::new().await;
         assert_eq!(node.resume("/src/web", "older").await, "web");
@@ -886,6 +934,9 @@ async fn a_window_lets_go_of_its_mailboxes_only_when_it_goes_on_in_another_one()
             };
             let entered = node.store.enter_as(folder, &comer).await;
             assert_eq!(entered.unwrap(), name(expected));
+        }
+        if by_hook {
+            assert_eq!(node.goes_on("web-3", "second", &[]).await, None);
         }
         node = node.reopen().await;
         let (own, before) = ([name("web-2"), name("web-3")], before.map(name));
@@ -906,9 +957,10 @@ async fn a_window_lets_go_of_its_mailboxes_only_when_it_goes_on_in_another_one()
             .map(|(_, process)| process.as_str())
             .collect();
         let expected = if leaves { "ended" } else { "window" };
-        let case = (conversation, is_lost, before);
+        let case = (conversation, by_hook, is_lost, &before);
         assert!(left.iter().all(|its| *its == expected), "{case:?}: {has:?}");
-        assert_eq!(entered == name("web"), leaves || is_lost, "{case:?}");
+        let expected = leaves || is_lost || before == Some(name("web"));
+        assert_eq!(entered == name("web"), expected, "{case:?}");
     }
 }
 
@@ -1013,6 +1065,38 @@ async fn a_conversation_of_an_older_bark_does_not_come_for_the_first_time() {
     // The one that a session with it used last is still its own.
     let its = store.mailbox_of(Path::new("/src/web"), "one").await;
     assert_eq!(its.unwrap(), Some(name("web-2")));
+}
+
+/// Only a hook makes a window stay when its server names an older conversation, and pi has none.
+#[tokio::test]
+async fn a_window_of_pi_from_an_older_bark_goes_on_with_an_older_session() {
+    for (agent, expected) in [("'pi'", "web"), ("'claude'", "web-2"), ("NULL", "web-2")] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("bark.db");
+        let key = StoreKey::from_bytes(&[7; 32]);
+        let all = Store::migrations();
+        let made = all.iter().position(|it| it.contains("CREATE TABLE owners"));
+        let mut older = all[..made.unwrap()].to_vec();
+        let filled = format!(
+            "{}; INSERT INTO mailboxes (name, folder, used_at, conversation, process, agent) VALUES
+            ('web', X'2f7372632f776562', 0, 'older', 'ended', {agent}),
+            ('web-2', X'2f7372632f776562', 1, 'newer', 'window', {agent})",
+            older[older.len() - 1]
+        );
+        *older.last_mut().unwrap() = &filled;
+        let store = Store::open_with(&path, &key, &older).await.unwrap();
+        store.close().await.unwrap();
+        let mut store = Store::open(&path, &key).await.unwrap();
+        let comer = Comer {
+            conversation: Some("older"),
+            own: &[name("web-2")],
+            process: Some("window"),
+            ended: Some("ended"),
+            ..Comer::default()
+        };
+        let entered = store.enter_as(Path::new("/src/web"), &comer).await;
+        assert_eq!(entered.unwrap(), name(expected), "{agent}");
+    }
 }
 
 /// As after `/clear`: nobody had the new conversation before.
