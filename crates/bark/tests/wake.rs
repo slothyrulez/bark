@@ -844,6 +844,37 @@ fn an_agent_program_that_names_no_conversation_is_woken_without_one() {
     assert_eq!(asked(&extension, 2), got);
 }
 
+/// Antigravity names the conversation in each call too, but keeps its server over all that a window has. So the
+/// session is still one, and its extension knows by itself which conversation that has now.
+#[test]
+fn a_session_that_goes_on_with_another_conversation_over_the_same_server_is_still_woken() {
+    let place = Place::new();
+    let extension = StandIn::new("agy");
+    let mut here = extension.session(&place, "antigravity-client");
+    let mut api = other(&place);
+    let mut looks = |conversation: &str, api: &mut Server| {
+        poll_until_for("the session to wait for mail", ASKED_AGAIN, || {
+            let meta = json!({"antigravity.google/root_conversation_id": conversation});
+            let call = |tool: &str| json!({"name": tool, "arguments": {}, "_meta": meta});
+            for tool in ["who", "inbox"] {
+                let (text, failed) = here.made(call(tool));
+                assert!(!failed, "{text}");
+            }
+            sees(api, "Your message wakes: here.")
+        });
+    };
+    looks(THREAD, &mut api);
+    sends(&mut api, "here", "1");
+    let got = [
+        extension.got("wake --ask", None),
+        extension.got("wake", None),
+    ];
+    assert_eq!(asked(&extension, 2), got);
+    looks("01a2a98a-1401-72b2-8781-e1867bc7a7ed", &mut api);
+    sends(&mut api, "here", "2");
+    assert_eq!(asked(&extension, 3)[2], extension.got("wake", None));
+}
+
 /// The hooks of Claude Code wake its sessions, and in pi something waits as they do. Of every other agent program it is
 /// known with the answer of the extension, and nobody waits a minute for a hook.
 #[test]

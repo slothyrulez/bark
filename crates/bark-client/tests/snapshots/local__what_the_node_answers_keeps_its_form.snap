@@ -19,7 +19,7 @@ expression: lines(replies())
 {"titled":"web"}
 {"is_back":true}
 {"unread":{"from":[],"notices":0}}
-{"unread":{"from":[["api@nook",2]],"notices":1,"listed":1,"pairings":[["paired","nook"]],"went_on":true}}
+{"unread":{"from":[["api@nook",2]],"notices":1,"listed":1,"pairings":[["paired","nook"]],"went_on":true,"went_to":"web"}}
 "replaced"
 "noted"
 "test"
@@ -29,6 +29,7 @@ expression: lines(replies())
 {"processes":[["web",{"pid":42,"started":1234}]]}
 {"unwoken":[["web","no_hook"]]}
 {"last_step":7}
+{"ended":{"sessions":["web"],"messages":["00000000-0000-4000-8000-000000000001"]}}
 {"version":"0.2.0"}
 {"log":[{"id":"00000000-0000-4000-8000-000000000001","from":"web","from_machine":"(machine)","to":"api","to_machine":"(machine)","bytes":6,"steps":[[1,"queued"],[2,{"held_back":"mailbox_full"}],[3,"delivered"],[4,"arrived"],[5,"listed"],[6,"acked"],[7,"expired"],[8,{"refused":null}],[9,{"refused":"unpaired"}],[10,{"refused":"too_deep"}]],"behind":"mailbox_full","from_mailbox":1,"to_mailbox":2,"in_reply_to":"00000000-0000-4000-8000-000000000002","broadcast":"00000000-0000-4000-8000-000000000003"},{"id":"00000000-0000-4000-8000-000000000001","from":"web","from_machine":"(machine)","to":"api","to_machine":"(machine)","bytes":6,"steps":[],"behind":null}]}
 {"checked":{"steps":3,"since":5,"broken":{"position":2,"why":"changed"}}}

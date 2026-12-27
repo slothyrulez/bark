@@ -43,6 +43,10 @@ pub enum Request {
         /// A node that does not know this refuses it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<AgentName>,
+        /// Its parent serves other sessions too, so that is not the session: it lasts as long as the process on
+        /// this connection. A node that does not know this refuses it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shares_parent: bool,
     },
     /// All of it is done, or nothing. Asked again with the same ids, it sends nothing again.
     Send {
@@ -115,6 +119,10 @@ pub enum Request {
     /// connection gets the word, and the answer is `Noted`. Not a part of `Enter` alone: a session must
     /// not wait for the word before it can be reached.
     Agent(AgentName),
+    /// Which conversation the session on this connection has now, as its own calls say. It may change while the
+    /// session runs. The answer is `Noted`, or `Entered` if that conversation has another mailbox, where the
+    /// session is from then on.
+    Conversation(String),
     /// From a hook too. This changes nothing. The news of pairings in the answer come again until it says
     /// `Heard`.
     Unread {
@@ -142,6 +150,9 @@ pub enum Request {
     Unwoken,
     /// The number of the newest step of any message. Not a part of `Status`, for the same reason.
     LastStep,
+    /// The mailboxes whose session has ended, and which of these messages from this machine lie in one. `Away` does
+    /// not say that: after a start of the node, a session that runs is away until it connects again.
+    Ended(Vec<MessageId>),
     /// Which bark the node is. Not in `Status`, which an older command could not read any more then.
     Version,
     Log {
@@ -188,6 +199,11 @@ impl Request {
         // The newest part goes first.
         if let Self::Wait { says_heard, .. } = &mut older
             && std::mem::take(says_heard)
+        {
+            return Some(older);
+        }
+        if let Self::Enter { shares_parent, .. } = &mut older
+            && std::mem::take(shares_parent)
         {
             return Some(older);
         }
@@ -347,6 +363,10 @@ pub enum Reply {
     Unwoken(Vec<(SessionName, Unwoken)>),
     /// It only goes up. Whoever saw the same number before has missed no step.
     LastStep(i64),
+    Ended {
+        sessions: Vec<SessionName>,
+        messages: Vec<MessageId>,
+    },
     Version(String),
     /// The oldest first.
     Log(Vec<Track>),
@@ -440,6 +460,10 @@ pub struct Unread {
     /// The session moved to the background with its mailbox, and has not heard it yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub went_on: bool,
+    /// The session goes on with a conversation that had a mailbox before, so that is its mailbox now. This is
+    /// its name, if it has not heard it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub went_to: Option<SessionName>,
 }
 
 fn is_zero(number: &usize) -> bool {

@@ -1,35 +1,74 @@
-//! What became of a message to another machine, a moment after it was sent.
+//! What became of a message a moment after it was sent, and who is not there to see it.
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use bark_node::{
     Client, ClientError, Folders, MachineName, MessageId, Outcome, Reply, Request, Sent,
-    SessionAddress, Step,
+    SessionAddress, SessionName, Step,
 };
 use tokio::time::{sleep, timeout};
+
+use super::ASIDE;
 
 /// Another machine usually has a message after some milliseconds.
 const PATIENCE: Duration = Duration::from_secs(1);
 
-/// Waits a moment until the other machines have said what they did with it. Returns those that are not
-/// connected now. The messages are kept already, so no error here is worth telling.
+/// Of those that a message is for.
+#[derive(Default)]
+pub struct Absent {
+    /// The machines that are not connected now.
+    pub machines: HashSet<MachineName>,
+    /// The messages in a mailbox on this machine whose session has ended.
+    pub closed: HashSet<MessageId>,
+}
+
+/// Waits a moment until the other machines have said what they did with it. The messages are kept already, so no
+/// error here is worth telling.
 pub async fn settle(
     folders: &Folders,
     to: &[(SessionAddress, MessageId)],
     outcomes: &mut [Outcome],
-) -> HashSet<MachineName> {
-    let mut away = HashSet::new();
+) -> Absent {
+    let here = to.iter().filter(|(name, _)| name.machine.is_none());
+    let here: Vec<_> = here.map(|(_, id)| *id).collect();
     let open: Vec<_> = to
         .iter()
         .zip(outcomes)
         .filter_map(|((name, _), outcome)| Some((name.machine.as_ref()?, outcome)))
         .filter(|(_, outcome)| is_open(outcome))
         .collect();
-    if !open.is_empty() {
-        let _ = timeout(PATIENCE, watch(folders, open, &mut away)).await;
+    let closed = async {
+        match here.is_empty() {
+            true => Vec::new(),
+            false => ended(folders, here).await.1,
+        }
+    };
+    let mut machines = HashSet::new();
+    let watched = async {
+        if !open.is_empty() {
+            let _ = timeout(PATIENCE, watch(folders, open, &mut machines)).await;
+        }
+    };
+    // Both at once: a node that is slow holds up the answer only once.
+    let (closed, ()) = tokio::join!(closed, watched);
+    Absent {
+        machines,
+        closed: closed.into_iter().collect(),
     }
-    away
+}
+
+/// Which sessions have ended, and which of these messages wait for one of them. None from a node that is too old to
+/// say it, or that does not say it soon. Over a connection of its own, as below.
+pub async fn ended(folders: &Folders, sent: Vec<MessageId>) -> (Vec<SessionName>, Vec<MessageId>) {
+    let asked = async {
+        let mut node = Client::connect(folders).await?;
+        node.ask(&Request::Ended(sent)).await
+    };
+    match timeout(ASIDE, asked).await {
+        Ok(Ok(Reply::Ended { sessions, messages })) => (sessions, messages),
+        _ => Default::default(),
+    }
 }
 
 fn is_open(outcome: &Outcome) -> bool {
@@ -47,7 +86,8 @@ async fn watch(
         return Ok(());
     };
     let machines = status.machines.into_iter();
-    away.extend(machines.filter(|it| !it.is_connected).map(|it| it.label));
+    let machines = machines.filter(|it| !it.is_connected);
+    away.extend(machines.map(|it| it.label));
     let mut pause = Duration::from_millis(10);
     loop {
         for (_, outcome) in &mut open {

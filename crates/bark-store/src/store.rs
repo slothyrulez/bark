@@ -150,7 +150,7 @@ CREATE INDEX outbox_notices ON outbox (from_mailbox)
     // The last step about a pairing that a mailbox was shown. One from before hears of them all once.
     "ALTER TABLE mailboxes ADD COLUMN pairings_seen INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX history_pairings ON history (position) WHERE kind IN ('paired', 'unpaired')",
-    // The conversation that its last session had. At most one mailbox of a folder has the same.
+    // The conversation that its last session had.
     "ALTER TABLE mailboxes ADD COLUMN conversation TEXT",
     // Of the message, whose text is deleted long before the row is. Only this id stays.
     "ALTER TABLE outbox ADD COLUMN in_reply_to TEXT;
@@ -182,6 +182,40 @@ UPDATE history_ends SET gap = coalesce((
         OR way = 'received' AND NOT EXISTS (
             SELECT 1 FROM inbox WHERE inbox.id = history.id AND from_machine = machine)
     )), 0)",
+    // Whose each mailbox is: that of the session that had these conversations. `mailboxes.conversation` is only
+    // what its last session said: a second session may say the same. Then the one used last has it.
+    "CREATE TABLE owners (
+    conversation TEXT NOT NULL,
+    -- That of the mailbox.
+    folder BLOB NOT NULL,
+    mailbox INTEGER NOT NULL,
+    -- Whether a hook has named it too. An MCP server may be told one that nobody has. Of those from before only
+    -- pi says its own, and it has no hook.
+    confirmed INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (conversation, folder)
+);
+CREATE INDEX owners_mailbox ON owners (mailbox);
+INSERT OR IGNORE INTO owners SELECT conversation, folder, position, agent IS NOT 'pi' FROM mailboxes
+    WHERE conversation IS NOT NULL ORDER BY used_at DESC, position DESC",
+    // Mailboxes whose session has ended and that had nothing left. Their rows move here, so their names are free.
+    // Messages and `owners` still name them by their number.
+    "CREATE TABLE closed (
+    position INTEGER PRIMARY KEY,
+    -- The one that it had.
+    name TEXT NOT NULL,
+    folder BLOB NOT NULL,
+    used_at INTEGER NOT NULL,
+    pairings_seen INTEGER NOT NULL,
+    conversation TEXT,
+    process TEXT,
+    titled TEXT,
+    agent TEXT,
+    unheard INTEGER NOT NULL
+);
+CREATE INDEX closed_name ON closed (name, used_at);
+-- 1 if its session does not know yet that this is its name.
+ALTER TABLE mailboxes ADD COLUMN unheard INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX outbox_open ON outbox (from_mailbox) WHERE ended_at IS NULL",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.
@@ -375,6 +409,7 @@ async fn tidy(
         ("inbox", "listed_at", now),
         ("inbox", "ended_at", now),
         ("mailboxes", "used_at", now),
+        ("closed", "used_at", now),
         ("forwards", "until", now + milliseconds(FORWARDED)),
         ("machines", "since", now),
         ("invite", "until", now + milliseconds(INVITED)),

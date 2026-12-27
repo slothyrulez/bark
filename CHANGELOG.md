@@ -21,6 +21,25 @@ that, so there is no way back to 0.2.0.
   as before. So does `bark setup claude --write`, with the name. `bark setup --remove` takes bark out of all of them, and
   ends with 1 if it is still in one, also in one whose program is gone. `bark status` names an agent program that setup has
   something to add in, such as one that you installed later
+- **A new session no longer gets the mail of a closed one.** Before, it took the oldest free mailbox of its folder, with all
+  that waited there. Now a mailbox waits for its own session: the one that goes on with the same conversation, also with one from
+  before a `/clear`. A new session gets a new mailbox, so there are more names such as `web-2`. With `rename`, a new session can
+  still take over the name and the mail of a closed one. After `claude --continue`, and after `/resume` in a running session, the session goes
+  to the mailbox of that conversation. Codex, Antigravity and pi are recognised by their conversation too, and in Codex a new
+  conversation in the same window gets a mailbox of its own. No Codex session gets a mailbox from before this update by itself,
+  because nothing says whose it was: `rename` to its name takes it over, with its mail. For programs that do not name their
+  conversation, the next session of the same program gets the mailbox, as before. A mailbox that was closed before this update
+  can be taken over from five minutes after the node has started: until then its session may still come back
+- **A window keeps its mailbox when its agent program starts bark's server again**, also one with a chosen name
+- **An empty mailbox closes a minute after its session has ended**, and its name is free again. `who` shows only sessions that run,
+  and closed ones for which something still waits. Whoever goes on with the conversation gets the mailbox back. A message to a
+  closed session says that it is closed, and waits. If its mailbox is closed too, the message opens it again for up to 7 days
+  after the session has ended. After that nothing is sent, and the answer says when that was. `who`, `bark status`
+  and `bark test` say "closed" only of a session that has ended, and "not connected" of others that they called "not running"
+- **An answer goes to the session that asked**, also if its mailbox was renamed long ago and another session has the old name.
+  Before, the name decided alone. The machine that asked needs this version for it
+- **A mailbox no longer counts as in use after a restart of the computer** because another process has the number of the old one.
+  That holds for mailboxes that a session has used since the update
 - **`bark-codex`, a third program, puts bark into Codex.** `bark setup codex --write` has Codex add bark's server, and
   `--remove` takes it out again. It comes with the installer and `make install`
 - **bark wakes an idle Codex session.** `bark setup codex --write` turns that on. Each time is a turn on your Codex account: the
@@ -106,7 +125,7 @@ that, so there is no way back to 0.2.0.
   itself are not used
 - **A mailbox with a chosen name waits for its own session.** A new session in the same folder could take the mailbox of a closed
   one, with its name and its mail. Now it does so only if the name is the default one, such as `web-2`, or if it takes the same
-  name with `rename`. A mailbox that was closed before this update cannot be taken over like that
+  name with `rename`
 - **A session that you move to the background with the left arrow keeps its name and its mail.** It goes on in another process and
   got another mailbox there, while its mail stayed with the old terminal. The agent hears that it moved. After `/background` it still
   has to take its old name with `rename`. So does a session that you moved before this update, once its old terminal is closed

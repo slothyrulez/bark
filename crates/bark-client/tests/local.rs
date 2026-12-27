@@ -77,6 +77,7 @@ fn requests() -> Vec<Request> {
             conversation: None,
             window: None,
             agent: None,
+            shares_parent: false,
         },
         Request::Enter {
             folder: "/home/me".into(),
@@ -84,6 +85,7 @@ fn requests() -> Vec<Request> {
             conversation: Some("c1".into()),
             window: Some(PROCESS),
             agent: None,
+            shares_parent: false,
         },
         Request::Enter {
             folder: "/home/me".into(),
@@ -91,6 +93,7 @@ fn requests() -> Vec<Request> {
             conversation: Some("c1".into()),
             window: Some(PROCESS),
             agent: Some("codex".parse().unwrap()),
+            shares_parent: true,
         },
         Request::Send {
             to: vec![("api".parse().unwrap(), id(1))],
@@ -138,6 +141,7 @@ fn requests() -> Vec<Request> {
         Request::NothingWakes(Unwoken::NoHook),
         Request::NothingWakes(Unwoken::Extension),
         Request::Agent("codex".parse().unwrap()),
+        Request::Conversation("c1".into()),
         Request::Unread { session: 42 },
         Request::Runs { session: 42 },
         Request::Titled {
@@ -149,6 +153,7 @@ fn requests() -> Vec<Request> {
         Request::Processes,
         Request::Unwoken,
         Request::LastStep,
+        Request::Ended(vec![id(1)]),
         Request::Version,
         Request::Log {
             id: Some(id(1)),
@@ -181,6 +186,7 @@ fn requests() -> Vec<Request> {
             | Request::WaitForMail
             | Request::NothingWakes(_)
             | Request::Agent(_)
+            | Request::Conversation(_)
             | Request::Unread { .. }
             | Request::Runs { .. }
             | Request::Titled { .. }
@@ -189,6 +195,7 @@ fn requests() -> Vec<Request> {
             | Request::Processes
             | Request::Unwoken
             | Request::LastStep
+            | Request::Ended(_)
             | Request::Version
             | Request::Log { .. }
             | Request::Check
@@ -430,6 +437,7 @@ fn replies() -> Vec<Reply> {
             listed: 1,
             pairings: vec![(Change::Paired, label())],
             went_on: true,
+            went_to: Some(name("web")),
         }),
         Reply::Replaced,
         Reply::Noted,
@@ -467,6 +475,10 @@ fn replies() -> Vec<Reply> {
         Reply::Processes(vec![(name("web"), PROCESS)]),
         Reply::Unwoken(vec![(name("web"), Unwoken::NoHook)]),
         Reply::LastStep(7),
+        Reply::Ended {
+            sessions: vec![name("web")],
+            messages: vec![id(1)],
+        },
         Reply::Version("0.2.0".into()),
         Reply::Log(vec![
             track(),
@@ -518,6 +530,7 @@ fn replies() -> Vec<Reply> {
             | Reply::Processes(_)
             | Reply::Unwoken(_)
             | Reply::LastStep(_)
+            | Reply::Ended { .. }
             | Reply::Version(_)
             | Reply::Log(_)
             | Reply::Checked(_)

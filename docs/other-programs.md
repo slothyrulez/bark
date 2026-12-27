@@ -5,15 +5,18 @@ bark, and never show what a message says.
 
 - **`running`** is `false` when bark is not running. That is no error. `node_version` is which bark runs then.
 - **`mailboxes`** have an `id`, a text that stays when the `name` changes. `state` is `listening` (a message wakes the
-  session), `running` or `away`. `nothing_wakes` is `true` for one that is `running` and that nothing wakes, and is left out
+  session), `running` or `away`. That is also a mailbox that `bark status` calls closed, because its session has ended.
+  `nothing_wakes` is `true` for one that is `running` and that nothing wakes, and is left out
   where bark is not certain of that ([why](troubleshooting.md#nothing-wakes-my-session)). `unread` are the messages that the
-  agent has not listed, `waiting` all that it has not acknowledged. `process` is the Claude Code session: its `pid`, and when
-  it `started`, in clock ticks since the computer did (field 22 of `/proc/<pid>/stat`), or on a Mac in seconds since 1970.
-  `session` is the id that the last session in it had in Claude Code, also when it is `away`. Bark did not verify it, and the
-  same one may be in two folders. `agent` is the agent program of the last session in it, also when it is `away`: today
-  `claude`, `codex` or `agy`, the word in the name of the program `bark-<agent>` that knows it. A later bark may know more,
-  so take any word of small letters, digits and `-`. It is left out for a session of another program, or of an older bark,
-  and as long as the session has not said it: a session has its mailbox first, and says a moment later which program it is.
+  agent has not listed, `waiting` all that it has not acknowledged. `process` is the session: its `pid`, and when it `started`, in clock ticks since the computer
+  did (field 22 of `/proc/<pid>/stat`), or on a Mac in seconds since 1970. For Codex, where one process
+  serves all sessions, it is the `bark mcp` of the session. `session` is the id of the conversation that the last session in it
+  had, also when it is `away`: from Claude Code, Codex, Antigravity and pi. Bark did not verify it, and the same one may be in two
+  folders. `agent` is
+  the agent program of the last session in it, also when it is `away`: today `claude`, `codex`, `agy` or `pi`, the word in the name
+  of the program `bark-<agent>` that knows it. A later bark may know more, so take any word of small letters, digits and `-`.
+  It is left out for a session of another program, or of an older bark, and as long as the session has not said it: a
+  session has its mailbox first, and says a moment later which program it is.
 - **`machines`** are the paired ones: `name`, `key`, `connected`, `paired_at`, and `why` not connected, in words. The `key` is
   the one that `bark peers` prints. It stays the same when you pair the machine again with another name.
 - **`queued`** says how many `messages` are on their way `to` a session, `since` when, and why they are `held_back`. For a
@@ -47,6 +50,7 @@ bark, and never show what a message says.
   `delivered`, and how it ended. `listed` is in the log of that machine.
 - **How long:** a message waits for its session for 30 days, or as long as `message_ttl` says, and one to everybody for 24
   hours at most. Then it is `expired`. The mailbox of a session that is `away` stays for 30 days after its last session; what
-  still waits in it expires then. A message stays in the log for at least 30 days after it ended.
+  still waits in it expires then. One in which nothing is left is gone from `mailboxes` a minute after the session has ended. It
+  has the same `id` when it is there again. A message stays in the log for at least 30 days after it ended.
 - What bark does not know is left out. New fields and words may be added: ignore those that you do not know. `version` goes up
   only if one goes away or means something else.

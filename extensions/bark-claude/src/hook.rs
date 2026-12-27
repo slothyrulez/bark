@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bark_client::{
     Change, Client, ClientError, Folders, MachineName, NAMED, Reply, Request, WENT_ON, Waited,
-    unexpected, wait_for_news,
+    unexpected, wait_for_news, went_to,
 };
 
 use crate::PATIENCE;
@@ -68,6 +68,9 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
         Ok((mut node, Reply::Unread(unread))) => {
             if unread.went_on {
                 println!("{WENT_ON}");
+            }
+            if let Some(name) = &unread.went_to {
+                println!("{}", went_to(name));
             }
             let mut parts = Vec::new();
             if !unread.from.is_empty() {

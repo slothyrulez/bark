@@ -14,7 +14,10 @@ pub struct Agent {
     pub client: &'static str,
     /// The name under which each of its tool calls says, in `_meta`, from which conversation it comes. `None`
     /// for one whose calls do not say that.
-    pub thread: Option<&'static str>,
+    pub conversation: Option<&'static str>,
+    /// Whether one process of it serves several sessions, each with an MCP server of its own. Then the parent of
+    /// that server is no session.
+    pub shares_parent: bool,
     /// Whether its hooks wake a session, or something that waits as they do. Then of its extension only counts when it
     /// says that its user turned that off.
     pub hooks: bool,
@@ -28,7 +31,8 @@ pub const AGENTS: [Agent; 4] = [
         name: "Claude Code",
         program: "claude",
         client: "claude-code",
-        thread: None,
+        conversation: None,
+        shares_parent: false,
         hooks: true,
     },
     Agent {
@@ -36,7 +40,8 @@ pub const AGENTS: [Agent; 4] = [
         name: "Codex",
         program: "codex",
         client: "codex-mcp-client",
-        thread: Some("threadId"),
+        conversation: Some("threadId"),
+        shares_parent: true,
         hooks: false,
     },
     Agent {
@@ -44,7 +49,9 @@ pub const AGENTS: [Agent; 4] = [
         name: "Antigravity",
         program: "agy",
         client: "antigravity-client",
-        thread: None,
+        // The one that the user started. An agent may start others for a part of its work.
+        conversation: Some("antigravity.google/root_conversation_id"),
+        shares_parent: false,
         hooks: false,
     },
     Agent {
@@ -52,7 +59,9 @@ pub const AGENTS: [Agent; 4] = [
         name: "pi",
         program: "pi",
         client: "pi",
-        thread: None,
+        // Its extension starts a server for each session, and tells it.
+        conversation: None,
+        shares_parent: false,
         hooks: true,
     },
 ];
@@ -65,22 +74,34 @@ pub fn of_client(client: &str) -> Option<AgentName> {
     agent.word.parse().ok()
 }
 
-/// The name under which the tool calls of this agent program say from which conversation they come, if they
-/// do. Measured with Codex 0.180.0.
+fn known(agent: &AgentName) -> Option<&'static Agent> {
+    AGENTS.iter().find(|known| known.word == agent.as_str())
+}
+
+/// The name under which its tool calls say from which conversation they come, if they do.
+pub fn conversation(agent: &AgentName) -> Option<&'static str> {
+    known(agent)?.conversation
+}
+
+/// The same, only for one that starts a server for each conversation: there, the conversation says which session
+/// it is. Another one keeps its server when it goes on with another conversation.
 pub fn thread(agent: &AgentName) -> Option<&'static str> {
-    let known = AGENTS.iter().find(|known| known.word == agent.as_str())?;
-    known.thread
+    let its = known(agent).filter(|known| known.shares_parent)?;
+    its.conversation
+}
+
+/// Whether the parent of its MCP server serves other sessions too.
+pub fn shares_parent(agent: &AgentName) -> bool {
+    known(agent).is_some_and(|known| known.shares_parent)
 }
 
 /// Whether the hooks of this agent program wake its sessions, or something that waits as they do.
 pub fn hooks(agent: &AgentName) -> bool {
-    let known = AGENTS.iter().find(|known| known.word == agent.as_str());
-    known.is_some_and(|known| known.hooks)
+    known(agent).is_some_and(|known| known.hooks)
 }
 
 /// What people call an agent program. A newer node may know one that this bark has no name for: then it is
 /// bark's word itself, which has the form of an [`AgentName`] and so is safe to show.
 pub fn name(agent: &AgentName) -> &str {
-    let known = AGENTS.iter().find(|known| known.word == agent.as_str());
-    known.map_or(agent.as_str(), |known| known.name)
+    known(agent).map_or(agent.as_str(), |known| known.name)
 }

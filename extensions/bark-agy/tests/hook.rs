@@ -705,10 +705,7 @@ fn window() -> Request {
 fn mail(place: &Place) -> Receiver<Vec<String>> {
     let reply = Reply::Unread(Unread {
         from: vec![("api".into(), 1)],
-        notices: 0,
-        listed: 0,
-        pairings: Vec::new(),
-        went_on: false,
+        ..Unread::default()
     });
     stand_in(place, vec![line(&reply)])
 }
@@ -718,10 +715,7 @@ fn it_asks_for_the_mailbox_of_the_window_and_for_no_other() {
     let place = Place::new();
     let reply = Reply::Unread(Unread {
         from: vec![("api".into(), 2), ("web@laptop".into(), 1)],
-        notices: 0,
-        listed: 0,
-        pairings: Vec::new(),
-        went_on: false,
+        ..Unread::default()
     });
     let asked = stand_in(&place, vec![line(&reply)]);
     assert_eq!(place.says(&turn()), unread(3));
@@ -734,16 +728,38 @@ fn it_asks_for_the_mailbox_of_the_window_and_for_no_other() {
 fn it_says_each_kind_from_the_first_one_on() {
     let place = Place::new();
     let reply = Reply::Unread(Unread {
-        from: Vec::new(),
         notices: 1,
         listed: 1,
-        pairings: Vec::new(),
-        went_on: false,
+        ..Unread::default()
     });
     let _node = stand_in(&place, vec![line(&reply)]);
     let expected = "bark: 1 of yours ended without an acknowledgement, 1 listed before, not acknowledged. The \
         tool `inbox` lists them.";
     assert_eq!(place.says(&turn()), tells(expected));
+}
+
+/// The node says it once, so nobody else would tell the agent.
+#[test]
+fn it_says_the_new_name_of_the_session() {
+    let named =
+        "bark: you are web-2 now. The conversation that you go on with had this mailbox before.";
+    for (number, expected) in [
+        (0, named.to_owned()),
+        (
+            1,
+            format!("{named}\nbark: 1 unread. The tool `inbox` lists them."),
+        ),
+    ] {
+        let place = Place::new();
+        let from = (number > 0).then(|| ("api".into(), number));
+        let reply = Reply::Unread(Unread {
+            from: from.into_iter().collect(),
+            went_to: Some("web-2".parse().unwrap()),
+            ..Unread::default()
+        });
+        let _node = stand_in(&place, vec![line(&reply)]);
+        assert_eq!(place.says(&turn()), tells(&expected));
+    }
 }
 
 /// Their sum is more than a number holds, and adding them up stops the program where it checks that.
@@ -752,10 +768,7 @@ fn a_node_whose_numbers_break_it_gets_the_answer_that_changes_nothing() {
     let place = Place::new();
     let reply = Reply::Unread(Unread {
         from: vec![("api".into(), usize::MAX), ("web@laptop".into(), 1)],
-        notices: 0,
-        listed: 0,
-        pairings: Vec::new(),
-        went_on: false,
+        ..Unread::default()
     });
     let _node = stand_in(&place, vec![line(&reply)]);
     assert_eq!(place.says(&turn()), NOTHING);

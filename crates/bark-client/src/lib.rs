@@ -28,7 +28,7 @@ pub use local::{
     ALREADY_RUNNING, Elsewhere, History, LinkState, Machine, Missed, NOT_KNOWN, Outcome,
     PairingCode, Reply, Request, Status, Unread, Unwoken, admit, check, line,
 };
-pub use process::{Process, started_by};
+pub use process::{Holder, Process, started_by};
 pub use program::on_path;
 pub use tries::{NOT_YET, Tries, Try};
 pub use version::{
@@ -36,7 +36,7 @@ pub use version::{
     is_version,
 };
 pub use wait::{NAMED, News, Told, Waited, says_that_it_runs, wait_for_news};
-pub use words::{CALL_INBOX, WENT_ON, unexpected};
+pub use words::{CALL_INBOX, WENT_ON, ago, before_now, named_now, unexpected, went_to};
 
 // Parts of requests and replies.
 pub use bark_proto::{

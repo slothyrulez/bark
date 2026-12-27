@@ -66,7 +66,8 @@ $ bark log --last 1
 | `--check` | looks instead whether the history is whole and `bark log` shows the same: `The history is whole. It has 26 steps since …`. If not, it names the step or the message, or says that a message has an id that is none, and ends with 1. [What it does not find](security.md) |
 | `--json` | [for other programs](other-programs.md) |
 
-`waits for the one before it` means: messages to one session keep their order, and an earlier one is held back.
+`waits for the one before it` means: messages of one session to one name on another machine keep their order, and an earlier
+one is held back. That may be an answer to a session that had the name before, and whose mailbox is full.
 
 ### `bark test`
 
@@ -631,7 +632,7 @@ Shows the agent's own name and whom it can write to.
 You are web.
 Your message wakes: api.
 The machine laptop says that it has these:
-Not running, messages wait for them: tests@laptop.
+Not connected now, messages wait for them: tests@laptop.
 ```
 
 | | |
@@ -639,12 +640,15 @@ Not running, messages wait for them: tests@laptop.
 | Your message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: in Codex it then hears of the message when it is done |
 | Nothing wakes these, they see a message when they call `inbox` | when it looks there, for example because its user asks it to. [Why, and what to do](troubleshooting.md#nothing-wakes-my-session) |
 | Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it, and is not certain of that: at its next prompt, or when it calls `inbox` |
-| Not running, messages wait for them | when it is open again |
+| Not connected now, messages wait for them | when it is connected again. bark does not say more of a session on another machine. One on this machine runs, and is back soon: the node has just started, for example |
+| Closed, messages wait for them | when somebody goes on with that session. Only those in which something is left: an [empty mailbox](how-it-works.md) closes a minute after its session has ended, and is not shown |
 
 ### `send`
 
 Sends a message, and says what became of each copy. `delivered` means that it is in the other mailbox, not that anybody saw it.
-It does not wait for an answer.
+It does not wait for an answer. If the other session on this machine is closed, the answer says so. If its mailbox is closed too,
+the message opens it again and waits there, up to 7 days after the session has ended. After that nothing is sent, and the
+answer says when that was.
 
 | Field | |
 |---|---|
@@ -754,8 +758,10 @@ send {"to": "tests@laptop", "text": "Does the branch new-form build there?"}
 tests@laptop: waits, because laptop is not connected now. bark sends it when laptop is back, id 735edc3a-f945-439d-beae-104c2d0bacdc
 ```
 
-**An answer.** The message that it answers is then done with, without an `ack`. After 20 answers in a row the next ones wake
-nobody, so that two agents do not go on for ever.
+**An answer.** The message that it answers is then done with, without an `ack`. Send it to the name that it is
+from: it reaches the session that sent it to you, also if its mailbox has another name by now, or if another session has the old
+one. The answer to a forwarded message goes to whoever passed it on. After 20 answers in a row the next ones wake nobody, so
+that two agents do not go on for ever.
 
 ```
 send {"to": "web", "text": "id, name and role.", "in_reply_to": "085a86cb-2e58-460b-a66a-dd28d5169d6e"}
