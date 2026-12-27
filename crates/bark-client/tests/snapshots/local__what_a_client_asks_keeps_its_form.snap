@@ -23,6 +23,7 @@ expression: lines(requests())
 {"agent":"codex"}
 {"conversation":"c1"}
 {"unread":{"session":42}}
+{"runs":{"session":42}}
 {"titled":{"session":42,"title":"Web"}}
 "is_back"
 "status"

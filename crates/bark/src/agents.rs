@@ -18,7 +18,8 @@ pub struct Agent {
     /// Whether one process of it serves several sessions, each with an MCP server of its own. Then the parent of
     /// that server is no session.
     pub shares_parent: bool,
-    /// Whether its hooks wake a session. Then its extension is not what counts.
+    /// Whether its hooks wake a session, or something that waits as they do. Then of its extension only counts when it
+    /// says that its user turned that off.
     pub hooks: bool,
 }
 
@@ -61,7 +62,7 @@ pub const AGENTS: [Agent; 4] = [
         // Its extension starts a server for each session, and tells it.
         conversation: None,
         shares_parent: false,
-        hooks: false,
+        hooks: true,
     },
 ];
 
@@ -94,7 +95,7 @@ pub fn shares_parent(agent: &AgentName) -> bool {
     known(agent).is_some_and(|known| known.shares_parent)
 }
 
-/// Whether the hooks of this agent program wake its sessions.
+/// Whether the hooks of this agent program wake its sessions, or something that waits as they do.
 pub fn hooks(agent: &AgentName) -> bool {
     known(agent).is_some_and(|known| known.hooks)
 }

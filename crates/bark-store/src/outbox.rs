@@ -81,57 +81,15 @@ impl Store {
         Ok(copies)
     }
 
-    async fn keep(
+    pub(crate) async fn keep(
         &mut self,
         broadcast: Option<MessageId>,
         messages: &[Verified],
         expires_in: Duration,
     ) -> Result<Option<Acked>, StoreError> {
-        // A longer one may not fit in a frame, and what cannot be sent would block its queue for ever.
-        let long = |message: &Verified| message.message().bytes() > TEXT_MAX;
-        if messages.iter().any(long) {
-            return Err(StoreError::TooLong);
-        }
         let now = self.now();
-        let expires_at = now + milliseconds(expires_in.min(EXPIRY_MAX));
         whole(&mut self.connection, async |step| {
-            let mut answered = None;
-            for message in messages {
-                let message = message.message();
-                let id = message.id.to_string();
-                let sql = "SELECT 1 FROM outbox WHERE id = ?1";
-                if step.query(sql, (id,)).await?.next().await?.is_some() {
-                    return Err(StoreError::IdUsed);
-                }
-                if let Some(id) = message.in_reply_to {
-                    let (by, to) = (&message.from, &message.to_machine);
-                    let acked = answer(step, now, by, to, id).await?;
-                    answered.get_or_insert(acked);
-                }
-                let sql = format!(
-                    "INSERT INTO outbox
-                    (id, from_session, from_mailbox, to_machine, to_session, state, message,
-                        expires_at, queued_at, bytes, broadcast, here, in_reply_to, turn)
-                    VALUES (?1, ?2, (SELECT position FROM mailboxes WHERE name = ?2),
-                        ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, {LAST})"
-                );
-                let row = (
-                    message.id.to_string(),
-                    message.from.to_string(),
-                    message.to_machine.to_string(),
-                    message.to.to_string(),
-                    word(Sent::Queued),
-                    to_json(message),
-                    expires_at,
-                    now,
-                    length(message),
-                    broadcast.map(|id| id.to_string()),
-                    message.from_machine == message.to_machine,
-                    message.in_reply_to.map(|id| id.to_string()),
-                );
-                change(step, now, Step::Queued, Way::Sent, &sql, row).await?;
-            }
-            Ok(answered)
+            keep(step, now, broadcast, messages, expires_in).await
         })
         .await
     }
@@ -148,42 +106,14 @@ impl Store {
     /// keeps the order. A message whose mailbox was full goes behind all that wait now, so it never
     /// blocks them, and behind none that come later, so it gets its turn. Offering changes nothing.
     pub async fn offered(&self, to: &MachineKey, at_most: u32) -> Result<Vec<Offer>, StoreError> {
-        let now = self.now();
-        let sql = "SELECT message, expires_at, id FROM outbox WHERE position IN (
-                SELECT min(position) FROM outbox
-                WHERE to_machine = ?1 AND state = 'queued' AND expires_at > ?2
-                GROUP BY from_mailbox, to_session
-            ) ORDER BY turn LIMIT ?3";
-        let values = (to.to_string(), now, i64::from(at_most));
-        let mut rows = self.connection.query(sql, values).await?;
-        let mut offered = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let expires_at: i64 = row.get(1)?;
-            offered.push(Offer {
-                id: parsed(row.get(2)?)?,
-                message: from_json(row.get(0)?)?,
-                // Never a deadline that has passed: only the time that is left.
-                expires_in: Duration::from_millis(u64::try_from(expires_at - now).unwrap_or(0)),
-            });
-        }
-        Ok(offered)
+        offered(&self.connection, self.now(), to, at_most).await
     }
 
     /// Machine `by` has the message on disk.
     pub async fn accepted(&mut self, by: &MachineKey, id: MessageId) -> Result<(), StoreError> {
         let now = self.now();
-        let sql = "UPDATE outbox SET state = ?4, delivered_at = ?5, message = NULL
-            WHERE id = ?1 AND to_machine = ?2 AND state = ?3";
-        let row = (
-            id.to_string(),
-            by.to_string(),
-            word(Sent::Queued),
-            word(Sent::Delivered),
-            now,
-        );
         whole(&mut self.connection, async |step| {
-            change(step, now, Step::Delivered, Way::Sent, sql, row).await?;
-            Ok(())
+            accepted(step, now, by, id).await
         })
         .await
     }
@@ -197,27 +127,8 @@ impl Store {
         reason: Refusal,
     ) -> Result<(), StoreError> {
         let now = self.now();
-        let (id, by, queued) = (id.to_string(), by.to_string(), word(Sent::Queued));
         whole(&mut self.connection, async |step| {
-            if !reason.is_retryable() {
-                let sql = "UPDATE outbox SET state = ?4, ended_at = ?5, reason = ?6, message = NULL
-                    WHERE id = ?1 AND to_machine = ?2 AND state = ?3";
-                let row = (id, by, queued, word(Sent::Refused), now, word(reason));
-                let refused = Step::Refused(Some(reason.into()));
-                change(step, now, refused, Way::Sent, sql, row).await?;
-                return Ok(());
-            }
-            // It is tried again and again, and only the first time is a step.
-            let sql = "UPDATE outbox SET held_for = ?4
-                WHERE id = ?1 AND to_machine = ?2 AND state = ?3 AND held_for IS NOT ?4";
-            let row = (id.clone(), by.clone(), queued.clone(), word(reason));
-            change(step, now, Step::HeldBack(reason), Way::Sent, sql, row).await?;
-            let sql = format!(
-                "UPDATE outbox SET turn = {LAST}, held_at = ?4
-                WHERE id = ?1 AND to_machine = ?2 AND state = ?3"
-            );
-            step.execute(sql, (id, by, queued, now)).await?;
-            Ok(())
+            refused(step, now, by, id, reason).await
         })
         .await
     }
@@ -226,18 +137,9 @@ impl Store {
     /// have been lost, so the message may still be queued here. The caller confirms the receipt
     /// afterwards, also one that changed nothing.
     pub async fn ended(&mut self, by: &MachineKey, receipt: Receipt) -> Result<(), StoreError> {
-        let sql = "UPDATE outbox SET state = ?3, ended_at = ?4, message = NULL
-            WHERE id = ?1 AND to_machine = ?2 AND ended_at IS NULL";
-        let (id, now) = (receipt.id.to_string(), self.now());
-        let row = (id, by.to_string(), word(receipt.end), now);
-        let end = match receipt.end {
-            End::Acked => Step::Acked,
-            End::Refused => Step::Refused(None),
-            End::Expired => Step::Expired,
-        };
+        let now = self.now();
         whole(&mut self.connection, async |step| {
-            change(step, now, end, Way::Sent, sql, row).await?;
-            Ok(())
+            ended(step, now, by, receipt).await
         })
         .await
     }
@@ -337,23 +239,183 @@ impl Store {
     /// The session knows how its message ended. `Unknown` if no such notice was shown to it: else
     /// another machine could hide one, with a message that has the same id.
     pub async fn told(&mut self, to: &SessionName, id: MessageId) -> Result<Acked, StoreError> {
-        let (to, id) = (to.to_string(), id.to_string());
-        whole(&mut self.connection, async |step| {
-            let sql = "SELECT notice FROM outbox
-                WHERE from_mailbox = (SELECT position FROM mailboxes WHERE name = ?1) AND id = ?2";
-            let row = (to, id.as_str());
-            Ok(match first(step.query(sql, row).await?).await? {
-                None | Some(0) => Acked::Unknown,
-                Some(1 | NOTICE_LISTED) => {
-                    let sql = "UPDATE outbox SET notice = 2 WHERE id = ?1";
-                    step.execute(sql, (id.as_str(),)).await?;
-                    Acked::Now
-                }
-                Some(_) => Acked::Before,
-            })
-        })
-        .await
+        whole(&mut self.connection, async |step| told(step, to, id).await).await
     }
+}
+
+/// The step of [`Store::queue`] and [`Store::queue_copies`].
+pub async fn keep(
+    connection: &Connection,
+    now: i64,
+    broadcast: Option<MessageId>,
+    messages: &[Verified],
+    expires_in: Duration,
+) -> Result<Option<Acked>, StoreError> {
+    // A longer one may not fit in a frame, and what cannot be sent would block its queue for ever.
+    let long = |message: &Verified| message.message().bytes() > TEXT_MAX;
+    if messages.iter().any(long) {
+        return Err(StoreError::TooLong);
+    }
+    let expires_at = now + milliseconds(expires_in.min(EXPIRY_MAX));
+    let mut answered = None;
+    for message in messages {
+        let message = message.message();
+        let id = message.id.to_string();
+        let sql = "SELECT 1 FROM outbox WHERE id = ?1";
+        let mut same = connection.query(sql, (id,)).await?;
+        if same.next().await?.is_some() {
+            return Err(StoreError::IdUsed);
+        }
+        if let Some(id) = message.in_reply_to {
+            let (by, to) = (&message.from, &message.to_machine);
+            let acked = answer(connection, now, by, to, id).await?;
+            answered.get_or_insert(acked);
+        }
+        let sql = format!(
+            "INSERT INTO outbox
+            (id, from_session, from_mailbox, to_machine, to_session, state, message,
+                expires_at, queued_at, bytes, broadcast, here, in_reply_to, turn)
+            VALUES (?1, ?2, (SELECT position FROM mailboxes WHERE name = ?2),
+                ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, {LAST})"
+        );
+        let row = (
+            message.id.to_string(),
+            message.from.to_string(),
+            message.to_machine.to_string(),
+            message.to.to_string(),
+            word(Sent::Queued),
+            to_json(message),
+            expires_at,
+            now,
+            length(message),
+            broadcast.map(|id| id.to_string()),
+            message.from_machine == message.to_machine,
+            message.in_reply_to.map(|id| id.to_string()),
+        );
+        change(connection, now, Step::Queued, Way::Sent, &sql, row).await?;
+    }
+    Ok(answered)
+}
+
+/// The question of [`Store::offered`].
+pub async fn offered(
+    connection: &Connection,
+    now: i64,
+    to: &MachineKey,
+    at_most: u32,
+) -> Result<Vec<Offer>, StoreError> {
+    let sql = "SELECT message, expires_at, id FROM outbox WHERE position IN (
+            SELECT min(position) FROM outbox
+            WHERE to_machine = ?1 AND state = 'queued' AND expires_at > ?2
+            GROUP BY from_mailbox, to_session
+        ) ORDER BY turn LIMIT ?3";
+    let values = (to.to_string(), now, i64::from(at_most));
+    let mut rows = connection.query(sql, values).await?;
+    let mut offered = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let expires_at: i64 = row.get(1)?;
+        offered.push(Offer {
+            id: parsed(row.get(2)?)?,
+            message: from_json(row.get(0)?)?,
+            // Never a deadline that has passed: only the time that is left.
+            expires_in: Duration::from_millis(u64::try_from(expires_at - now).unwrap_or(0)),
+        });
+    }
+    Ok(offered)
+}
+
+/// The step of [`Store::accepted`].
+pub async fn accepted(
+    connection: &Connection,
+    now: i64,
+    by: &MachineKey,
+    id: MessageId,
+) -> Result<(), StoreError> {
+    let sql = "UPDATE outbox SET state = ?4, delivered_at = ?5, message = NULL
+        WHERE id = ?1 AND to_machine = ?2 AND state = ?3";
+    let row = (
+        id.to_string(),
+        by.to_string(),
+        word(Sent::Queued),
+        word(Sent::Delivered),
+        now,
+    );
+    change(connection, now, Step::Delivered, Way::Sent, sql, row).await?;
+    Ok(())
+}
+
+/// The step of [`Store::refused`].
+pub async fn refused(
+    connection: &Connection,
+    now: i64,
+    by: &MachineKey,
+    id: MessageId,
+    reason: Refusal,
+) -> Result<(), StoreError> {
+    let (id, by, queued) = (id.to_string(), by.to_string(), word(Sent::Queued));
+    if !reason.is_retryable() {
+        let sql = "UPDATE outbox SET state = ?4, ended_at = ?5, reason = ?6, message = NULL
+            WHERE id = ?1 AND to_machine = ?2 AND state = ?3";
+        let row = (id, by, queued, word(Sent::Refused), now, word(reason));
+        let refused = Step::Refused(Some(reason.into()));
+        change(connection, now, refused, Way::Sent, sql, row).await?;
+        return Ok(());
+    }
+    // It is tried again and again, and only the first time is a step.
+    let sql = "UPDATE outbox SET held_for = ?4
+        WHERE id = ?1 AND to_machine = ?2 AND state = ?3 AND held_for IS NOT ?4";
+    let row = (id.clone(), by.clone(), queued.clone(), word(reason));
+    change(connection, now, Step::HeldBack(reason), Way::Sent, sql, row).await?;
+    let sql = format!(
+        "UPDATE outbox SET turn = {LAST}, held_at = ?4
+        WHERE id = ?1 AND to_machine = ?2 AND state = ?3"
+    );
+    connection.execute(sql, (id, by, queued, now)).await?;
+    Ok(())
+}
+
+/// The step of [`Store::ended`].
+pub async fn ended(
+    connection: &Connection,
+    now: i64,
+    by: &MachineKey,
+    receipt: Receipt,
+) -> Result<(), StoreError> {
+    let sql = "UPDATE outbox SET state = ?3, ended_at = ?4, message = NULL
+        WHERE id = ?1 AND to_machine = ?2 AND ended_at IS NULL";
+    let row = (
+        receipt.id.to_string(),
+        by.to_string(),
+        word(receipt.end),
+        now,
+    );
+    let end = match receipt.end {
+        End::Acked => Step::Acked,
+        End::Refused => Step::Refused(None),
+        End::Expired => Step::Expired,
+    };
+    change(connection, now, end, Way::Sent, sql, row).await?;
+    Ok(())
+}
+
+/// The step of [`Store::told`].
+pub async fn told(
+    connection: &Connection,
+    to: &SessionName,
+    id: MessageId,
+) -> Result<Acked, StoreError> {
+    let sql = "SELECT notice FROM outbox
+        WHERE from_mailbox = (SELECT position FROM mailboxes WHERE name = ?1) AND id = ?2";
+    let row = (to.to_string(), id.to_string());
+    Ok(match first(connection.query(sql, row).await?).await? {
+        None | Some(0) => Acked::Unknown,
+        Some(1 | NOTICE_LISTED) => {
+            let sql = "UPDATE outbox SET notice = 2 WHERE id = ?1";
+            connection.execute(sql, (id.to_string(),)).await?;
+            Acked::Now
+        }
+        Some(_) => Acked::Before,
+    })
 }
 
 /// Only what is still here. What the other side has ends there.

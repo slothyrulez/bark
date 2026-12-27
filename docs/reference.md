@@ -146,7 +146,7 @@ server, in Antigravity one server and one hook, in pi one file. It changes nothi
 
 Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity, pi. bark asks
 each part what it would do, and gives it ten seconds and 16 KiB for the answer. Where bark is in already, that is one line,
-and one more for Codex: whether bark wakes its sessions. For each other one it shows the plan of its part, under the name of
+and one more for Codex and for pi: whether bark wakes their sessions. For each other one it shows the plan of its part, under the name of
 the agent program if there is more than one. An agent program that is not on this computer is not spoken of, unless none is:
 then setup says which ones it knows, and ends with 1.
 
@@ -310,9 +310,9 @@ Nothing that Codex prints is in it but the number of its version. Every part of 
 ### `bark-codex wake`
 
 Tells a session of Codex that it has mail. bark starts it when mail comes; you do not need it. It ends with 3 when waking is
-turned off, and then does nothing. With 5 Codex did not take the line, as for a subagent: `who` then says no longer that a
-message wakes that session. bark asks again at most once a minute, and only if the session has used a tool since bark last
-asked.
+turned off, and then does nothing. With 5 Codex did not take the line, as for a subagent, or did not answer in 8 seconds:
+`who` then says no longer that a message wakes that session. bark tries again a minute later, three times in all, and stops as
+soon as the session has listed its inbox. After that it tries only once more for the same mail, if the session uses a tool later.
 
 - `--thread UUID` names the conversation, as Codex does in each call of a tool
 - `--ask` only says whether it would, and starts nothing
@@ -320,9 +320,8 @@ asked.
 
 `codex queue` puts one line into the session, as if you had typed it. The line is always the same: that it is from bark, and to
 call `inbox`. No name and no text of a message is in it. In an idle session it starts a turn. In the middle of a turn it waits
-for the end of that. bark sends no second one before the session has listed its inbox, but in two cases a message that comes
-later brings another line: when Codex kept the first one and did not answer in time, and when the session ended and was opened
-again.
+for the end of that. bark sends no second one before the session has listed its inbox, but in two cases there may be another
+line or more: when Codex kept the first one and did not answer in time, and when the session ended and was opened again.
 
 **A message can start a turn that you do not see.** Codex keeps a session loaded for about a minute after its last turn, also
 when you have closed its window, and bark cannot tell the difference. Until then `who` says that a message wakes it, and one
@@ -502,10 +501,14 @@ path`: `setup` compares the paths as they are written, and would replace it.
 
 The part for pi is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup pi` starts it
 alone, with the same options. It shows what bark needs in pi: one file, `extensions/bark.js` in pi's folder. pi loads it by itself, in
-every project, unless something [keeps it from that](#what-keeps-pi-from-the-file). The file gives each session bark's server, and tells the server which session it is for. It changes nothing
-without an option.
+every project, unless something [keeps it from that](#what-keeps-pi-from-the-file). The file gives each session bark's server, and tells the server which session it is for. In an idle window it also waits for mail,
+and starts a turn when some comes. It changes nothing without an option.
 
-- `bark-pi setup --write` writes the file
+- `bark-pi setup --write` writes the file. bark then also [wakes an idle window](other-agents.md#wake-pi), each time with a turn on
+  your account, unless you have turned that off
+- `bark-pi setup --write --no-wake` turns waking off, at once and for every window of the pi that is kept there. It does nothing
+  else, and needs neither pi nor bark. It stays off when setup runs again, also after a `--remove`
+- `bark-pi setup --write --wake` turns it on again
 - `bark-pi setup --remove` takes it out again, and a server `bark` in pi's `mcp.json`, if that is one of a bark
 - `--bark PATH` names the bark that pi shall start, with its full path, if it is not the one next to `bark-pi`.
   `--remove` needs no bark
@@ -519,6 +522,8 @@ The file, /home/you/.pi/agent/extensions/bark.js:
 // bark's part in pi: it gives each session bark's server, and tells the server which session it is for.
 …
 pi loads it by itself, and it gives each session bark's server.
+
+bark will then wake an idle window of pi when mail comes for it. Each time is a turn on your account. `bark-pi setup --write --no-wake` turns that off, now or later, in /home/you/.pi/agent/bark.toml.
 ```
 
 It shows the whole file, which is left out here.
@@ -549,6 +554,11 @@ is another bark than the one for the file, the plan says so. In these cases it c
 
 If you turned the server off in `mcp.json`, with `enabled`, it stays off: setup says so and ends with 3.
 
+Whether bark wakes a window is in `bark.toml` in pi's folder. pi does not read that file. The rules are those for
+[Codex](#bark-codex-setup): bark wakes only with a plain file, not a link, in which `wake` is the only key and is `true`, and without
+the file it wakes nobody. `--write` alone writes it only where there is none. Waking comes last: when it cannot be turned on, setup
+says that bark is in pi, and ends with 1. `--remove` turns waking off first, and leaves a file that says no, for when bark comes back.
+
 It goes to the folder that `PI_CODING_AGENT_DIR` names, or to `~/.pi/agent`. It does not look into the `.pi/mcp.json` of a project.
 
 Without a `pi`, `setup` ends with 4, unless all is there. `--write` then ends with 1. `--remove` takes the file out. Only pi itself
@@ -578,8 +588,8 @@ ends with 3.
 
 ### `bark-pi state`
 
-Says which pi is installed, how bark's file stands in it and whether something keeps pi from it, and whether `mcp.json` has a server `bark` besides. `bark report` asks
-for it, with `--bark PATH` naming itself; you do not need it. Without pi it says `agent: not found` and nothing more.
+Says which pi is installed, how bark's file stands in it, whether something keeps pi from it, whether `mcp.json` has a
+server `bark` besides, and whether waking is turned on. `bark report` asks for it, with `--bark PATH` naming itself; you do not need it. Without pi it says `agent: not found` and nothing more.
 `bark-pi --version` says which one this is.
 
 ```
@@ -587,7 +597,27 @@ $ bark-pi state
 agent: 1.11.0
 File: starts this bark
 Server in the settings: none
+Waking: on
 ```
+
+### `bark-pi wait`
+
+Waits for mail for one idle window of pi. bark's file in pi starts it; you do not need it. It ends with 3 when waking is turned off.
+
+- `--session PID` is the process of pi, which must have started it
+- `--conversation ID` is the id of pi's session
+- `--bark PATH` names the bark that it starts as the node, if none runs
+
+When there is mail it prints one line: from which sessions, and nothing of a message. The mail counts as told only once pi has the
+line, which bark's file says by writing `taken` to its input. It ends when that input closes, so also when pi is killed. While pi
+works it does not run, but for once: when pi was started with a prompt, it tells the node that it is there, and ends. When bark's
+file has started it and no turn came of it, the next one comes after a minute. `bark-pi --version` says which one this is.
+
+### `bark-pi wake`
+
+Wakes nothing: `bark-pi wait` does. bark asks with `bark-pi wake --ask` whether waking is turned off, with `--bark PATH` naming
+itself; you do not need it. It ends with 3 when waking is off, and with 1 otherwise. `bark-pi --version` says which one this is.
+
 
 ## Tools
 
@@ -599,14 +629,14 @@ Shows the agent's own name and whom it can write to.
 
 ```
 You are web.
-A message wakes: api.
+Your message wakes: api.
 The machine laptop says that it has these:
 Not connected now, messages wait for them: tests@laptop.
 ```
 
 | | |
 |---|---|
-| A message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: in Codex it then hears of the message when it is done |
+| Your message wakes | it is idle, and starts to work when a message comes. If an [extension](extensions.md#wake) wakes it, it may also be at work: in Codex it then hears of the message when it is done |
 | Nothing wakes these, they see a message when they call `inbox` | when it looks there, for example because its user asks it to. [Why, and what to do](troubleshooting.md#nothing-wakes-my-session) |
 | Running, sees a message later | it works, and hears of the message when it is done. If bark cannot wake it, and is not certain of that: at its next prompt, or when it calls `inbox` |
 | Not connected now, messages wait for them | when it is connected again. bark does not say more of a session on another machine. One on this machine runs, and is back soon: the node has just started, for example |

@@ -143,6 +143,7 @@ fn requests() -> Vec<Request> {
         Request::Agent("codex".parse().unwrap()),
         Request::Conversation("c1".into()),
         Request::Unread { session: 42 },
+        Request::Runs { session: 42 },
         Request::Titled {
             session: 42,
             title: "Web".into(),
@@ -187,6 +188,7 @@ fn requests() -> Vec<Request> {
             | Request::Agent(_)
             | Request::Conversation(_)
             | Request::Unread { .. }
+            | Request::Runs { .. }
             | Request::Titled { .. }
             | Request::IsBack
             | Request::Status

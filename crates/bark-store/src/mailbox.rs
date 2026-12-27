@@ -26,6 +26,10 @@ const ANNOUNCED: i64 = 1;
 const QUIET: i64 = 2;
 const QUIET_ANNOUNCED: i64 = 3;
 
+/// Which messages a session is being told about.
+#[derive(Debug)]
+pub struct Told(Vec<i64>);
+
 /// How much this machine takes. The node's configuration sets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -147,16 +151,10 @@ impl Store {
         limits: &Limits,
     ) -> Result<Received, StoreError> {
         let now = self.now();
-        let expires_at = now + milliseconds(expires_in.min(EXPIRY_MAX));
-        let message = message.message();
-        // Otherwise a machine that received a message could hand it on as if from its author.
-        if message.from_machine != *by || message.to_machine != *own {
-            return Ok(Received::Refused(Refusal::BadSignature));
-        }
         let ended = &mut self.ended;
         whole(&mut self.connection, async |step| {
             *ended |= expire_received(step, now).await?;
-            take(step, now, message, expires_at, limits).await
+            take(step, now, [own, by], message, expires_in, limits).await
         })
         .await
     }
@@ -190,11 +188,13 @@ impl Store {
             }
             drop(rows);
             let last = messages.last().map_or(part.after, |last| last.position);
-            let sql = "UPDATE inbox SET seen = 1, announced = 1, listed_at = ?4
-                WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
-                AND ended_at IS NULL AND seen = 0 AND position > ?2 AND position <= ?3";
-            let row = (of.as_str(), part.after, last, now);
-            change(step, now, Step::Listed, Way::Received, sql, row).await?;
+            if messages.iter().any(|it| !it.seen) {
+                let sql = "UPDATE inbox SET seen = 1, announced = 1, listed_at = ?4
+                    WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
+                    AND ended_at IS NULL AND seen = 0 AND position > ?2 AND position <= ?3";
+                let row = (of.as_str(), part.after, last, now);
+                change(step, now, Step::Listed, Way::Received, sql, row).await?;
+            }
             let sql = "SELECT count(*) FROM inbox
                 WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
                 AND ended_at IS NULL AND position > ?2";
@@ -245,19 +245,7 @@ impl Store {
         of: &SessionName,
         id: MessageId,
     ) -> Result<Vec<MachineKey>, StoreError> {
-        let sql = "SELECT from_machine FROM inbox
-            WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
-            AND id = ?2 AND seen = 1 ORDER BY position";
-        let mut rows = self
-            .connection
-            .query(sql, (of.to_string(), id.to_string()))
-            .await?;
-        let mut authors = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let machine: String = row.get(0)?;
-            authors.push(machine.parse().map_err(|_| unreadable())?);
-        }
-        Ok(authors)
+        authors(&self.connection, of, id).await
     }
 
     /// A message with this id that a mailbox has listed, as its author wrote it. One that was never
@@ -310,35 +298,63 @@ impl Store {
             .transpose()
     }
 
-    /// Who wrote what has come since the last call, to wake the session with. Nobody, as long as all of
-    /// it is quiet. Each message counts once, and not at all if it was seen before. The wake-up may get
-    /// lost, so it does not count as seen.
-    pub async fn announce(&mut self, to: &SessionName) -> Result<Vec<Sender>, StoreError> {
+    /// Who wrote what nobody has told the session yet, to wake it with, and which messages those are. Nobody, as long
+    /// as all of it is quiet. They count as told only with `heard`.
+    pub async fn news(&mut self, to: &SessionName) -> Result<(Vec<Sender>, Told), StoreError> {
+        // If that fails again, they are left out below.
+        let _ = self.mark_heard().await;
         let now = self.now();
-        let name = to.to_string();
+        let (ended, unmarked) = (&mut self.ended, &self.unmarked);
+        whole(&mut self.connection, async |step| {
+            *ended |= expire_received(step, now).await?;
+            news(step, to, unmarked).await
+        })
+        .await
+    }
+
+    /// The session has heard of these, so each counts once. The wake-up may get lost, so it does not count as seen.
+    /// Not of all that is there now: more may have come meanwhile, or gone into its mailbox from another one. After an
+    /// error they count all the same, as long as this store is open, and it writes that down when it can.
+    pub async fn heard(&mut self, told: &Told) -> Result<(), StoreError> {
+        self.unmarked.extend(&told.0);
+        self.mark_heard().await
+    }
+
+    pub(crate) async fn mark_heard(&mut self) -> Result<(), StoreError> {
+        if self.unmarked.is_empty() {
+            return Ok(());
+        }
+        let unmarked = &self.unmarked;
+        whole(&mut self.connection, async |step| {
+            mark(step, unmarked).await
+        })
+        .await?;
+        self.unmarked.clear();
+        Ok(())
+    }
+
+    /// Both at once, for a session that cannot say what it has heard.
+    pub async fn announce(&mut self, to: &SessionName) -> Result<Vec<Sender>, StoreError> {
+        self.mark_heard().await?;
+        let now = self.now();
         let ended = &mut self.ended;
         whole(&mut self.connection, async |step| {
             *ended |= expire_received(step, now).await?;
-            let sql = "SELECT count(*) FROM inbox
-                WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
-                AND ended_at IS NULL AND announced = ?2";
-            if count(step, sql, (name.clone(), NEW)).await? == 0 {
-                return Ok(Vec::new());
-            }
-            let sql = "SELECT message FROM inbox
-                WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
-                AND ended_at IS NULL AND announced IN (?2, ?3) ORDER BY position";
-            let new = read_messages(step.query(sql, (name, NEW, QUIET)).await?).await?;
-            remark(step, to, [NEW, QUIET], [ANNOUNCED, QUIET_ANNOUNCED]).await?;
-            Ok(new.into_iter().map(Sender::of).collect())
+            let (from, Told(told)) = news(step, to, &[]).await?;
+            mark(step, &told).await?;
+            Ok(from)
         })
         .await
     }
 
     /// Nobody heard the last announcement, so the next one is about everything that is still unseen.
     pub async fn unheard(&mut self, to: &SessionName) -> Result<(), StoreError> {
-        let told = [ANNOUNCED, QUIET_ANNOUNCED];
-        remark(&self.connection, to, told, [NEW, QUIET]).await
+        let sql = "UPDATE inbox SET announced = CASE announced WHEN ?2 THEN ?4 ELSE ?5 END
+            WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
+            AND ended_at IS NULL AND announced IN (?2, ?3) AND seen = 0";
+        let row = (to.to_string(), ANNOUNCED, QUIET_ANNOUNCED, NEW, QUIET);
+        self.connection.execute(sql, row).await?;
+        Ok(())
     }
 
     /// Ends a message in the mailbox `by`, and deletes its text.
@@ -362,35 +378,75 @@ impl Store {
         to: &MachineKey,
         at_most: u32,
     ) -> Result<Vec<Receipt>, StoreError> {
-        let sql = "SELECT id, state FROM inbox
-            WHERE from_machine = ?1 AND ended_at IS NOT NULL AND confirmed = 0
-            ORDER BY position LIMIT ?2";
-        let values = (to.to_string(), i64::from(at_most));
-        let mut rows = self.connection.query(sql, values).await?;
-        let mut receipts = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let id: String = row.get(0)?;
-            receipts.push(Receipt {
-                id: id.parse().map_err(|_| unreadable())?,
-                end: from_word(row.get(1)?)?,
-            });
-        }
-        Ok(receipts)
+        receipts(&self.connection, to, at_most).await
     }
 
     /// Machine `by` has the receipt on disk.
     pub async fn confirmed(&mut self, by: &MachineKey, id: MessageId) -> Result<(), StoreError> {
-        let sql = "UPDATE inbox SET confirmed = 1
-            WHERE from_machine = ?1 AND id = ?2 AND ended_at IS NOT NULL";
-        let row = (by.to_string(), id.to_string());
-        self.connection.execute(sql, row).await?;
-        Ok(())
+        confirmed(&self.connection, by, id).await
     }
+}
+
+/// The question of [`Store::authors`].
+pub async fn authors(
+    connection: &Connection,
+    of: &SessionName,
+    id: MessageId,
+) -> Result<Vec<MachineKey>, StoreError> {
+    let sql = "SELECT from_machine FROM inbox
+        WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
+        AND id = ?2 AND seen = 1 ORDER BY position";
+    let mut rows = connection
+        .query(sql, (of.to_string(), id.to_string()))
+        .await?;
+    let mut authors = Vec::new();
+    while let Some(row) = rows.next().await? {
+        authors.push(parsed(row.get(0)?)?);
+    }
+    Ok(authors)
+}
+
+/// The question of [`Store::receipts`].
+pub async fn receipts(
+    connection: &Connection,
+    to: &MachineKey,
+    at_most: u32,
+) -> Result<Vec<Receipt>, StoreError> {
+    let sql = "SELECT id, state FROM inbox
+        WHERE from_machine = ?1 AND ended_at IS NOT NULL AND confirmed = 0
+        ORDER BY position LIMIT ?2";
+    let values = (to.to_string(), i64::from(at_most));
+    let mut rows = connection.query(sql, values).await?;
+    let mut receipts = Vec::new();
+    while let Some(row) = rows.next().await? {
+        receipts.push(Receipt {
+            id: parsed(row.get(0)?)?,
+            end: from_word(row.get(1)?)?,
+        });
+    }
+    Ok(receipts)
+}
+
+/// The step of [`Store::confirmed`].
+pub async fn confirmed(
+    connection: &Connection,
+    by: &MachineKey,
+    id: MessageId,
+) -> Result<(), StoreError> {
+    let sql = "UPDATE inbox SET confirmed = 1
+        WHERE from_machine = ?1 AND id = ?2 AND ended_at IS NOT NULL";
+    let row = (by.to_string(), id.to_string());
+    connection.execute(sql, row).await?;
+    Ok(())
 }
 
 /// Ends what waited too long. Everything that looks at a mailbox starts with this. Whether it ended
 /// any.
 pub async fn expire_received(connection: &Connection, now: i64) -> Result<bool, StoreError> {
+    let sql = "SELECT count(*) FROM inbox WHERE ended_at IS NULL AND expires_at <= ?1";
+    if count(connection, sql, (now,)).await? == 0 {
+        return Ok(false);
+    }
     let sql = "UPDATE inbox SET state = ?2, ended_at = ?1, message = NULL
         WHERE ended_at IS NULL AND expires_at <= ?1";
     let row = (now, word(State::Expired));
@@ -455,13 +511,18 @@ pub async fn answer(
 ) -> Result<Acked, StoreError> {
     let mut answered = Acked::Unknown;
     for from in answers(connection, by, to, id).await? {
-        answered = match (answered, acknowledge(connection, now, by, &from, id).await?) {
-            (Acked::Now, _) | (_, Acked::Now) => Acked::Now,
-            (Acked::Before, _) | (_, Acked::Before) => Acked::Before,
-            _ => Acked::Unknown,
-        };
+        answered = most(answered, acknowledge(connection, now, by, &from, id).await?);
     }
     Ok(answered)
+}
+
+/// What both did together.
+pub fn most(one: Acked, other: Acked) -> Acked {
+    match (one, other) {
+        (Acked::Now, _) | (_, Acked::Now) => Acked::Now,
+        (Acked::Before, _) | (_, Acked::Before) => Acked::Before,
+        _ => Acked::Unknown,
+    }
 }
 
 /// Who wrote the messages that such a reply ends.
@@ -471,44 +532,74 @@ async fn answers(
     to: &MachineKey,
     id: MessageId,
 ) -> Result<Vec<MachineKey>, StoreError> {
-    let sql = "SELECT from_machine FROM inbox
-        WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1) AND id = ?2
-        AND seen = 1";
-    let mut rows = connection
-        .query(sql, (by.to_string(), id.to_string()))
-        .await?;
-    let mut authors = Vec::new();
-    while let Some(row) = rows.next().await? {
-        authors.push(parsed::<MachineKey>(row.get(0)?)?);
-    }
+    let mut authors = authors(connection, by, id).await?;
     if authors.len() > 1 {
         authors.retain(|author| author == to);
     }
     Ok(authors)
 }
 
-/// Changes the marks of what waits unseen in a mailbox: those that wake, and those that are quiet.
-async fn remark(
+/// Without those that are `heard`.
+async fn news(
     connection: &Connection,
-    of: &SessionName,
-    [new, quiet]: [i64; 2],
-    [then, quiet_then]: [i64; 2],
-) -> Result<(), StoreError> {
-    let sql = "UPDATE inbox SET announced = CASE announced WHEN ?2 THEN ?4 ELSE ?5 END
+    to: &SessionName,
+    heard: &[i64],
+) -> Result<(Vec<Sender>, Told), StoreError> {
+    let nothing = || (Vec::new(), Told(Vec::new()));
+    let name = to.to_string();
+    // Mostly there is none, and then no message is read.
+    let sql = "SELECT count(*) FROM inbox
         WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
-        AND ended_at IS NULL AND announced IN (?2, ?3) AND seen = 0";
-    let row = (of.to_string(), new, quiet, then, quiet_then);
-    connection.execute(sql, row).await?;
+        AND ended_at IS NULL AND announced = ?2";
+    if count(connection, sql, (name.clone(), NEW)).await? == 0 {
+        return Ok(nothing());
+    }
+    let sql = "SELECT position, announced, message FROM inbox
+        WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
+        AND ended_at IS NULL AND announced IN (?2, ?3) ORDER BY position";
+    let mut rows = connection.query(sql, (name, NEW, QUIET)).await?;
+    let (mut from, mut told, mut wakes) = (Vec::new(), Vec::new(), false);
+    while let Some(row) = rows.next().await? {
+        let position = row.get(0)?;
+        if heard.contains(&position) {
+            continue;
+        }
+        wakes |= row.get::<i64>(1)? == NEW;
+        told.push(position);
+        from.push(Sender::of(from_json(row.get(2)?)?));
+    }
+    match wakes {
+        true => Ok((from, Told(told))),
+        false => Ok(nothing()),
+    }
+}
+
+/// What was listed meanwhile has its mark already.
+async fn mark(connection: &Connection, told: &[i64]) -> Result<(), StoreError> {
+    let sql = "UPDATE inbox SET announced = CASE announced WHEN ?2 THEN ?4 ELSE ?5 END
+        WHERE position = ?1 AND announced IN (?2, ?3)";
+    for position in told {
+        let row = (*position, NEW, QUIET, ANNOUNCED, QUIET_ANNOUNCED);
+        connection.execute(sql, row).await?;
+    }
     Ok(())
 }
 
-async fn take(
+/// The step of [`Store::receive`], after [`expire_received`].
+pub async fn take(
     connection: &Connection,
     now: i64,
-    message: &Message,
-    expires_at: i64,
+    [own, by]: [&MachineKey; 2],
+    message: &Verified,
+    expires_in: Duration,
     limits: &Limits,
 ) -> Result<Received, StoreError> {
+    let expires_at = now + milliseconds(expires_in.min(EXPIRY_MAX));
+    let message = message.message();
+    // Otherwise a machine that received a message could hand it on as if from its author.
+    if message.from_machine != *by || message.to_machine != *own {
+        return Ok(Received::Refused(Refusal::BadSignature));
+    }
     let from = message.from_machine.to_string();
     let id = message.id.to_string();
 

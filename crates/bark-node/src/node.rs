@@ -12,11 +12,11 @@ use bark_link::{Code, JoinError, Joined, LinkError};
 use bark_proto::{
     Broadcast, ContentType, DEPTH_MAX, Draft, FRAME_MAX, Frame, MachineKey, MachineName, Message,
     MessageId, Presence, Refusal, SESSIONS_MAX, SessionAddress, SessionName, SigningKey, Text,
-    Unverified, Verified,
+    Verified,
 };
 use bark_store::{
-    Acked, Break, Checked, Comer, Held, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
-    Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Unended,
+    Break, Checked, Comer, Held, Here, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
+    Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Told, Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -87,6 +87,9 @@ const NOBODY: &str = "no other session runs now that it could reach";
 /// tenth hook in a row started no turn, and at 2.5 all did.
 const WAKE_GAP: Duration = Duration::from_secs(3);
 
+/// How long one that was told and stays silent keeps that for itself once another one waits for the same mailbox.
+const SILENT: Duration = Duration::from_secs(60);
+
 const ITSELF: &str = "that machine has the signing key of this one, so they cannot be told apart";
 
 const NOT_ITS_SESSION: &str = "the session that it names did not start it";
@@ -140,10 +143,10 @@ pub struct Node {
     waiting: HashMap<Woken, Waiting>,
     /// When each session was woken last.
     woken: HashMap<Woken, Instant>,
-    /// Whom each connection that is still open was told to wake, and for which mailbox.
-    told: HashMap<u64, (Woken, SessionName)>,
+    /// For each connection that is still open.
+    told: HashMap<u64, Waked>,
     /// The sessions that nothing wakes, by the connections that have their mailboxes: what their servers say.
-    claims: HashMap<u64, Claim>,
+    claims: HashMap<(u64, Unwoken), Claim>,
     /// Every process that runs and of which a hook has reported since this node started.
     hooked: HashSet<Process>,
     /// The news of pairings in the answer to each hook that has not said yet that it heard them.
@@ -228,11 +231,25 @@ struct Waiting {
     /// Which one its session has, as this hook said.
     conversation: Option<String>,
     reply: oneshot::Sender<Reply>,
+    /// It says `Heard`. Who does not has heard its answer as far as anybody knows.
+    says_heard: bool,
+}
+
+/// Whom a connection was told to wake.
+struct Waked {
+    woken: Woken,
+    mailbox: SessionName,
+    /// Of what, as long as it has not said that it heard it. The store does not count that as told yet, so when the
+    /// node ends before the word comes, the next one tells it.
+    unsaid: Option<Told>,
+    /// When it no longer holds up the others: a process that is stopped neither says anything nor goes. Only from when
+    /// another one waits, and that first one starts it for all: when it goes, a later one may be told sooner than after a
+    /// whole minute. At worst the same mail is told twice.
+    gives_way: Option<Instant>,
 }
 
 /// The word of a server that nothing wakes its session.
 struct Claim {
-    why: Unwoken,
     since: Instant,
     waiting: Waiting,
 }
@@ -258,15 +275,6 @@ enum Event {
     Asked(Peer, Box<Request>, oneshot::Sender<Reply>),
     /// The connection has ended, and whether its hook could not be told what it waited for.
     Gone(u64, bool),
-}
-
-/// What to answer for a message that did not pass `verify`.
-fn refusal(why: Unverified) -> Refusal {
-    match why {
-        Unverified::BadSignature => Refusal::BadSignature,
-        Unverified::TooDeep => Refusal::TooDeep,
-        Unverified::NotTheirs => Refusal::NotTheirs,
-    }
 }
 
 /// What a session sends, besides to whom.
@@ -497,6 +505,8 @@ impl Node {
             // Without a reply the connection ends, and whoever asked enters again.
             Event::Asked(peer, ..) if self.ended.contains(&peer.number) => {}
             Event::Asked(peer, request, reply) => {
+                // Who asks anything has the last answer, whatever becomes of this.
+                self.has_heard(peer.number).await;
                 // Sessions do not pair: only the user does.
                 if request.pairs() && self.sessions.contains_key(&peer.number) {
                     let _ = reply.send(Reply::Failed("it has a mailbox already".into()));
@@ -506,8 +516,16 @@ impl Node {
                     Request::Wait {
                         session,
                         conversation,
-                        ..
-                    } => return self.wait(peer, session, conversation, reply).await,
+                        says_heard,
+                    } => {
+                        let waiting = Waiting {
+                            number: peer.number,
+                            conversation: conversation.filter(|it| is_conversation(it)),
+                            reply,
+                            says_heard,
+                        };
+                        return self.wait(peer, session, waiting).await;
+                    }
                     Request::WaitForMail if !self.sessions.contains_key(&peer.number) => {
                         return self.wait_for_mail(peer, reply).await;
                     }
@@ -562,11 +580,13 @@ impl Node {
                 self.claims.retain(|_, its| its.waiting.number != number);
                 // Whoever tests it hears that from the end of the reply.
                 self.tests.remove(&number);
-                if let Some((woken, mailbox)) = self.told.remove(&number)
+                if let Some(told) = self.told.remove(&number)
                     && is_unheard
                 {
-                    self.woken.remove(&woken);
-                    if let Err(error) = self.store.unheard(&mailbox).await {
+                    self.woken.remove(&told.woken);
+                    if told.unsaid.is_none()
+                        && let Err(error) = self.store.unheard(&told.mailbox).await
+                    {
                         log(&error.to_string());
                     }
                     self.wake().await;
@@ -580,7 +600,7 @@ impl Node {
     async fn leaves(&mut self, number: u64) {
         // Nothing is left to wake: the connection that waits for it ends.
         self.waiting.remove(&Woken::Server(number));
-        self.claims.remove(&number);
+        self.claims.retain(|(session, _), _| *session != number);
         if let Some(session) = self.sessions.remove(&number)
             && let Err(error) = self.store.leave(&session.mailbox).await
         {
@@ -603,27 +623,13 @@ impl Node {
     }
 
     /// Usually the hook is there a moment before the MCP server, and then waits for that too.
-    async fn wait(
-        &mut self,
-        peer: Peer,
-        session: i32,
-        conversation: Option<String>,
-        reply: oneshot::Sender<Reply>,
-    ) {
+    async fn wait(&mut self, peer: Peer, session: i32, waiting: Waiting) {
         let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
-            let _ = reply.send(Reply::Failed(NOT_ITS_SESSION.into()));
+            let _ = waiting.reply.send(Reply::Failed(NOT_ITS_SESSION.into()));
             return;
         };
-        self.reported(process);
-        let number = peer.number;
-        // Who asks again has heard the last answer.
-        self.told.remove(&number);
-        let conversation = conversation.filter(|it| is_conversation(it));
-        let waiting = Waiting {
-            number,
-            conversation: conversation.clone(),
-            reply,
-        };
+        self.reported(process, true);
+        let conversation = waiting.conversation.clone();
         if let Some(old) = self.waiting.insert(Woken::Hook(process), waiting) {
             let _ = old.reply.send(Reply::Replaced);
         }
@@ -643,12 +649,11 @@ impl Node {
             return;
         };
         let session = Woken::Server(session);
-        // Who asks again has heard the last answer.
-        self.told.remove(&number);
         let waiting = Waiting {
             number,
             conversation: None,
             reply,
+            says_heard: true,
         };
         if let Some(old) = self.waiting.insert(session, waiting) {
             let _ = old.reply.send(Reply::Replaced);
@@ -689,26 +694,28 @@ impl Node {
             return;
         }
         let claim = Claim {
-            why,
             since: (self.hook_clock)(),
             waiting: Waiting {
                 number: peer.number,
                 conversation: None,
                 reply,
+                // It is told of no mail.
+                says_heard: false,
             },
         };
-        if let Some(old) = self.claims.insert(session, claim) {
+        if let Some(old) = self.claims.insert((session, why), claim) {
             let _ = old.waiting.reply.send(Reply::Replaced);
         }
     }
 
-    /// A hook of this process has said something: they run there.
-    fn reported(&mut self, process: Process) {
+    /// A hook of this process has said something: they run there. One that `waits` shows too that whoever turned waking
+    /// off has turned it on again.
+    fn reported(&mut self, process: Process, waits: bool) {
         self.hooked.insert(process);
         let sessions = &self.sessions;
-        let is_answered = |session: &u64, claim: &mut Claim| {
+        let is_answered = |(session, why): &(u64, Unwoken), _: &mut Claim| {
             let its = sessions.get(session).and_then(Session::process);
-            claim.why == Unwoken::NoHook && its == Some(process)
+            its == Some(process) && (waits || *why == Unwoken::NoHook)
         };
         for (_, claim) in self.claims.extract_if(is_answered) {
             let _ = claim.waiting.reply.send(Reply::Noted);
@@ -730,16 +737,19 @@ impl Node {
         let claims = self
             .claims
             .iter()
-            .filter(|(session, claim)| match claim.why {
+            .filter(|((session, why), claim)| match why {
                 Unwoken::NoHook => {
-                    self.would_know_its_hooks(session) && now.duration_since(claim.since) >= NO_HOOK
+                    // The extension knows better why.
+                    !self.claims.contains_key(&(*session, Unwoken::Extension))
+                        && self.would_know_its_hooks(session)
+                        && now.duration_since(claim.since) >= NO_HOOK
                 }
                 Unwoken::Extension => true,
             });
-        let named = claims.filter_map(|(session, claim)| {
+        let named = claims.filter_map(|((session, why), _)| {
             let mailbox = &self.sessions.get(session)?.mailbox;
             // Something waits to wake it after all.
-            (self.presence(mailbox) == Presence::Running).then(|| (mailbox.clone(), claim.why))
+            (self.presence(mailbox) == Presence::Running).then(|| (mailbox.clone(), *why))
         });
         let mut named: Vec<_> = named.collect();
         named.sort_by(|(one, _), (other, _)| one.cmp(other));
@@ -884,7 +894,7 @@ impl Node {
         }
         self.closing.is_back(to);
         // If it is not heard, that is about the mail in the new one.
-        let told = self.told.values_mut().map(|(_, mailbox)| mailbox);
+        let told = self.told.values_mut().map(|told| &mut told.mailbox);
         for mailbox in told.filter(|mailbox| *mailbox == from) {
             mailbox.clone_from(to);
         }
@@ -977,20 +987,44 @@ impl Node {
         }
     }
 
+    /// This connection has heard what it was told, so nobody is told that again.
+    async fn has_heard(&mut self, number: u64) {
+        if let Some(told) = self.told.remove(&number)
+            && let Some(told) = told.unsaid
+        {
+            if let Err(error) = self.store.heard(&told).await {
+                log(&error.to_string());
+            }
+            // What came meanwhile.
+            self.wake().await;
+        }
+    }
+
     async fn wake_one(&mut self, woken: Woken) {
         let Some(mailbox) = self.mailbox_of(woken).cloned() else {
             return;
         };
+        // One at a time: whoever is being told says whether that was heard, or goes, and then the others are asked again.
+        let now = Instant::now();
+        let told = self.told.values_mut();
+        let holds = told.filter(|told| told.unsaid.is_some() && told.mailbox == mailbox);
+        let until = holds.map(|told| *told.gives_way.get_or_insert(now + SILENT));
+        if let Some(until) = until.max().filter(|until| *until > now) {
+            self.wake_by(until);
+            return;
+        }
         if let Some(last) = self.woken.get(&woken)
             && last.elapsed() < WAKE_GAP
         {
-            let at = *last + WAKE_GAP;
-            self.wake_at = Some(self.wake_at.map_or(at, |other| other.min(at)));
+            self.wake_by(*last + WAKE_GAP);
             return;
         }
-        let from = self.store.announce(&mailbox).await;
-        let from = match self.named(from).await {
-            Ok(from) => from,
+        let says_heard = self
+            .waiting
+            .get(&woken)
+            .is_some_and(|waiting| waiting.says_heard);
+        let (from, unsaid) = match self.news(&mailbox, says_heard).await {
+            Ok(news) => news,
             Err(error) => {
                 log(&error.to_string());
                 return;
@@ -1000,7 +1034,13 @@ impl Node {
             && let Some(waiting) = self.waiting.remove(&woken)
         {
             self.woken.insert(woken, Instant::now());
-            self.told.insert(waiting.number, (woken, mailbox));
+            let told = Waked {
+                woken,
+                mailbox,
+                unsaid,
+                gives_way: None,
+            };
+            self.told.insert(waiting.number, told);
             let _ = waiting.reply.send(Reply::Unread(Unread {
                 from,
                 ..Unread::default()
@@ -1008,12 +1048,29 @@ impl Node {
         }
     }
 
+    /// Looks again then, or before.
+    fn wake_by(&mut self, at: Instant) {
+        self.wake_at = Some(self.wake_at.map_or(at, |other| other.min(at)));
+    }
+
+    /// Whose mail there is to tell. For who says `Heard` it is told only then; else it is from now on.
+    async fn news(
+        &mut self,
+        mailbox: &SessionName,
+        says_heard: bool,
+    ) -> Result<(Vec<(String, usize)>, Option<Told>), StoreError> {
+        let (from, unsaid) = match says_heard {
+            true => {
+                let (from, told) = self.store.news(mailbox).await?;
+                (from, Some(told))
+            }
+            false => (self.store.announce(mailbox).await?, None),
+        };
+        Ok((self.named(from).await?, unsaid))
+    }
+
     /// Senders as a hook names them: by the label of their machine, if it is another one.
-    async fn named(
-        &self,
-        senders: Result<Vec<Sender>, StoreError>,
-    ) -> Result<Vec<(String, usize)>, StoreError> {
-        let senders = senders?;
+    async fn named(&self, senders: Vec<Sender>) -> Result<Vec<(String, usize)>, StoreError> {
         let own = self.key.machine_key();
         let paired = match senders.iter().any(|it| it.machine != own) {
             true => self.store.machines().await?,
@@ -1044,12 +1101,19 @@ impl Node {
 
     async fn answer(&mut self, peer: Peer, request: Request) -> Result<Reply, StoreError> {
         let number = peer.number;
+        if let Request::Runs { session } = request {
+            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+                return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
+            };
+            self.reported(process, false);
+            return Ok(Reply::Noted);
+        }
         if let Request::Unread { session } = request {
             let process = peer.pid.and_then(|pid| Process::above(session, pid));
             let Some(process) = process else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process);
+            self.reported(process, false);
             let Some(mailbox) = self.mailbox(process).cloned() else {
                 return Ok(Reply::Unread(Unread::default()));
             };
@@ -1058,7 +1122,7 @@ impl Node {
                 .not_named_yet(number, process, unread.pairings)
                 .into_iter();
             return Ok(Reply::Unread(Unread {
-                from: self.named(Ok(unread.from)).await?,
+                from: self.named(unread.from).await?,
                 notices: unread.notices,
                 listed: unread.listed,
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
@@ -1071,7 +1135,7 @@ impl Node {
             let Some(process) = process else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process);
+            self.reported(process, false);
             return Ok(Reply::Titled(self.titled(process, &title).await?));
         }
         if let Request::IsBack = request {
@@ -1241,7 +1305,7 @@ impl Node {
                 // If its server waits for mail, it hears of none any more: the mail there is the new owner's.
                 for (number, _) in ended {
                     self.ended.insert(number);
-                    self.claims.remove(&number);
+                    self.claims.retain(|(session, _), _| *session != number);
                 }
                 held.retain(|name| name != left);
             }
@@ -1295,6 +1359,7 @@ impl Node {
             | Request::WaitForMail
             | Request::NothingWakes(_)
             | Request::Unread { .. }
+            | Request::Runs { .. }
             | Request::Titled { .. }
             | Request::IsBack
             | Request::Status
@@ -1365,13 +1430,11 @@ impl Node {
                 Ok(Reply::Rejected(why))
             }
             Request::Ack(ids) => {
-                let mut all = Vec::new();
-                for id in ids {
-                    all.push(self.ack(&name, id).await?);
-                }
+                let here = self.here();
+                let ended = self.store.done_with(&here, &name, &ids).await?;
                 // The messages have ended, whether or not their senders can be told now.
-                self.deliver_or_log().await;
-                Ok(Reply::Acked(all))
+                self.delivered(ended.delivered).await;
+                Ok(Reply::Acked(ended.done))
             }
             Request::Agent(agent) => {
                 self.store.says(&name, &agent).await?;
@@ -1518,13 +1581,15 @@ impl Node {
                 }
             }
         }
-        let answered = if known {
+        let here = self.here();
+        let (answered, delivered) = if known {
             // It says what the first time did, and ends nothing more.
             let to = copies.first().map_or(own, |(_, machine, ..)| *machine);
-            match in_reply_to {
+            let answered = match in_reply_to {
                 Some(id) => Some(self.store.answered(name, id, &to).await?),
                 None => None,
-            }
+            };
+            (answered, self.store.deliver(&here).await)
         } else {
             let sent_at_ms = now();
             let sign = |(_, machine, to, id): (_, MachineKey, SessionName, MessageId)| {
@@ -1548,19 +1613,19 @@ impl Node {
             };
             let messages: Vec<_> = copies.into_iter().map(sign).collect();
             let expires_in = self.config.message_ttl;
-            let answered = match self.store.queue(&messages, expires_in).await {
+            let sent = match self.store.send(&here, None, &messages, expires_in).await {
                 Err(used @ StoreError::IdUsed) => return Ok(Reply::Rejected(used.to_string())),
-                queued => queued?,
+                sent => sent?,
             };
             if let Some(machines) = &self.machines {
                 for message in &messages {
                     machines.nudge(&message.message().to_machine);
                 }
             }
-            answered
+            (sent.done, sent.delivered)
         };
         // From here on they are kept, so a failure must not say that nothing was done.
-        self.deliver_or_log().await;
+        self.delivered(delivered).await;
         let mut outcomes = Vec::new();
         for ids in ids {
             outcomes.push(self.outcome(name, ids).await);
@@ -1703,8 +1768,9 @@ impl Node {
         content_type: Option<ContentType>,
         there: Vec<(usize, MachineKey, BTreeSet<SessionName>)>,
     ) -> Result<Result<Vec<(MachineKey, SessionName, Outcome)>, String>, StoreError> {
+        let here = self.here();
         let mut copies = self.store.copies(name, id).await?;
-        if copies.is_empty() {
+        let delivered = if copies.is_empty() {
             let (own, sent_at_ms) = (self.key.machine_key(), now());
             let live = self.store.mailboxes().await?.into_iter();
             let others = live.filter(|(other, is_live)| *is_live && other != name);
@@ -1737,15 +1803,19 @@ impl Node {
             };
             let messages: Vec<_> = all.into_iter().map(sign).collect();
             let expires_in = self.config.message_ttl.min(BROADCAST_TTL);
-            self.store.queue_copies(id, &messages, expires_in).await?;
+            let sent = self.store.send(&here, Some(id), &messages, expires_in);
+            let delivered = sent.await?.delivered;
             let copy = |message: &Verified| {
                 let message = message.message();
                 (message.to_machine, message.to.clone(), message.id)
             };
             copies = messages.iter().map(copy).collect();
-        }
+            delivered
+        } else {
+            self.store.deliver(&here).await
+        };
         // From here on they are kept, so a failure must not say that nothing was done.
-        self.deliver_or_log().await;
+        self.delivered(delivered).await;
         let mut outcomes = Vec::new();
         for (machine, to, id) in copies {
             outcomes.push((machine, to, self.outcome(name, [id, id]).await));
@@ -1914,15 +1984,6 @@ impl Node {
             return Ok(Some(why));
         }
         Ok(None)
-    }
-
-    /// Two machines may have used the same id. The session has seen all that this ends.
-    async fn ack(&mut self, name: &SessionName, id: MessageId) -> Result<Acked, StoreError> {
-        let mut all = vec![self.store.told(name, id).await?];
-        for from in self.store.authors(name, id).await? {
-            all.push(self.store.ack(name, &from, id).await?);
-        }
-        Ok(most(all))
     }
 
     /// Whether anybody changed the history of steps. It goes on in any case.
@@ -2211,9 +2272,25 @@ impl Node {
         }
     }
 
-    /// What fails here is still in the database, and is tried again later.
+    /// This machine, as the store delivers to it.
+    fn here(&self) -> Here {
+        Here {
+            machine: self.key.machine_key(),
+            limits: self.config.limits(),
+            hops_max: self.config.forward_hops_max,
+        }
+    }
+
     async fn deliver_or_log(&mut self) {
-        if let Err(error) = self.deliver().await {
+        let here = self.here();
+        let delivered = self.store.deliver(&here).await;
+        self.delivered(delivered).await;
+    }
+
+    /// The store has handed over what is for this machine, or could not. Then it is still in the database, and is
+    /// tried again later. Now the other machines get what is for them, and the sessions hear that there is mail.
+    async fn delivered(&mut self, delivered: Result<(), StoreError>) {
+        if let Err(error) = delivered {
             log(&error.to_string());
         }
         let connected = self.machines.as_ref().map(Machines::connected);
@@ -2355,7 +2432,7 @@ impl Node {
                             .receive(&own, &machine, &message, expires_in, &limits);
                         received.await?
                     }
-                    Err(why) => Received::Refused(refusal(why)),
+                    Err(why) => Received::Refused(why.into()),
                 };
                 let answer = match received {
                     Received::Accepted => Frame::Accepted { id },
@@ -2440,54 +2517,6 @@ impl Node {
             done(line);
         }
     }
-
-    /// Hands over what is for this machine. It takes the same steps as between two machines, so the
-    /// node may stop after each of them.
-    async fn deliver(&mut self) -> Result<(), StoreError> {
-        let (own, limits) = (self.key.machine_key(), self.config.limits());
-        loop {
-            let mut moved = false;
-            for offer in self.store.offered(&own, u32::MAX).await? {
-                let id = offer.id;
-                let received = match offer.message.verify() {
-                    Ok(message) if message.message().hops() > self.config.forward_hops_max => {
-                        Received::Refused(Refusal::TooDeep)
-                    }
-                    Ok(message) if message.message().id == id => {
-                        let received =
-                            self.store
-                                .receive(&own, &own, &message, offer.expires_in, &limits);
-                        received.await?
-                    }
-                    Ok(_) => Received::Refused(Refusal::BadSignature),
-                    Err(why) => Received::Refused(refusal(why)),
-                };
-                match received {
-                    Received::Accepted => {
-                        self.store.accepted(&own, id).await?;
-                        moved = true;
-                    }
-                    Received::Refused(reason) => {
-                        self.store.refused(&own, id, reason).await?;
-                        moved |= !reason.is_retryable();
-                    }
-                }
-            }
-            if !moved {
-                break;
-            }
-        }
-        loop {
-            let receipts = self.store.receipts(&own, 64).await?;
-            if receipts.is_empty() {
-                return Ok(());
-            }
-            for receipt in receipts {
-                self.store.ended(&own, receipt).await?;
-                self.store.confirmed(&own, receipt.id).await?;
-            }
-        }
-    }
 }
 
 /// Why a broadcast does not reach a machine, or maybe not all of it. `other` is what it said, unless
@@ -2523,15 +2552,6 @@ fn too_many(count: usize) -> Option<String> {
 enum Target {
     Here(i64),
     There(Box<(MachineKey, SessionName)>),
-}
-
-/// The best of what acknowledging did.
-fn most(all: impl IntoIterator<Item = Acked>) -> Acked {
-    let all: Vec<_> = all.into_iter().collect();
-    let any = |acked| all.contains(&acked).then_some(acked);
-    any(Acked::Now)
-        .or(any(Acked::Before))
-        .unwrap_or(Acked::Unknown)
 }
 
 fn at_most(number: usize) -> u32 {

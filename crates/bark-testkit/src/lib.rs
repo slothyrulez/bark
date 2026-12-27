@@ -5,6 +5,7 @@ pub mod network;
 pub mod nodes;
 pub mod process;
 pub mod reference;
+pub mod syncs;
 pub mod terminal;
 pub mod wait;
 

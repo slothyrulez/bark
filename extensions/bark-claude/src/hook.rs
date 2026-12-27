@@ -7,17 +7,13 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use bark_client::{
-    Change, Client, ClientError, Folders, MachineName, Reply, Request, Unread, WENT_ON, started_by,
-    unexpected, went_to,
+    Change, Client, ClientError, Folders, MachineName, NAMED, Reply, Request, WENT_ON, Waited,
+    unexpected, wait_for_news, went_to,
 };
-use tokio::time::sleep;
 
 use crate::PATIENCE;
 
 const WAKE: u8 = 2;
-
-/// How many senders it names.
-const NAMED: usize = 5;
 
 /// Whether somebody uses this session. `claude -p` would not end before a hook that waits does, and
 /// others that nobody has tried may do the same.
@@ -33,48 +29,18 @@ pub async fn wait(program: &Path) -> Result<ExitCode, Box<dyn std::error::Error>
     }
     let folders = Folders::locate(|name| std::env::var_os(name))?;
     let session = session()?;
-    let mut pause = Duration::from_secs(1);
-    // Nobody else waits for this session, so whatever is wrong with the node, it goes on.
-    while started_by(session) {
-        let asked = match Client::connect_or_start(&folders, program, PATIENCE).await {
-            Ok(mut node) => {
-                let conversation = conversation();
-                let wait = Request::Wait {
-                    session,
-                    conversation,
-                    says_heard: true,
-                };
-                let asked = node.ask(&wait).await;
-                if let Ok(Reply::Unread(_) | Reply::Test) = asked {
-                    // If this fails, another hook hears it again.
-                    let _ = node.ask(&Request::Heard).await;
-                }
-                asked
-            }
-            Err(error) => Err(error),
-        };
-        match asked {
-            Ok(Reply::Unread(unread)) => {
-                let (number, from) = (total(&unread), names(&unread));
-                eprintln!("bark: {number} new from {from}. The tool `inbox` lists them.");
-                return Ok(ExitCode::from(WAKE));
-            }
-            Ok(Reply::Test) => {
-                eprintln!(
-                    "bark: a test. Somebody ran `bark test` on this machine to see whether bark can wake \
-                    you, and it can. Tell your user in one sentence. There is nothing else to do."
-                );
-                return Ok(ExitCode::from(WAKE));
-            }
-            Ok(Reply::Replaced) => return Ok(ExitCode::SUCCESS),
-            // It was stopped or killed after it ran well.
-            Err(ClientError::Lost(_)) => pause = Duration::from_secs(1),
-            _ => {}
+    match wait_for_news(&folders, program, PATIENCE, session, conversation()).await {
+        Waited::Told(told) => {
+            let line = told.news.line();
+            told.heard().await;
+            eprintln!("{line}");
+            Ok(ExitCode::from(WAKE))
         }
-        sleep(pause).await;
-        pause = (pause * 2).min(Duration::from_secs(30));
+        Waited::Replaced => Ok(ExitCode::SUCCESS),
+        Waited::Orphan => {
+            Err("the session that CLAUDE_PID names did not start this, or has ended".into())
+        }
     }
-    Err("the session that CLAUDE_PID names did not start this, or has ended".into())
 }
 
 /// Before a prompt, so it must be quick and must not start anything.
@@ -108,7 +74,7 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             let mut parts = Vec::new();
             if !unread.from.is_empty() {
-                parts.push(format!("{} unread from {}", total(&unread), names(&unread)));
+                parts.push(format!("{} unread from {}", unread.total(), unread.names()));
             }
             if unread.notices > 0 {
                 parts.push(format!(
@@ -174,10 +140,6 @@ fn session() -> Result<i32, String> {
     session.ok_or_else(|| "CLAUDE_PID is not set: this runs only as a hook of Claude Code".into())
 }
 
-fn total(unread: &Unread) -> usize {
-    unread.from.iter().map(|(_, number)| number).sum()
-}
-
 /// What the user calls those machines.
 fn labels(pairings: &[&(Change, MachineName)], what: &str) -> String {
     let number = pairings.len();
@@ -195,23 +157,4 @@ fn labels(pairings: &[&(Change, MachineName)], what: &str) -> String {
         "{number} {what} pairing{plural} ({}{more})",
         shown.join(", ")
     )
-}
-
-/// Said as names of sessions, because an agent may choose one such as `user`. One on another machine
-/// is named with the label of that machine.
-fn names(unread: &Unread) -> String {
-    let one = |(name, number): &(String, usize)| match number {
-        1 => name.to_string(),
-        _ => format!("{name} ({number})"),
-    };
-    let shown: Vec<_> = unread.from.iter().take(NAMED).map(one).collect();
-    let what = match unread.from.len() {
-        1 => "session",
-        _ => "sessions",
-    };
-    let more = match unread.from.len().saturating_sub(NAMED) {
-        0 => String::new(),
-        more => format!(" and {more} more"),
-    };
-    format!("{what} {}{more}", shown.join(", "))
 }
