@@ -18,6 +18,8 @@ wait.
 - **bark says that nothing wakes a window of pi when it has given up on that**, as it does after three turns in a row of which it
   did not hear that pi has the line: in `who`, `send` and `bark status`. New mail does not wake the window then either, until you
   send a prompt there
+- **`bark setup` keeps what is saved while it writes** the settings of Claude Code or the hooks of Antigravity. Before, a change that
+  you or the agent program saved in that moment could be lost
 
 ## 0.3.0 — 2026-12-28
 

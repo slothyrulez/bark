@@ -6,6 +6,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bark_testkit::process::{copy_program, run, write_program};
 use bark_testkit::terminal::Terminal;
@@ -753,6 +754,89 @@ while [ ! -e "$HOME/go" ]; do sleep 0.05; done
         );
         assert_eq!(names(&home.path("claude")), IN_IT, "round {round}");
     }
+}
+
+/// Runs this, and saves a file in the place of another as soon as there is a new one of bark in its folder: it lies ready
+/// under another name. Whether that was in time.
+fn saved_during(file: &Path, theirs: &str, run: impl FnOnce()) -> bool {
+    let folder = file.parent().unwrap();
+    let ready = folder.join("theirs");
+    fs::write(&ready, theirs).unwrap();
+    let is_over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let saves = scope.spawn(|| {
+            while !is_over.load(Ordering::Relaxed) {
+                let there = fs::read_dir(folder).unwrap();
+                let mut names = there.map(|entry| entry.unwrap().file_name());
+                if names.any(|name| name.to_string_lossy().contains(".bark-new")) {
+                    fs::rename(&ready, file).unwrap();
+                    return true;
+                }
+            }
+            false
+        });
+        run();
+        is_over.store(true, Ordering::Relaxed);
+        saves.join().unwrap()
+    })
+}
+
+/// Claude Code writes its settings too, and so does its user. What they save while bark writes stays, and bark's hooks are
+/// put into that. Also where there is no copy from before yet: it is then of what they saved.
+#[test]
+fn what_somebody_saves_while_it_writes_the_settings_is_not_lost() {
+    // Long, so that writing it takes a while on every disk.
+    let long = SETTINGS.replace("\"1\"", &format!("\"{}\"", "1".repeat(2_000_000)));
+    let (mut late, mut lost) = (0, 0);
+    for round in 0..20 {
+        let home = Home::with(&long);
+        fs::write(home.servers(), server_of(BARK)).unwrap();
+        let writes = round % 4 != 3;
+        if !writes {
+            home.works(&["--write"]);
+        }
+        let theirs = home.read().replace("\"opus\"", "\"haiku\"");
+        let has_copy = !writes || round % 4 == 2;
+        if has_copy {
+            fs::write(home.copy(), "before").unwrap();
+        }
+        let args = if writes { "--write" } else { "--remove" };
+        if !saved_during(&home.settings(), &theirs, || drop(home.works(&[args]))) {
+            late += 1;
+            continue;
+        }
+        let holds = written(&home);
+        // It was saved over what bark had written already.
+        if holds == serde_json::from_str::<Value>(&theirs).unwrap() {
+            late += 1;
+            continue;
+        }
+        if holds["model"] != "haiku" {
+            lost += 1;
+            continue;
+        }
+        let expected = match writes {
+            true => with_hooks(&theirs),
+            false => serde_json::from_str(&long.replace("\"opus\"", "\"haiku\"")).unwrap(),
+        };
+        assert!(
+            holds == expected,
+            "round {round}: bark's hooks are not right"
+        );
+        let copy = fs::read_to_string(home.copy()).unwrap();
+        let before = if has_copy { "before" } else { &theirs };
+        assert!(
+            copy == before,
+            "round {round}: the copy is of something else"
+        );
+        let left = names(&home.path("claude"));
+        assert!(
+            !left.iter().any(|name| name.contains(".bark-new")),
+            "{left:?}"
+        );
+    }
+    // Not none: on a busy computer that thread may stand still between its look and its saving.
+    assert!(late + lost < 7, "{late} late and {lost} lost of 20");
 }
 
 /// What it writes is always a file that was not there before. So nothing is written through a link that somebody
