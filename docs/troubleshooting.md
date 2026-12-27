@@ -29,12 +29,16 @@ The mark goes away by itself as soon as a hook reports.
 waking is on again and the window waits: after `/reload`, or when its next turn has ended. bark also says it when that something
 has not reported for a minute, for example because `bark-pi` is not there any more: `bark setup pi` says what is missing.
 
-And it says so when it has given up: three times in a row it woke the window, and the node did not hear that pi had the line. Each time
-would cost a turn. `/new` or `/reload` begins anew. The log of the node, which `bark status` names, may say what is wrong.
+And it says so when it has given up: three times in a row it woke the window, and got no word that pi has the line. Each time costs a
+turn, so new mail does not wake the window then either. A prompt that you send there begins anew, and so does `/new` or `/reload`. The
+log of the node, which `bark status` names, may say what is wrong.
 
 **In OpenCode**, bark's plugin there wakes the session that a window shows. bark says this at once of a session that no window shows, and of all
 of them when you turned waking off with `bark-opencode setup --write --no-wake`. The mark goes away when a window shows the session, or
 when waking is on again and the next turn has ended.
+
+And it says so when it has given up: three times in a row it gave the session a line, and does not know whether that has it. Each time
+would cost a turn. The next turn that you start begins it anew.
 
 **In any other agent program**, the extension for it wakes a session. bark says this when there is no extension, when it does
 not wake sessions, or when you turned that off: as soon as the session has called a tool of bark for the first time.

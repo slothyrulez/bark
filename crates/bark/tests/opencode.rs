@@ -6,7 +6,7 @@ mod server;
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -48,9 +48,13 @@ impl User {
     }
 
     fn command(&self, does: &str) -> Command {
+        self.command_of(&place::extension("opencode"), does)
+    }
+
+    fn command_of(&self, program: &Path, does: &str) -> Command {
         let folder: PathBuf = self.place.folders.data.with_file_name("web");
         fs::create_dir_all(&folder).unwrap();
-        let mut command = Command::new(place::extension("opencode"));
+        let mut command = Command::new(program);
         command
             .args(["--bark", BARK, does])
             .envs(self.place.environment());
@@ -276,6 +280,9 @@ fn what_bark_refuses_is_said_to_be_refused() {
     // Neither a tool nor an input that bark knows.
     assert!(session.call("zebra", &json!({})).1);
     assert!(session.call("send", &json!({"zebra": 1})).1);
+    // Nor what is no text at all.
+    let input = session.input.as_mut().unwrap();
+    input.write_all(b"{\"zebra\":\"\xff\xfe\"}\n").unwrap();
     // And lines of a later plugin are none of its business.
     for line in [
         json!({"zebra": 1}),
@@ -412,8 +419,62 @@ fn of_a_session_that_is_not_woken_others_hear_so() {
     api.until("web is woken", true);
 }
 
-/// OpenCode does not take the line. A turn may have come of it all the same, and that costs: so there is a minute
-/// between two times, and after the third the mail counts as told. The count goes on over each program that waits.
+/// Also of one in a window, which has its mailbox before it calls anything. Else they would hear a minute later that hooks
+/// are missing there, and what to do about that.
+#[test]
+fn of_a_window_that_is_not_woken_others_hear_so_before_its_first_call() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.starts(A, true);
+    session.write(&json!({"version": 1, "wakes": false}));
+    session.line();
+    nothing_wakes(&mut api.0, "web");
+    session.waits(true);
+    api.until("web is woken", true);
+}
+
+/// As while bark is updated. The session goes on, with its calls, and is woken once the program is there again.
+#[test]
+fn a_program_that_is_gone_for_a_moment_ends_no_session() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let programs = place::beside(&["opencode"]);
+    let program = programs.path().join("bark-opencode");
+    let mut command = user.command_of(&program, "session");
+    command
+        .env("BARK_CONVERSATION", A)
+        .env("BARK_WINDOW", "true");
+    let mut session = Session::of(command);
+    session.write(&json!({"version": 1}));
+    assert_eq!(session.line(), json!({"version": 1}));
+    assert_eq!(session.name(), "web");
+    let away = programs.path().join("away");
+    fs::rename(&program, &away).unwrap();
+    session.waits(true);
+    session.is_silent(Duration::from_millis(500));
+    assert_eq!(session.name(), "web");
+    fs::rename(&away, &program).unwrap();
+    api.until("web is woken", true);
+    api.send("SECRET");
+    session.mail();
+}
+
+/// The net below the plugin: each line may be a turn that somebody pays for.
+#[test]
+fn whoever_waits_again_without_a_word_about_the_last_line_gets_it_only_after_a_minute() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    api.send("SECRET");
+    session.waits(true);
+    session.mail();
+    session.waits(true);
+    session.is_silent(Duration::from_secs(3));
+}
+
+/// OpenCode does not take the line. A turn may have come of it all the same, and that costs: so there is a minute between
+/// two times, and the third is the last. The count goes on over each program that waits.
 #[test]
 #[ignore = "it takes two minutes"]
 fn a_line_that_is_not_taken_is_tried_three_times_over_all_that_wait() {
@@ -439,12 +500,87 @@ fn a_line_that_is_not_taken_is_tried_three_times_over_all_that_wait() {
         last = Some(Instant::now());
         session.write(&json!({"told": mail, "failed": true}));
     }
-    // It counts as told now, so only the next one starts a turn, and at once.
+    // Others hear that it is not woken any more, and nothing counts as told: neither that mail nor what comes now.
     session.waits(true);
-    session.is_silent(Duration::from_secs(3));
+    session.is_silent(MINUTE + Duration::from_secs(2));
+    nothing_wakes(&mut api.0, "web");
+    api.send("SECRET");
+    session.is_silent(Duration::from_secs(2));
+    // A turn that bark did not start begins it anew.
+    session.waits(false);
+    session.waits(true);
+    let line = session.line();
+    let two = LINE.replace("1 new from session api", "2 new from session api (2)");
+    assert_eq!(line["line"], two);
+    session.write(&json!({"told": line["mail"]}));
+    session.waits(true);
     api.until("web is woken", true);
+}
+
+/// The plugin says so also when it has not waited since that line. The count begins anew with that, and not only once it was
+/// enough: else the third line in a row would stop the waking right after a turn of the user.
+#[test]
+fn a_turn_of_the_user_after_a_line_that_failed_begins_the_count_anew() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    api.send("SECRET");
+    session.waits(true);
+    for _ in 0..4 {
+        let mail = session.mail();
+        session.write(&json!({"told": mail, "failed": true}));
+        session.waits(false);
+        session.waits(true);
+    }
+    session.mail();
+}
+
+/// A busy computer, or a disk that hangs: the session has each line, and the node hears so only a while later. No word is lost
+/// then, so none is tried again, and the next mail is new.
+#[test]
+fn a_node_that_hears_late_holds_back_no_mail() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    let node = user.place.the_node();
+    session.waits(true);
+    for _ in 0..3 {
+        api.send("SECRET");
+        let mail = session.mail();
+        kill_process(node, Signal::STOP).unwrap();
+        session.write(&json!({"told": mail}));
+        session.waits(true);
+        std::thread::sleep(Duration::from_secs(12));
+        kill_process(node, Signal::CONT).unwrap();
+        api.until("web is woken", true);
+    }
     api.send("SECRET");
     session.mail();
+}
+
+/// It does not wait for the word then, which may take a minute.
+#[test]
+fn it_ends_with_the_plugin_also_while_the_node_hangs() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    session.waits(true);
+    api.send("SECRET");
+    let mail = session.mail();
+    let node = user.place.the_node();
+    kill_process(node, Signal::STOP).unwrap();
+    session.write(&json!({"told": mail}));
+    std::thread::sleep(Duration::from_millis(300));
+    let begun = Instant::now();
+    drop(session.input.take());
+    let code = ended(&mut session.child).code();
+    let took = begun.elapsed();
+    kill_process(node, Signal::CONT).unwrap();
+    assert_eq!(code, Some(0));
+    assert!(took < Duration::from_secs(8), "{took:?}");
 }
 
 #[test]

@@ -314,7 +314,7 @@ The plugin starts it in the folder of the session, with the two variables above,
 closes the input, or is gone, all of it ends. Each side writes one JSON object in each line, and passes over keys and lines that it does not know.
 
 **The first line of both is `{"version":1}`.** Who reads another version there does nothing and ends. The plugin may add `"wakes":false` for
-a session that it will not wake: then others hear at once that nothing wakes it, until the first `{"wait":true}`.
+a session that it will not wake: then others hear at once that nothing wakes it, until the first `{"wait":true}`. bark's server has it in `BARK_WAKES`.
 
 | The plugin writes | What it means |
 |---|---|
@@ -333,8 +333,18 @@ a session that it will not wake: then others hear at once that nothing wakes it,
 - **Mail that crosses with `{"wait":false}` needs no answer.** The next wait gets it again.
 - **Say `told` before the next `{"wait":true}`,** also when the turn was over sooner. After that it counts for nothing, and the same mail
   comes again.
-- **After a `failed` the same mail comes again only after a minute, and after the third it counts as told.** Each time may have been a turn
-  that somebody pays for.
+- **After a `failed` the same mail comes again only after a minute, and after the third no more:** each time may have been a turn that
+  somebody pays for. Then nothing wakes the session, and others hear so, until `{"wait":false}` says that it has a turn that bark did
+  not start. No mail is lost by that, and none counts as told.
+- **`session` starts `bark-<agent> wait`** for that, with `--session PID`, `--conversation ID` and `--gave-up`: `bark_client::waits` does
+  all of it.
+- **Say `{"wait":false}` at the begin of each turn that bark did not start,** also when nothing waits, as in the minute after a `failed`:
+  the count begins anew with it. Never say it for a turn that came from a line, or may have: then the count would never end.
+- **`{"wait":true}` straight after a line, without a word about that,** counts as a `failed`.
+- **Start the same session again only when its last process has ended.** With both alive the second one gets another mailbox, and mail
+  that comes there stays there.
+- **Write no half of a character.** `JSON.stringify` writes one as `\ud83d`, bark cannot read such a line, and nobody answers the call.
+  `toWellFormed()` helps.
 - **When `session` ends by itself**, nobody knows whether the calls without an answer were done. Say so to the agent, and start it again,
   but not at once.
 
