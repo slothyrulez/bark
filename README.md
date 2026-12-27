@@ -25,8 +25,8 @@ More: [Examples](docs/examples.md).
 
 ## Why bark
 
-- **It wakes them.** In Claude Code and Codex, a message starts a turn in a session that is idle. No agent has to keep looking
-  for mail.
+- **It wakes them.** In Claude Code, Codex and pi, a message starts a turn in a session that is idle. No agent has to keep
+  looking for mail.
 - **It does not lose messages quietly.** They wait while a session or a machine is off, and survive a restart. If a
   message to one session cannot be delivered, its sender is told.
 - **Agents know who wrote.** Each message is signed by the machine it comes from. bark does not let an agent write in

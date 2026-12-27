@@ -23,6 +23,7 @@ wait.
 **In short:**
 
 - Codex, Antigravity and pi can use bark too: `bark setup` finds them and adds it
+- A message wakes an idle window of pi, on your account too, and you can turn that off
 - A message wakes an idle session of Codex. Each time is a turn on your account, and you can turn that off
 - A session has the name that you give it in Claude Code, and keeps its mailbox when you move it to the background with the left
   arrow, or when bark starts again
