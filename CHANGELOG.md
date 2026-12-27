@@ -8,7 +8,7 @@ wait.
 
 ## Not released yet
 
-- **The node starts in a container whose session began outside of it.** Before, that was not certain
+- **The node starts in a container whose session began outside of it.** Before, it could stop at once there
 
 ## 0.3.0 — 2026-12-28
 

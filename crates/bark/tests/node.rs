@@ -148,6 +148,21 @@ fn in_the_background_it_runs_where_the_leader_of_its_session_is_not_seen() {
     node.wait().unwrap();
 }
 
+/// There, as a job of a shell: it leads its group, so it cannot leave the session.
+#[test]
+#[ignore = "it needs bubblewrap, and a kernel that lets it make namespaces"]
+fn in_the_background_a_job_of_a_shell_does_not_run_there_either() {
+    let place = Place::new();
+    let mut command = Command::new("bwrap");
+    command.args(["--dev-bind", "/", "/", "--unshare-pid", "--die-with-parent"]);
+    let job = "set -m; \"$0\" node --background & wait $!";
+    command.args(["bash", "-c", job, BARK]);
+    let ran = process::run(command.envs(place.environment()));
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(said.contains("not permitted"), "{said}");
+}
+
 #[tokio::test]
 async fn a_second_node_says_why_it_stops() {
     let place = Place::new();

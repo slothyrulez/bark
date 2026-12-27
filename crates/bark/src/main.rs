@@ -247,13 +247,14 @@ async fn start_node() -> Result<ExitCode, Box<dyn std::error::Error>> {
 async fn node(background: bool) -> Result<(), Box<dyn std::error::Error>> {
     if background {
         // Its own session, so closing the terminal or Ctrl-C in it does not reach the node. systemd
-        // starts it in one already: that is refused too, and is well. Not the look first: in a container the leader of the
-        // session may be outside, and rustix must not get the 0 that the kernel says then.
-        if let Err(error) = rustix::process::setsid() {
-            let session = rustix::process::getsid(None);
-            if session != Ok(rustix::process::getpid()) {
-                return Err(error.into());
-            }
+        // starts it in one already: that is refused, and is well. A job of a shell is refused too, and must not run: it leads
+        // only its group and stays on the terminal. What tells them apart is that the leader of a session may not even get the
+        // group that it has. Not `getsid`: in a container the leader may be outside, and rustix must not get the 0 that the
+        // kernel says then.
+        if let Err(error) = rustix::process::setsid()
+            && rustix::process::setpgid(None, None) != Err(rustix::io::Errno::PERM)
+        {
+            return Err(error.into());
         }
     }
     // Before the node starts, so that a signal never finds it half started.
