@@ -19,11 +19,15 @@ const LIMITS: Limits = Limits {
 };
 
 fn message() -> Verified {
+    message_to("web")
+}
+
+fn message_to(to: &str) -> Verified {
     let machine = SigningKey::from_bytes(&[1; 32]);
     machine.sign(Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
-        to: "web".parse().unwrap(),
+        to: to.parse().unwrap(),
         to_machine: machine.machine_key(),
         in_reply_to: None,
         depth: 0,
@@ -66,6 +70,15 @@ async fn full_disk() {
     let receipt = Receipt { id, end };
     store.queue(from_ref(&sent), EXPIRY_MAX).await.unwrap();
 
+    // Their sessions have ended. One of them is closed.
+    let (shop, yard) = ("shop".parse().unwrap(), "yard".parse().unwrap());
+    for folder in ["/shop", "/yard"] {
+        let its = store.enter(Path::new(folder), None).await.unwrap();
+        store.leave(&its).await.unwrap();
+    }
+    assert_eq!(store.close_empty(from_ref(&yard)).await.unwrap(), 1);
+    let mailboxes = store.mailboxes().await.unwrap();
+
     // Somebody else, whose pairing ends below.
     let partner = |machine: u8| Partner {
         machine: SigningKey::from_bytes(&[machine; 32]).machine_key(),
@@ -92,6 +105,12 @@ async fn full_disk() {
             store.spend(&here, &[9; 16], &partner(3)).await.err(),
             store.pair(&here, &attic, &partner(3)).await.err(),
             store.unpair(&nook).await.err(),
+            store.close_empty(from_ref(&shop)).await.err(),
+            store.enter(Path::new("/yard"), None).await.err(),
+            store
+                .handed(&message_to("yard"), EXPIRY_MAX, &LIMITS)
+                .await
+                .err(),
         ];
         for error in failed {
             let error = error.expect("the disk is full");
@@ -111,6 +130,10 @@ async fn full_disk() {
             []
         );
         assert_eq!(store.queued(&here).await.unwrap().len(), 1);
+        // One mailbox did not close, and the other one did not open.
+        assert_eq!(store.mailboxes().await.unwrap(), mailboxes);
+        assert!(store.closed_for(&shop).await.unwrap().is_none());
+        assert!(store.closed_for(&yard).await.unwrap().is_some());
         let paired = store.machines().await.unwrap();
         assert_eq!((paired.len(), &paired[0].label), (1, &nook));
         // The step and its row fail together.
@@ -120,6 +143,8 @@ async fn full_disk() {
 
     let received = store.handed(&coming, EXPIRY_MAX, &LIMITS).await.unwrap();
     assert_eq!(received, Received::Accepted);
+    assert_eq!(store.close_empty(from_ref(&shop)).await.unwrap(), 1);
+    assert_eq!(store.enter(Path::new("/yard"), None).await.unwrap(), yard);
     // The invite was not used up.
     let paired = store.spend(&here, &[9; 16], &partner(4)).await.unwrap();
     assert_eq!(paired, Pairing::Done { before: None });

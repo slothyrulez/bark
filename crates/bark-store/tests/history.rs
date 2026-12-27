@@ -13,7 +13,8 @@ use bark_proto::{
     Draft, EXPIRY_MAX, End, MachineKey, MessageId, Refusal, SessionName, SigningKey, Text, Verified,
 };
 use bark_store::{
-    Acked, Break, Checked, Entry, Limits, Part, Receipt, Received, Renamed, Store, StoreKey, Why,
+    Acked, Break, Checked, Comer, Entry, Limits, Part, Receipt, Received, Renamed, Store, StoreKey,
+    Why,
 };
 use tempfile::TempDir;
 
@@ -427,6 +428,34 @@ async fn a_new_name_of_a_mailbox_is_a_step() {
     assert_eq!(names, ("web", "site"));
     let rest = [&entry.reason, &entry.id, &entry.way, &entry.machine];
     assert_eq!(rest, [""; 4]);
+    here.is_whole().await;
+}
+
+/// That a mailbox closes and opens is none. If it gets another name with that, that is one.
+#[tokio::test]
+async fn a_closed_mailbox_that_opens_under_another_name_is_a_step() {
+    let mut here = Here::new().await;
+    let (web, folder) = (name("web"), Path::new("/web"));
+    for (time, new_one, expected) in [(100, false, "web"), (200, true, "web-2")] {
+        let store = here.at(time);
+        store.leave(&web).await.unwrap();
+        assert_eq!(store.close_empty(from_ref(&web)).await.unwrap(), 1);
+        if new_one {
+            let comer = Comer {
+                conversation: Some("another"),
+                ..Comer::default()
+            };
+            assert_eq!(store.enter_as(folder, &comer).await.unwrap(), web);
+        }
+        let opened = store.enter(folder, None).await.unwrap();
+        assert_eq!(opened, name(expected));
+    }
+    let entries = here.entries().await;
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|it| (it.at, it.kind.as_str(), it.from.as_str(), it.to.as_str()))
+        .collect();
+    assert_eq!(entries, [(200, "renamed", "web", "web-2")]);
     here.is_whole().await;
 }
 

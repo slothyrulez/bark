@@ -1458,6 +1458,31 @@ async fn the_process_of_a_mailbox_is_that_of_its_last_session() {
     }
 }
 
+/// The node asks before it takes one for that of a session that runs.
+#[tokio::test]
+async fn a_closed_mailbox_still_says_which_process_its_last_session_was() {
+    let mut node = Node::new().await;
+    let web = node.comes("/src/web", Some("one"), Some("window"), &[]);
+    assert_eq!(web.await, "web");
+    assert!(node.ends("web").await);
+    let process = node.store.process_of(&name("web")).await.unwrap();
+    assert_eq!(process.as_deref(), Some("window"));
+}
+
+/// Two closed ones have the same name. Whoever writes to it hears of the last one.
+#[tokio::test]
+async fn how_long_a_name_is_closed_is_said_of_the_last_one_that_had_it() {
+    let mut node = Node::new().await;
+    for conversation in ["one", "two"] {
+        node.wait(DAY).await;
+        assert_eq!(node.resume("/src/web", conversation).await, "web");
+        assert!(node.ends("web").await);
+    }
+    node.wait(DAY * 3).await;
+    let closed = node.store.closed_for(&name("web")).await.unwrap();
+    assert_eq!(closed, Some(DAY * 3));
+}
+
 #[test]
 fn a_title_becomes_a_name() {
     let named = |title: &str, number| title_name(title, number).map(|name| name.to_string());

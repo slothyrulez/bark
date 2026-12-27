@@ -11,7 +11,7 @@ use std::slice::from_ref;
 use std::time::Duration;
 
 use bark_proto::{Draft, EXPIRY_MAX, MachineKey, MessageId, SigningKey, Text, Verified};
-use bark_store::{Limits, Part, Store, StoreKey};
+use bark_store::{Comer, Limits, Part, Store, StoreKey};
 
 const DATABASE: &str = "BARK_CRASH_TEST_DATABASE";
 
@@ -47,7 +47,25 @@ fn long_migration() -> String {
     format!("CREATE TABLE many (a INTEGER); {rows} CREATE TABLE last (a INTEGER)")
 }
 
-/// Starts one of the two programs below, which are this same file.
+/// A session that goes on with one conversation, in the mailbox `web`. Whether it got that one, and no other.
+async fn has_its_mailbox(store: &mut Store) -> bool {
+    let (folder, conversation) = (Path::new("/web"), Some("one"));
+    let comer = Comer {
+        conversation,
+        ..Comer::default()
+    };
+    let name = store.enter_as(folder, &comer).await.unwrap();
+    store.leads_to(&name).await.unwrap() == Some(1) && name.as_str() == "web"
+}
+
+/// Its session has ended.
+async fn closes(store: &mut Store) {
+    let web = "web".parse().unwrap();
+    store.leave(&web).await.unwrap();
+    assert_eq!(store.close_empty(from_ref(&web)).await.unwrap(), 1);
+}
+
+/// Starts one of the programs below, which are this same file.
 fn start(program: &str, path: &Path) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args(["--exact", program, "--ignored", "--nocapture"])
@@ -93,6 +111,41 @@ async fn migrator() {
         .await
         .unwrap();
     println!("done");
+}
+
+#[tokio::test]
+#[ignore = "a program for the test below"]
+async fn closer() {
+    let mut store = Store::open(&path(), &key()).await.unwrap();
+    println!("\nready");
+    loop {
+        assert!(has_its_mailbox(&mut store).await);
+        closes(&mut store).await;
+        println!("closed");
+    }
+}
+
+/// It is open or closed, and never both or neither: then its session would get another one.
+#[tokio::test]
+async fn a_mailbox_is_whole_when_the_process_is_killed_while_it_closes_or_opens() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("bark.db");
+    for round in 0..30 {
+        let mut child = start("closer", &path);
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let closed = lines.map(Result::unwrap).filter(|line| line == "closed");
+        assert_eq!(closed.take(3).count(), 3, "round {round}");
+        // Not always at the same place.
+        std::thread::sleep(Duration::from_micros(150) * round);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut store = Store::open(&path, &key()).await.unwrap();
+        assert!(has_its_mailbox(&mut store).await, "round {round}");
+        assert_eq!(store.mailboxes().await.unwrap().len(), 1, "round {round}");
+        closes(&mut store).await;
+        assert!(store.mailboxes().await.unwrap().is_empty());
+        store.close().await.unwrap();
+    }
 }
 
 #[tokio::test]
