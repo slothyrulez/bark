@@ -25,8 +25,18 @@ pub type Done = Result<ExitCode, Box<dyn std::error::Error>>;
 
 pub fn status() -> Done {
     match ask(&Request::Status)? {
-        Reply::Status(status) => print(&(node() + &now(&status) + &crate::setup::missing())),
+        Reply::Status(status) => {
+            print(&(node() + &now(&status, &unwoken()) + &crate::setup::missing()))
+        }
         other => Err(unexpected(other).into()),
+    }
+}
+
+/// The sessions that nothing wakes. None from a node that is too old to say it, or does not answer.
+pub fn unwoken() -> Vec<SessionName> {
+    match ask_if_running(&Request::Unwoken) {
+        Ok(Some(Reply::Unwoken(all))) => all.into_iter().map(|(name, _)| name).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -118,8 +128,9 @@ pub fn test(name: &SessionName) -> Done {
         Some(Reply::Failed(why)) if why.starts_with(NOT_KNOWN) => Err(TOO_OLD.into()),
         Some(other) => Err(unexpected(other).into()),
         None => Err(format!(
-            "what waits to wake {name} did not say in time that it heard the test. If {name} says \
-            nothing about a test either, it may be from an older bark: start {name} again"
+            "nobody said in time that {name} heard the test. This computer or its disk may be busy: try \
+            again. If you see this each time, and {name} says nothing about a test either, {name} may be \
+            from an older bark: start it again"
         )
         .into()),
     }
@@ -128,7 +139,7 @@ pub fn test(name: &SessionName) -> Done {
 const TOO_OLD: &str = "the node is an older bark, which knows no test. `bark restart` starts the \
     new one";
 
-/// `None` if its hook has not said in time that it has heard it, or is gone.
+/// `None` if its hook has not said in time that it has heard it, or is gone, or if the node is slow.
 #[tokio::main(flavor = "current_thread")]
 async fn wake(name: &SessionName) -> Result<Option<Reply>, Box<dyn std::error::Error>> {
     let folders = Folders::locate(|name| std::env::var_os(name))?;
@@ -166,11 +177,34 @@ pub async fn ask_if_running(
     };
     match timeout(PATIENCE, node.ask(request)).await {
         Ok(reply) => Ok(Some(reply?)),
-        Err(_) => Err(
-            "the node does not answer. It may wait for a slow disk. `bark restart` starts another."
-                .into(),
-        ),
+        Err(_) => Err(match request {
+            Request::Unpair(_) => unsure(PATIENCE),
+            _ => slow(PATIENCE),
+        }
+        .into()),
     }
+}
+
+/// The node did not answer after so long, and nothing was asked that matters when it comes late. Something holds
+/// its socket, so it runs. Nothing tells from here whether it is only slow, or hangs: a restart would mostly end a
+/// node that works.
+pub fn slow(waited: Duration) -> String {
+    format!("{} Try again", busy(waited))
+}
+
+/// The same for what the node may still do, although nobody waits for its answer any more.
+pub fn unsure(waited: Duration) -> String {
+    format!(
+        "{} The node may still do what you asked: `bark peers` shows whether it did",
+        busy(waited)
+    )
+}
+
+fn busy(waited: Duration) -> String {
+    format!(
+        "the node did not answer in {} seconds. It runs, so this computer or its disk may be busy.",
+        waited.as_secs()
+    )
 }
 
 /// Whoever reads it may stop early, as `head` does.
@@ -190,7 +224,7 @@ pub fn link(status: &Status) -> Option<String> {
     })
 }
 
-fn now(status: &Status) -> String {
+fn now(status: &Status, unwoken: &[SessionName]) -> String {
     let own = &status.machine;
     let mut lines = vec![format!("Machine: {own}")];
     lines.extend(link(status));
@@ -210,7 +244,7 @@ fn now(status: &Status) -> String {
         [] => lines.push("Mailboxes: none".into()),
         mailboxes => {
             lines.push("Mailboxes:".into());
-            lines.extend(mailboxes.iter().map(mailbox));
+            lines.extend(mailboxes.iter().map(|it| mailbox(it, unwoken)));
         }
     }
     lines.push(String::new());
@@ -288,9 +322,10 @@ fn steps(steps: usize, since: Option<i64>) -> String {
     }
 }
 
-fn mailbox((load, presence): &(Load, Presence)) -> String {
+fn mailbox((load, presence): &(Load, Presence), unwoken: &[SessionName]) -> String {
     let presence = match presence {
         Presence::Away => "not running",
+        Presence::Running if unwoken.contains(&load.name) => "running, nothing wakes it",
         Presence::Running => "running",
         Presence::Listening => "a message wakes it",
     };

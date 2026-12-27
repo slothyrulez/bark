@@ -14,7 +14,7 @@ use crate::mailbox::expire_received;
 use crate::names::{FORWARDED, touch};
 use crate::outbox::expire_queued;
 use crate::values::milliseconds;
-use crate::{StoreKey, history, mailbox, outbox};
+use crate::{StoreKey, history, mailbox};
 
 /// Each runs once, in this order, whole or not at all. The database's `user_version` counts them.
 /// Never change one that was released: add another.
@@ -172,6 +172,16 @@ INSERT INTO conversations SELECT DISTINCT conversation FROM mailboxes WHERE conv
     // Which agent program its last session was, in bark's own word for it. NULL: it did not say, or an older
     // bark did not ask.
     "ALTER TABLE mailboxes ADD COLUMN agent TEXT",
+    // The last step of a message that is not there any more, or 0. An older bark went by the time that a message ended,
+    // and forgot some before their steps, when the clock was wrong. A check lets those pass.
+    "ALTER TABLE history_ends ADD COLUMN gap INTEGER NOT NULL DEFAULT 0;
+UPDATE history_ends SET gap = coalesce((
+    SELECT max(position) FROM history WHERE position < 1152921504606846976 AND (
+        way = 'sent' AND NOT EXISTS (
+            SELECT 1 FROM outbox WHERE outbox.id = history.id AND to_machine = machine)
+        OR way = 'received' AND NOT EXISTS (
+            SELECT 1 FROM inbox WHERE inbox.id = history.id AND from_machine = machine)
+    )), 0)",
     // Whose each mailbox is: that of the session that had these conversations. `mailboxes.conversation` is only
     // what its last session said: a second session may say the same. Then the one used last has it.
     "CREATE TABLE owners (
@@ -190,7 +200,7 @@ INSERT OR IGNORE INTO owners SELECT conversation, folder, position, agent IS NOT
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.
-const KEPT: Duration = EXPIRY_MAX;
+pub(crate) const KEPT: Duration = EXPIRY_MAX;
 
 /// How long a mailbox waits for a session.
 const ABANDONED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -335,9 +345,8 @@ impl Store {
                 .await?;
             mailbox::abandon(step, now, now - milliseconds(ABANDONED)).await?;
             let old = now - milliseconds(KEPT);
-            outbox::forget(step, old).await?;
-            mailbox::forget(step, old).await?;
-            history::cut(step, now, old).await
+            history::cut(step, now, old).await?;
+            history::forget(step, old).await
         })
         .await?;
         // Older parts of the log still hold the texts that were deleted since the last time.

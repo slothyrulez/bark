@@ -168,7 +168,7 @@ fn a_test_counts_only_when_the_hook_has_heard_it() {
         let (code, _, stderr) = said(process::output(test));
         assert_eq!(code, Some(1));
         assert!(
-            stderr.contains("did not say in time that it heard the test"),
+            stderr.contains("nobody said in time that web heard the test"),
             "{stderr}"
         );
         assert_eq!(began.elapsed() < Duration::from_secs(3), is_killed);

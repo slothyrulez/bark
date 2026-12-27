@@ -2,7 +2,7 @@
 # .cargo/config.toml names kache. Without it, or if this is set to nothing, Cargo builds on its own.
 RUSTC_WRAPPER ?= $(shell command -v kache || true)
 export RUSTC_WRAPPER
-.PHONY: help doctor build install test test-ci gates audit audit-first licenses unused hooks watch clippy fmt fmt-check mutants mutants-test secrets-test fuzz boxes
+.PHONY: help doctor build install test test-ci gates audit audit-first licenses unused hooks watch clippy fmt fmt-check mutants mutants-test end-nodes-test secrets-test fuzz boxes
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-13s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -32,10 +32,10 @@ install: audit-first ## Install bark for this user, in ~/.cargo/bin, after the a
 	cargo install --locked --force --path crates/bark
 
 test: ## Run all tests (nextest)
-	cargo nextest run --workspace
+	scripts/end-nodes.sh cargo nextest run --workspace
 
 test-ci: ## Run all tests strictly (no fail-fast, no retries), for chasing flakes
-	cargo nextest run --workspace --profile ci
+	scripts/end-nodes.sh cargo nextest run --workspace --profile ci
 
 gates: fmt-check audit licenses clippy test ## The gates: formatting, advisories, licenses, clippy, tests (run by the pre-push hook)
 
@@ -87,6 +87,9 @@ boxes: ## Many machines in Docker that are killed and cut off while they send me
 
 mutants-test: ## Test scripts/mutants.sh itself; run it when the script changes
 	scripts/mutants-test.sh
+
+end-nodes-test: ## Test scripts/end-nodes.sh, which test and test-ci run in; run it when the script changes
+	scripts/end-nodes-test.sh
 
 secrets-test: ## Test scripts/secrets.sh and the push hook; run it when one of them changes
 	scripts/secrets-test.sh
