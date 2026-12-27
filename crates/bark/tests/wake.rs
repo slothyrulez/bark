@@ -444,6 +444,74 @@ fn after_a_wake_that_cannot_for_now_and_one_that_cannot_the_extension_is_asked_f
     only_runs(&mut api, "here");
 }
 
+/// The next node tells of the old mail and the new together, but what is to wake nobody brings no wakes of its own.
+#[test]
+#[ignore = "it takes four minutes"]
+fn quiet_mail_that_comes_with_another_node_brings_no_more_wakes() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let (_here, mut api, _) = woken_not_yet(&place, &extension);
+    poll_until_for("the second wake", ASKED_AGAIN, || {
+        extension.woke().len() == 2
+    });
+    extension.hangs(true);
+    poll_until_for("the third wake", ASKED_AGAIN, || {
+        extension.hanging().is_some()
+    });
+    api.end();
+    place.kill();
+    api = other(&place);
+    let quiet = json!({"to": "here", "text": "thank you", "no_hurry": true});
+    api.works("send", quiet);
+    extension.hangs(false);
+    std::thread::sleep(ONCE_MORE);
+    assert_eq!(extension.woke(), ["5", "5"], "{:?}", questions(&extension));
+}
+
+/// As while it is updated. One "no" right after a wake that did not work for now is not the last word: otherwise nothing
+/// would wake this session any more, for as long as it runs.
+#[test]
+fn an_agent_program_that_was_away_for_a_moment_is_tried_again() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let (_here, mut api, _) = woken_not_yet(&place, &extension);
+    extension.ends("wake", 1);
+    extension.ends("ask", 1);
+    poll_until_for("the second wake", ASKED_AGAIN, || {
+        extension.woke() == ["5", "1"]
+    });
+    poll_until("the extension to be asked", || {
+        questions(&extension) == ["ask", "wake", "wake", "ask"]
+    });
+    std::thread::sleep(NEVER);
+    only_runs(&mut api, "here");
+    extension.ends("wake", 0);
+    extension.ends("ask", 0);
+    sends(&mut api, "here", "2");
+    poll_until_for("the session to be woken", ASKED_AGAIN, || {
+        extension.woke() == ["5", "1", "0"]
+    });
+}
+
+/// The second one is: nobody is asked for ever.
+#[test]
+#[ignore = "it takes three minutes"]
+fn a_second_no_after_a_wake_that_cannot_for_now_is_the_last_word() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let (_here, mut api, _) = woken_not_yet(&place, &extension);
+    extension.ends("wake", 1);
+    extension.ends("ask", 1);
+    let all = ["ask", "wake", "wake", "ask", "ask"];
+    poll_until_for("the second no", ASKED_AGAIN * 2, || {
+        questions(&extension) == all
+    });
+    nothing_wakes(&mut api, "here");
+    sends(&mut api, "here", "2");
+    std::thread::sleep(NOT_YET + NEVER);
+    assert_eq!(questions(&extension), all);
+}
+
 /// Nothing but its server keeps such a session in its mailbox, also in the minute between two wakes. The node that comes
 /// knows that nobody has heard of that mail, and the server knows how often it has woken the session for it, and when.
 #[test]

@@ -12,8 +12,8 @@ const TRIES: u32 = 3;
 #[derive(Debug, Default)]
 pub struct Tries {
     mail: Mail,
-    /// How many messages that is.
-    number: usize,
+    /// The position of the newest message of it, if the node says that.
+    newest: Option<i64>,
     unanswered: u32,
     /// When the last of them ended.
     last: Option<Instant>,
@@ -47,11 +47,16 @@ pub enum Try {
 }
 
 impl Tries {
-    /// The node has told of so many messages. While it has not heard that the session was told, that is the same mail, also
-    /// when it is another node by now. Only if they are more has new mail come, which nobody was woken for.
-    pub fn mail(&mut self, number: usize) {
+    /// The node has told of mail, and this is the position of the newest message that is to wake. While it has not heard that
+    /// the session was told, that is the same mail, also when it is another node by now. Only with a later message has new mail
+    /// come, which nobody was woken for. An older node does not say which is the newest: then it is the same mail.
+    pub fn mail(&mut self, newest: Option<i64>) {
         let is_known = self.mail == Mail::Untold;
-        if !is_known || number > self.number {
+        let has_later = self
+            .newest
+            .zip(newest)
+            .is_some_and(|(known, its)| its > known);
+        if !is_known || has_later {
             *self = Self {
                 mail: Mail::Untold,
                 // The session may have been told a moment ago.
@@ -59,7 +64,8 @@ impl Tries {
                 ..Self::default()
             };
         }
-        self.number = number;
+        // The newest may have run out since.
+        self.newest = self.newest.max(newest);
     }
 
     /// A wake has ended, and the session may have been told or not.

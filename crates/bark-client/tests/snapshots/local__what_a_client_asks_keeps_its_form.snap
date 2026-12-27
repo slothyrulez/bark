@@ -18,6 +18,7 @@ expression: lines(requests())
 {"wait":{"session":42,"conversation":"c1","says_heard":true}}
 "heard"
 "wait_for_mail"
+"wait_for_newest_mail"
 {"nothing_wakes":"no_hook"}
 {"nothing_wakes":"extension"}
 {"agent":"codex"}
