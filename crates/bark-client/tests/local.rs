@@ -9,7 +9,8 @@ use bark_client::{
     Acked, Break, Broadcast, Change, Checked, Elsewhere, End, History, LinkState, Load, Machine,
     MachineKey, MachineName, Message, MessageId, Missed, Notice, Notices, Outcome, Page,
     PairingCode, PairingNews, Presence, Process, Queue, Reason, Refusal, Renamed, Reply, Request,
-    Sent, SessionAddress, SessionName, Share, Status, Step, Text, Track, Unread, Waiting, Why,
+    Sent, SessionAddress, SessionName, Share, Status, Step, Text, Track, Unread, Unwoken, Waiting,
+    Why,
 };
 use bark_proto::{Draft, SigningKey};
 use serde::Serialize;
@@ -134,6 +135,8 @@ fn requests() -> Vec<Request> {
         },
         Request::Heard,
         Request::WaitForMail,
+        Request::NothingWakes(Unwoken::NoHook),
+        Request::NothingWakes(Unwoken::Extension),
         Request::Agent("codex".parse().unwrap()),
         Request::Unread { session: 42 },
         Request::Titled {
@@ -143,6 +146,7 @@ fn requests() -> Vec<Request> {
         Request::IsBack,
         Request::Status,
         Request::Processes,
+        Request::Unwoken,
         Request::LastStep,
         Request::Version,
         Request::Log {
@@ -174,12 +178,14 @@ fn requests() -> Vec<Request> {
             | Request::Wait { .. }
             | Request::Heard
             | Request::WaitForMail
+            | Request::NothingWakes(_)
             | Request::Agent(_)
             | Request::Unread { .. }
             | Request::Titled { .. }
             | Request::IsBack
             | Request::Status
             | Request::Processes
+            | Request::Unwoken
             | Request::LastStep
             | Request::Version
             | Request::Log { .. }
@@ -457,6 +463,7 @@ fn replies() -> Vec<Reply> {
             ..status()
         }),
         Reply::Processes(vec![(name("web"), PROCESS)]),
+        Reply::Unwoken(vec![(name("web"), Unwoken::NoHook)]),
         Reply::LastStep(7),
         Reply::Version("0.2.0".into()),
         Reply::Log(vec![
@@ -507,6 +514,7 @@ fn replies() -> Vec<Reply> {
             | Reply::Test
             | Reply::Status(_)
             | Reply::Processes(_)
+            | Reply::Unwoken(_)
             | Reply::LastStep(_)
             | Reply::Version(_)
             | Reply::Log(_)

@@ -6,14 +6,15 @@ use std::io;
 use std::net::Shutdown;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use bark_node::{
-    Acked, BROADCAST_MAX, Broadcast, Client, ClientError, Folders, Load, Node, NodeError, Notices,
-    Outcome, Page, Presence, Process, Reason, Renamed, Reply, Request, Sent, SessionAddress,
-    Unread, Waiting, admit, store_key,
+    ACKED_MAX, Acked, BROADCAST_MAX, Broadcast, Client, ClientError, Folders, Load, Node,
+    NodeError, Notices, Outcome, Page, Presence, Process, Reason, Renamed, Reply, Request, Sent,
+    SessionAddress, Unread, Unwoken, Waiting, admit, store_key,
 };
 use bark_proto::{MessageId, Refusal, SessionName, Text};
 use bark_store::Store;
@@ -49,7 +50,7 @@ fn start(folders: &Folders) -> Running {
     })
 }
 
-fn start_with(folders: &Folders, change: fn(Node) -> Node) -> Running {
+fn start_with(folders: &Folders, change: impl FnOnce(Node) -> Node + Send + 'static) -> Running {
     let (stop, stopped) = oneshot::channel();
     let (ready, is_ready) = std::sync::mpsc::channel();
     let its = folders.clone();
@@ -471,6 +472,30 @@ async fn what_the_node_does_not_know_is_an_answer_that_quotes_nothing() {
     assert!(!said.contains("secret"), "{said}");
 }
 
+/// Neither the bytes nor what they are part of comes back, and the session goes on.
+#[tokio::test]
+async fn a_request_that_is_not_utf_8_is_refused_and_the_session_goes_on() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let mut raw = UnixStream::connect(node.folders.socket()).await.unwrap();
+    let mut asks = b"{\"enter\":{\"folder\":{\"Unix\":[47,97]},\"before\":null}}\n".to_vec();
+    let id = MessageId::random();
+    asks.extend(format!("{{\"send\":{{\"to\":[[\"a\",\"{id}\"]],\"text\":\"zebra ").bytes());
+    asks.extend(b"\xff\xfe\",\"content_type\":null,\"in_reply_to\":null}}\n\"who\"\n");
+    raw.write_all(&asks).await.unwrap();
+    raw.shutdown().await.unwrap();
+    let mut said = String::new();
+    raw.read_to_string(&mut said).await.unwrap();
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!(lines.len(), 3, "{said}");
+    assert_eq!(lines[0], "{\"entered\":\"a\"}");
+    assert!(lines[1].starts_with("{\"failed\":"), "{said}");
+    assert!(lines[2].contains("\"a\""), "it is still `a`: {said}");
+    assert!(!said.contains("zebra"), "{said}");
+    let (mut a, _) = node.session("/a").await;
+    assert_eq!(texts(&inbox(&mut a).await), [""; 0]);
+}
+
 /// Its answers fill the socket's buffer. The node must not wait for it.
 #[tokio::test]
 async fn a_client_that_never_reads_blocks_nobody() {
@@ -752,6 +777,32 @@ async fn an_acknowledgement_ends_messages_and_notices_that_were_listed() {
         list(&mut api, 0).await,
         (Page::default(), Notices::default())
     );
+}
+
+/// Each one takes the node a while, and everybody else waits for that.
+#[tokio::test]
+async fn an_acknowledgement_of_too_many_ends_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let id = send(&mut api, "api", "hello", None).await.id;
+    inbox(&mut api).await;
+    let mut ids: Vec<_> = (0..ACKED_MAX).map(|_| MessageId::random()).collect();
+    ids.push(id);
+    match api.ask(&Request::Ack(ids.clone())).await.unwrap() {
+        Reply::Rejected(why) => assert!(why.contains("at most 1000"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(inbox(&mut api).await.len(), 1);
+    ids.remove(0);
+    match api.ask(&Request::Ack(ids)).await.unwrap() {
+        Reply::Acked(all) => {
+            assert_eq!(all.len(), ACKED_MAX);
+            assert_eq!(all.last(), Some(&Acked::Now));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(inbox(&mut api).await.is_empty());
 }
 
 /// The agent would be told that its answer failed, and the question would be gone.
@@ -1504,6 +1555,10 @@ async fn a_hook_speaks_only_for_a_session_that_started_it() {
                 says_heard: false,
             },
             Request::Unread { session },
+            Request::Titled {
+                session,
+                title: "mine".into(),
+            },
         ] {
             let reply = hook.ask(&request).await.unwrap();
             assert!(matches!(reply, Reply::Failed(_)), "{session}: {reply:?}");
@@ -1511,6 +1566,10 @@ async fn a_hook_speaks_only_for_a_session_that_started_it() {
     }
     other.kill().unwrap();
     other.wait().unwrap();
+    // Nobody got another name by that.
+    let (mut other, name) = node.session("/src/web").await;
+    assert_eq!(name.as_str(), "web-2");
+    assert_eq!(presence(&mut other, "web").await, Presence::Running);
 }
 
 fn forward(to: &str, held: MessageId, comment: &str) -> Request {
@@ -2675,4 +2734,335 @@ async fn it_waits_for_the_disk_once_for_each_request() {
     assert!(matches!(ended, Reply::Acked(all) if all == [Acked::Now]));
     assert_eq!(syncs(), 1, "ack");
     node.stop();
+}
+
+/// Who asks again wants to know how it stands now: by then there may be room.
+#[tokio::test]
+async fn what_is_sent_again_is_delivered_if_there_is_room_now() {
+    static LATER: AtomicU64 = AtomicU64::new(0);
+    const DAYS: u64 = 24 * 60 * 60;
+    let mut fates = Vec::new();
+    for to_all in [false, true] {
+        LATER.store(0, Ordering::Relaxed);
+        let root = tempfile::tempdir().unwrap();
+        let folders = folders(&root);
+        folders.prepare().unwrap();
+        fs::write(
+            folders.config.join("config.toml"),
+            "mailbox_max_messages = 1",
+        )
+        .unwrap();
+        let node = start_with(&folders, |node| {
+            node.settled_after(Duration::ZERO, Duration::ZERO)
+                .clock(|| SystemTime::now() + Duration::from_secs(LATER.load(Ordering::Relaxed)))
+        });
+        let (mut api, _) = node.session("/src/api").await;
+        let (_web, _) = node.session("/src/web").await;
+        send(&mut api, "web", "first", None).await;
+        // The first one has a minute left, and what comes now has more.
+        LATER.store(30 * DAYS - 60, Ordering::Relaxed);
+        let id = MessageId::random();
+        let request = if to_all {
+            self::to_all(id, "hello")
+        } else {
+            Request::Send {
+                to: vec![("web".parse().unwrap(), id)],
+                text: Text::from("hello"),
+                content_type: None,
+                in_reply_to: None,
+                forward: None,
+                no_hurry: false,
+            }
+        };
+        for later in [0, 120] {
+            LATER.fetch_add(later, Ordering::Relaxed);
+            fates.push(match api.ask(&request).await.unwrap() {
+                Reply::Sent { outcomes, .. } => outcomes[0].state,
+                Reply::Broadcast(copies) => copies[0].1.state,
+                other => panic!("{other:?}"),
+            });
+        }
+        node.stop();
+    }
+    let expected = [Sent::Queued, Sent::Delivered];
+    assert_eq!(fates, [expected, expected].concat());
+}
+
+/// A node whose time stands still, until a test sets it to this many seconds after the start. It started before
+/// every session.
+fn start_later(folders: &Folders) -> (Running, Arc<AtomicU64>) {
+    start_later_since(folders, 0)
+}
+
+/// The same, as if the node had started then, in what `Process::started` counts.
+fn start_later_since(folders: &Folders, started: u64) -> (Running, Arc<AtomicU64>) {
+    let later = Arc::new(AtomicU64::new(0));
+    let its = Arc::clone(&later);
+    let start = tokio::time::Instant::now();
+    let node = start_with(folders, move |node| {
+        node.settled_after(Duration::ZERO, Duration::ZERO)
+            .since(started)
+            .hook_clock(move || start + Duration::from_secs(its.load(Ordering::Relaxed)))
+    });
+    (node, later)
+}
+
+type Claim = tokio::task::JoinHandle<Reply>;
+
+fn claims_at_once(mut server: Client, why: Unwoken) -> Claim {
+    tokio::spawn(async move {
+        let request = Request::NothingWakes(why);
+        server.ask(&request).await.unwrap()
+    })
+}
+
+/// The server of the one session here says that nothing wakes it, twice: the one that the node hears first is
+/// replaced, and then it has the other one.
+async fn claims(node: &Running, why: Unwoken) -> Claim {
+    let mut one = claims_at_once(node.client().await, why);
+    let mut other = claims_at_once(node.client().await, why);
+    let (replaced, stands) = in_time(async {
+        tokio::select! {
+            replaced = &mut one => (replaced, other),
+            replaced = &mut other => (replaced, one),
+        }
+    })
+    .await;
+    assert_eq!(replaced.unwrap(), Reply::Replaced);
+    stands
+}
+
+async fn unwoken(node: &Running) -> Vec<(String, Unwoken)> {
+    let mut user = node.client().await;
+    match user.ask(&Request::Unwoken).await.unwrap() {
+        Reply::Unwoken(all) => {
+            let all = all.into_iter();
+            all.map(|(name, why)| (name.to_string(), why)).collect()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn no_hook(name: &str) -> Vec<(String, Unwoken)> {
+    vec![(name.into(), Unwoken::NoHook)]
+}
+
+/// Whatever a hook says to the node, it runs.
+fn reports() -> [Request; 3] {
+    [
+        Request::Unread { session: session() },
+        Request::Titled {
+            session: session(),
+            title: "web".into(),
+        },
+        Request::Wait {
+            session: session(),
+            conversation: None,
+            says_heard: true,
+        },
+    ]
+}
+
+/// From a hook that then goes.
+async fn reports_once(node: &Running, report: &Request) {
+    let mut hook = node.client().await;
+    let _ = timeout(Duration::from_millis(100), hook.ask(report)).await;
+}
+
+#[tokio::test]
+async fn a_session_in_which_no_hook_reports_for_a_minute_is_one_that_nothing_wakes() {
+    for report in reports() {
+        let root = tempfile::tempdir().unwrap();
+        let (node, later) = start_later(&folders(&root));
+        let _web = node.session("/src/web").await;
+        let claim = claims(&node, Unwoken::NoHook).await;
+        later.store(59, Ordering::Relaxed);
+        assert_eq!(unwoken(&node).await, []);
+        later.store(60, Ordering::Relaxed);
+        assert_eq!(unwoken(&node).await, no_hook("web"));
+        // What an older session or machine reads stays as it was.
+        let mut user = node.client().await;
+        let Reply::Status(status) = user.ask(&Request::Status).await.unwrap() else {
+            panic!("no status");
+        };
+        assert_eq!(status.mailboxes[0].1, Presence::Running);
+        // Late, but it came: they run.
+        later.store(61, Ordering::Relaxed);
+        reports_once(&node, &report).await;
+        assert_eq!(in_time(claim).await.unwrap(), Reply::Noted, "{report:?}");
+        assert_eq!(unwoken(&node).await, [], "{report:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_hook_that_reports_within_the_minute_speaks_for_its_session_for_good() {
+    for report in reports() {
+        let root = tempfile::tempdir().unwrap();
+        let (node, later) = start_later(&folders(&root));
+        let (web, _) = node.session("/src/web").await;
+        let claim = claims(&node, Unwoken::NoHook).await;
+        later.store(59, Ordering::Relaxed);
+        reports_once(&node, &report).await;
+        assert_eq!(in_time(claim).await.unwrap(), Reply::Noted, "{report:?}");
+        later.store(1000, Ordering::Relaxed);
+        assert_eq!(unwoken(&node).await, [], "{report:?}");
+        // The agent program starts its server again: the node still knows.
+        drop(web);
+        stands(&node, "web", Presence::Away).await;
+        let (_web, name) = node.session("/src/web").await;
+        assert_eq!(name.as_str(), "web");
+        let claim = claims_at_once(node.client().await, Unwoken::NoHook);
+        assert_eq!(in_time(claim).await.unwrap(), Reply::Noted, "{report:?}");
+        later.store(2000, Ordering::Relaxed);
+        assert_eq!(unwoken(&node).await, [], "{report:?}");
+    }
+}
+
+/// Its hooks may have reported to the node before this one, and in a long turn none does. So bark says nothing,
+/// also of one that started in the same moment.
+#[tokio::test]
+async fn a_node_does_not_judge_the_hooks_of_a_session_that_is_older_than_itself() {
+    let session = Process::with(session()).unwrap().started;
+    for (node_started, expected) in [
+        (session - 1, no_hook("web")),
+        (session, vec![]),
+        (session + 1, vec![]),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (node, later) = start_later_since(&folders(&root), node_started);
+        let _web = node.session("/src/web").await;
+        let claim = claims(&node, Unwoken::NoHook).await;
+        later.store(1000, Ordering::Relaxed);
+        assert_eq!(unwoken(&node).await, expected);
+        // What an extension says needs no hook.
+        drop(claim);
+        let _claim = claims(&node, Unwoken::Extension).await;
+        let expected = [("web".to_owned(), Unwoken::Extension)];
+        assert_eq!(unwoken(&node).await, expected);
+    }
+}
+
+/// The node reads by itself when it started.
+#[tokio::test]
+async fn a_node_knows_that_it_is_younger_than_what_started_it() {
+    let root = tempfile::tempdir().unwrap();
+    let later = Arc::new(AtomicU64::new(0));
+    let its = Arc::clone(&later);
+    let start = tokio::time::Instant::now();
+    let node = start_with(&folders(&root), move |node| {
+        node.hook_clock(move || start + Duration::from_secs(its.load(Ordering::Relaxed)))
+    });
+    let _web = node.session("/src/web").await;
+    let _claim = claims(&node, Unwoken::NoHook).await;
+    later.store(1000, Ordering::Relaxed);
+    assert_eq!(unwoken(&node).await, []);
+}
+
+/// Usually the first hook is there before the server.
+#[tokio::test]
+async fn a_hook_that_came_before_the_session_counts() {
+    let root = tempfile::tempdir().unwrap();
+    let (node, later) = start_later(&folders(&root));
+    reports_once(&node, &reports()[2]).await;
+    let (_web, _) = node.session("/src/web").await;
+    let claim = claims_at_once(node.client().await, Unwoken::NoHook);
+    assert_eq!(in_time(claim).await.unwrap(), Reply::Noted);
+    later.store(61, Ordering::Relaxed);
+    assert_eq!(unwoken(&node).await, []);
+}
+
+/// The process that it names is not the one of this session, or did not start it.
+#[tokio::test]
+async fn the_hook_of_another_process_says_nothing_about_a_session() {
+    let root = tempfile::tempdir().unwrap();
+    let (node, later) = start_later(&folders(&root));
+    let _web = node.session("/src/web").await;
+    let _claim = claims(&node, Unwoken::NoHook).await;
+    let itself = std::process::id().cast_signed();
+    reports_once(&node, &Request::Unread { session: itself }).await;
+    later.store(61, Ordering::Relaxed);
+    assert_eq!(unwoken(&node).await, no_hook("web"));
+}
+
+/// The extension has said no: there is nothing to wait for, and a hook that only tells of mail changes nothing.
+#[tokio::test]
+async fn a_session_that_its_extension_does_not_wake_is_one_at_once() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let _web = node.session("/src/web").await;
+    let claim = claims(&node, Unwoken::Extension).await;
+    let expected = [("web".to_owned(), Unwoken::Extension)];
+    assert_eq!(unwoken(&node).await, expected);
+    reports_once(&node, &reports()[0]).await;
+    assert_eq!(unwoken(&node).await, expected);
+    assert!(!claim.is_finished());
+}
+
+/// It is the word of a server that is there. An older one says nothing, and then the node does not guess.
+#[tokio::test]
+async fn it_holds_as_long_as_the_server_and_its_session_are_there() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let (node, later) = start_later(&folders);
+    // Nobody has a session here.
+    let nobody = claims_at_once(node.client().await, Unwoken::NoHook);
+    assert!(matches!(in_time(nobody).await.unwrap(), Reply::Failed(_)));
+    let (mut web, _) = node.session("/src/web").await;
+    later.store(61, Ordering::Relaxed);
+    assert_eq!(unwoken(&node).await, [], "an older server");
+
+    let claim = claims(&node, Unwoken::NoHook).await;
+    later.store(122, Ordering::Relaxed);
+    assert_eq!(unwoken(&node).await, no_hook("web"));
+    // With its name of now.
+    web.ask(&Request::Rename("api".parse().unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(unwoken(&node).await, no_hook("api"));
+    claim.abort();
+    let until = Instant::now() + DEADLINE;
+    while !unwoken(&node).await.is_empty() {
+        assert!(Instant::now() < until, "it outlives its server");
+    }
+
+    // With the session, its connection ends, so that the server says it again for the next one.
+    let claim = claims(&node, Unwoken::Extension).await;
+    drop(web);
+    assert!(in_time(claim).await.is_err(), "it has an answer");
+    assert_eq!(unwoken(&node).await, []);
+}
+
+/// Then a message wakes it, whatever was said.
+#[tokio::test]
+async fn a_session_that_waits_for_mail_is_none_that_nothing_wakes() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let _web = node.session("/src/web").await;
+    let _claim = claims(&node, Unwoken::Extension).await;
+    let _waits = asks(&node, "web", node.client().await).await;
+    assert_eq!(unwoken(&node).await, []);
+}
+
+#[tokio::test]
+async fn a_test_of_waking_says_why_nothing_wakes_the_session() {
+    for (why, says) in [
+        (
+            Unwoken::NoHook,
+            "nothing wakes web: no hook of bark has reported in that session. What to do: \
+            https://github.com/slothyrulez/bark/blob/main/docs/troubleshooting.md#nothing-wakes-my-session",
+        ),
+        (Unwoken::Extension, "the extension for its agent program"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (node, later) = start_later(&folders(&root));
+        let _web = node.session("/src/web").await;
+        let _claim = claims(&node, why).await;
+        later.store(61, Ordering::Relaxed);
+        let mut user = node.client().await;
+        let test = Request::Test("web".parse().unwrap());
+        match user.ask(&test).await.unwrap() {
+            Reply::Rejected(said) => assert!(said.contains(says), "{said}"),
+            other => panic!("{other:?}"),
+        }
+    }
 }

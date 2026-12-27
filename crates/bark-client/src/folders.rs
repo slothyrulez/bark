@@ -32,21 +32,30 @@ pub enum FolderError {
     Io { path: PathBuf, source: io::Error },
 }
 
-/// A folder or file that other users of this machine can open.
+/// A folder or file that other users of this machine can open. Whoever a file belongs to always can.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exposed {
     pub path: PathBuf,
     pub mode: u32,
+    pub is_ours: bool,
 }
 
 impl fmt::Display for Exposed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Quoted and escaped: someone else may have chosen the name.
-        write!(
-            f,
-            "other users can open {:?} (mode {:o})",
-            self.path, self.mode
-        )
+        let Self {
+            path,
+            mode,
+            is_ours,
+        } = self;
+        match (mode & 0o077 != 0, is_ours) {
+            (_, true) => write!(f, "other users can open {path:?} (mode {mode:o})"),
+            (false, false) => write!(f, "{path:?} belongs to another user (mode {mode:o})"),
+            (true, false) => write!(
+                f,
+                "other users can open {path:?} (mode {mode:o}), and it belongs to one of them"
+            ),
+        }
     }
 }
 
@@ -179,10 +188,11 @@ fn exposed_files(folder: &Path) -> io::Result<Vec<Exposed>> {
 }
 
 fn exposed(path: &Path, metadata: &Metadata) -> Option<Exposed> {
-    let mode = metadata.mode() & 0o777;
-    (mode & 0o077 != 0).then(|| Exposed {
+    let (mode, is_ours) = (metadata.mode() & 0o777, ours(metadata));
+    (mode & 0o077 != 0 || !is_ours).then(|| Exposed {
         path: path.into(),
         mode,
+        is_ours,
     })
 }
 

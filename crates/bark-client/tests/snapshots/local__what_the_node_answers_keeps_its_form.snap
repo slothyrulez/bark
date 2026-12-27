@@ -27,6 +27,7 @@ expression: lines(replies())
 {"status":{"machine":"(machine)","mailboxes":[],"queues":[],"log":{"Err":"no space"},"history":null,"machines":[],"link":{"closed":"in use"}}}
 {"status":{"machine":"(machine)","mailboxes":[],"queues":[],"log":null,"history":{"steps":3,"since":null,"checked":[6,{"position":2,"why":"changed","message":"00000000-0000-4000-8000-000000000001"}]},"machines":[],"link":"off"}}
 {"processes":[["web",{"pid":42,"started":1234}]]}
+{"unwoken":[["web","no_hook"]]}
 {"last_step":7}
 {"version":"0.2.0"}
 {"log":[{"id":"00000000-0000-4000-8000-000000000001","from":"web","from_machine":"(machine)","to":"api","to_machine":"(machine)","bytes":6,"steps":[[1,"queued"],[2,{"held_back":"mailbox_full"}],[3,"delivered"],[4,"arrived"],[5,"listed"],[6,"acked"],[7,"expired"],[8,{"refused":null}],[9,{"refused":"unpaired"}],[10,{"refused":"too_deep"}]],"behind":"mailbox_full","from_mailbox":1,"to_mailbox":2,"in_reply_to":"00000000-0000-4000-8000-000000000002","broadcast":"00000000-0000-4000-8000-000000000003"},{"id":"00000000-0000-4000-8000-000000000001","from":"web","from_machine":"(machine)","to":"api","to_machine":"(machine)","bytes":6,"steps":[],"behind":null}]}

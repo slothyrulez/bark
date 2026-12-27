@@ -82,6 +82,7 @@ comes
 comma
 command
 compare
+computer
 config
 connected
 connection
@@ -356,6 +357,7 @@ s
 same
 say
 says
+seconds
 secret
 sees
 send
@@ -429,6 +431,7 @@ tools
 tracks
 trailing
 transport
+try
 turn
 turned
 turns

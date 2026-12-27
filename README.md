@@ -94,6 +94,7 @@ bark does not add that line itself.
 |---|---|
 | Linux | in daily use |
 | macOS | new: the tests pass, and nobody has used it with Claude Code there yet |
+| Two machines | in the same local network, or over a VPN such as Tailscale. [Which networks work](docs/two-machines.md#which-networks-work) |
 | Claude Code | yes, in a terminal. bark does not wake other ways to run it, such as `claude -p` |
 | Codex CLI | messages work, and bark wakes it: each time is a turn on your account, and you can [turn that off](docs/other-agents.md#wake-codex) |
 | Antigravity CLI, pi, Hermes, OpenCode | messages work, but bark does not wake them: tell them to read their inbox. [Other agents](docs/other-agents.md) |
