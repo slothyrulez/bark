@@ -638,8 +638,14 @@ async fn a_clock_that_was_ahead_leaves_no_far_deadlines() {
         machine.wait(EXPIRY_MAX);
         machine.store.sweep().await.unwrap();
     }
-    assert_eq!(here.sent(&messages[0]).await, None, "forgotten");
     assert_eq!(here.sent(&messages[1]).await, Some(Sent::Expired));
+    // The other one is there as long as its steps, which still have the wrong time. The next step takes them along.
+    assert_eq!(here.sent(&messages[0]).await, Some(Sent::Acked));
+    for machine in [&mut here, &mut there] {
+        machine.wait(EXPIRY_MAX);
+        machine.store.sweep().await.unwrap();
+    }
+    assert_eq!(here.sent(&messages[0]).await, None, "forgotten");
     let rows;
     (there, rows) = there.rows("inbox").await;
     assert_eq!(rows, (1, 0), "one forgotten, one expired");

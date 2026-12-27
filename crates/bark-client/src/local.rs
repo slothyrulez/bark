@@ -106,6 +106,11 @@ pub enum Request {
     /// was woken or could not be: if it goes without that, the next one gets the answer. Nothing here says which
     /// session: the node takes the one of the process that asks. A node that does not know this refuses it.
     WaitForMail,
+    /// From the server of a session too, on such a second connection: as far as it knows, nothing wakes its
+    /// session. That holds as long as this waits. The reply comes when a hook of the session has reported,
+    /// which it may have done before, or when a newer connection says this. A node that does not know this
+    /// refuses it.
+    NothingWakes(Unwoken),
     /// Which agent program the session is, which it may learn only after it entered. The mailbox of this
     /// connection gets the word, and the answer is `Noted`. Not a part of `Enter` alone: a session must
     /// not wait for the word before it can be reached.
@@ -127,6 +132,9 @@ pub enum Request {
     Status,
     /// Not a part of `Status`, because an older `bark status` refuses a field that it does not know.
     Processes,
+    /// The sessions that nothing wakes, as far as their servers say so. Not a part of `Status` or `Who`, for the
+    /// same reason.
+    Unwoken,
     /// The number of the newest step of any message. Not a part of `Status`, for the same reason.
     LastStep,
     /// Which bark the node is. Not in `Status`, which an older command could not read any more then.
@@ -202,6 +210,17 @@ impl Request {
             Self::Invite(_) | Self::Invited | Self::Join { .. } | Self::Unpair(_)
         )
     }
+}
+
+/// Why nothing wakes a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unwoken {
+    /// Its agent program would run the hooks of bark, and none has reported. A node that started after the session
+    /// cannot know that, and does not count it.
+    NoHook,
+    /// The extension for its agent program does not wake it, or its user turned that off.
+    Extension,
 }
 
 /// What a paired machine says about its sessions.
@@ -320,6 +339,7 @@ pub enum Reply {
     Status(Status),
     /// The Claude Code session in each mailbox that has one, where it is known.
     Processes(Vec<(SessionName, Process)>),
+    Unwoken(Vec<(SessionName, Unwoken)>),
     /// It only goes up. Whoever saw the same number before has missed no step.
     LastStep(i64),
     Version(String),

@@ -199,9 +199,12 @@ struct World {
     _folder: TempDir,
 }
 
+/// The first day of the first machine's clock. After the first bark with a history: see `ALL_HAVE_ONE`.
+const START: Duration = Duration::from_secs(25_000 * 24 * 60 * 60);
+
 async fn open(path: &Path, time: &Arc<Mutex<Duration>>, machine: usize) -> Store {
     let time = Arc::clone(time);
-    let start = SystemTime::UNIX_EPOCH + DAY * 1000 * (machine as u32 + 1);
+    let start = SystemTime::UNIX_EPOCH + START * (machine as u32 + 1);
     Store::open(path, &StoreKey::from_bytes(&[7; 32]))
         .await
         .unwrap()
@@ -735,10 +738,10 @@ impl World {
     /// everything that ran out is noted.
     async fn check_history(&mut self, at: usize) {
         let own = self.machines[at].key.machine_key();
-        let oldest = DAY * 1000 * (at as u32 + 1) + self.now();
+        let oldest = START * (at as u32 + 1) + self.now();
         let oldest = i64::try_from((oldest - DAY * 30).as_millis()).unwrap();
         let store = self.store(at);
-        assert_eq!(store.check().await.unwrap().broken, None);
+        assert_eq!(store.check(&own).await.unwrap().broken, None);
         let mut noted: HashMap<String, Vec<String>> = HashMap::new();
         let not_messages = ["renamed", "paired", "unpaired"];
         for entry in store.history().await.unwrap() {

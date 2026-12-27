@@ -112,16 +112,81 @@ fn without_a_node_the_json_says_so_and_nothing_fails() {
     assert_eq!(ran.status.code(), Some(1));
 }
 
-/// It is stopped, or busy for too long. These commands are for finding that out.
+/// Something holds its socket, so it runs: it may wait for a slow disk. To stop it would help nobody.
 #[test]
-fn a_node_that_does_not_answer_is_said_too() {
+fn a_node_that_is_slow_to_answer_is_not_called_broken() {
     let place = Place::new();
     place.folders.prepare().unwrap();
     let _silent = UnixListener::bind(place.folders.socket()).unwrap();
-    let ran = bark(&place, &["status"]);
+    let said = |seconds, what_now| {
+        format!(
+            "bark: the node did not answer in {seconds} seconds. It runs, so this computer or its disk may be busy. \
+            {what_now}\n"
+        )
+    };
+    let slow = |seconds| said(seconds, "Try again");
+    let unsure = |seconds| {
+        let see = "The node may still do what you asked: `bark peers` shows whether it did";
+        said(seconds, see)
+    };
+    let cases = [
+        (&["status"][..], slow(5)),
+        (&["status", "--json"], slow(5)),
+        (&["peers"], slow(5)),
+        (&["log"], slow(5)),
+        (&["log", "--check"], slow(5)),
+        (&["test", "web"], slow(5)),
+        (&["unpair", "laptop"], unsure(5)),
+        // It takes the code back when nobody waits for the other machine any more.
+        (&["invite", "laptop"], slow(10)),
+        (&["join", "zebra", "desk"], unsure(20)),
+    ];
+    std::thread::scope(|all| {
+        for (args, expected) in &cases {
+            let place = &place;
+            all.spawn(move || {
+                let ran = bark(place, args);
+                assert_eq!(ran.status.code(), Some(1), "{args:?}");
+                assert_eq!(ran.stdout, b"", "{args:?}");
+                assert_eq!(
+                    String::from_utf8(ran.stderr).unwrap(),
+                    *expected,
+                    "{args:?}"
+                );
+            });
+        }
+    });
+}
+
+/// Its first answer may come in time and the next one not. Then nobody knows yet whether there is such a session.
+#[test]
+fn a_node_that_becomes_slow_during_a_test_does_not_put_it_down_to_the_session() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let listener = UnixListener::bind(place.folders.socket()).unwrap();
+    let node = std::thread::spawn(move || {
+        let hears = || {
+            let (client, _) = listener.accept().unwrap();
+            let mut client = BufReader::new(client);
+            let mut request = String::new();
+            client.read_line(&mut request).unwrap();
+            (client, request)
+        };
+        let (mut client, request) = hears();
+        assert_eq!(request, "\"version\"\n");
+        writeln!(client.get_mut(), "{}", json!({"version": "0.2.0"})).unwrap();
+        let (mut client, request) = hears();
+        assert_eq!(request, "{\"test\":\"web\"}\n");
+        // Until whoever asked has gone.
+        assert_eq!(client.read_line(&mut String::new()).unwrap(), 0);
+    });
+    let ran = bark(&place, &["test", "web"]);
     assert_eq!(ran.status.code(), Some(1));
-    let said = String::from_utf8(ran.stderr).unwrap();
-    assert!(said.contains("the node does not answer"), "{said}");
+    let expected = "bark: nobody said in time that web heard the test. This computer or its disk may be busy: try \
+        again. If you see this each time, and web says nothing about a test either, web may be from an older bark: \
+        start it again\n";
+    assert_eq!(String::from_utf8(ran.stderr).unwrap(), expected);
+    node.join().unwrap();
 }
 
 #[test]
@@ -378,6 +443,43 @@ async fn a_history_that_was_changed_is_said_to_be_broken() {
     let line = format!("the history is broken: {why}\n");
     // At the start, and each time that somebody asked.
     assert_eq!(log.matches(&line).count(), 3, "{log}");
+}
+
+/// The history fits, but `bark log` shows a message that it does not have.
+#[tokio::test]
+async fn a_message_that_nobody_sent_breaks_the_history() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let key = store_key(&place.folders, None).unwrap();
+    signing_key(&place.folders, None).unwrap();
+    let mut migrations = Store::migrations().to_vec();
+    let last = migrations.pop().unwrap();
+    let id = "67e55044-10b1-426f-9247-bb680e5fe0c8";
+    let edited = format!(
+        "{last}; INSERT INTO outbox (id, from_session, to_machine, to_session, state, ended_at, expires_at,
+            queued_at, bytes, turn)
+        VALUES ('{id}', 'web', '{0}', 'db', 'acked', {1}, {1}, {1}, 5, 1)",
+        bark_proto::SigningKey::from_bytes(&[2; 32]).machine_key(),
+        4_000_000_000_000_i64,
+    );
+    migrations.push(&edited);
+    let store = Store::open_with(&place.folders.database(), &key, &migrations).await;
+    store.unwrap().close().await.unwrap();
+
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    let why = format!("message {id} is in `bark log`, but not in the history");
+    let ran = bark(&place, &["log", "--check"]);
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert_eq!(
+        String::from_utf8(ran.stdout).unwrap(),
+        format!(
+            "The history is BROKEN: {why}.\nIt has no steps yet. Bark goes on, and repairs nothing.\n"
+        )
+    );
+    let status = works(&place, &["status"]);
+    let line = format!("\nHistory: no steps yet, BROKEN when checked just now: {why}\n");
+    assert!(status.contains(&line), "{status}");
 }
 
 /// Other programs read this. What is here must stay, or the version goes up.
@@ -1056,7 +1158,8 @@ fn an_older_node_still_gives_json() {
     let node = std::thread::spawn(move || {
         let unknown = "not a request that this version of bark knows (column 11)";
         let unknown = json!({"failed": unknown});
-        for reply in [&unknown, &status, &unknown, &unknown, &log, &status] {
+        let of_status = [&unknown, &status, &unknown, &unknown, &unknown];
+        for reply in of_status.into_iter().chain([&log, &status]) {
             let (mut client, _) = listener.accept().unwrap();
             let mut request = String::new();
             let mut lines = BufReader::new(client.try_clone().unwrap());
@@ -1096,6 +1199,8 @@ fn status_says_which_agent_program_each_mailbox_has() {
     let mailboxes = |status: &str| -> Vec<String> {
         let lines = status.lines().skip_while(|line| *line != "Mailboxes:");
         let lines = lines.skip(1).take_while(|line| !line.is_empty());
+        // Whether anything wakes them is another question, and the answer to that comes a moment later.
+        let lines = lines.map(|line| line.trim_end_matches(", nothing wakes it"));
         lines.map(str::to_owned).collect()
     };
     let status = works(&place, &["status"]);

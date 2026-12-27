@@ -9,7 +9,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Instant;
 
 use bark_testkit::process;
 use place::Place;
@@ -306,13 +305,14 @@ fn it_works_without_a_node() {
 #[test]
 fn it_works_when_the_node_is_silent() {
     let user = User::new();
-    let _silent = UnixListener::bind(user.place.folders.socket()).unwrap();
-    let began = Instant::now();
+    let silent = UnixListener::bind(user.place.folders.socket()).unwrap();
     has(
         &user.report(),
-        "the node does not answer. It may wait for a slow disk. `bark restart` starts another.",
+        "the node did not answer in 5 seconds. It runs, so this computer or its disk may be busy. Try again",
     );
-    assert!(began.elapsed().as_secs() < 12, "it asks only once");
+    silent.set_nonblocking(true).unwrap();
+    let asked = std::iter::from_fn(|| silent.accept().ok()).count();
+    assert_eq!(asked, 1, "it asks only once");
 }
 
 /// bark, its node and each extension say which one they are in the same form, and the same rule shows it:
