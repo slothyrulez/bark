@@ -660,6 +660,20 @@ is("session_shutdown", ctx);
     Pi::with(late).runs(does, "");
 }
 
+/// A word that comes after the pause would set back the count of the next line too, and that one could come again at once.
+#[test]
+fn nobody_waits_for_the_word_longer_than_the_pause() {
+    let number = |text: &str, before: &str, after: &str| {
+        let (_, rest) = text.split_once(before).expect(before);
+        let (number, _) = rest.split_once(after).expect(after);
+        number.replace('_', "").parse::<u64>().unwrap()
+    };
+    let pause = number(include_str!("../src/bark.js"), "const PAUSE = ", ";");
+    let hears = include_str!("../src/wait.rs");
+    let hears = number(hears, "const HEARS: Duration = Duration::from_secs(", ")");
+    assert!(hears * 1_000 <= pause, "{hears} s, {pause} ms");
+}
+
 /// Then it was no turn, and nobody pays for it.
 #[test]
 fn a_line_that_pi_refuses_does_not_count() {
