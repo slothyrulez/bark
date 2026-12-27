@@ -72,9 +72,9 @@ fn a_process_has_ended_when_it_is_gone_or_another_one_has_its_number() {
     let its = Process::with(child.id().cast_signed()).unwrap();
     assert!(!its.has_ended());
     child.kill().unwrap();
-    // Nobody has asked yet how it ended. A Mac may not say so before that.
+    // Nobody has asked yet how it ended.
     let since = std::time::Instant::now();
-    while cfg!(target_os = "linux") && !its.has_ended() {
+    while !its.has_ended() {
         assert!(since.elapsed().as_secs() < 10, "it is still there");
         std::thread::yield_now();
     }

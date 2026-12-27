@@ -57,17 +57,18 @@ impl Process {
         }
     }
 
-    /// The same. One whose parent has not asked how it ended may still count as there.
+    /// The same. Not with `kill`: that finds one also after its end, until its parent has asked how it ended.
     #[cfg(target_os = "macos")]
     pub fn has_ended(self) -> bool {
         use rustix::io::Errno;
-        use rustix::process::{Pid, test_kill_process};
+        use rustix::process::{Pid, getpgid};
         match find(self.pid) {
             Some((now, _, is_zombie)) => is_zombie || now != self,
             // 0 and less are no process, but a group of them.
             None if self.pid <= 0 => true,
-            None => Pid::from_raw(self.pid)
-                .is_some_and(|its| test_kill_process(its) == Err(Errno::SRCH)),
+            None => {
+                Pid::from_raw(self.pid).is_some_and(|its| getpgid(Some(its)) == Err(Errno::SRCH))
+            }
         }
     }
 
