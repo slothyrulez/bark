@@ -3589,3 +3589,13 @@ fn a_session_hears_that_nothing_wakes_it_only_where_a_hook_should() {
         assert_eq!(said.contains("Nothing wakes you"), hears, "{said}");
     }
 }
+
+/// Else it would start a node again a second later, which nobody ends: a test may end its servers after its place.
+#[test]
+fn a_server_ends_with_the_place_of_its_test() {
+    let place = Place::new();
+    let mut web = Server::ready(&place, "/src/web");
+    assert_eq!(web.name(), "web");
+    drop(place);
+    assert!(!ended(&mut web.child).success(), "it ended by itself");
+}
