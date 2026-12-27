@@ -75,6 +75,9 @@ const NOBODY: &str = "no other session runs now that it could reach";
 /// tenth hook in a row started no turn, and at 2.5 all did.
 const WAKE_GAP: Duration = Duration::from_secs(3);
 
+/// How long one that was told and stays silent keeps that for itself once another one waits for the same mailbox.
+const SILENT: Duration = Duration::from_secs(60);
+
 const ITSELF: &str = "that machine has the signing key of this one, so they cannot be told apart";
 
 const NOT_ITS_SESSION: &str = "the session that it names did not start it";
@@ -188,6 +191,9 @@ struct Waked {
     /// Of what, as long as it has not said that it heard it. The store does not count that as told yet, so when the
     /// node ends before the word comes, the next one tells it.
     unsaid: Option<Told>,
+    /// When it no longer holds up the others: a process that is stopped neither says anything nor goes. Only from when
+    /// another one waits.
+    gives_way: Option<Instant>,
 }
 
 /// A session that is woken: by the hook of its process, or by its server. That one is known by the connection
@@ -415,6 +421,8 @@ impl Node {
             // Without a reply the connection ends, and whoever asked enters again.
             Event::Asked(peer, ..) if self.ended.contains(&peer.number) => {}
             Event::Asked(peer, request, reply) => {
+                // Who asks anything has the last answer, whatever becomes of this.
+                self.has_heard(peer.number).await;
                 // Sessions do not pair: only the user does.
                 if request.pairs() && self.sessions.contains_key(&peer.number) {
                     let _ = reply.send(Reply::Failed("it has a mailbox already".into()));
@@ -485,9 +493,9 @@ impl Node {
                 self.waiting.remove(&Woken::Server(number));
                 // Whoever tests it hears that from the end of the reply.
                 self.tests.remove(&number);
-                if !is_unheard {
-                    self.has_heard(number).await;
-                } else if let Some(told) = self.told.remove(&number) {
+                if let Some(told) = self.told.remove(&number)
+                    && is_unheard
+                {
                     self.woken.remove(&told.woken);
                     if told.unsaid.is_none()
                         && let Err(error) = self.store.unheard(&told.mailbox).await
@@ -517,8 +525,6 @@ impl Node {
             let _ = waiting.reply.send(Reply::Failed(NOT_ITS_SESSION.into()));
             return;
         };
-        // Who asks again has heard the last answer.
-        self.has_heard(peer.number).await;
         let hook = Woken::Hook(process);
         if let Some(old) = self.waiting.insert(hook, waiting) {
             let _ = old.reply.send(Reply::Replaced);
@@ -556,8 +562,6 @@ impl Node {
                 return;
             }
         };
-        // Who asks again has heard the last answer.
-        self.has_heard(number).await;
         let waiting = Waiting {
             number,
             reply,
@@ -756,15 +760,18 @@ impl Node {
             return;
         };
         // One at a time: whoever is being told says whether that was heard, or goes, and then the others are asked again.
-        let mut told = self.told.values();
-        if told.any(|told| told.unsaid.is_some() && told.mailbox == mailbox) {
+        let now = Instant::now();
+        let told = self.told.values_mut();
+        let holds = told.filter(|told| told.unsaid.is_some() && told.mailbox == mailbox);
+        let until = holds.map(|told| *told.gives_way.get_or_insert(now + SILENT));
+        if let Some(until) = until.max().filter(|until| *until > now) {
+            self.wake_by(until);
             return;
         }
         if let Some(last) = self.woken.get(&woken)
             && last.elapsed() < WAKE_GAP
         {
-            let at = *last + WAKE_GAP;
-            self.wake_at = Some(self.wake_at.map_or(at, |other| other.min(at)));
+            self.wake_by(*last + WAKE_GAP);
             return;
         }
         let says_heard = self
@@ -786,6 +793,7 @@ impl Node {
                 woken,
                 mailbox,
                 unsaid,
+                gives_way: None,
             };
             self.told.insert(waiting.number, told);
             let _ = waiting.reply.send(Reply::Unread(Unread {
@@ -793,6 +801,11 @@ impl Node {
                 ..Unread::default()
             }));
         }
+    }
+
+    /// Looks again then, or before.
+    fn wake_by(&mut self, at: Instant) {
+        self.wake_at = Some(self.wake_at.map_or(at, |other| other.min(at)));
     }
 
     /// Whose mail there is to tell. For who says `Heard` it is told only then; else it is from now on.
@@ -904,7 +917,6 @@ impl Node {
             {
                 session.named = news;
             }
-            self.has_heard(number).await;
             return Ok(Reply::Noted);
         }
         if let Request::Version = request {

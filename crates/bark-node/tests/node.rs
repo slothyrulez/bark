@@ -1258,6 +1258,174 @@ async fn one_that_goes_without_that_word_holds_up_nobody() {
     }
 }
 
+/// Whatever else one asks says that it has the answer before, also when it gets a no.
+#[tokio::test]
+async fn who_asks_something_else_has_heard_too() {
+    let refused = Request::Wait {
+        session: 1,
+        conversation: None,
+        says_heard: true,
+    };
+    for asks in [Request::Status, refused, Request::WaitForMail] {
+        let root = tempfile::tempdir().unwrap();
+        let folders = folders(&root);
+        let node = start(&folders);
+        let (mut api, _) = node.session("/src/api").await;
+        let (web, name) = node.session("/src/web").await;
+        send(&mut api, "web", "1", None).await;
+        let (mut hook, heard) = holds(&node).await;
+        assert_eq!(heard, mail(&[("api", 1)]));
+        // Two mailboxes of one process: a server that waits for one of them gets a no as well.
+        hook.ask(&asks).await.unwrap();
+        // It holds nothing back any more, although it is still there.
+        send(&mut api, "web", "2", None).await;
+        let (mut next, heard) = holds(&node).await;
+        assert_eq!(heard, mail(&[("api", 1)]), "{asks:?}");
+        assert_eq!(next.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+        drop((api, web));
+        node.stop();
+        drop((hook, next));
+
+        let node = start(&folders);
+        let mut web = node.client().await;
+        assert_eq!(enter(&mut web, "/src/web", Some(&name)).await, name);
+        assert_eq!(soon(&mut node.client().await).await, None, "{asks:?}");
+    }
+}
+
+/// One mailbox waits for the one that is told of it, and no other does.
+#[tokio::test]
+async fn one_that_is_being_told_holds_up_no_other_mailbox() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let _web = node.session("/src/web").await;
+    send(&mut api, "web", "1", None).await;
+    let (_hook, heard) = holds(&node).await;
+    assert_eq!(heard, mail(&[("api", 1)]));
+    // The hooks of this process wait for its newest one.
+    let _db = node.session("/src/db").await;
+    send(&mut api, "db", "1", None).await;
+    let (_other, heard) = holds(&node).await;
+    assert_eq!(heard, mail(&[("api", 1)]));
+}
+
+/// One that is stopped says nothing and does not go. While nobody else waits, it may be busy for as long as it likes.
+#[tokio::test]
+async fn one_that_stays_silent_gives_way_after_a_minute() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let its = Node::start(&folders, None).await.unwrap();
+    // In this runtime, where the time can be moved.
+    let node = Running {
+        folders,
+        stop: None,
+        thread: None,
+    };
+    let waits = Request::Wait {
+        session: session(),
+        conversation: None,
+        says_heard: true,
+    };
+    let advance = async |seconds| {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::resume();
+    };
+    let test = async {
+        let (mut api, _) = node.session("/src/api").await;
+        let _web = node.session("/src/web").await;
+        send(&mut api, "web", "1", None).await;
+        let mut silent = node.client().await;
+        assert_eq!(silent.ask(&waits).await.unwrap(), mail(&[("api", 1)]));
+        advance(60 * 60).await;
+        send(&mut api, "web", "2", None).await;
+
+        let mut client = node.client().await;
+        let mut other = tokio::spawn(async move { (client.ask(&waits).await, client) });
+        for seconds in [0, 50] {
+            advance(seconds).await;
+            let early = timeout(Duration::from_millis(500), &mut other).await;
+            assert!(early.is_err(), "{early:?}");
+        }
+        advance(11).await;
+        let (heard, mut client) = in_time(other).await.unwrap();
+        assert_eq!(heard.unwrap(), mail(&[("api", 2)]), "all of it");
+        // It goes on after all. Twice is better than never, but no more than that.
+        assert_eq!(silent.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+        assert_eq!(client.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+        assert_eq!(soon(&mut node.client().await).await, None);
+    };
+    tokio::select! {
+        () = its.run(std::future::pending()) => panic!("the node ended"),
+        () = test => {}
+    }
+}
+
+/// No file of this process may grow any more: to the node this looks like a full disk.
+#[cfg(target_os = "linux")]
+fn fills_the_disk(folders: &Folders, is_full: bool) {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+    let mut log = folders.database().into_os_string();
+    log.push("-wal");
+    let mut limit = getrlimit(Resource::Fsize);
+    limit.current = is_full.then(|| std::fs::metadata(log).unwrap().len());
+    setrlimit(Resource::Fsize, limit).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "a program for the test below"]
+async fn full_disk() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let (mut api, _) = node.session("/src/api").await;
+    let (web, name) = node.session("/src/web").await;
+    send(&mut api, "web", "1", None).await;
+    fills_the_disk(&folders, true);
+    let (mut hook, heard) = holds(&node).await;
+    assert_eq!(heard, mail(&[("api", 1)]));
+    assert_eq!(hook.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+    for _ in 0..2 {
+        let again = timeout(Duration::from_millis(3500), holds(&node)).await;
+        assert!(again.is_err(), "{again:?}");
+        assert_eq!(soon(&mut node.client().await).await, None);
+    }
+    fills_the_disk(&folders, false);
+    send(&mut api, "web", "2", None).await;
+    let (mut hook, heard) = holds(&node).await;
+    assert_eq!(heard, mail(&[("api", 1)]), "only the new one");
+    assert_eq!(hook.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+    drop((api, web));
+    node.stop();
+    drop(hook);
+
+    // Now it is written.
+    let node = start(&folders);
+    let mut web = node.client().await;
+    assert_eq!(enter(&mut web, "/src/web", Some(&name)).await, name);
+    assert_eq!(soon(&mut node.client().await).await, None);
+    println!("all checked");
+}
+
+/// Each time is a turn on the account of the user, so mail that was heard must not come again and again because nobody
+/// could write that down. In a process of its own, because the limit holds for the whole process.
+#[cfg(target_os = "linux")]
+#[test]
+fn on_a_full_disk_the_same_mail_is_told_once() {
+    // Without the trap, the first write past the limit ends the process.
+    let run = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "full_disk", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&run.stdout);
+    let errors = String::from_utf8_lossy(&run.stderr);
+    assert!(said.contains("all checked"), "{said}{errors}");
+}
+
 /// While one is being told, nobody else is: neither of that mail nor of what comes meanwhile. Then the next one hears
 /// of all that nobody heard, and of nothing else.
 #[tokio::test]
@@ -2685,6 +2853,29 @@ async fn a_node_that_starts_again_tells_a_server_nothing_twice() {
     let mut asked = asks(&node, "web", node.client().await).await;
     assert!(is_quiet(&mut asked).await, "a second time");
     assert_eq!(inbox(&mut web).await.len(), 1, "it still waits there");
+}
+
+/// A server says when the session was woken. When the node ends before that, nobody was.
+#[tokio::test]
+async fn what_a_server_did_not_say_it_heard_is_told_again_after_a_start_of_the_node() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let (web, name) = node.session("/src/web").await;
+    let asked = asks(&node, "web", node.client().await).await;
+    let (mut api, _) = node.session("/src/api").await;
+    send(&mut api, "web", "1", None).await;
+    let (server, heard) = in_time(asked).await.unwrap();
+    assert_eq!(heard, mail(&[("api", 1)]));
+    drop((web, api));
+    node.stop();
+    drop(server);
+
+    let node = start(&folders);
+    let mut web = node.client().await;
+    assert_eq!(enter(&mut web, "/src/web", Some(&name)).await, name);
+    let (_, heard) = in_time(asks_at_once(node.client().await)).await.unwrap();
+    assert_eq!(heard, mail(&[("api", 1)]));
 }
 
 /// The session gets another name while its server is about to wake it, and then the server goes.

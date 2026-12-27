@@ -3,6 +3,7 @@ mod common;
 use common::Handed;
 use std::path::{Path, PathBuf};
 use std::slice::from_ref;
+use std::time::{Duration, SystemTime};
 
 use bark_proto::{
     Broadcast, DEPTH_MAX, Draft, EXPIRY_MAX, MachineKey, MessageId, SessionName, SigningKey,
@@ -310,15 +311,28 @@ async fn what_somebody_is_being_told_counts_once_they_have_heard() {
     mailbox = mailbox.reopen().await;
     let (from, told) = mailbox.store.news(&web).await.unwrap();
     assert_eq!(from, two);
-    mailbox.handed("three").await;
+    let three = mailbox.handed("three").await;
     for _ in 0..2 {
         mailbox.store.heard(&told).await.unwrap();
         mailbox = mailbox.reopen().await;
         let (from, _) = mailbox.store.news(&web).await.unwrap();
         assert_eq!(from, std::slice::from_ref(&api), "the third");
     }
-    assert_eq!(mailbox.list().await.len(), 3);
+    // Heard twice, they still wake when it turns out that nobody was there.
+    mailbox.ack("web", 2, three).await;
+    mailbox.store.unheard(&web).await.unwrap();
+    assert_eq!(mailbox.announce().await.len(), 2);
+    assert_eq!(mailbox.list().await.len(), 2);
     assert_eq!(mailbox.announce().await, [], "what was listed");
+}
+
+/// Its time may run out before the session is idle. The text is gone then, and there is nothing to tell.
+#[tokio::test]
+async fn what_ran_out_of_time_is_told_to_nobody() {
+    let (mailbox, _) = Mailbox::with(&["one"]).await;
+    let later = SystemTime::now() + EXPIRY_MAX + Duration::from_secs(1);
+    let mut store = mailbox.store.with_clock(move || later);
+    assert_eq!(store.news(&name("web")).await.unwrap().0, []);
 }
 
 /// A quiet one is told with one that wakes, and does not wake later either.

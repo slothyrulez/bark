@@ -316,28 +316,46 @@ impl Store {
     /// Who wrote what nobody has told the session yet, to wake it with, and which messages those are. Nobody, as long
     /// as all of it is quiet. They count as told only with `heard`.
     pub async fn news(&mut self, to: &SessionName) -> Result<(Vec<Sender>, Told), StoreError> {
+        // If that fails again, they are left out below.
+        let _ = self.mark_heard().await;
         let now = self.now();
-        let ended = &mut self.ended;
+        let (ended, unmarked) = (&mut self.ended, &self.unmarked);
         whole(&mut self.connection, async |step| {
             *ended |= expire_received(step, now).await?;
-            news(step, to).await
+            news(step, to, unmarked).await
         })
         .await
     }
 
     /// The session has heard of these, so each counts once. The wake-up may get lost, so it does not count as seen.
-    /// Not of all that is there now: more may have come meanwhile, or gone into its mailbox from another one.
+    /// Not of all that is there now: more may have come meanwhile, or gone into its mailbox from another one. After an
+    /// error they count all the same, as long as this store is open, and it writes that down when it can.
     pub async fn heard(&mut self, told: &Told) -> Result<(), StoreError> {
-        whole(&mut self.connection, async |step| mark(step, told).await).await
+        self.unmarked.extend(&told.0);
+        self.mark_heard().await
+    }
+
+    pub(crate) async fn mark_heard(&mut self) -> Result<(), StoreError> {
+        if self.unmarked.is_empty() {
+            return Ok(());
+        }
+        let unmarked = &self.unmarked;
+        whole(&mut self.connection, async |step| {
+            mark(step, unmarked).await
+        })
+        .await?;
+        self.unmarked.clear();
+        Ok(())
     }
 
     /// Both at once, for a session that cannot say what it has heard.
     pub async fn announce(&mut self, to: &SessionName) -> Result<Vec<Sender>, StoreError> {
+        self.mark_heard().await?;
         let now = self.now();
         let ended = &mut self.ended;
         whole(&mut self.connection, async |step| {
             *ended |= expire_received(step, now).await?;
-            let (from, told) = news(step, to).await?;
+            let (from, Told(told)) = news(step, to, &[]).await?;
             mark(step, &told).await?;
             Ok(from)
         })
@@ -501,34 +519,46 @@ async fn answers(
     Ok(authors)
 }
 
+/// Without those that are `heard`.
 async fn news(
     connection: &Connection,
     to: &SessionName,
+    heard: &[i64],
 ) -> Result<(Vec<Sender>, Told), StoreError> {
+    let nothing = || (Vec::new(), Told(Vec::new()));
     let name = to.to_string();
+    // Mostly there is none, and then no message is read.
     let sql = "SELECT count(*) FROM inbox
         WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
         AND ended_at IS NULL AND announced = ?2";
     if count(connection, sql, (name.clone(), NEW)).await? == 0 {
-        return Ok((Vec::new(), Told(Vec::new())));
+        return Ok(nothing());
     }
-    let sql = "SELECT position, message FROM inbox
+    let sql = "SELECT position, announced, message FROM inbox
         WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
         AND ended_at IS NULL AND announced IN (?2, ?3) ORDER BY position";
     let mut rows = connection.query(sql, (name, NEW, QUIET)).await?;
-    let (mut from, mut told) = (Vec::new(), Vec::new());
+    let (mut from, mut told, mut wakes) = (Vec::new(), Vec::new(), false);
     while let Some(row) = rows.next().await? {
-        told.push(row.get(0)?);
-        from.push(Sender::of(from_json(row.get(1)?)?));
+        let position = row.get(0)?;
+        if heard.contains(&position) {
+            continue;
+        }
+        wakes |= row.get::<i64>(1)? == NEW;
+        told.push(position);
+        from.push(Sender::of(from_json(row.get(2)?)?));
     }
-    Ok((from, Told(told)))
+    match wakes {
+        true => Ok((from, Told(told))),
+        false => Ok(nothing()),
+    }
 }
 
 /// What was listed meanwhile has its mark already.
-async fn mark(connection: &Connection, told: &Told) -> Result<(), StoreError> {
+async fn mark(connection: &Connection, told: &[i64]) -> Result<(), StoreError> {
     let sql = "UPDATE inbox SET announced = CASE announced WHEN ?2 THEN ?4 ELSE ?5 END
         WHERE position = ?1 AND announced IN (?2, ?3)";
-    for position in &told.0 {
+    for position in told {
         let row = (*position, NEW, QUIET, ANNOUNCED, QUIET_ANNOUNCED);
         connection.execute(sql, row).await?;
     }
