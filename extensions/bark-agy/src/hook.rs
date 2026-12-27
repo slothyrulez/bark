@@ -69,18 +69,19 @@ fn said() -> Option<String> {
     }
     let window = i32::try_from(std::os::unix::process::parent_id()).ok()?;
     let asks = wake::asks(Process::with(window), input.root_conversation_id.as_deref());
-    let lines: Vec<_> = mail(window, until).into_iter().chain(asks).collect();
+    let mail = mail(window, input.root_conversation_id, until);
+    let lines: Vec<_> = mail.into_iter().chain(asks).collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-fn mail(window: i32, until: Instant) -> Option<String> {
+fn mail(window: i32, conversation: Option<String>, until: Instant) -> Option<String> {
     // Only now: most calls are not the first of a turn, and those need nothing more.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .ok()?;
     // The limit is made inside: it needs the clock of the runtime.
-    let line = async { tokio::time::timeout_at(until.into(), unread(window)).await };
+    let line = async { tokio::time::timeout_at(until.into(), unread(window, conversation)).await };
     runtime.block_on(line).ok().flatten()
 }
 
@@ -109,10 +110,21 @@ fn input(until: Instant) -> Option<Input> {
 /// that process has a mailbox, and says nothing about one that has none. Nothing further up is asked about:
 /// there may be the session of another agent, from whose shell this Antigravity was started, and this window
 /// must not hear of that one's mail.
-async fn unread(window: i32) -> Option<String> {
+///
+/// First the node hears which conversation the window has now. Its server says that too, but only with the next call of a
+/// tool, and the user may have gone back to a conversation that has another mailbox.
+async fn unread(window: i32, conversation: Option<String>) -> Option<String> {
     let folders = Folders::locate(|name| std::env::var_os(name)).ok()?;
     // It starts no node: without one, no window has a mailbox.
     let mut node = Client::connect(&folders).await.ok()?;
+    if let Some(conversation) = conversation {
+        let is_in = Request::InConversation {
+            session: window,
+            conversation,
+        };
+        // An older node says that it does not know this, and the window stays where it is.
+        node.ask(&is_in).await.ok()?;
+    }
     let unread = Request::Unread { session: window };
     let Reply::Unread(unread) = node.ask(&unread).await.ok()? else {
         return None;

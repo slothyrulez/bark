@@ -520,12 +520,13 @@ one after your prompt:
 bark: 2 unread, 1 listed before, not acknowledged. The tool `inbox` lists them.
 ```
 
-A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. The hook speaks
-only for the window right above it: its command starts with `exec`, so that no shell stays between them. When waking is turned
-on, it also asks the agent of a window once to run `bark-agy here`. It wakes no window and starts no node. Antigravity takes one
-JSON object from a hook and nothing else, so it always answers with one and never fails: with the empty one when there is
-nothing to say, and whatever goes wrong. It finds the node as `bark mcp` does, from the same variables: one that only the
-server's entry in `mcp_config.json` names does not reach the hook.
+A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. It also tells bark
+which conversation the window is in: if you went back to an older one that has a mailbox of its own, the window is in that one
+from then on, and the hook says its name. The hook speaks only for the window right above it: its command starts with `exec`, so
+that no shell stays between them. When waking is turned on, it also asks the agent of a window once to run `bark-agy here`. It
+wakes no window and starts no node. Antigravity takes one JSON object from a hook and nothing else, so it always answers with
+one and never fails: with the empty one when there is nothing to say, and whatever goes wrong. It finds the node as `bark mcp`
+does, from the same variables: one that only the server's entry in `mcp_config.json` names does not reach the hook.
 
 ### `bark-agy state`
 
@@ -567,8 +568,8 @@ is from bark and not from you, and to call `inbox`. No name and no text of a mes
 If `agy` handed the line over and did not answer in time, the window may get it more than once.
 
 After `/new` the window keeps its mailbox, and the line goes to the new conversation. If you go back to an older conversation
-that has a mailbox of its own, the window is in that one from the next call of a bark tool on. A message to the one before may
-bring the line meanwhile, and `inbox` does not list it there: it waits until you go on with the conversation that it was for.
+that has a mailbox of its own, the window is in that one from your first prompt there on: the hook tells bark which conversation it
+is. Mail for the other one waits until you go on with that.
 
 ### `bark-pi setup`
 

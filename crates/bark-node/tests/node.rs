@@ -1967,6 +1967,10 @@ async fn a_hook_speaks_only_for_a_session_that_started_it() {
                 says_heard: false,
             },
             Request::Unread { session },
+            Request::InConversation {
+                session,
+                conversation: "mine".into(),
+            },
             Request::Titled {
                 session,
                 title: "mine".into(),
@@ -2525,6 +2529,45 @@ async fn a_session_says_itself_which_conversation_it_has_now() {
     assert_eq!(inbox(&mut web).await.len(), 1);
     let nobody = node.client().await.ask(&says("1")).await;
     assert!(matches!(nobody, Ok(Reply::Failed(_))), "{nobody:?}");
+}
+
+/// Some programs run no hook that waits. One at a prompt says it too, before the session has called anything there: so
+/// nobody is told of mail for the conversation from before, and the agent hears of the mail for this one.
+#[tokio::test]
+async fn a_hook_says_at_a_prompt_which_conversation_its_session_has_now() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut one, mut web) = (node.client().await, node.client().await);
+    assert_eq!(resume(&mut one, "/src/web", "1").await.as_str(), "web");
+    assert_eq!(resume(&mut web, "/src/web", "2").await.as_str(), "web-2");
+    drop(one);
+    until(&mut api, "web", Presence::Away).await;
+    send(&mut api, "web", "for the first", None).await;
+    let mut hook = node.client().await;
+    let mut says = async |conversation: &str| {
+        let is_in = Request::InConversation {
+            session: session(),
+            conversation: conversation.into(),
+        };
+        hook.ask(&is_in).await.unwrap()
+    };
+    // The one that it has, one without a mailbox, and what is none.
+    for conversation in ["2", "3", "2", "", &"x".repeat(101)] {
+        assert_eq!(says(conversation).await, Reply::Noted);
+        assert_eq!(went_to(&node).await, None);
+        assert_eq!(presence(&mut api, "web-2").await, Presence::Running);
+    }
+    assert_eq!(says("1").await, Reply::Noted);
+    assert_eq!(presence(&mut api, "web-2").await, Presence::Away);
+    assert_eq!(presence(&mut api, "web").await, Presence::Running);
+    assert_eq!(went_to(&node).await.as_deref(), Some("web"));
+    assert_eq!(went_to(&node).await, None, "it hears that once");
+    send(&mut api, "web-2", "for the second", None).await;
+    assert_eq!(inbox(&mut web).await.len(), 1);
+    assert_eq!(says("2").await, Reply::Noted);
+    assert_eq!(went_to(&node).await.as_deref(), Some("web-2"));
+    assert_eq!(inbox(&mut web).await.len(), 1);
 }
 
 /// Two sessions go on with the same conversation. Others know each by its name, so it keeps that.
@@ -4306,7 +4349,7 @@ fn no_hook(name: &str) -> Vec<(String, Unwoken)> {
 }
 
 /// Whatever a hook says to the node, it runs.
-fn reports() -> [Request; 4] {
+fn reports() -> [Request; 5] {
     [
         Request::Unread { session: session() },
         Request::Titled {
@@ -4319,6 +4362,10 @@ fn reports() -> [Request; 4] {
             says_heard: true,
         },
         Request::Runs { session: session() },
+        Request::InConversation {
+            session: session(),
+            conversation: "1".into(),
+        },
     ]
 }
 

@@ -1112,6 +1112,22 @@ impl Node {
             self.reported(process, false);
             return Ok(Reply::Noted);
         }
+        if let Request::InConversation {
+            session,
+            conversation,
+        } = request
+        {
+            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+                return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
+            };
+            self.reported(process, false);
+            if is_conversation(&conversation)
+                && let Some(session) = self.newest(process)
+            {
+                self.names(session, conversation, true).await;
+            }
+            return Ok(Reply::Noted);
+        }
         if let Request::Unread { session } = request {
             let process = peer.pid.and_then(|pid| Process::above(session, pid));
             let Some(process) = process else {
@@ -1363,6 +1379,7 @@ impl Node {
             | Request::WaitForMail
             | Request::NothingWakes(_)
             | Request::Unread { .. }
+            | Request::InConversation { .. }
             | Request::Runs { .. }
             | Request::Titled { .. }
             | Request::IsBack

@@ -128,6 +128,13 @@ pub enum Request {
     Unread {
         session: i32,
     },
+    /// From a hook too, which does not wait: which conversation the session has now. If that one has another mailbox,
+    /// the session is there from then on, and `Unread` says so. The answer is `Noted`. A node that does not know this
+    /// refuses it.
+    InConversation {
+        session: i32,
+        conversation: String,
+    },
     /// From a hook too, or from what waits like one: it runs in this session. That is all, so nothing counts as
     /// told, and nobody who waits is replaced. The answer is `Noted`. A node that does not know this refuses it.
     Runs {

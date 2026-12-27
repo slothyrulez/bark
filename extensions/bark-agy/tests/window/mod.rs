@@ -284,8 +284,17 @@ impl Server {
 
     /// What a tool says.
     pub fn call(&mut self, tool: &str, arguments: &Value) -> String {
-        let params = json!({"name": tool, "arguments": arguments});
-        let reply = self.ask("tools/call", &params);
+        self.calls(&json!({"name": tool, "arguments": arguments}))
+    }
+
+    /// The same, from this conversation.
+    pub fn call_in(&mut self, conversation: &str, tool: &str) -> String {
+        let meta = json!({"antigravity.google/root_conversation_id": conversation});
+        self.calls(&json!({"name": tool, "arguments": {}, "_meta": meta}))
+    }
+
+    fn calls(&mut self, params: &Value) -> String {
+        let reply = self.ask("tools/call", params);
         let result = &reply["result"];
         let text = result["content"][0]["text"].as_str();
         let text = text.unwrap_or_else(|| panic!("{reply}"));

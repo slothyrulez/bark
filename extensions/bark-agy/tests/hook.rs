@@ -15,7 +15,7 @@ use bark_client::{NOT_KNOWN, Reply, Request, Unread, line};
 use bark_testkit::process::{LIMIT, ended_within, output, run, write_program};
 use bark_testkit::wait::{poll_until, poll_until_for};
 use serde_json::json;
-use window::{NOTHING, PROGRAM, Place, ROOT, answered, given, input, tells, turn};
+use window::{NOTHING, PROGRAM, Place, ROOT, Server, answered, given, input, tells, turn};
 
 /// How long the hook may take when nothing answers it. It runs before a model call, and the user waits.
 const PATIENCE: Duration = Duration::from_secs(4);
@@ -313,9 +313,10 @@ fn a_node_that_does_not_answer_costs_the_user_a_moment_and_no_more() {
     });
 }
 
-/// Something that stands for a node, and answers each request on a connection with the next of these lines.
+/// Something that stands for a node. It answers a hook that names its conversation with the first line, and each other
+/// request on a connection with the next of these.
 /// It serves one hook after the other, and gives back what each asked.
-fn stand_in(place: &Place, replies: Vec<Vec<u8>>) -> Receiver<Vec<String>> {
+fn stand_in(place: &Place, named: Vec<u8>, replies: Vec<Vec<u8>>) -> Receiver<Vec<String>> {
     place.folders.prepare().unwrap();
     let listener = UnixListener::bind(place.folders.socket()).unwrap();
     let (sender, asked) = channel();
@@ -325,8 +326,13 @@ fn stand_in(place: &Place, replies: Vec<Vec<u8>>) -> Receiver<Vec<String>> {
             let mut lines = BufReader::new(&stream).lines();
             let mut replies = replies.iter();
             while let Some(Ok(request)) = lines.next() {
+                let names = request.contains("in_conversation");
                 requests.push(request);
-                match replies.next() {
+                let reply = match names {
+                    true => Some(&named),
+                    false => replies.next(),
+                };
+                match reply {
                     Some(reply) => (&stream).write_all(reply).unwrap(),
                     // It says no more, and keeps the connection.
                     None => {
@@ -346,10 +352,20 @@ fn text(request: &Request) -> String {
     String::from_utf8(line(request)).unwrap().trim().into()
 }
 
-/// What the hook asks when this test is its window.
-fn window() -> Request {
+/// What the hook says and asks when this test is its window.
+fn asked_by_the_hook() -> [String; 2] {
     let session = i32::try_from(std::process::id()).unwrap();
-    Request::Unread { session }
+    let conversation = ROOT.into();
+    let is_in = Request::InConversation {
+        session,
+        conversation,
+    };
+    [text(&is_in), text(&Request::Unread { session })]
+}
+
+/// The answer to the first of them.
+fn noted() -> Vec<u8> {
+    line(&Reply::Noted)
 }
 
 /// A stand-in for a node in which this test is a window with one unread message. For the tests that are about
@@ -359,7 +375,7 @@ fn mail(place: &Place) -> Receiver<Vec<String>> {
         from: vec![("api".into(), 1)],
         ..Unread::default()
     });
-    stand_in(place, vec![line(&reply)])
+    stand_in(place, noted(), vec![line(&reply)])
 }
 
 #[test]
@@ -369,11 +385,54 @@ fn it_asks_for_the_mailbox_of_the_window_and_for_no_other() {
         from: vec![("api".into(), 2), ("web@laptop".into(), 1)],
         ..Unread::default()
     });
-    let asked = stand_in(&place, vec![line(&reply)]);
+    let asked = stand_in(&place, noted(), vec![line(&reply)]);
     assert_eq!(place.says(&turn()), unread(3));
-    // One question, about the process right above it: the node knows whether that one has a mailbox.
+    // About the process right above it, and no other: the node knows whether that one has a mailbox.
     let asked = asked.recv_timeout(LIMIT).unwrap();
-    assert_eq!(asked, [text(&window())]);
+    assert_eq!(asked, asked_by_the_hook());
+}
+
+/// The window has gone back to an older conversation, and its agent has called no tool of bark there yet.
+#[test]
+fn the_window_gets_the_mailbox_of_its_conversation_with_the_prompt() {
+    let older = "0b1f8a52-4c8e-4f0e-9d57-2f6f0c1f7a11";
+    let place = Place::with_node();
+    let mut before = Server::start(place.mcp());
+    assert!(before.call_in(older, "who").starts_with("You are web.\n"));
+    let mut web = Server::start(place.mcp());
+    let who = web.call_in(ROOT, "who");
+    assert!(who.starts_with("You are web-2.\n"), "{who}");
+    drop(before);
+    let mut api = place.other();
+    api.send("web", "for the older one");
+    assert_eq!(place.says(&turn()), NOTHING);
+    let mut goes_back = input(0, older);
+    goes_back["rootConversationId"] = json!(older);
+    let named =
+        "bark: you are web now. The conversation that you go on with had this mailbox before.";
+    let mail = "bark: 1 unread. The tool `inbox` lists them.";
+    let expected = tells(&format!("{named}\n{mail}"));
+    assert_eq!(place.says(&goes_back.to_string()), expected);
+    // This is not in that mailbox.
+    api.send("web-2", "for the other one");
+    assert_eq!(place.says(&goes_back.to_string()), tells(mail));
+    let listed = web.call_in(older, "inbox");
+    assert!(listed.contains("for the older one"), "{listed}");
+    assert!(!listed.contains("for the other one"), "{listed}");
+}
+
+/// Its input may leave the conversation out. Then it is not named, and the mail is.
+#[test]
+fn without_a_conversation_it_asks_for_the_mail_alone() {
+    let place = Place::new();
+    let reply = Reply::Unread(Unread {
+        from: vec![("api".into(), 1)],
+        ..Unread::default()
+    });
+    let asked = stand_in(&place, noted(), vec![line(&reply)]);
+    assert_eq!(place.says("{}"), unread(1));
+    let asked = asked.recv_timeout(LIMIT).unwrap();
+    assert_eq!(asked, asked_by_the_hook()[1..]);
 }
 
 #[test]
@@ -384,7 +443,7 @@ fn it_says_each_kind_from_the_first_one_on() {
         listed: 1,
         ..Unread::default()
     });
-    let _node = stand_in(&place, vec![line(&reply)]);
+    let _node = stand_in(&place, noted(), vec![line(&reply)]);
     let expected = "bark: 1 of yours ended without an acknowledgement, 1 listed before, not acknowledged. The \
         tool `inbox` lists them.";
     assert_eq!(place.says(&turn()), tells(expected));
@@ -409,7 +468,7 @@ fn it_says_the_new_name_of_the_session() {
             went_to: Some("web-2".parse().unwrap()),
             ..Unread::default()
         });
-        let _node = stand_in(&place, vec![line(&reply)]);
+        let _node = stand_in(&place, noted(), vec![line(&reply)]);
         assert_eq!(place.says(&turn()), tells(&expected));
     }
 }
@@ -422,17 +481,23 @@ fn a_node_whose_numbers_break_it_gets_the_answer_that_changes_nothing() {
         from: vec![("api".into(), usize::MAX), ("web@laptop".into(), 1)],
         ..Unread::default()
     });
-    let _node = stand_in(&place, vec![line(&reply)]);
+    let _node = stand_in(&place, noted(), vec![line(&reply)]);
     assert_eq!(place.says(&turn()), NOTHING);
 }
 
 #[test]
-fn an_older_node_that_does_not_know_the_question_gets_no_other() {
-    let place = Place::new();
+fn an_older_node_that_does_not_know_the_conversation_is_asked_for_the_mail_all_the_same() {
     let refused = line(&Reply::Failed(format!("{NOT_KNOWN}: unknown variant")));
-    let asked = stand_in(&place, vec![refused]);
-    assert_eq!(place.says(&turn()), NOTHING);
-    assert_eq!(asked.recv_timeout(LIMIT).unwrap(), [text(&window())]);
+    let mail = line(&Reply::Unread(Unread {
+        from: vec![("api".into(), 1)],
+        ..Unread::default()
+    }));
+    for (second, expected) in [(mail, unread(1)), (refused.clone(), NOTHING.into())] {
+        let place = Place::new();
+        let asked = stand_in(&place, refused.clone(), vec![second]);
+        assert_eq!(place.says(&turn()), expected);
+        assert_eq!(asked.recv_timeout(LIMIT).unwrap(), asked_by_the_hook());
+    }
 }
 
 #[test]
@@ -445,7 +510,7 @@ fn an_answer_that_it_cannot_read_is_no_news() {
         line(&Reply::Processes(Vec::new())),
     ] {
         let place = Place::new();
-        let _asked = stand_in(&place, vec![reply.clone()]);
+        let _asked = stand_in(&place, noted(), vec![reply.clone()]);
         assert_eq!(place.says(&turn()), NOTHING, "{reply:?}");
     }
 }
@@ -453,7 +518,7 @@ fn an_answer_that_it_cannot_read_is_no_news() {
 #[test]
 fn a_node_that_never_answers_costs_the_user_a_moment_and_no_more() {
     let place = Place::new();
-    let _asked = stand_in(&place, Vec::new());
+    let _asked = stand_in(&place, noted(), Vec::new());
     let mut hook = place.hook(0).spawn().unwrap();
     hook.stdin
         .take()
