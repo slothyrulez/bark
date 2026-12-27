@@ -500,6 +500,28 @@ impl Stub {
         aside.say(reply);
     }
 
+    /// Answers from now on all that comes over connections of their own: no session has ended, and each is woken. For a
+    /// test that sends often: unanswered, each message waits a second.
+    fn answers_asides(self) {
+        self.listener.set_nonblocking(false).unwrap();
+        std::thread::spawn(move || {
+            for stream in self.listener.incoming() {
+                let mut aside = Line(BufReader::new(stream.unwrap()));
+                let reply = match aside.hear() {
+                    Request::Ended(_) => Reply::Ended {
+                        sessions: vec![],
+                        messages: vec![],
+                    },
+                    asked => {
+                        assert_eq!(asked, Request::Unwoken);
+                        Reply::Unwoken(vec![])
+                    }
+                };
+                aside.say(&reply);
+            }
+        });
+    }
+
     /// Lets a session in under this name, and returns the one it asked for.
     fn enter(&self, name: &str) -> (Line, Option<String>) {
         let mut line = Line(BufReader::new(self.accept()));
@@ -2399,7 +2421,8 @@ fn the_inbox_shows_the_start_of_a_message_of_which_it_is_not_certain_that_it_was
 #[test]
 fn what_was_not_sent_pushes_no_message_out() {
     let place = Place::new();
-    let (_stub, mut web, mut line) = entered(&place);
+    let (stub, mut web, mut line) = entered(&place);
+    stub.answers_asides();
     let sends =
         |web: &mut Server, line: &mut Line, to: &Value, reply: &dyn Fn(MessageId) -> Reply| {
             calls(web, "send", &json!({"to": to, "text": "which port?"}));
@@ -2473,7 +2496,8 @@ fn the_inbox_shows_no_start_of_a_message_that_says_nothing() {
 #[test]
 fn the_tools_keep_only_the_start_of_a_message() {
     let place = Place::new();
-    let (_stub, mut web, mut line) = entered(&place);
+    let (stub, mut web, mut line) = entered(&place);
+    stub.answers_asides();
     let resident = |web: &Server| -> u64 {
         let status = fs::read_to_string(format!("/proc/{}/status", web.child.id())).unwrap();
         let line = status.lines().find_map(|it| it.strip_prefix("VmRSS:"));
