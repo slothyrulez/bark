@@ -4,12 +4,12 @@
 mod place;
 mod server;
 
-use std::fs;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::fs::{self, File};
+use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::time::Duration;
 
 use bark_testkit::process::{self, LIMIT, ended, ended_within, make_pipe};
@@ -103,19 +103,25 @@ struct Waiter {
     lines: Receiver<String>,
 }
 
+/// What it says, until its output closes.
+fn lines_of(out: impl Read + Send + 'static) -> Receiver<String> {
+    let (says, lines) = channel();
+    let mut out = BufReader::new(out);
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        while out.read_line(&mut line).is_ok_and(|read| read > 0) {
+            if says.send(std::mem::take(&mut line)).is_err() {
+                break;
+            }
+        }
+    });
+    lines
+}
+
 impl Waiter {
     fn of(command: &mut Command) -> Self {
         let mut child = command.spawn().unwrap();
-        let (says, lines) = channel();
-        let mut out = BufReader::new(child.stdout.take().unwrap());
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            while out.read_line(&mut line).is_ok_and(|read| read > 0) {
-                if says.send(std::mem::take(&mut line)).is_err() {
-                    break;
-                }
-            }
-        });
+        let lines = lines_of(child.stdout.take().unwrap());
         Self {
             pi: child.stdin.take(),
             child,
@@ -356,20 +362,69 @@ fn a_no_that_comes_while_it_waits_holds() {
     waiter.taken();
 }
 
-/// It has told its line, so all that is left is the node's word. That must not keep it, also not when pi has ended. The
-/// node hears of it when it goes on, and tells nobody again.
+/// A node on a busy computer may be silent for longer than it takes to start one. The word is late then, and not lost.
 #[test]
-fn it_does_not_wait_for_a_node_that_hangs() {
+fn a_word_that_the_node_hears_late_counts() {
     let mut window = Window::new();
-    let waiter = window.listens();
+    let mut waiter = window.listens();
     window.api.send("SECRET");
     assert_eq!(waiter.line(), ONE);
     let node = window.place.the_node();
     kill_process(node, Signal::STOP).unwrap();
-    assert_eq!(waiter.ends_taken(), Some(1));
+    waiter.pi.as_mut().unwrap().write_all(TAKEN).unwrap();
+    // As pi's file does when the turn begins.
+    drop(waiter.pi.take());
+    std::thread::sleep(Duration::from_secs(12));
+    let ended = waiter.child.try_wait().unwrap();
     kill_process(node, Signal::CONT).unwrap();
+    assert_eq!(ended, None, "it did not wait for the node");
+    assert_eq!(waiter.ends(), Some(0));
     window.api.send("SECRET");
     assert_eq!(window.waits().line(), ONE, "the first one is told again");
+}
+
+/// All that is left then is the node's word, and that must not keep it.
+#[test]
+fn it_ends_with_pi_also_while_the_node_hangs() {
+    let place = Place::new();
+    let folder = place.folders.data.with_file_name("web");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("bark.toml"), "wake = true\n").unwrap();
+    make_pipe(&folder.join("in"));
+    make_pipe(&folder.join("out"));
+    // Here a shell stands for pi. The input of the one that waits stays open when it is killed, so that says nothing.
+    let mut pi = Command::new("sh");
+    pi.args([
+        "-c",
+        r#""$0" --bark "$1" wait --conversation "$2" --session $$ < in > out & "$1" mcp; exit"#,
+    ])
+    .arg(place::extension("pi"))
+    .args([BARK, ID])
+    .envs(place.environment());
+    as_another(&mut pi, &folder)
+        .env("PI_CODING_AGENT_DIR", &folder)
+        .env("BARK_CONVERSATION", ID)
+        .env("BARK_WINDOW", "true");
+    let mut pi = Server::session(pi);
+    assert_eq!(pi.name(), "web");
+    let mut input = File::options().write(true).open(folder.join("in")).unwrap();
+    let lines = lines_of(File::open(folder.join("out")).unwrap());
+    let mut api = Other::new(&place);
+    api.until("web is woken", true);
+    api.send("SECRET");
+    assert_eq!(lines.recv_timeout(LIMIT).as_deref(), Ok(ONE));
+    let node = place.the_node();
+    kill_process(node, Signal::STOP).unwrap();
+    input.write_all(TAKEN).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let stays = lines.try_recv();
+    pi.child.kill().unwrap();
+    pi.child.wait().unwrap();
+    // Its output closes when it ends.
+    let ends = lines.recv_timeout(Duration::from_secs(8));
+    kill_process(node, Signal::CONT).unwrap();
+    assert_eq!(stays, Err(TryRecvError::Empty), "it ended before pi did");
+    assert_eq!(ends, Err(RecvTimeoutError::Disconnected), "it stays");
 }
 
 /// The node may end while pi holds the line back. Then nobody has heard it.
