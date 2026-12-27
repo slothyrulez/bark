@@ -460,15 +460,15 @@ impl Store {
         }
     }
 
-    /// The mailboxes that no connected session has: number, name, and who had each last, where that is known.
-    pub async fn absent(&self) -> Result<Vec<(i64, SessionName, Option<String>)>, StoreError> {
-        let sql = "SELECT position, name, process FROM mailboxes";
+    /// The mailboxes that no connected session has, and who had each last, where that is known.
+    pub async fn absent(&self) -> Result<Vec<(SessionName, Option<String>)>, StoreError> {
+        let sql = "SELECT name, process FROM mailboxes";
         let mut rows = self.connection.query(sql, ()).await?;
         let mut absent = Vec::new();
         while let Some(row) = rows.next().await? {
-            let name = parsed(row.get(1)?)?;
+            let name = parsed(row.get(0)?)?;
             if !self.live.contains(&name) {
-                absent.push((row.get(0)?, name, row.get(2)?));
+                absent.push((name, row.get(1)?));
             }
         }
         Ok(absent)

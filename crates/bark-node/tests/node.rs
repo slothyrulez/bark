@@ -3213,6 +3213,45 @@ async fn a_node_that_starts_again_closes_nothing_of_sessions_that_run() {
     assert_eq!(name.as_str(), "web-2");
 }
 
+/// It comes back in the last moment, and ends again before the node looks. With its own conversation, or because
+/// another window goes on with that.
+#[tokio::test]
+async fn a_session_that_was_back_between_two_looks_has_all_the_time_again() {
+    let after = SOON * 5;
+    for by_hook in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let node = start_with(&folders(&root), move |node| {
+            node.settled_after(Duration::ZERO, Duration::ZERO)
+                .closes(after, NEVER, |_| true)
+        });
+        let (mut api, _) = node.session("/src/api").await;
+        let (mut web, mut two) = (node.client().await, node.client().await);
+        assert_eq!(resume(&mut web, "/src/web", "1").await.as_str(), "web");
+        if by_hook {
+            assert_eq!(resume(&mut two, "/src/web", "2").await.as_str(), "web-2");
+        }
+        let ended = Instant::now();
+        drop(web);
+        until(&mut api, "web", Presence::Away).await;
+        tokio::time::sleep((after * 9 / 10).saturating_sub(ended.elapsed())).await;
+        let there = others(&mut api).await;
+        if ended.elapsed() < after {
+            assert!(there.contains(&"web".to_owned()), "it closed too early");
+        }
+        if by_hook {
+            has_now(&node, "1").await;
+        } else {
+            assert_eq!(resume(&mut two, "/src/web", "1").await.as_str(), "web");
+        }
+        assert_eq!(others(&mut api).await, ["web"]);
+        let ended = Instant::now();
+        drop(two);
+        until_others_are(&mut api, &[]).await;
+        let passed = ended.elapsed();
+        assert!(passed >= after, "by its hook: {by_hook}, after {passed:?}");
+    }
+}
+
 /// The time that a machine slept is no time in which somebody could have come back.
 #[tokio::test]
 async fn a_machine_that_slept_closes_nothing_of_sessions_that_run() {

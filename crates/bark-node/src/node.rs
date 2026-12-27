@@ -751,6 +751,7 @@ impl Node {
         for session in sessions.filter(|session| session.mailbox == *from) {
             session.mailbox = to.clone();
         }
+        self.closing.is_back(to);
         // If it is not heard, that is about the mail in the new one.
         let told = self.told.values_mut().map(|(_, mailbox)| mailbox);
         for mailbox in told.filter(|mailbox| *mailbox == from) {
@@ -986,8 +987,8 @@ impl Node {
         }
         if let Request::Ended(sent) = request {
             let absent = self.absent().await?.into_iter();
-            let ended = absent.filter(|(_, _, holder)| self.closing.has_ended(*holder));
-            let sessions: Vec<_> = ended.map(|(_, name, _)| name).collect();
+            let ended = absent.filter(|(_, holder)| self.closing.has_ended(*holder));
+            let sessions: Vec<_> = ended.map(|(name, _)| name).collect();
             let own = self.key.machine_key();
             let mut messages = Vec::new();
             for id in sent {
@@ -1116,6 +1117,7 @@ impl Node {
                 agent: agent.as_ref(),
             };
             let name = self.store.enter_as(folder, &comer).await?;
+            self.closing.is_back(&name);
             let went_on = left == Some(&name);
             // If it said an older one, a hook that names that one later moves it.
             let conversation = match conversation {
@@ -1815,11 +1817,11 @@ impl Node {
     }
 
     /// The mailboxes that no connected session has.
-    async fn absent(&self) -> Result<Vec<(i64, SessionName, Option<Holder>)>, StoreError> {
+    async fn absent(&self) -> Result<Vec<(SessionName, Option<Holder>)>, StoreError> {
         let absent = self.store.absent().await?.into_iter();
-        let absent = absent.map(|(mailbox, name, its)| {
+        let absent = absent.map(|(name, its)| {
             let holder = its.and_then(|its| Holder::restored(&its));
-            (mailbox, name, holder)
+            (name, holder)
         });
         Ok(absent.collect())
     }
