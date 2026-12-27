@@ -3517,10 +3517,10 @@ fn a_node_that_is_slow_to_say_whom_nothing_wakes_holds_up_no_answer() {
         let asked = Instant::now();
         delivers(&mut web, &mut line, &json!("api"));
         let mut asides = [(); 2].map(|()| Line(BufReader::new(stub.accept())));
-        let asked = asides.each_mut().map(Line::hear);
+        let both = asides.each_mut().map(Line::hear);
         assert!(
-            matches!(asked, [Request::Ended(_), Request::Unwoken]),
-            "{asked:?}"
+            matches!(both, [Request::Ended(_), Request::Unwoken]),
+            "{both:?}"
         );
         let said = answer(&mut web);
         assert!(
