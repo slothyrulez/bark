@@ -6,9 +6,8 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use bark_testkit::process::{copy_program, run, write_program};
+use bark_testkit::process::{copy_program, run, run_stopped_when, write_program};
 use bark_testkit::terminal::Terminal;
 use place::Place;
 use serde_json::{Value, json};
@@ -756,29 +755,23 @@ while [ ! -e "$HOME/go" ]; do sleep 0.05; done
     }
 }
 
-/// Runs this, and saves a file in the place of another as soon as there is a new one of bark in its folder: it lies ready
-/// under another name. Whether that was in time.
-fn saved_during(file: &Path, theirs: &str, run: impl FnOnce()) -> bool {
+/// Runs this, and puts `theirs` in the place of the file while the new one of bark is still in part: it gets its mode only when
+/// all of it is there, and the file has another one than `0o600`. So that was before bark's last look at the file. `None` if it
+/// was too fast for that.
+fn saved_during(command: &mut Command, file: &Path, theirs: &str) -> Option<Output> {
     let folder = file.parent().unwrap();
     let ready = folder.join("theirs");
     fs::write(&ready, theirs).unwrap();
-    let is_over = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let saves = scope.spawn(|| {
-            while !is_over.load(Ordering::Relaxed) {
-                let there = fs::read_dir(folder).unwrap();
-                let mut names = there.map(|entry| entry.unwrap().file_name());
-                if names.any(|name| name.to_string_lossy().contains(".bark-new")) {
-                    fs::rename(&ready, file).unwrap();
-                    return true;
-                }
-            }
-            false
-        });
-        run();
-        is_over.store(true, Ordering::Relaxed);
-        saves.join().unwrap()
-    })
+    fs::set_permissions(&ready, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+    let in_part = || {
+        let there = fs::read_dir(folder).unwrap().map(Result::unwrap);
+        let mut new = there.filter(|it| it.file_name().to_string_lossy().contains(".bark-new."));
+        new.any(|it| it.metadata().is_ok_and(|it| it.mode() & 0o777 == 0o600))
+    };
+    let saves = || fs::rename(&ready, file).unwrap();
+    let (ran, saved) = run_stopped_when(command, in_part, saves);
+    saved.then_some(ran)
 }
 
 /// Claude Code writes its settings too, and so does its user. What they save while bark writes stays, and bark's hooks are
@@ -787,56 +780,45 @@ fn saved_during(file: &Path, theirs: &str, run: impl FnOnce()) -> bool {
 fn what_somebody_saves_while_it_writes_the_settings_is_not_lost() {
     // Long, so that writing it takes a while on every disk.
     let long = SETTINGS.replace("\"1\"", &format!("\"{}\"", "1".repeat(2_000_000)));
-    let (mut late, mut lost) = (0, 0);
-    for round in 0..20 {
+    let saved = |has_copy: bool, change: &str| {
         let home = Home::with(&long);
         fs::write(home.servers(), server_of(BARK)).unwrap();
-        let writes = round % 4 != 3;
-        if !writes {
+        if change == "--remove" {
             home.works(&["--write"]);
         }
-        let theirs = home.read().replace("\"opus\"", "\"haiku\"");
-        let has_copy = !writes || round % 4 == 2;
         if has_copy {
             fs::write(home.copy(), "before").unwrap();
         }
-        let args = if writes { "--write" } else { "--remove" };
-        if !saved_during(&home.settings(), &theirs, || drop(home.works(&[args]))) {
-            late += 1;
-            continue;
-        }
-        let holds = written(&home);
-        // It was saved over what bark had written already.
-        if holds == serde_json::from_str::<Value>(&theirs).unwrap() {
-            late += 1;
-            continue;
-        }
-        if holds["model"] != "haiku" {
-            lost += 1;
-            continue;
-        }
-        let expected = match writes {
-            true => with_hooks(&theirs),
-            false => serde_json::from_str(&long.replace("\"opus\"", "\"haiku\"")).unwrap(),
+        let theirs = home.read().replace("\"opus\"", "\"haiku\"");
+        // The part itself: it is the one to stop, and not the bark that waits for it.
+        let mut part = Command::new(place::extension("claude"));
+        part.args(["--bark", BARK, "setup", change]);
+        home.at_home(&mut part);
+        let ran = saved_during(&mut part, &home.settings(), &theirs)?;
+        assert!(ran.status.success(), "{ran:?}");
+        Some((home, theirs))
+    };
+    for (has_copy, change) in [(false, "--write"), (true, "--write"), (true, "--remove")] {
+        let (home, theirs) = (0..100)
+            .find_map(|_| saved(has_copy, change))
+            .expect("it was always too fast");
+        let expected = long.replace("\"opus\"", "\"haiku\"");
+        let expected = match change {
+            "--write" => with_hooks(&expected),
+            _ => serde_json::from_str(&expected).unwrap(),
         };
-        assert!(
-            holds == expected,
-            "round {round}: bark's hooks are not right"
-        );
+        // Not with what they hold: that is long.
+        assert!(written(&home) == expected, "{change}, {has_copy}");
         let copy = fs::read_to_string(home.copy()).unwrap();
         let before = if has_copy { "before" } else { &theirs };
-        assert!(
-            copy == before,
-            "round {round}: the copy is of something else"
-        );
-        let left = names(&home.path("claude"));
-        assert!(
-            !left.iter().any(|name| name.contains(".bark-new")),
-            "{left:?}"
+        assert!(copy == before, "{change}, {has_copy}: the copy");
+        let mut left = names(&home.path("claude"));
+        left.retain(|name| name != "calls");
+        assert_eq!(
+            left,
+            [".claude.json", "settings.json", "settings.json.before-bark"]
         );
     }
-    // Not none: on a busy computer that thread may stand still between its look and its saving.
-    assert!(late + lost < 7, "{late} late and {lost} lost of 20");
 }
 
 /// What it writes is always a file that was not there before. So nothing is written through a link that somebody

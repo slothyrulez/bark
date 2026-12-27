@@ -4,9 +4,8 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use bark_testkit::process::{copy_program, run, write_program};
+use bark_testkit::process::{copy_program, run, run_stopped_when, write_program};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -556,29 +555,23 @@ fn what_it_writes_first_has_a_name_of_its_own_for_each_run() {
     );
 }
 
-/// Runs this, and saves a file in the place of another as soon as there is a new one of bark in its folder: it lies ready
-/// under another name. Whether that was in time.
-fn saved_during(file: &Path, theirs: &str, run: impl FnOnce()) -> bool {
+/// Runs this, and puts `theirs` in the place of the file while the new one of bark is still in part: it gets its mode only when
+/// all of it is there, and the file has another one than `0o600`. So that was before bark's last look at the file. `None` if it
+/// was too fast for that.
+fn saved_during(command: &mut Command, file: &Path, theirs: &str) -> Option<Output> {
     let folder = file.parent().unwrap();
     let ready = folder.join("theirs");
     fs::write(&ready, theirs).unwrap();
-    let is_over = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let saves = scope.spawn(|| {
-            while !is_over.load(Ordering::Relaxed) {
-                let there = fs::read_dir(folder).unwrap();
-                let mut names = there.map(|entry| entry.unwrap().file_name());
-                if names.any(|name| name.to_string_lossy().contains(".bark-new")) {
-                    fs::rename(&ready, file).unwrap();
-                    return true;
-                }
-            }
-            false
-        });
-        run();
-        is_over.store(true, Ordering::Relaxed);
-        saves.join().unwrap()
-    })
+    fs::set_permissions(&ready, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+    let in_part = || {
+        let there = fs::read_dir(folder).unwrap().map(Result::unwrap);
+        let mut new = there.filter(|it| it.file_name().to_string_lossy().contains(".bark-new."));
+        new.any(|it| it.metadata().is_ok_and(|it| it.mode() & 0o777 == 0o600))
+    };
+    let saves = || fs::rename(&ready, file).unwrap();
+    let (ran, saved) = run_stopped_when(command, in_part, saves);
+    saved.then_some(ran)
 }
 
 /// Antigravity's user writes the hooks too. What they save while bark writes stays, and the copy from before is of that.
@@ -586,49 +579,35 @@ fn saved_during(file: &Path, theirs: &str, run: impl FnOnce()) -> bool {
 fn what_somebody_saves_while_it_writes_the_hooks_is_not_lost() {
     // Long, so that writing it takes a while on every disk.
     let long = "x".repeat(2_000_000);
-    let (mut late, mut lost) = (0, 0);
-    for round in 0..20 {
-        let writes = round % 2 == 0;
+    let saved = |change: &str| {
         let home = Home::new();
         home.write("mcp_config.json", &servers(&[home.own()]));
-        let mut old = json!({"lint": {}, "long": long});
-        if !writes {
-            old["bark"] = home.hook();
+        let mut all = json!({"lint": {}, "long": long});
+        if change == "--remove" {
+            all["bark"] = home.hook();
         }
-        home.write("hooks.json", &pretty(&old));
-        old["lint"] = json!({"enabled": false});
-        let args = if writes { "--write" } else { "--remove" };
-        let saved = saved_during(&home.file("hooks.json"), &pretty(&old), || {
-            home.works(&[args]);
-        });
-        if !saved {
-            late += 1;
-            continue;
+        home.write("hooks.json", &pretty(&all));
+        all["lint"] = json!({"enabled": false});
+        let mut command = home.command(&[change]);
+        let ran = saved_during(&mut command, &home.file("hooks.json"), &pretty(&all))?;
+        said(&ran);
+        Some((home, all))
+    };
+    for change in ["--write", "--remove"] {
+        let (home, theirs) = (0..100)
+            .find_map(|_| saved(change))
+            .expect("it was always too fast");
+        let mut expected = json!({"lint": theirs["lint"], "long": long});
+        if change == "--write" {
+            expected["bark"] = home.hook();
         }
-        let theirs = pretty(&old);
-        let holds: Value = serde_json::from_str(&home.read("hooks.json").unwrap()).unwrap();
-        // It was saved over what bark had written already.
-        if holds == old {
-            late += 1;
-            continue;
-        }
-        if holds["lint"] != old["lint"] {
-            lost += 1;
-            continue;
-        }
-        match writes {
-            true => old["bark"] = home.hook(),
-            false => drop(old.as_object_mut().unwrap().remove("bark")),
-        }
-        assert!(holds == old, "round {round}: bark's hook is not right");
+        // Not with what they hold: that is long.
+        let holds = home.read("hooks.json").unwrap();
+        assert!(holds == pretty(&expected), "{change}");
         let copy = home.read("hooks.json.before-bark");
-        assert!(
-            copy == writes.then_some(theirs),
-            "round {round}: the copy is of something else"
-        );
+        let before = (change == "--write").then(|| pretty(&theirs));
+        assert!(copy == before, "{change}: the copy");
     }
-    // Not none: on a busy computer that thread may stand still between its look and its saving.
-    assert!(late + lost < 7, "{late} late and {lost} lost of 20");
 }
 
 #[test]
