@@ -19,6 +19,10 @@ const LIMITS: Limits = Limits {
 };
 
 fn message() -> Verified {
+    message_as(false)
+}
+
+fn message_as(no_hurry: bool) -> Verified {
     let machine = SigningKey::from_bytes(&[1; 32]);
     machine.sign(Draft {
         id: MessageId::random(),
@@ -28,7 +32,7 @@ fn message() -> Verified {
         in_reply_to: None,
         depth: 0,
         broadcast: None,
-        no_hurry: false,
+        no_hurry,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from("x".repeat(600)),
@@ -161,6 +165,19 @@ async fn full_disk() {
             .unwrap();
         assert_eq!(store.news(&web).await.unwrap().0, [], "{next}");
     }
+
+    // One in no hurry that came meanwhile wakes nobody by itself, also when that is all that is left to tell.
+    let [loud, quiet, later] = [false, true, false].map(message_as);
+    store.handed(&loud, EXPIRY_MAX, &LIMITS).await.unwrap();
+    let (_, told) = store.news(&web).await.unwrap();
+    store.handed(&quiet, EXPIRY_MAX, &LIMITS).await.unwrap();
+    limit_files(Some(log_size(&path)));
+    store.heard(&told).await.unwrap_err();
+    assert_eq!(store.news(&web).await.unwrap().0, []);
+    limit_files(None);
+    assert_eq!(store.news(&web).await.unwrap().0, []);
+    store.handed(&later, EXPIRY_MAX, &LIMITS).await.unwrap();
+    assert_eq!(store.news(&web).await.unwrap().0.len(), 2);
     println!("all checked");
 }
 

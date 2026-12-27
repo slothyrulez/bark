@@ -1343,8 +1343,11 @@ async fn one_that_stays_silent_gives_way_after_a_minute() {
         advance(60 * 60).await;
         send(&mut api, "web", "2", None).await;
 
-        let mut client = node.client().await;
-        let mut other = tokio::spawn(async move { (client.ask(&waits).await, client) });
+        let holds = |mut client: Client| {
+            let waits = waits.clone();
+            tokio::spawn(async move { (client.ask(&waits).await, client) })
+        };
+        let mut other = holds(node.client().await);
         for seconds in [0, 50] {
             advance(seconds).await;
             let early = timeout(Duration::from_millis(500), &mut other).await;
@@ -1353,8 +1356,19 @@ async fn one_that_stays_silent_gives_way_after_a_minute() {
         advance(11).await;
         let (heard, mut client) = in_time(other).await.unwrap();
         assert_eq!(heard.unwrap(), mail(&[("api", 2)]), "all of it");
-        // It goes on after all. Twice is better than never, but no more than that.
+        // The next one waits for this one, although the first has given way.
+        send(&mut api, "web", "3", None).await;
+        let mut third = holds(node.client().await);
+        advance(5).await;
+        let early = timeout(Duration::from_millis(500), &mut third).await;
+        assert!(early.is_err(), "{early:?}");
+        // The first goes on after all. Twice is better than never, but no more than that.
         assert_eq!(silent.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+        let early = timeout(Duration::from_millis(500), &mut third).await;
+        assert!(early.is_err(), "{early:?}");
+        assert_eq!(client.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+        let (heard, mut client) = in_time(third).await.unwrap();
+        assert_eq!(heard.unwrap(), mail(&[("api", 1)]));
         assert_eq!(client.ask(&Request::Heard).await.unwrap(), Reply::Noted);
         assert_eq!(soon(&mut node.client().await).await, None);
     };

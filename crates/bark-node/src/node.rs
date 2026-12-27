@@ -206,7 +206,8 @@ struct Waked {
     /// node ends before the word comes, the next one tells it.
     unsaid: Option<Told>,
     /// When it no longer holds up the others: a process that is stopped neither says anything nor goes. Only from when
-    /// another one waits.
+    /// another one waits, and that first one starts it for all: when it goes, a later one may be told sooner than after a
+    /// whole minute. At worst the same mail is told twice.
     gives_way: Option<Instant>,
 }
 
