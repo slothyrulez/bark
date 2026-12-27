@@ -530,8 +530,9 @@ fn a_word_that_is_lost_each_time_costs_three_turns_and_no_more() {
         return;
     }
     let loses = r#"#!/bin/sh
+case "$*" in *--gave-up*) echo "gave up" >> "$LOG"; while read -r word; do :; done; exit 1 ;; esac
 echo start >> "$LOG"
-case "$*" in *--gave-up*) echo "gave up" >> "$LOG" ;; *) echo 'bark: a line' ;; esac
+echo 'bark: a line'
 while read -r word; do :; done
 echo end >> "$LOG"
 [ -e "$LOG.hears" ]
