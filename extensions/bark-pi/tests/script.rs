@@ -601,38 +601,83 @@ same(gave_up(), 4);
     Pi::with(loses).runs(does, "");
 }
 
-/// A slow node hears the third word only when a short turn is over, and bark has given up meanwhile. Then bark knows after
-/// all that pi had the line, so something waits for new mail again.
+/// A node on a busy computer may hear each word only when the turn is over. Then no word was lost.
 #[test]
 fn a_word_that_bark_hears_late_ends_the_giving_up() {
     if !has_node() {
         return;
     }
-    let slow = r#"#!/bin/sh
-case "$*" in *--gave-up*) echo "gave up" >> "$LOG" ;; *) echo start >> "$LOG"; echo 'bark: a line' ;; esac
+    let late = r#"#!/bin/sh
+case "$*" in *--gave-up*) while read -r word; do :; done; exit 1 ;; esac
+echo start >> "$LOG"
+echo 'bark: a line'
 while read -r word; do :; done
-case "$*" in *--gave-up*) exit 1 ;; esac
-[ "$(grep -c start "$LOG")" = 3 ] || { echo end >> "$LOG"; exit 1; }
-sleep 1
-echo heard >> "$LOG"
+until [ -e "$LOG.hears" ]; do [ -e "$0" ] || exit; sleep 0.01; done
+echo end >> "$LOG"
 "#;
     let does = r#"
 const ctx = session("an-id", "tui");
+const hears = `${process.env.LOG}.hears`;
 const count = (what) => log().filter((it) => it === what).length;
 is("session_start", ctx);
 for (const turns of [1, 2, 3]) {
   await until(`turn ${turns}`, () => sent.length === turns);
   await is("agent_start", ctx);
-  if (turns < 3) await until("the end", () => count("end") === turns);
   idle = true;
   await is("agent_settled", ctx);
 }
-await until("the word", () => count("gave up") === 1);
-await until("the node", () => count("heard") === 1);
-await until("one that waits", () => count("start") === 4);
+await pause(1_000);
+same([sent.length, count("start"), count("end")], [3, 3, 0]);
+// While the window works, nobody waits also then.
+idle = false;
+await is("agent_start", ctx);
+writeFileSync(hears, "");
+await until("the ends", () => count("end") === 3);
+await pause(200);
+same(count("start"), 3);
+rmSync(hears);
+idle = true;
+await is("agent_settled", ctx);
+for (const turns of [4, 5, 6]) {
+  await until(`turn ${turns}`, () => sent.length === turns);
+  await is("agent_start", ctx);
+  idle = true;
+  await is("agent_settled", ctx);
+}
+await pause(1_000);
+same([sent.length, count("start")], [6, 6]);
+// It is idle now, and no turn will end that would begin the waiting.
+writeFileSync(hears, "");
+await until("one more", () => sent.length === 7);
+same(count("start"), 7);
 is("session_shutdown", ctx);
 "#;
-    Pi::with(slow).runs(does, "");
+    Pi::with(late).runs(does, "");
+}
+
+/// Then it was no turn, and nobody pays for it.
+#[test]
+fn a_line_that_pi_refuses_does_not_count() {
+    if !has_node() {
+        return;
+    }
+    let refused = r#"#!/bin/sh
+echo start >> "$LOG"
+echo 'bark: a line'
+read -r word && exit 0
+echo end >> "$LOG"
+exit 1
+"#;
+    let does = r#"
+const ctx = session("an-id", "tui");
+breaks = true;
+is("session_start", ctx);
+await until("four that wait", () => log().filter((it) => it === "end").length === 4);
+breaks = false;
+await until("a turn", () => sent.length === 1);
+is("session_shutdown", ctx);
+"#;
+    Pi::with(refused).runs(does, "");
 }
 
 /// pi may need a moment between the start of the session and the prompt that it was started with. So nobody waits

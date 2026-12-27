@@ -10,8 +10,9 @@ wait.
 
 - **In pi, the model reads what bark says about its tools**, as in Claude Code and Codex. pi shows it only the tools of a server. Run
   `bark setup pi --write` once more, and `/reload` in open windows
-- **bark says that nothing wakes a window of pi when it has given up on that**: three turns in a row, and each time it did not hear that
-  pi had the line. New mail does not wake the window then either, until you send a prompt there
+- **bark says that nothing wakes a window of pi when it has given up on that**, as it does after three turns in a row of which it
+  did not hear that pi has the line: in `who`, `send` and `bark status`. New mail does not wake the window then either, until you
+  send a prompt there
 
 ## 0.3.0 — 2026-12-28
 
@@ -91,8 +92,9 @@ wait.
   start on. If you wrote bark into pi's `mcp.json`, setup has pi take that entry out: it would come before the file. It comes with
   the installer and `make install`
 - **bark wakes an idle window of pi**, as a session of Codex. `bark setup pi --write` turns that on, and each time is a turn on your
-  account: the plan says so. `bark-pi setup --write --no-wake` turns it off at once, and it stays off when setup runs again. The
-  same mail starts three turns in a row at most, when something keeps bark from hearing that pi has it
+  account: the plan says so. `bark-pi setup --write --no-wake` turns it off at once, and it stays off when setup runs again. After
+  three turns in a row of which bark did not hear that pi has the line, it does not wake that window any more, also not for new
+  mail, until you send a prompt there. `/new` and `/reload` begin anew too
 - **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
   `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex, Antigravity or pi gives
   itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of
