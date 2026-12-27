@@ -10,6 +10,8 @@ wait.
 
 - **With nothing unread, the line before a prompt no longer sends an agent to its inbox.** For messages that it has listed and not
   acknowledged, it now says that `inbox` lists them again if the agent does not know them. Some agents called it for nothing
+- **bark mentions such messages once, and then every ten minutes at most**, and no longer before every prompt. It does so again
+  when the agent has listed its mail, and in a new conversation. Unread mail it tells every time, as before
 
 ## 0.3.0 — 2026-12-28
 

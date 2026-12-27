@@ -369,6 +369,10 @@ Tells a Claude Code session about its mail. Claude Code runs it.
 bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
 ```
 
+Unread mail is in that line at every prompt. If there is only mail that the agent has listed and not acknowledged, the hook
+mentions that once after each list, and then every ten minutes at most. In a new conversation it does so at the first prompt.
+After Claude Code has summarized the conversation, it can take up to ten minutes until the agent hears of such mail again.
+
 ### `bark-agy setup`
 
 The part for Antigravity is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup agy`
@@ -475,6 +479,9 @@ one after your prompt:
 ```
 bark: 2 unread, 1 listed before, not acknowledged. The tool `inbox` lists them.
 ```
+
+What was listed before it mentions as rarely as [the hook for Claude Code](#bark-hook). bark hears of a new conversation only with
+the first call of one of its tools there. Until then the hook may say nothing of such mail, for ten minutes at most.
 
 A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. The hook speaks only
 for the window right above it: its command starts with `exec`, so that no shell stays between them. It wakes no window and
