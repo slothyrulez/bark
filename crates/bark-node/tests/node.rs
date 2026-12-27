@@ -3061,7 +3061,7 @@ fn no_hook(name: &str) -> Vec<(String, Unwoken)> {
 }
 
 /// Whatever a hook says to the node, it runs.
-fn reports() -> [Request; 3] {
+fn reports() -> [Request; 4] {
     [
         Request::Unread { session: session() },
         Request::Titled {
@@ -3073,6 +3073,7 @@ fn reports() -> [Request; 3] {
             conversation: None,
             says_heard: true,
         },
+        Request::Runs { session: session() },
     ]
 }
 
@@ -3197,7 +3198,7 @@ async fn the_hook_of_another_process_says_nothing_about_a_session() {
     assert_eq!(unwoken(&node).await, no_hook("web"));
 }
 
-/// The extension has said no: there is nothing to wait for, and a hook that only tells of mail changes nothing.
+/// The extension has said no: there is nothing to wait for, and only one that waits for mail changes that.
 #[tokio::test]
 async fn a_session_that_its_extension_does_not_wake_is_one_at_once() {
     let root = tempfile::tempdir().unwrap();
@@ -3206,9 +3207,64 @@ async fn a_session_that_its_extension_does_not_wake_is_one_at_once() {
     let claim = claims(&node, Unwoken::Extension).await;
     let expected = [("web".to_owned(), Unwoken::Extension)];
     assert_eq!(unwoken(&node).await, expected);
-    reports_once(&node, &reports()[0]).await;
-    assert_eq!(unwoken(&node).await, expected);
+    for report in [&reports()[0], &reports()[1], &reports()[3]] {
+        reports_once(&node, report).await;
+        assert_eq!(unwoken(&node).await, expected, "{report:?}");
+    }
     assert!(!claim.is_finished());
+    reports_once(&node, &reports()[2]).await;
+    assert_eq!(in_time(claim).await.unwrap(), Reply::Noted);
+    assert_eq!(unwoken(&node).await, []);
+}
+
+/// The server says both when hooks wake its agent program and its user has turned that off. Neither is asked to say it
+/// again, and the user reads the one that is certain.
+#[tokio::test]
+async fn both_reasons_stand_beside_each_other() {
+    let root = tempfile::tempdir().unwrap();
+    let (node, later) = start_later(&folders(&root));
+    let _web = node.session("/src/web").await;
+    let no_hook = claims(&node, Unwoken::NoHook).await;
+    let extension = claims(&node, Unwoken::Extension).await;
+    let expected = [("web".to_owned(), Unwoken::Extension)];
+    for time in [0, 61] {
+        later.store(time, Ordering::Relaxed);
+        assert_eq!(unwoken(&node).await, expected);
+    }
+    assert!(!no_hook.is_finished() && !extension.is_finished());
+    // One that waits answers both.
+    reports_once(&node, &reports()[2]).await;
+    for claim in [no_hook, extension] {
+        assert_eq!(in_time(claim).await.unwrap(), Reply::Noted);
+    }
+    assert_eq!(unwoken(&node).await, []);
+}
+
+/// It neither takes the place of the one that waits, nor takes the news from it.
+#[tokio::test]
+async fn one_that_only_says_that_it_runs_is_told_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let _web = node.session("/src/web").await;
+    let runs = Request::Runs { session: session() };
+    send(&mut api, "web", "1", None).await;
+    let said = node.client().await.ask(&runs).await.unwrap();
+    assert_eq!(said, Reply::Noted);
+    let (mut hook, heard) = holds(&node).await;
+    assert_eq!(heard, mail(&[("api", 1)]));
+    assert_eq!(hook.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+    let mut hook = node.client().await;
+    let waits = tokio::spawn(async move { hook.ask(&reports()[2]).await });
+    stands(&node, "web", Presence::Listening).await;
+    let said = node.client().await.ask(&runs).await.unwrap();
+    assert_eq!(said, Reply::Noted);
+    assert!(!waits.is_finished());
+    // Of a process that did not start it, it says nothing.
+    let itself = std::process::id().cast_signed();
+    let other = Request::Runs { session: itself };
+    let said = node.client().await.ask(&other).await.unwrap();
+    assert!(matches!(said, Reply::Failed(_)), "{said:?}");
 }
 
 /// It is the word of a server that is there. An older one says nothing, and then the node does not guess.

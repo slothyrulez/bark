@@ -598,8 +598,13 @@ Waits for mail for one idle window of pi. bark's file in pi starts it; you do no
 
 When there is mail it prints one line: from which sessions, and nothing of a message. The mail counts as told only once pi has the
 line, which bark's file says by writing `taken` to its input. It ends when that input closes, so also when pi is killed. While pi
-works it does not run. When bark's file has started it and no turn came of it, the next one comes after a minute.
-`bark-pi --version` says which one this is.
+works it does not run, but for once: when pi was started with a prompt, it tells the node that it is there, and ends. When bark's
+file has started it and no turn came of it, the next one comes after a minute. `bark-pi --version` says which one this is.
+
+### `bark-pi wake`
+
+Wakes nothing: `bark-pi wait` does. bark asks with `bark-pi wake --ask` whether waking is turned off, with `--bark PATH` naming
+itself; you do not need it. It ends with 3 when waking is off, and with 1 otherwise. `bark-pi --version` says which one this is.
 
 
 ## Tools

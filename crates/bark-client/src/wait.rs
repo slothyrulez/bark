@@ -34,6 +34,19 @@ pub enum Waited {
     Orphan,
 }
 
+/// Tells the node that something of bark runs in the session of this process, so that nobody says that nothing wakes
+/// it. Whatever is wrong with the node, there is nothing to do about it here.
+pub async fn says_that_it_runs(
+    folders: &Folders,
+    program: &Path,
+    patience: Duration,
+    session: i32,
+) {
+    if let Ok(mut node) = Client::connect_or_start(folders, program, patience).await {
+        let _ = node.ask(&Request::Runs { session }).await;
+    }
+}
+
 /// For the session of this process, which must have started this one. `program` is bark, which it starts as the node
 /// if none runs, and gives `patience` for that.
 pub async fn wait_for_news(

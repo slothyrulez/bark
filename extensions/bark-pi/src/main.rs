@@ -12,7 +12,8 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bark_client::EXTENSION;
+use bark_client::switch::Waking;
+use bark_client::{EXTENSION, WAKE_OFF};
 use clap::{Parser, Subcommand};
 
 use setup::Change;
@@ -58,6 +59,13 @@ enum Command {
         #[arg(long, value_name = "ID")]
         conversation: Option<String>,
     },
+    /// Say with 3 that waking is turned off. Anything else is a no: bark wakes no window of pi with this, because `wait`
+    /// does. bark asks for it.
+    Wake {
+        /// Only ask. Without it nothing else happens either.
+        #[arg(long)]
+        ask: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -100,6 +108,16 @@ fn main() -> ExitCode {
         } => setup::named_or_beside(bark.as_deref())
             .map_err(Into::into)
             .and_then(|bark| wait::wait(bark.as_ref(), session, conversation)),
+        Command::Wake { ask: _ } => {
+            setup::switch()
+                .map_err(Into::into)
+                .and_then(|switch| match switch.stands() {
+                    Waking::On => {
+                        Err("a window of pi is woken by `bark-pi wait`, not by this".into())
+                    }
+                    _ => Ok(WAKE_OFF.into()),
+                })
+        }
     };
     ended.unwrap_or_else(|error| {
         let _ = writeln!(io::stderr(), "bark: {error}");
