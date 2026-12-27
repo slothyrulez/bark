@@ -353,3 +353,78 @@ async fn a_broadcast_is_delivered_in_one_step_too() {
         assert_eq!(machine.lists(mailbox).await, [id(copy)]);
     }
 }
+
+/// The next message of a queue waits for the answer to the one before it. That it was refused is an answer too.
+#[tokio::test]
+async fn a_refused_message_holds_up_none_behind_it() {
+    let mut machine = Machine::new().await;
+    let mut long = draft("api", "web");
+    long.text = Text::from("x".repeat(101));
+    let both = [key(1).sign(long), message("api", "web")];
+    machine.sends(&both).await;
+    assert_eq!(machine.is(&both[0]).await, Sent::Refused);
+    assert_eq!(machine.is(&both[1]).await, Sent::Delivered);
+}
+
+/// Whichever request finds that a message ran out of time, its sender on another machine can hear it at once.
+#[tokio::test]
+async fn each_request_says_that_a_message_ran_out_of_time() {
+    let requests = ["send", "done with", "deliver"];
+    let mut say = Vec::new();
+    for request in requests {
+        let mut machine = Machine::new().await;
+        let there = key(2);
+        let old = there.sign(draft("far", "web"));
+        let (by, limits) = (there.machine_key(), here().limits);
+        let store = &mut machine.store;
+        let received = store.receive(&own(), &by, &old, HOUR, &limits).await;
+        assert_eq!(received.unwrap(), Received::Accepted);
+        *machine.time.lock().unwrap() += HOUR;
+        assert!(!store.ended_by_time());
+        let delivered = match request {
+            "send" => {
+                let new = message("api", "ops");
+                let sent = store.send(&here(), None, from_ref(&new), HOUR).await;
+                sent.unwrap().delivered
+            }
+            "done with" => {
+                let ended = store.done_with(&here(), &name("api"), &[]).await;
+                ended.unwrap().delivered
+            }
+            _ => store.deliver(&here()).await,
+        };
+        delivered.unwrap();
+        if store.ended_by_time() {
+            say.push(request);
+        }
+    }
+    assert_eq!(say, requests);
+}
+
+/// The session has seen both, and has one id for them.
+#[tokio::test]
+async fn an_id_of_two_machines_ends_both_messages() {
+    let mut machine = Machine::new().await;
+    let limits = Limits {
+        mailbox_messages: 4,
+        ..here().limits
+    };
+    let same = MessageId::random();
+    let machines = [key(2), key(3)];
+    for there in &machines {
+        let mut draft = draft("far", "web");
+        draft.id = same;
+        let (by, message) = (there.machine_key(), there.sign(draft));
+        let store = &mut machine.store;
+        let received = store.receive(&own(), &by, &message, HOUR, &limits).await;
+        assert_eq!(received.unwrap(), Received::Accepted);
+    }
+    assert_eq!(machine.lists("web").await, [same, same]);
+    assert_eq!(machine.ends("web", &[same]).await, [Acked::Now]);
+    assert_eq!(machine.lists("web").await, []);
+    for there in &machines {
+        let receipts = machine.store.receipts(&there.machine_key(), 10).await;
+        let end = End::Acked;
+        assert_eq!(receipts.unwrap(), [Receipt { id: same, end }]);
+    }
+}

@@ -6,7 +6,7 @@ use std::io;
 use std::net::Shutdown;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -2733,4 +2733,56 @@ async fn it_waits_for_the_disk_once_for_each_request() {
     assert!(matches!(ended, Reply::Acked(all) if all == [Acked::Now]));
     assert_eq!(syncs(), 1, "ack");
     node.stop();
+}
+
+/// Who asks again wants to know how it stands now: by then there may be room.
+#[tokio::test]
+async fn what_is_sent_again_is_delivered_if_there_is_room_now() {
+    static LATER: AtomicU64 = AtomicU64::new(0);
+    const DAYS: u64 = 24 * 60 * 60;
+    let mut fates = Vec::new();
+    for to_all in [false, true] {
+        LATER.store(0, Ordering::Relaxed);
+        let root = tempfile::tempdir().unwrap();
+        let folders = folders(&root);
+        folders.prepare().unwrap();
+        fs::write(
+            folders.config.join("config.toml"),
+            "mailbox_max_messages = 1",
+        )
+        .unwrap();
+        let node = start_with(&folders, |node| {
+            node.settled_after(Duration::ZERO, Duration::ZERO)
+                .clock(|| SystemTime::now() + Duration::from_secs(LATER.load(Ordering::Relaxed)))
+        });
+        let (mut api, _) = node.session("/src/api").await;
+        let (_web, _) = node.session("/src/web").await;
+        send(&mut api, "web", "first", None).await;
+        // The first one has a minute left, and what comes now has more.
+        LATER.store(30 * DAYS - 60, Ordering::Relaxed);
+        let id = MessageId::random();
+        let request = if to_all {
+            self::to_all(id, "hello")
+        } else {
+            Request::Send {
+                to: vec![("web".parse().unwrap(), id)],
+                text: Text::from("hello"),
+                content_type: None,
+                in_reply_to: None,
+                forward: None,
+                no_hurry: false,
+            }
+        };
+        for later in [0, 120] {
+            LATER.fetch_add(later, Ordering::Relaxed);
+            fates.push(match api.ask(&request).await.unwrap() {
+                Reply::Sent { outcomes, .. } => outcomes[0].state,
+                Reply::Broadcast(copies) => copies[0].1.state,
+                other => panic!("{other:?}"),
+            });
+        }
+        node.stop();
+    }
+    let expected = [Sent::Queued, Sent::Delivered];
+    assert_eq!(fates, [expected, expected].concat());
 }
