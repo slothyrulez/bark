@@ -10,6 +10,7 @@ mod folders;
 mod local;
 mod process;
 mod program;
+pub mod setup;
 pub mod shown;
 pub mod switch;
 mod tries;

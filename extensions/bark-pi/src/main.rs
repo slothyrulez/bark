@@ -12,6 +12,7 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use bark_client::setup::named_or_beside;
 use bark_client::switch::Waking;
 use bark_client::{EXTENSION, WAKE_OFF};
 use clap::{Parser, Subcommand};
@@ -105,7 +106,7 @@ fn main() -> ExitCode {
         Command::Wait {
             session,
             conversation,
-        } => setup::named_or_beside(bark.as_deref())
+        } => named_or_beside(bark.as_deref())
             .map_err(Into::into)
             .and_then(|bark| wait::wait(bark.as_ref(), session, conversation)),
         Command::Wake { ask: _ } => {

@@ -1,0 +1,284 @@
+//! What the setups of extensions share that put files of bark's own into the folder of an agent program, which loads
+//! them by itself. bark knows such a file by its whole text. Whatever else lies there is somebody's, and stays.
+
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Write as _};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{Access, access};
+
+use crate::{NotRead, read_file, shown};
+
+/// What an error ends with when it came before the first change.
+pub const NOTHING: &str = ", so nothing changed";
+pub const AGAIN: &str = ", and then run this again";
+
+/// What stands in a text for the path of bark.
+const PATH: &str = "\"/the/path/of/bark\"";
+
+/// A file that a bark wrote.
+pub struct Script {
+    /// The bark that it starts.
+    pub bark: String,
+    /// It has the text of now.
+    pub is_now: bool,
+}
+
+/// Each text that a bark has written into one file, the one of now first. When it changes, the old one goes to the end
+/// of the list: a bark that did not know it any more would leave its own file behind, and take it for somebody else's.
+pub struct Texts(pub &'static [&'static str]);
+
+impl Texts {
+    /// The file for this bark. The path is in it as JSON, which JavaScript reads as the same text: no path can end the
+    /// text and go on as code. What a terminal does not show is written out, so that a plan shows what is written.
+    pub fn render(&self, bark: &str) -> String {
+        rendered(self.0[0], bark)
+    }
+
+    /// `None` for whatever no bark has written, also if only a sign of it is another one.
+    pub fn parse(&self, file: &[u8]) -> Option<Script> {
+        let file = std::str::from_utf8(file).ok()?;
+        self.0.iter().enumerate().find_map(|(number, text)| {
+            let (before, after) = text.split_once(PATH)?;
+            let path = file.strip_prefix(before)?.strip_suffix(after)?;
+            let bark: String = serde_json::from_str(path).ok()?;
+            let is_barks = Path::new(&bark).is_absolute()
+                && Path::new(&bark)
+                    .file_name()
+                    .is_some_and(|name| name == "bark");
+            (is_barks && rendered(text, &bark) == file).then_some(Script {
+                bark,
+                is_now: number == 0,
+            })
+        })
+    }
+
+    /// For a file that names no bark: whether it has the text of now, or an older one.
+    pub fn is_now(&self, file: &[u8]) -> Option<bool> {
+        let number = self.0.iter().position(|text| text.as_bytes() == file)?;
+        Some(number == 0)
+    }
+}
+
+fn rendered(text: &str, bark: &str) -> String {
+    let path = serde_json::Value::from(bark).to_string();
+    text.replacen(PATH, &shown::json(&path), 1)
+}
+
+/// What lies in the place of a file of bark's.
+pub enum Lies<T> {
+    Nothing,
+    Own {
+        its: T,
+        /// It is behind a link.
+        is_link: bool,
+    },
+    /// Not what bark writes, or no file at all.
+    Foreign,
+}
+
+impl<T> Lies<T> {
+    /// `longest` is more than any of bark's own ever has.
+    pub fn at(
+        file: &Path,
+        longest: u64,
+        parse: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> Result<Self, Unread> {
+        let is_link = file.is_symlink();
+        let text = match read_file(file, longest) {
+            Ok(None) => return Ok(Self::Nothing),
+            Ok(Some(text)) => text,
+            Err(NotRead::NotAFile | NotRead::TooLong) => return Ok(Self::Foreign),
+            // Of a file that is not there it says so in another way. So this is a link to nothing.
+            Err(NotRead::Failed(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self::Foreign);
+            }
+            Err(NotRead::Failed(error)) => {
+                return Err(format!("{} cannot be read: {error}", shown::path(file)).into());
+            }
+        };
+        Ok(parse(&text).map_or(Self::Foreign, |its| Self::Own { its, is_link }))
+    }
+}
+
+/// What is the matter with a file of an agent program.
+pub struct Unread {
+    pub why: String,
+    /// Then nobody looked at what is in it.
+    pub too_long: bool,
+}
+
+impl From<String> for Unread {
+    fn from(why: String) -> Self {
+        let too_long = false;
+        Self { why, too_long }
+    }
+}
+
+impl fmt::Display for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+/// Something that stops a change, and that somebody has to see to.
+pub struct Blocker {
+    pub what: String,
+    /// What somebody does about it.
+    pub then: String,
+}
+
+impl Blocker {
+    /// For `--remove`, which takes out only what is bark's.
+    pub fn stays(&self) -> String {
+        // It is a path or starts with `the`, and only the second one is a word of a sentence.
+        let what = match self.what.strip_prefix("the ") {
+            Some(rest) => format!("The {rest}"),
+            None => self.what.clone(),
+        };
+        format!("{what} and stays: take it out by hand if it shall go.\n")
+    }
+
+    pub fn refusal(&self) -> String {
+        format!("{}{NOTHING}: {}", self.what, self.then)
+    }
+}
+
+/// The bark that somebody named. An agent program starts it from the folder of the session, so only a full path finds it.
+pub fn checked(bark: &Path) -> Result<String, String> {
+    let odd = |why: &str| format!("`--bark` {why}{NOTHING}: {}", shown::path(bark));
+    if !bark.is_absolute() {
+        return Err(odd("is not a full path"));
+    }
+    let Ok(found) = fs::metadata(bark) else {
+        return Err(odd("is not there"));
+    };
+    if !found.is_file() {
+        return Err(odd("is not a file"));
+    }
+    if bark.file_name().is_none_or(|name| name != "bark") {
+        // It would not know its own file again.
+        return Err(odd("does not have the name `bark`"));
+    }
+    if !runs(bark) {
+        return Err(odd("cannot be run"));
+    }
+    let bark = bark.to_str().ok_or_else(|| odd("is not UTF-8"))?;
+    Ok(bark.into())
+}
+
+/// The bark that lies next to this program, where the installer puts both.
+pub fn beside() -> Result<String, String> {
+    let own = std::env::current_exe()
+        .map_err(|error| format!("this program does not find itself: {error}{NOTHING}"))?;
+    let mut bark = own.with_file_name("bark");
+    if !runs(&bark) {
+        // On a Mac, a program that was started through a link is named by the link.
+        bark = own
+            .canonicalize()
+            .map_or(bark, |real| real.with_file_name("bark"));
+    }
+    if !runs(&bark) {
+        return Err(format!(
+            "there is no bark next to this program: {}. Name yours with `--bark`",
+            shown::path(&bark)
+        ));
+    }
+    let bark = bark.into_os_string().into_string();
+    bark.map_err(|_| format!("the path of bark is not UTF-8{NOTHING}"))
+}
+
+/// The bark to work with.
+pub fn named_or_beside(bark: Option<&Path>) -> Result<String, String> {
+    bark.map_or_else(beside, checked)
+}
+
+/// Whether this is a file that this user can run.
+fn runs(program: &Path) -> bool {
+    program.is_file() && access(program, Access::EXEC_OK).is_ok()
+}
+
+/// A key of an entry of bark's, as it may be said. Somebody else wrote it, so only a plain word is repeated.
+pub fn key(key: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if !key.is_empty() && key.len() <= 40 && key.chars().all(plain) {
+        format!("`{key}`")
+    } else {
+        "a key that is no plain word".into()
+    }
+}
+
+/// Such keys in a sentence, if there are any. No more than somebody reads.
+pub fn keys(said: &[String]) -> Option<String> {
+    let (named, rest) = said.split_at(said.len().min(5));
+    let rest = match rest.len() {
+        0 => String::new(),
+        rest => format!(" and {rest} more"),
+    };
+    (!named.is_empty()).then(|| format!("{}{rest}", named.join(", ")))
+}
+
+/// Whether this user can put a file into the folder of this one: it is written under another name first, beside the
+/// old one. Where there is no folder yet, the question is about the one that it is made in. A link to nothing is
+/// there: no folder can be made in its place.
+pub fn can_write_beside(file: &Path) -> Result<(), Blocker> {
+    let mut folders = file.ancestors().skip(1);
+    let Some(folder) = folders.find(|folder| folder.exists() || folder.is_symlink()) else {
+        return Ok(());
+    };
+    let named = shown::path(folder);
+    let (what, first) = if !folder.exists() {
+        (
+            format!("the folder {named} is a link to nothing"),
+            "make the folder that it leads to, or take the link away",
+        )
+    } else if !folder.is_dir() {
+        (format!("{named} is not a folder"), "take it away")
+    } else if access(folder, Access::WRITE_OK | Access::EXEC_OK).is_err() {
+        (
+            format!("cannot write into the folder {named}"),
+            "give yourself the right to write there",
+        )
+    } else {
+        return Ok(());
+    };
+    let then = format!("{first}{AGAIN}");
+    Err(Blocker { what, then })
+}
+
+/// Puts the file there whole or not at all: an agent program may load it at any time. So all of it is written under
+/// another name first, which only this run has, and which no agent program takes for one of its files. It runs what is in
+/// it, so with `0o600` for `mode` nobody else may write it, whatever was allowed before.
+pub fn put(file: &Path, text: &str, mode: u32) -> Result<(), String> {
+    let cannot =
+        |path: &Path, error: io::Error| format!("cannot write {}: {error}", shown::path(path));
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder).map_err(|error| cannot(folder, error))?;
+    }
+    let mut new = file.as_os_str().to_owned();
+    new.push(format!(".new.{}", std::process::id()));
+    let new = PathBuf::from(new);
+    // One of an earlier run that had this number and did not get to its end.
+    let _ = fs::remove_file(&new);
+    let write = || {
+        let mut options = File::options();
+        let mut written = options
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&new)?;
+        if mode != 0o600 {
+            written.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+        written.write_all(text.as_bytes())?;
+        written.sync_all()
+    };
+    let put = write().map_err(|error| cannot(&new, error));
+    let put = put.and_then(|()| fs::rename(&new, file).map_err(|error| cannot(file, error)));
+    if put.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    put
+}
