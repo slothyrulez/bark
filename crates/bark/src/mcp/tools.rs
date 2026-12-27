@@ -1,15 +1,15 @@
 //! What an agent sees of bark.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
-    MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page, PairingNews,
-    Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent, SessionAddress,
-    SessionName, Text, WENT_ON, Waiting,
+    Folders, MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page,
+    PairingNews, Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent,
+    SessionAddress, SessionName, Text, Unwoken, WENT_ON, Waiting,
 };
 use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
@@ -28,7 +28,7 @@ use super::look_up::look_up;
 use super::own::{Own, start};
 use super::shown::{clean, without_tags};
 use super::wake::Seen;
-use super::{Failure, RECONNECT, Said, Session, failed, only_reads};
+use super::{Failure, RECONNECT, Said, Session, failed, only_reads, unwoken};
 use crate::agents;
 use crate::words::{self, ago};
 
@@ -63,15 +63,18 @@ const NEWEST: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 
 pub async fn serve(
     session: Arc<Mutex<Session>>,
+    folders: Folders,
     went_on: Arc<AtomicBool>,
     agent: Said,
     wake: Arc<Seen>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = Server {
         session,
+        folders,
         went_on,
         agent,
         wake,
+        has_said_unwoken: AtomicBool::new(false),
         own: Own::default(),
     };
     let server = server.serve(rmcp::transport::stdio()).await?;
@@ -80,12 +83,17 @@ pub async fn serve(
 }
 
 struct Server {
+    /// Another call may hold it for as long as the node is silent.
     session: Arc<Mutex<Session>>,
+    /// For connections besides that of the session.
+    folders: Folders,
     went_on: Arc<AtomicBool>,
     /// Which agent program the first handshake was from.
     agent: Said,
     /// Hears of each call, for the one that wakes the session when mail comes.
     wake: Arc<Seen>,
+    /// The agent was asked to tell its user that nothing wakes the session: once is enough for each server.
+    has_said_unwoken: AtomicBool,
     own: Own,
 }
 
@@ -312,8 +320,8 @@ impl Server {
             Ok(Reply::Who { name, others }) => (name, others),
             other => return Err(unexpected(other)),
         };
-        let mut said = sessions(&name, &others);
-        said.extend(match self.ask(&Request::Elsewhere, context).await {
+        let unwoken = unwoken(&self.folders).await;
+        let elsewhere = match self.ask(&Request::Elsewhere, context).await {
             Ok(Reply::Elsewhere(machines)) => elsewhere(&machines),
             other => {
                 let why = unexpected(other);
@@ -321,7 +329,14 @@ impl Server {
                     "The sessions on paired machines cannot be listed. {why}"
                 )]
             }
-        });
+        };
+        // As late as it goes: nobody hears the answer to a cancelled call, and there may be two calls at once.
+        let is_unwoken = unwoken.get(&name) == Some(&Unwoken::NoHook);
+        let tell_user = is_unwoken
+            && !context.ct.is_cancelled()
+            && !self.has_said_unwoken.swap(true, Ordering::Relaxed);
+        let mut said = sessions(&name, &others, &unwoken, tell_user);
+        said.extend(elsewhere);
         Ok(said.join("\n"))
     }
 
@@ -361,7 +376,7 @@ impl Server {
                     self.own.settle(&[]);
                     let mut outcomes: Vec<_> = copies.into_iter().map(|(_, copy)| copy).collect();
                     let away = self.settled(&to, &mut outcomes, context).await;
-                    sent_to_all(&to, &outcomes, &away, &missed)
+                    sent_to_all(&to, &outcomes, away, &missed)
                 }
                 // An older node.
                 Ok(Reply::Broadcast(copies)) => {
@@ -374,7 +389,7 @@ impl Server {
                         .unzip();
                     self.own.note(to.iter().map(|(_, id)| *id).collect(), start);
                     self.own.settle(&[]);
-                    let said = sent_to_all(&to, &outcomes, &HashSet::new(), &[]);
+                    let said = sent_to_all(&to, &outcomes, HashSet::new(), &[]);
                     let only = "Only sessions on this machine got it: the node is older than this session.";
                     said.map(|said| format!("{said}\n{only}"))
                 }
@@ -433,10 +448,19 @@ impl Server {
                 let refused = outcomes.iter().filter(|copy| copy.state == Sent::Refused);
                 self.own
                     .settle(&refused.map(|copy| copy.id).collect::<Vec<_>>());
+                // What wakes nobody has words of its own.
+                let wakes = !send.no_hurry && !too_deep;
+                let arrived_here = |((name, _), copy): (&(SessionAddress, _), &Outcome)| {
+                    name.machine.is_none() && copy.state == Sent::Delivered
+                };
+                let unwoken = match wakes && to.iter().zip(&outcomes).any(arrived_here) {
+                    true => unwoken(&self.folders).await,
+                    false => HashMap::new(),
+                };
                 sent(
                     &to,
                     &outcomes,
-                    &away,
+                    &Others { away, unwoken },
                     no_names,
                     answered,
                     too_deep,
@@ -457,10 +481,9 @@ impl Server {
         outcomes: &mut [Outcome],
         context: &RequestContext<RoleServer>,
     ) -> HashSet<MachineName> {
-        let folders = self.session.lock().await.folders.clone();
         // Nobody hears the answer to a cancelled call.
         tokio::select! {
-            away = settle(&folders, to, outcomes) => away,
+            away = settle(&self.folders, to, outcomes) => away,
             () = context.ct.cancelled() => HashSet::new(),
         }
     }
@@ -557,6 +580,9 @@ impl ServerHandler for Server {
             .set(agents::of_client(&request.client_info.name))
             .is_ok()
         {
+            if let Some(Some(agent)) = self.agent.get() {
+                self.wake.is(agent);
+            }
             let session = Arc::clone(&self.session);
             // Not awaited: the session may be starting a node, and the handshake must not wait for that.
             tokio::spawn(async move { session.lock().await.says().await });
@@ -597,7 +623,7 @@ fn json_type() -> ContentType {
 fn sent(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    away: &HashSet<MachineName>,
+    others: &Others,
     no_names: Vec<String>,
     answered: Option<Acked>,
     too_deep: bool,
@@ -605,7 +631,7 @@ fn sent(
 ) -> Answer {
     let all_bad = outcomes.iter().all(is_bad);
     let some_bad = !no_names.is_empty() || outcomes.iter().any(is_bad);
-    let mut lines = each_became(to, outcomes, away);
+    let mut lines = each_became(to, outcomes, others);
     lines.extend(no_names);
     if some_bad && !all_bad {
         lines.push("Do not send it to the others again.".into());
@@ -638,17 +664,27 @@ fn sent(
     }
 }
 
+/// What is known of those that a message goes to.
+struct Others {
+    /// The machines that are not connected.
+    away: HashSet<MachineName>,
+    /// The sessions here that nothing wakes.
+    unwoken: HashMap<SessionName, Unwoken>,
+}
+
 fn each_became(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    away: &HashSet<MachineName>,
+    Others { away, unwoken }: &Others,
 ) -> Vec<String> {
     let each = to.iter().zip(outcomes);
     each.map(|((name, _), copy)| {
         let machine = name.machine.as_ref();
+        let is_unwoken = machine.is_none() && unwoken.contains_key(&name.session);
         became(
             name,
             machine.filter(|machine| away.contains(*machine)),
+            is_unwoken,
             copy,
         )
     })
@@ -658,10 +694,12 @@ fn each_became(
 fn sent_to_all(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    away: &HashSet<MachineName>,
+    away: HashSet<MachineName>,
     missed: &[(MachineName, Missed)],
 ) -> Answer {
-    let mut lines = each_became(to, outcomes, away);
+    // It wakes nobody anyway, and says so.
+    let unwoken = HashMap::new();
+    let mut lines = each_became(to, outcomes, &Others { away, unwoken });
     if to.is_empty() {
         lines.push("Nobody got it: no other session runs on this machine.".into());
     }
@@ -701,9 +739,14 @@ fn sent_to_all(
 fn became(
     name: &SessionAddress,
     away: Option<&MachineName>,
+    is_unwoken: bool,
     Outcome { id, state, reason }: &Outcome,
 ) -> String {
     match state {
+        Sent::Delivered if is_unwoken => format!(
+            "{name}: delivered, but nothing wakes that session. It sees the message when it calls `inbox`, for \
+             example because its user asks it to, id {id}"
+        ),
         Sent::Delivered => format!("{name}: delivered, maybe not seen yet, id {id}"),
         Sent::Acked => format!("{name}: delivered, id {id}"),
         Sent::Queued => {
@@ -736,9 +779,22 @@ fn refused(reason: Option<Reason>) -> &'static str {
     }
 }
 
-fn sessions(name: &SessionName, others: &[(SessionName, Presence)]) -> Vec<String> {
+fn sessions(
+    name: &SessionName,
+    others: &[(SessionName, Presence)],
+    unwoken: &HashMap<SessionName, Unwoken>,
+    tell_user: bool,
+) -> Vec<String> {
     let mut lines = vec![format!("You are {name}.")];
-    lines.extend(by_presence(others, |name| name.to_string()));
+    // Where the extension does not wake, the user may have chosen that.
+    if unwoken.get(name) == Some(&Unwoken::NoHook) {
+        let state = "Nothing wakes you: no hook of bark has reported in this session.";
+        lines.push(match tell_user {
+            true => format!("{state} Tell your user: `bark test {name}` says what to do."),
+            false => state.into(),
+        });
+    }
+    lines.extend(by_presence(others, unwoken, |name| name.to_string()));
     if others.is_empty() {
         lines.push("There is no other session on this machine.".into());
     }
@@ -754,7 +810,8 @@ fn elsewhere(machines: &[(MachineName, Elsewhere)]) -> Vec<String> {
             }
             Elsewhere::Sessions { sessions, more } => {
                 lines.push(format!("The machine {label} says that it has these:"));
-                lines.extend(by_presence(sessions, |name| format!("{name}@{label}")));
+                let address = |name: &SessionName| format!("{name}@{label}");
+                lines.extend(by_presence(sessions, &HashMap::new(), address));
                 if *more > 0 {
                     lines.push(format!("And {more} more."));
                 }
@@ -770,17 +827,27 @@ fn elsewhere(machines: &[(MachineName, Elsewhere)]) -> Vec<String> {
     lines
 }
 
+/// With those first that nothing wakes. Of another machine nobody knows that.
 fn by_presence(
     sessions: &[(SessionName, Presence)],
+    unwoken: &HashMap<SessionName, Unwoken>,
     address: impl Fn(&SessionName) -> String,
 ) -> Vec<String> {
+    let is_unwoken = |name, presence| presence == Presence::Running && unwoken.contains_key(name);
     let mut lines = Vec::new();
-    for (presence, what) in [
-        (Presence::Listening, "A message wakes"),
-        (Presence::Running, "Running, sees a message later"),
-        (Presence::Away, "Not running, messages wait for them"),
+    for (presence, never, what) in [
+        (
+            Presence::Running,
+            true,
+            "Nothing wakes these, they see a message when they call `inbox`",
+        ),
+        (Presence::Listening, false, "A message wakes"),
+        (Presence::Running, false, "Running, sees a message later"),
+        (Presence::Away, false, "Not running, messages wait for them"),
     ] {
-        let its = sessions.iter().filter(|(_, is)| *is == presence);
+        let its = sessions
+            .iter()
+            .filter(|(name, is)| *is == presence && is_unwoken(name, *is) == never);
         let names: Vec<_> = its.map(|(name, _)| address(name)).collect();
         if !names.is_empty() {
             lines.push(format!("{what}: {}.", names.join(", ")));

@@ -1,6 +1,7 @@
 //! The MCP server of one session. It keeps nothing but a connection to the node, and how the last messages
 //! of the session began.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -8,10 +9,10 @@ use std::time::Duration;
 
 use bark_node::{
     AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
-    unexpected,
+    Unwoken, unexpected,
 };
 use tokio::sync::Mutex;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use crate::starter;
 
@@ -34,8 +35,9 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let went_on = Arc::new(AtomicBool::new(false));
     let said = Said::default();
     let seen = Arc::new(wake::Seen::default());
+    let folders = Folders::locate(|name| std::env::var_os(name))?;
     let session = Arc::new(Mutex::new(Session {
-        folders: Folders::locate(|name| std::env::var_os(name))?,
+        folders: folders.clone(),
         program: std::env::current_exe()?,
         folder: starter::folder()?,
         name: None,
@@ -49,9 +51,9 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     // `claude -p` gets a mailbox when it calls a tool. Before, it could take the one of a session that
     // is closed now.
     if starter::is_interactive() {
-        tokio::spawn(stay(Arc::clone(&session)));
+        tokio::spawn(stay(Arc::clone(&session), Arc::clone(&seen)));
     }
-    let served = tools::serve(session, went_on, said, Arc::clone(&seen)).await;
+    let served = tools::serve(session, folders, went_on, said, Arc::clone(&seen)).await;
     seen.end().await;
     served
 }
@@ -61,9 +63,11 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// It does not wait for the handshake, which may come seconds later: until it has entered, nobody can
 /// wake the session or write to it, and a message to everybody passes it by.
-async fn stay(session: Arc<Mutex<Session>>) {
+async fn stay(session: Arc<Mutex<Session>>, seen: Arc<wake::Seen>) {
     loop {
-        watch(&session).await.closed().await;
+        let mut node = watch(&session).await;
+        seen.says_that_no_hook_came(&mut node).await;
+        node.closed().await;
         sleep(AGAIN).await;
     }
 }
@@ -299,6 +303,23 @@ impl Session {
         self.name = Some(name.clone());
         self.wake.entered();
         Ok((client, name))
+    }
+}
+
+/// How long an answer waits for what only makes it better.
+const ASIDE: Duration = Duration::from_secs(1);
+
+/// The sessions that nothing wakes. None from a node that is too old to say it, or that does not say it soon: it may
+/// be writing, and what the agent asked for is done. Over a connection of its own, because one that is cut short is
+/// of no use any more, and the session has its mailbox over the other.
+async fn unwoken(folders: &Folders) -> HashMap<SessionName, Unwoken> {
+    let asked = async {
+        let mut node = Client::connect(folders).await?;
+        node.ask(&Request::Unwoken).await
+    };
+    match timeout(ASIDE, asked).await {
+        Ok(Ok(Reply::Unwoken(all))) => all.into_iter().collect(),
+        _ => HashMap::new(),
     }
 }
 
