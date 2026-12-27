@@ -67,6 +67,9 @@ enum Command {
         /// The id of the session in OpenCode.
         #[arg(long, value_name = "ID")]
         conversation: Option<String>,
+        /// Wait for no mail. Say to the node that nothing wakes this session any more, as long as this runs.
+        #[arg(long)]
+        gave_up: bool,
     },
     /// Say with 3 that waking is turned off, or that nothing wakes this session. Anything else is a no: bark wakes no session of OpenCode with this, because
     /// its plugin there does. bark asks for it.
@@ -84,13 +87,13 @@ fn wait(
     bark: Option<&Path>,
     session: i32,
     conversation: Option<String>,
+    gave_up: bool,
 ) -> Result<ExitCode, Box<dyn Error>> {
     let its = Waits {
         switch: setup::switch()?,
         session,
         conversation,
-        // `session` tells the node itself when it was enough.
-        gave_up: false,
+        gave_up,
         // OpenCode gives it to the model as a message of the user.
         line: News::as_typed,
     };
@@ -144,7 +147,8 @@ fn main() -> ExitCode {
         Command::Wait {
             session,
             conversation,
-        } => wait(bark.as_deref(), session, conversation),
+            gave_up,
+        } => wait(bark.as_deref(), session, conversation, gave_up),
         Command::Wake { .. } if session::is_never_woken() => Ok(WAKE_OFF.into()),
         Command::Wake { ask: _ } => {
             setup::switch()

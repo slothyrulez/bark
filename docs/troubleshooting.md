@@ -36,6 +36,9 @@ would cost a turn. `/new` or `/reload` begins anew. The log of the node, which `
 of them when you turned waking off with `bark-opencode setup --write --no-wake`. The mark goes away when a window shows the session, or
 when waking is on again and the next turn has ended.
 
+And it says so when it has given up: three times in a row it gave the session a line, and does not know whether that has it. Each time
+would cost a turn. The next turn that you start begins it anew.
+
 **In any other agent program**, the extension for it wakes a session. bark says this when there is no extension, when it does
 not wake sessions, or when you turned that off: as soon as the session has called a tool of bark for the first time.
 

@@ -46,7 +46,10 @@ if (args[2] === "tools") {
     if (got.tool === "inbox") say({ answer: got.call, text: "x".repeat(got.input.size) });
     if (got.tool === "ack") say({ answer: got.call, text: "no such message", failed: true });
     if (got.tool === "rename") process.exit(1);
-  }).on("close", () => { clearInterval(timer); log({ end: true }); });
+  }).on("close", () => {
+    clearInterval(timer);
+    setTimeout(() => log({ end: true }), has("lingers") ? 100 : 0);
+  });
 }
 `;
 

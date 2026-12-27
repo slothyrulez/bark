@@ -731,6 +731,8 @@ turned off.
 
 - `--session PID` is the process of `bark-opencode session`, which must have started it
 - `--conversation ID` is the id of the session in OpenCode
+- `--gave-up` is for after three lines in a row of which nobody knows whether the session has them. It waits for no mail, and tells the
+  node that nothing wakes the session any more, until that has had a turn that bark did not start
 - `--bark PATH` names the bark that it starts as the node, if none runs
 
 When there is mail it prints one line, and the mail counts as told once it reads `taken`, as with [`bark-pi wait`](#bark-pi-wait).

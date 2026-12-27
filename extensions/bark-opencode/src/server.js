@@ -91,6 +91,8 @@ export default {
     // By the id of the session that the user started. Those of its subagents lead to it.
     const sessions = new Map();
     const roots = new Map();
+    // Those whose process is ending. With another one beside it, the session would get another mailbox.
+    const leaving = new Map();
     let why;
 
     const rootOf = async (id) => {
@@ -102,7 +104,9 @@ export default {
       return root;
     };
 
-    const write = (its, line) => its.child?.stdin.write(`${JSON.stringify(line)}\n`);
+    // Half of a character, which a text of JavaScript may hold, would make a line that bark cannot read.
+    const whole = (_, it) => (isText(it) ? it.toWellFormed() : it);
+    const write = (its, line) => its.child?.stdin.write(`${JSON.stringify(line, whole)}\n`);
 
     const fail = (its, words) => {
       for (const { failed } of its.calls.values()) failed(new Error(words));
@@ -111,7 +115,12 @@ export default {
 
     const end = (its) => {
       sessions.delete(its.id);
-      its.child?.stdin.end();
+      const { id, child } = its;
+      if (child) {
+        const left = new Promise((ready) => child.once("close", ready)).then(() => leaving.delete(id));
+        leaving.set(id, left);
+        child.stdin.end();
+      }
       its.child = undefined;
       fail(its, NOT_CERTAIN);
     };
@@ -209,6 +218,7 @@ export default {
       });
       const root = await rootOf(sessionID);
       if (!isPlain(root.id)) throw new Error("bark cannot use the id of this session. Nothing was done.");
+      await leaving.get(root.id);
       const its = await session(root.id);
       if (over.signal.aborted || signal?.aborted) throw new Error(CANCELLED);
       its.used = Date.now();
@@ -257,7 +267,7 @@ export default {
           end(its);
           continue;
         }
-        if (!its.child && shown.has(its.id) && Date.now() - (its.started ?? 0) > PAUSE) start(its, true);
+        if (!its.child && !leaving.has(its.id) && shown.has(its.id) && Date.now() - (its.started ?? 0) > PAUSE) start(its, true);
         const waits = isWoken(its, shown) && !its.isBusy && !its.isOff && Date.now() - its.told > PAUSE;
         // Not before it has heard of its last line, also when that turn is over: it would say the same mail again.
         if (!its.child || its.tells === its.child || waits === its.waits) continue;

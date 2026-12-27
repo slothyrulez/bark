@@ -226,3 +226,26 @@ test("when the events break off bark listens again, and knows what it missed", w
   for (const stream of opencode.streams) stream.put({});
   await until("waits again", () => opencode.got("wait").length === 2);
 }, OPEN));
+
+// With both alive, the second one would get another mailbox, and the mail in that would stay there.
+test("a session is started again only when its last process has ended", within(async (opencode) => {
+  opencode.is("lingers");
+  opencode.session("ses_a");
+  const web = await opencode.serve();
+  await web.ready();
+  await web.call("who", "ses_a");
+  opencode.emit("session.archived", "ses_a");
+  await pause(30);
+  await web.call("who", "ses_a");
+  const lines = opencode.lines().filter((it) => it.end || it.start?.[2] === "session");
+  deepEqual(lines.map((it) => (it.end ? "end" : "start")), ["start", "end", "start"]);
+}, OPEN));
+
+// `JSON.stringify` writes half of a pair so that bark cannot read the line, and nobody would answer the call.
+test("a text with half of a character reaches bark all the same", within(async (opencode) => {
+  opencode.session("ses_a");
+  const web = await opencode.serve();
+  await web.ready();
+  await web.call("who", "ses_a", { text: "a\ud83d", more: ["\ude00b"] });
+  deepEqual(opencode.got()[0].input, { text: "a\ufffd", more: ["\ufffdb"] });
+}, OPEN));

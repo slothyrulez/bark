@@ -21,6 +21,7 @@ use tokio::time::{sleep, sleep_until, timeout};
 use super::{AGAIN, PAUSE, Said, Session, watch};
 use crate::agents;
 use crate::extension::{self, Woke};
+use crate::starter;
 
 /// So often in a row it may say nothing in time and is asked again by itself: a computer is busy for minutes, not
 /// for ever, and one that always hangs is not to be started for as long as the session is open. After that a later
@@ -109,7 +110,12 @@ impl Seen {
             () = node.closed() => return,
         }
         let mut entered = self.enters();
-        if nothing_wakes(node, Unwoken::NoHook, &mut entered).await {
+        // Without a word on hooks: nothing is missing there.
+        let why = match starter::is_never_woken() {
+            true => Unwoken::Extension,
+            false => Unwoken::NoHook,
+        };
+        if nothing_wakes(node, why, &mut entered).await {
             self.hooked.store(true, Ordering::Relaxed);
         }
     }

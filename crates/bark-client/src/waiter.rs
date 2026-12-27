@@ -3,7 +3,7 @@
 //! program too, however that ends.
 
 use std::error::Error;
-use std::io::{self, Write as _};
+use std::io::{self, BufRead as _, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -13,11 +13,14 @@ use tokio::time::timeout;
 
 use crate::switch::{Switch, Waking};
 use crate::{
-    Folders, News, WAKE_OFF, Waited, says_that_it_gave_up, says_that_it_runs, wait_for_news,
+    Folders, News, WAKE_OFF, Waited, says_that_it_gave_up, says_that_it_runs, started_by,
+    wait_for_news,
 };
 
-/// How long the node may take to start, and to answer that it has heard.
+/// How long the node may take to start, and to answer.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// How long the node may take to hear that the session has the line. A late word is not a lost one.
+const HEARS: Duration = Duration::from_secs(60);
 /// How often it looks whether waking is still on while the line is held back.
 const LOOK: Duration = Duration::from_millis(500);
 /// The word that the session has the line.
@@ -95,8 +98,12 @@ pub async fn waits(bark: &Path, its: Waits) -> Result<ExitCode, Box<dyn Error>> 
         // It is held while the session is busy, and dropped when this ends.
         () = turned_off(&switch) => return Ok(WAKE_OFF.into()),
     };
-    // The session has the line, so a node that hangs must not keep this here. It hears the word when it goes on.
-    let has_heard = has_taken && timeout(PATIENCE, told.heard()).await.unwrap_or(false);
+    let has_heard = has_taken
+        && tokio::select! {
+            heard = timeout(HEARS, told.heard()) => heard.unwrap_or(false),
+            // The input may be closed by now, and says nothing any more.
+            () = ended(session) => false,
+        };
     Ok(match has_heard {
         true => ExitCode::SUCCESS,
         false => ExitCode::FAILURE,
@@ -108,8 +115,12 @@ pub(crate) fn words() -> UnboundedReceiver<String> {
     let (says, lines) = unbounded_channel();
     // On a thread of its own: the end of this program does not wait for it.
     std::thread::spawn(move || {
-        for line in io::stdin().lines() {
+        for line in io::stdin().lock().split(b'\n') {
             let Ok(line) = line else { break };
+            // What is no text is nothing that anybody here knows.
+            let Ok(line) = String::from_utf8(line) else {
+                continue;
+            };
             if says.send(line).is_err() {
                 break;
             }
@@ -120,6 +131,12 @@ pub(crate) fn words() -> UnboundedReceiver<String> {
 
 async fn gone(words: &mut UnboundedReceiver<String>) {
     while words.recv().await.is_some() {}
+}
+
+async fn ended(session: i32) {
+    while started_by(session) {
+        tokio::time::sleep(LOOK).await;
+    }
 }
 
 async fn turned_off(switch: &Switch) {

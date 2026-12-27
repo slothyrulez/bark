@@ -255,7 +255,8 @@ const TRIES: u32 = 3;
 /// what the file holds, or `None` where there is none, and gives the new text with whatever its caller wants back, or `None`
 /// if nothing is to change. The new text is on the disk before the last look at the file, and only its name is missing then.
 /// Who has saved something until that look finds it there: `make` is asked again, with that, and what it gave before is
-/// dropped. The file keeps its mode, and a new one gets `0o600`.
+/// dropped. The file keeps its mode, and a new one gets `0o600`. In the place of a link there would be a plain file then, so the
+/// caller has to give the file that it leads to.
 pub fn change<T>(
     file: &Path,
     most: u64,

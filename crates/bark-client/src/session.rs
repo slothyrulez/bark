@@ -35,6 +35,10 @@ const WINDOW: &str = "BARK_WINDOW";
 
 /// How long what it started may take to end by itself.
 const ENDS: Duration = Duration::from_secs(12);
+/// How long the node may take to hear that the session has a line, with what the waiter gives it for that.
+const HEARS: Duration = Duration::from_secs(75);
+/// The same when all of this ends.
+const LAST_WORD: Duration = Duration::from_secs(3);
 /// Before what waits is started again that ended without a word: at first, and at the most.
 const AGAIN: Duration = Duration::from_secs(1);
 const AT_MOST: Duration = Duration::from_secs(60);
@@ -89,7 +93,7 @@ pub async fn session(bark: &Path, client: &str) -> Result<(), Box<dyn Error>> {
     let mut server = Server::start(command, client).await?;
     let mut waker = Waker::new(bark)?;
     if wakes {
-        waker.says_that_it_runs()?;
+        waker.says_that_it_runs();
     }
     let ended = loop {
         tokio::select! {
@@ -114,7 +118,7 @@ pub async fn session(bark: &Path, client: &str) -> Result<(), Box<dyn Error>> {
                     Ok(_) => {}
                 }
             }
-            news = waker.next() => match news? {
+            news = waker.next() => match news {
                 Woken::Mail(number, line) => say(&json!({"mail": number, "line": line}))?,
                 Woken::Off => say(&json!({"off": true}))?,
             },
@@ -301,11 +305,14 @@ struct Waker {
     waits: Option<Waiting>,
     /// Those that are ending, and have nothing to tell the node.
     ending: JoinSet<()>,
-    /// The one that is telling the node that the session has the line. No other one starts before that has ended: it would
-    /// get the same mail.
-    tells: Option<Tells>,
+    /// The one that is telling the node that the session has the line, and whether the node knows it then. No other one starts
+    /// before that has ended: it would get the same mail.
+    tells: Option<JoinHandle<bool>>,
     /// For the same mail, over all that wait one after the other, and over each node.
     tries: Tries,
+    /// They were enough. Nothing counts as told by that, as there may be new mail among it. But nothing wakes the session until it
+    /// has had a turn that is not bark's, and the node knows so.
+    gave_up: bool,
     mails: u64,
     /// When the next one starts, and how long the one after it waits when that ends without a word.
     starts: Instant,
@@ -320,13 +327,6 @@ struct Waiting {
     held: Option<String>,
     /// What the plugin has got of it, and not answered yet.
     mail: Option<u64>,
-}
-
-struct Tells {
-    /// Whether the node knows it now.
-    has_heard: JoinHandle<bool>,
-    /// The session did not get it that often, and it only counts as told.
-    is_enough: bool,
 }
 
 enum Woken {
@@ -345,6 +345,7 @@ impl Waker {
             ending: JoinSet::new(),
             tells: None,
             tries: Tries::default(),
+            gave_up: false,
             mails: 0,
             starts: Instant::now(),
             pause: AGAIN,
@@ -357,6 +358,9 @@ impl Waker {
         command.arg("--session").arg(std::process::id().to_string());
         if let Some(id) = std::env::var_os(CONVERSATION).filter(|id| !id.is_empty()) {
             command.arg("--conversation").arg(id);
+        }
+        if self.gave_up {
+            command.arg("--gave-up");
         }
         command.kill_on_drop(true);
         let mut child = command
@@ -376,10 +380,17 @@ impl Waker {
 
     /// The session may begin with a turn, and then nothing waits for a while. One that finds its input closed tells the
     /// node that it is there, and ends.
-    fn says_that_it_runs(&mut self) -> io::Result<()> {
-        let waiting = self.start()?;
-        self.lets_go(waiting);
-        Ok(())
+    fn says_that_it_runs(&mut self) {
+        // Without its program the node hears nothing now, and the first one that waits says it.
+        if let Ok(waiting) = self.start() {
+            self.lets_go(waiting);
+        }
+    }
+
+    /// One that ended without a word, or did not even start, as while bark is updated.
+    fn pauses(&mut self) {
+        self.starts = Instant::now() + self.pause;
+        self.pause = (self.pause * 2).min(AT_MOST);
     }
 
     /// It ends by itself, and may take a while for that.
@@ -393,24 +404,20 @@ impl Waker {
         });
     }
 
-    /// The node is to hear that the mail counts as told.
-    fn tells(&mut self, waiting: Waiting, is_enough: bool) {
+    /// The node is to hear that the session has its mail.
+    fn tells(&mut self, waiting: Waiting) {
         let Waiting {
             mut child, input, ..
         } = waiting;
-        let has_heard = tokio::spawn(async move {
+        self.tells = Some(tokio::spawn(async move {
             if let Some(mut input) = input {
                 let _ = input.write_all(format!("{TAKEN}\n").as_bytes()).await;
                 // Open until it has ended: closed, it would say that nobody is there any more.
-                let ended = timeout(ENDS, child.wait()).await;
+                let ended = timeout(HEARS, child.wait()).await;
                 return matches!(ended, Ok(Ok(code)) if code.success());
             }
             false
-        });
-        self.tells = Some(Tells {
-            has_heard,
-            is_enough,
-        });
+        }));
     }
 
     fn waits(&mut self, is_wanted: bool) {
@@ -418,7 +425,17 @@ impl Waker {
             self.starts = Instant::now();
             self.pause = AGAIN;
         }
+        // A turn that bark did not start, also when nothing waited: it may come in the minute after a line that failed.
+        if !is_wanted {
+            self.gave_up = false;
+            self.tries = Tries::default();
+        }
         self.is_wanted = is_wanted;
+        // The plugin has taken that line, and does not say so. It may have become a turn, so it counts as one. When it has
+        // crossed with the word to stop, that comes first.
+        if is_wanted && self.waits.as_ref().is_some_and(|it| it.mail.is_some()) {
+            self.tries.unanswered(Instant::now());
+        }
         // Without an answer to its line the next one gets that mail again.
         let is_stale = |it: &mut Waiting| !is_wanted || it.mail.is_some();
         if let Some(waiting) = self.waits.take_if(is_stale) {
@@ -433,26 +450,21 @@ impl Waker {
         // Until the node has heard, also when the session has it: else the next one that waits gets the same mail at once.
         self.tries.unanswered(Instant::now());
         match is_taken {
-            true => self.tells(waiting, false),
+            true => self.tells(waiting),
             false => self.lets_go(waiting),
         }
     }
 
     /// The next thing for the plugin. Something else may come first and this is dropped: then nothing is lost.
-    async fn next(&mut self) -> io::Result<Woken> {
+    async fn next(&mut self) -> Woken {
         loop {
             // Whatever has ended meanwhile.
             while self.ending.try_join_next().is_some() {}
             if let Some(tells) = &mut self.tells {
-                let has_heard = (&mut tells.has_heard).await.unwrap_or(false);
-                let is_enough = tells.is_enough;
+                let has_heard = tells.await.unwrap_or(false);
                 self.tells = None;
-                match (has_heard, is_enough) {
-                    (true, true) => self.tries.told(),
-                    (true, false) => self.tries.is_over(),
-                    // It stays enough, and the next one says so to the node.
-                    (false, true) => self.starts = Instant::now() + AT_MOST,
-                    (false, false) => {}
+                if has_heard {
+                    self.tries.is_over();
                 }
             }
             let Some(waiting) = &mut self.waits else {
@@ -460,7 +472,10 @@ impl Waker {
                     pending::<()>().await;
                 }
                 sleep_until(self.starts.into()).await;
-                self.waits = Some(self.start()?);
+                match self.start() {
+                    Ok(waiting) => self.waits = Some(waiting),
+                    Err(_) => self.pauses(),
+                }
                 continue;
             };
             if waiting.mail.is_some() {
@@ -468,14 +483,14 @@ impl Waker {
             }
             if waiting.held.is_none() {
                 let Ok(Some(line)) = waiting.lines.next_line().await else {
-                    let code = waiting.child.wait().await?.code();
+                    let ended = waiting.child.wait().await;
+                    let code = ended.ok().and_then(|it| it.code());
                     self.waits = None;
                     if code == Some(WAKE_OFF.into()) {
                         self.is_wanted = false;
-                        return Ok(Woken::Off);
+                        return Woken::Off;
                     }
-                    self.starts = Instant::now() + self.pause;
-                    self.pause = (self.pause * 2).min(AT_MOST);
+                    self.pauses();
                     continue;
                 };
                 self.pause = AGAIN;
@@ -491,8 +506,9 @@ impl Waker {
                     }
                 }
                 Try::Enough => {
+                    self.gave_up = true;
                     if let Some(waiting) = self.waits.take() {
-                        self.tells(waiting, true);
+                        self.lets_go(waiting);
                     }
                 }
                 Try::Now | Try::Nothing => {
@@ -503,7 +519,7 @@ impl Waker {
                     waiting.mail = Some(self.mails);
                     // The plugin says anew when it wants to hear of more.
                     self.is_wanted = false;
-                    return Ok(Woken::Mail(self.mails, line));
+                    return Woken::Mail(self.mails, line);
                 }
             }
         }
@@ -514,7 +530,7 @@ impl Waker {
             self.lets_go(waiting);
         }
         if let Some(tells) = self.tells.take() {
-            let _ = tells.has_heard.await;
+            let _ = timeout(LAST_WORD, tells).await;
         }
         while self.ending.join_next().await.is_some() {}
     }
