@@ -59,7 +59,8 @@ wait.
   Codex a new conversation in the same window gets a mailbox of its own. No Codex session gets a mailbox from before this update by itself,
   because nothing says whose it was: `rename` to its name takes it over, with its mail. For programs that do not name their
   conversation, the next session of the same program gets the mailbox, as before. A mailbox that was closed before this update
-  can be taken over from five minutes after the node has started: until then its session may still come back
+  can be taken over from five minutes after the node has started. Until then its session may still come back, and `rename` says
+  that trying again later helps
 - **A window keeps its mailbox when its agent program starts bark's server again**, also one with a chosen name
 - **An empty mailbox closes a minute after its session has ended**, and its name is free again. `who` shows only sessions that run,
   and closed ones for which something still waits. Whoever goes on with the conversation gets the mailbox back. A message to a
