@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use bark_node::{
     Client, ClientError, Folders, MachineName, MessageId, Outcome, Reply, Request, Sent,
-    SessionAddress, Step,
+    SessionAddress, SessionName, Step,
 };
 use tokio::time::{sleep, timeout};
+
+use super::ASIDE;
 
 /// Another machine usually has a message after some milliseconds.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -28,7 +30,6 @@ pub async fn settle(
     to: &[(SessionAddress, MessageId)],
     outcomes: &mut [Outcome],
 ) -> Absent {
-    let mut absent = Absent::default();
     let here = to.iter().filter(|(name, _)| name.machine.is_none());
     let here: Vec<_> = here.map(|(_, id)| *id).collect();
     let open: Vec<_> = to
@@ -37,22 +38,37 @@ pub async fn settle(
         .filter_map(|((name, _), outcome)| Some((name.machine.as_ref()?, outcome)))
         .filter(|(_, outcome)| is_open(outcome))
         .collect();
-    if !here.is_empty()
-        && let Ok(Ok(Reply::Ended { messages, .. })) = timeout(PATIENCE, ended(folders, here)).await
-    {
-        absent.closed.extend(messages);
+    let closed = async {
+        match here.is_empty() {
+            true => Vec::new(),
+            false => ended(folders, here).await.1,
+        }
+    };
+    let mut machines = HashSet::new();
+    let watched = async {
+        if !open.is_empty() {
+            let _ = timeout(PATIENCE, watch(folders, open, &mut machines)).await;
+        }
+    };
+    // Both at once: a node that is slow holds up the answer only once.
+    let (closed, ()) = tokio::join!(closed, watched);
+    Absent {
+        machines,
+        closed: closed.into_iter().collect(),
     }
-    if !open.is_empty() {
-        let _ = timeout(PATIENCE, watch(folders, open, &mut absent)).await;
-    }
-    absent
 }
 
-/// Which sessions have ended, and which of these messages wait for one of them. An older node does not know the
-/// question. Over a connection of its own, as below.
-pub async fn ended(folders: &Folders, sent: Vec<MessageId>) -> Result<Reply, ClientError> {
-    let mut node = Client::connect(folders).await?;
-    node.ask(&Request::Ended(sent)).await
+/// Which sessions have ended, and which of these messages wait for one of them. None from a node that is too old to
+/// say it, or that does not say it soon. Over a connection of its own, as below.
+pub async fn ended(folders: &Folders, sent: Vec<MessageId>) -> (Vec<SessionName>, Vec<MessageId>) {
+    let asked = async {
+        let mut node = Client::connect(folders).await?;
+        node.ask(&Request::Ended(sent)).await
+    };
+    match timeout(ASIDE, asked).await {
+        Ok(Ok(Reply::Ended { sessions, messages })) => (sessions, messages),
+        _ => Default::default(),
+    }
 }
 
 fn is_open(outcome: &Outcome) -> bool {
@@ -63,7 +79,7 @@ fn is_open(outcome: &Outcome) -> bool {
 async fn watch(
     folders: &Folders,
     mut open: Vec<(&MachineName, &mut Outcome)>,
-    absent: &mut Absent,
+    away: &mut HashSet<MachineName>,
 ) -> Result<(), ClientError> {
     let mut node = Client::connect(folders).await?;
     let Reply::Status(status) = node.ask(&Request::Status).await? else {
@@ -71,7 +87,7 @@ async fn watch(
     };
     let machines = status.machines.into_iter();
     let machines = machines.filter(|it| !it.is_connected);
-    absent.machines.extend(machines.map(|it| it.label));
+    away.extend(machines.map(|it| it.label));
     let mut pause = Duration::from_millis(10);
     loop {
         for (_, outcome) in &mut open {
@@ -86,7 +102,7 @@ async fn watch(
             }
         }
         // One that is away is asked about once: that may have taken it just before.
-        open.retain(|(machine, outcome)| is_open(outcome) && !absent.machines.contains(*machine));
+        open.retain(|(machine, outcome)| is_open(outcome) && !away.contains(*machine));
         if open.is_empty() {
             return Ok(());
         }

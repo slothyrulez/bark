@@ -291,13 +291,13 @@ impl Server {
             Ok(Reply::Who { name, others }) => (name, others),
             other => return Err(unexpected(other)),
         };
-        let mut closed = Vec::new();
-        if others.iter().any(|(_, is)| *is == Presence::Away)
-            && let Ok(Reply::Ended { sessions, .. }) = ended(&self.folders, Vec::new()).await
-        {
-            closed = sessions;
-        }
-        let unwoken = unwoken(&self.folders).await;
+        let closed = async {
+            match others.iter().any(|(_, is)| *is == Presence::Away) {
+                true => ended(&self.folders, Vec::new()).await.0,
+                false => Vec::new(),
+            }
+        };
+        let (closed, unwoken) = tokio::join!(closed, unwoken(&self.folders));
         let elsewhere = match self.ask(&Request::Elsewhere, context).await {
             Ok(Reply::Elsewhere(machines)) => elsewhere(&machines),
             other => {
@@ -408,16 +408,21 @@ impl Server {
                 answered,
                 too_deep,
             }) => {
-                let away = self.settled(&to, &mut outcomes, context).await;
                 // What wakes nobody has words of its own.
                 let wakes = !send.no_hurry && !too_deep;
                 let arrived_here = |((name, _), copy): (&(SessionAddress, _), &Outcome)| {
                     name.machine.is_none() && copy.state == Sent::Delivered
                 };
-                let unwoken = match wakes && to.iter().zip(&outcomes).any(arrived_here) {
-                    true => unwoken(&self.folders).await,
-                    false => HashMap::new(),
+                let asks = wakes && to.iter().zip(&outcomes).any(arrived_here);
+                let unwoken = async {
+                    match asks {
+                        true => unwoken(&self.folders).await,
+                        false => HashMap::new(),
+                    }
                 };
+                // Both at once: a node that is slow holds up the answer only once.
+                let settled = self.settled(&to, &mut outcomes, context);
+                let (away, unwoken) = tokio::join!(settled, unwoken);
                 sent(
                     &to,
                     &outcomes,
