@@ -13,6 +13,11 @@ use tempfile::TempDir;
 const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-pi");
 /// The text that it writes, but for the path of bark.
 const SCRIPT: &str = include_str!("../src/bark.js");
+/// What an older bark wrote.
+const OLDER: [&str; 2] = [
+    include_str!("../src/bark-1.js"),
+    include_str!("../src/bark-2.js"),
+];
 
 /// `pi mcp remove`, as pi 1.11.0 does it: it takes the entry out of `mcp.json` in pi's folder, keeps the rest in its
 /// order, and writes through a link. It refuses a file that is not JSON, and an entry that is not there. It notes
@@ -374,6 +379,29 @@ fn it_writes_the_file_and_takes_it_out_again() {
     home.ends(&["--remove"], 0, NOT);
     // Without an entry there is nothing to ask pi for.
     assert_eq!((home.calls(), home.served()), (String::new(), None));
+}
+
+/// A bark that did not know its own older file would take it for somebody else's, and leave it there for good.
+#[test]
+fn an_older_text_of_bark_is_replaced_or_taken_out() {
+    for older in OLDER {
+        let of = |bark: &str| older.replace("/the/path/of/bark", bark);
+        let home = Home::new();
+        assert_ne!(of(&home.bark()), home.own());
+        fs::create_dir_all(home.path(".pi/agent/extensions")).unwrap();
+        let writes = || fs::write(home.file(), of(&home.bark())).unwrap();
+        writes();
+        let shown = home.shows();
+        assert!(shown.contains("has an older text"), "{shown}");
+        assert_eq!(home.written(), Some(of(&home.bark())));
+        let said = home.works(&["--write"]);
+        assert!(said.contains("had an older text"), "{said}");
+        assert_eq!(home.written(), Some(home.own()));
+
+        writes();
+        assert_eq!(home.works(&["--remove"]), home.gone(""));
+        assert_eq!(home.written(), None);
+    }
 }
 
 /// Also where pi has not started yet and made nothing.

@@ -14,9 +14,12 @@ const PI: &str = r#"
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import load from "./bark.mjs";
 const does = {}, registered = [], sent = [];
+let tools = [], active = [];
 let idle = true, breaks = false;
 load({
   on: (event, it) => { if (does[event]) throw new Error(event); does[event] = it; },
+  getAllTools: () => tools,
+  getActiveTools: () => active,
   registerMcpServer: (name, server) => registered.push([name, server]),
   sendMessage: (message, options) => {
     if (breaks) throw new Error("breaks");
@@ -482,6 +485,103 @@ await logged("start", "end");
 is("session_shutdown", ctx);
 "#;
     Pi::with(deaf).runs(does, "");
+}
+
+/// pi shows the model a server's tools, but not what the server says about them.
+#[test]
+fn the_prompt_has_what_the_server_says_about_its_tools() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+const begins = () => {
+  const systemPromptOptions = { sections: { other: "stays" } };
+  same(does.before_agent_start({ systemPromptOptions }, session("an-id", "tui")) ?? "nothing", "nothing");
+  return systemPromptOptions;
+};
+// As pi reads it, which is after the last extension had its say.
+const written = (its) => ({ ...its.sections });
+const of = (server, instructions) => ({ name: `mcp__${server}__inbox`, namespace: { name: `mcp__${server}`, instructions } });
+// The server is there only after bark's file was asked, as before the first turn.
+const its = begins();
+same(written(its), { other: "stays" });
+tools = [{ name: "read" }, of("docs", "Of docs."), of("bark", "The rule.")];
+active = ["read", "mcp__docs__inbox"];
+same(written(its), { other: "stays" });
+active.push("mcp__bark__inbox");
+same(written(its), { other: "stays", bark: "The rule." });
+// Again, or from a second copy of the file: still one.
+does.before_agent_start({ systemPromptOptions: its });
+same(written(its), { other: "stays", bark: "The rule." });
+tools = [of("bark")];
+same(written(begins()), { other: "stays" });
+// Whatever is wrong with pi, the turn goes on.
+tools = undefined;
+same(written(begins()), { other: "stays" });
+"#;
+    Pi::new().runs(does, "");
+}
+
+/// Such as a node that ends each time just then. bark then says the same line again, and each is a turn on somebody's
+/// account.
+#[test]
+fn a_word_that_is_lost_each_time_costs_three_turns_and_no_more() {
+    if !has_node() {
+        return;
+    }
+    let loses = r#"#!/bin/sh
+echo start >> "$LOG"
+case "$*" in *--gave-up*) echo "gave up" >> "$LOG" ;; *) echo 'bark: a line' ;; esac
+while read -r word; do :; done
+echo end >> "$LOG"
+[ -e "$LOG.hears" ]
+"#;
+    let does = r#"
+const ctx = session("an-id", "tui");
+const hears = `${process.env.LOG}.hears`;
+let turns = 0, begun = 0;
+const costs = async () => {
+  turns += 1;
+  await until(`turn ${turns}`, () => sent.length === turns);
+  // Not one straight after the other.
+  if (Date.now() - begun < 390) throw new Error(`turn ${turns} came at once`);
+  await is("agent_start", ctx);
+  await until("the end", () => log().filter((it) => it === "end").length === turns);
+  await pause(100);
+  begun = Date.now();
+  idle = true;
+  await is("agent_settled", ctx);
+};
+// From then on it only says so, whenever the window is idle.
+const gave_up = () => log().filter((it) => it === "gave up").length;
+const is_over = async () => {
+  await until("the word", () => gave_up() === 1);
+  await pause(1_000);
+  await turn(ctx);
+  await until("the word again", () => gave_up() === 2);
+  await pause(1_000);
+  same([sent.length, gave_up()], [turns, 2]);
+};
+is("session_start", ctx);
+await costs();
+await costs();
+// A word that comes sets the count back, and nothing holds up the next line.
+writeFileSync(hears, "");
+await costs();
+begun = 0;
+rmSync(hears);
+await costs();
+await costs();
+await costs();
+await is_over();
+// Another session begins anew.
+is("session_shutdown", ctx);
+is("session_start", ctx);
+await until("a turn", () => sent.length === turns + 1);
+is("session_shutdown", ctx);
+same(gave_up(), 2);
+"#;
+    Pi::with(loses).runs(does, "");
 }
 
 /// pi may need a moment between the start of the session and the prompt that it was started with. So nobody waits

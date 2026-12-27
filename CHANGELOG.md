@@ -8,6 +8,15 @@ wait.
 
 ## Not released yet
 
+- **`bark setup` puts bark into OpenCode,** as a plugin of two files. Each session has a mailbox of its own now, and gets it back when you
+  go on with it. Before, all sessions in one folder shared one. Setup takes out the server that these pages told you to add, and keeps
+  the file from before.
+- **bark wakes an idle session of OpenCode** that a window shows, when mail comes for it. Each time is a turn on your account.
+  `bark-opencode setup --write --no-wake` turns that off, also before you add bark.
+- **In pi, the model reads what bark says about its tools**, as in Claude Code and Codex. pi shows it only the tools of a server. Run
+  `bark setup pi --write` once more, and `/reload` in open windows
+- **bark says that nothing wakes a window of pi when it has given up on that**, after three turns for the same mail
+
 ## 0.3.0 — 2026-12-28
 
 **The link between machines changes.** To update from 0.2.0, on all paired machines, one right after the other:
@@ -59,7 +68,8 @@ wait.
   Codex a new conversation in the same window gets a mailbox of its own. No Codex session gets a mailbox from before this update by itself,
   because nothing says whose it was: `rename` to its name takes it over, with its mail. For programs that do not name their
   conversation, the next session of the same program gets the mailbox, as before. A mailbox that was closed before this update
-  can be taken over from five minutes after the node has started: until then its session may still come back
+  can be taken over from five minutes after the node has started. Until then its session may still come back, and `rename` says
+  that trying again later helps
 - **A window keeps its mailbox when its agent program starts bark's server again**, also one with a chosen name
 - **An empty mailbox closes a minute after its session has ended**, and its name is free again. `who` shows only sessions that run,
   and closed ones for which something still waits. Whoever goes on with the conversation gets the mailbox back. A message to a
@@ -85,7 +95,8 @@ wait.
   start on. If you wrote bark into pi's `mcp.json`, setup has pi take that entry out: it would come before the file. It comes with
   the installer and `make install`
 - **bark wakes an idle window of pi**, as a session of Codex. `bark setup pi --write` turns that on, and each time is a turn on your
-  account: the plan says so. `bark-pi setup --write --no-wake` turns it off at once, and it stays off when setup runs again
+  account: the plan says so. `bark-pi setup --write --no-wake` turns it off at once, and it stays off when setup runs again. The
+  same mail starts three turns in a row at most, when something keeps bark from hearing that pi has it
 - **`bark status` says which agent program each mailbox has**: `web (Codex): running`, and `agent` in `--json`, there in bark's word,
   `codex`. The session says it a moment after it has its mailbox, from the name that Claude Code, Codex, Antigravity or pi gives
   itself when it starts bark's server, and nothing is shown until then. A mailbox keeps it when its session is gone. A session of

@@ -2563,7 +2563,6 @@ async fn a_session_from_before_the_system_started_again_has_ended() {
     let root = tempfile::tempdir().unwrap();
     let folders = folders(&root);
     let node = start(&folders);
-    drop(node.session("/src/web").await);
     node.stop();
 
     // As an older bark wrote it, which did not say which start it was. This is a process that runs, and
@@ -3880,9 +3879,19 @@ async fn the_mailbox_of_a_session_that_closed_before_the_update_can_be_taken_ove
     let mut new = node.client().await;
     assert_eq!(resume(&mut new, "/src/web", "1").await.as_str(), "web-3");
     let takes = |name: &str| Request::Rename(name.parse().unwrap());
+    let mut elsewhere = node.client().await;
+    assert_eq!(enter(&mut elsewhere, "/src/db", None).await.as_str(), "db");
     let early = new.ask(&takes("web")).await.unwrap();
+    let of_one_that_is_back = new.ask(&takes("web-2")).await.unwrap();
+    let from_elsewhere = elsewhere.ask(&takes("web")).await.unwrap();
     if started.elapsed() < unknown {
-        assert_eq!(early, Reply::Renamed(Renamed::Taken));
+        // Only here does it help to wait.
+        let Reply::Rejected(why) = early else {
+            panic!("{early:?}");
+        };
+        assert!(why.contains("try again in some minutes"), "{why}");
+        assert_eq!(of_one_that_is_back, Reply::Renamed(Renamed::Taken));
+        assert_eq!(from_elsewhere, Reply::Renamed(Renamed::Taken));
         assert_eq!(texts(&inbox(&mut new).await), [""; 0]);
     }
     tokio::time::sleep((unknown + SOON).saturating_sub(started.elapsed())).await;
@@ -4509,6 +4518,47 @@ async fn one_that_only_says_that_it_runs_is_told_nothing() {
     let itself = std::process::id().cast_signed();
     let other = Request::Runs { session: itself };
     let said = node.client().await.ask(&other).await.unwrap();
+    assert!(matches!(said, Reply::Failed(_)), "{said:?}");
+}
+
+fn gives_up(mut one: Client, session: i32) -> Claim {
+    tokio::spawn(async move { one.ask(&Request::GaveUp { session }).await.unwrap() })
+}
+
+/// What waited like a hook says so of the session that started it, and is told of no mail.
+#[tokio::test]
+async fn one_that_gave_up_says_so_until_another_one_waits() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let itself = std::process::id().cast_signed();
+    let said = in_time(gives_up(node.client().await, itself))
+        .await
+        .unwrap();
+    assert!(
+        matches!(said, Reply::Failed(_)),
+        "not its session: {said:?}"
+    );
+    let _web = node.session("/src/web").await;
+    send(&mut api, "web", "1", None).await;
+    let gave_up = gives_up(node.client().await, session());
+    let until = Instant::now() + DEADLINE;
+    while unwoken(&node).await != [("web".to_owned(), Unwoken::Extension)] {
+        assert!(Instant::now() < until, "nobody hears it");
+    }
+    assert!(!gave_up.is_finished());
+    let (_hook, heard) = holds(&node).await;
+    assert_eq!(heard, mail(&[("api", 1)]));
+    assert_eq!(in_time(gave_up).await.unwrap(), Reply::Noted);
+    assert_eq!(unwoken(&node).await, []);
+}
+
+#[tokio::test]
+async fn one_that_gave_up_before_its_session_has_a_mailbox_hears_so() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let gave_up = Request::GaveUp { session: session() };
+    let said = in_time(node.client().await.ask(&gave_up)).await.unwrap();
     assert!(matches!(said, Reply::Failed(_)), "{said:?}");
 }
 

@@ -532,6 +532,7 @@ impl Node {
                     Request::NothingWakes(why) if !self.sessions.contains_key(&peer.number) => {
                         return self.nothing_wakes(peer, why, reply);
                     }
+                    Request::GaveUp { session } => return self.gave_up(peer, session, reply),
                     Request::Test(name) => return self.test(name, reply).await,
                     Request::Invite(label) => return self.invite(peer, label, reply),
                     Request::Invited => {
@@ -693,10 +694,35 @@ impl Node {
             let _ = reply.send(Reply::Noted);
             return;
         }
+        self.claims_for(session, why, peer.number, reply);
+    }
+
+    /// What waited for the mail of this session says that it does not any more.
+    fn gave_up(&mut self, peer: Peer, session: i32, reply: oneshot::Sender<Reply>) {
+        let process = peer.pid.and_then(|pid| Process::above(session, pid));
+        let Some(process) = process else {
+            let _ = reply.send(Reply::Failed(NOT_ITS_SESSION.into()));
+            return;
+        };
+        self.reported(process, false);
+        let Some(session) = self.newest(process) else {
+            let _ = reply.send(Reply::Failed(NO_SESSION_OF_ITS_OWN.into()));
+            return;
+        };
+        self.claims_for(session, Unwoken::Extension, peer.number, reply);
+    }
+
+    fn claims_for(
+        &mut self,
+        session: u64,
+        why: Unwoken,
+        number: u64,
+        reply: oneshot::Sender<Reply>,
+    ) {
         let claim = Claim {
             since: (self.hook_clock)(),
             waiting: Waiting {
-                number: peer.number,
+                number,
                 conversation: None,
                 reply,
                 // It is told of no mail.
@@ -871,24 +897,38 @@ impl Node {
     async fn rename(
         &mut self,
         from: &SessionName,
-        to: SessionName,
+        to: &SessionName,
         own: Option<Holder>,
     ) -> Result<Renamed, StoreError> {
-        let mut renamed = self.store.rename(from, &to).await?;
+        let mut renamed = self.store.rename(from, to).await?;
         if renamed == Renamed::Taken {
-            let is_free = match self.last_in(&to).await? {
+            let is_free = match self.last_in(to).await? {
                 Some(its) => !is_held(&its, own),
                 // An older bark did not write down who it was.
                 None => self.closing.has_ended(None),
             };
             if is_free {
-                renamed = self.store.take_over(from, &to).await?;
+                renamed = self.store.take_over(from, to).await?;
             }
         }
         if renamed == Renamed::Done {
-            self.moved(from, &to).await;
+            self.moved(from, to).await;
         }
         Ok(renamed)
+    }
+
+    /// Whether `from` could take over the mailbox `to`, if it were longer ago that the node started.
+    async fn may_be_free_soon(
+        &self,
+        from: &SessionName,
+        to: &SessionName,
+    ) -> Result<bool, StoreError> {
+        if self.closing.has_ended(None) {
+            return Ok(false);
+        }
+        let mut absent = self.absent().await?.into_iter();
+        let is_of_nobody_known = absent.any(|(name, holder)| name == *to && holder.is_none());
+        Ok(is_of_nobody_known && self.store.are_side_by_side(from, to).await?)
     }
 
     async fn moved(&mut self, from: &SessionName, to: &SessionName) {
@@ -1364,6 +1404,7 @@ impl Node {
             | Request::NothingWakes(_)
             | Request::Unread { .. }
             | Request::Runs { .. }
+            | Request::GaveUp { .. }
             | Request::Titled { .. }
             | Request::IsBack
             | Request::Status
@@ -1462,7 +1503,16 @@ impl Node {
                     return Ok(Reply::Rejected(reason));
                 }
                 let own = self.sessions.get(&number).and_then(|its| its.holder);
-                Ok(Reply::Renamed(self.rename(&name, to, own).await?))
+                let renamed = self.rename(&name, &to, own).await?;
+                if renamed == Renamed::Taken && self.may_be_free_soon(&name, &to).await? {
+                    let reason = format!(
+                        "nobody knows yet whether the session that had {to} still runs, because an older bark \
+                         did not write down whose it was. If that is not back soon, the name is free: try again \
+                         in some minutes"
+                    );
+                    return Ok(Reply::Rejected(reason));
+                }
+                Ok(Reply::Renamed(renamed))
             }
             Request::Send {
                 to,
@@ -2618,7 +2668,10 @@ async fn serve(stream: UnixStream, number: u64, node: mpsc::Sender<Event>) {
                 let (reply, answer) = oneshot::channel();
                 let waits = matches!(
                     request,
-                    Request::Wait { .. } | Request::WaitForMail | Request::NothingWakes(_)
+                    Request::Wait { .. }
+                        | Request::WaitForMail
+                        | Request::NothingWakes(_)
+                        | Request::GaveUp { .. }
                 ) || request.pairs();
                 // A broadcast is not sent for whoever has left.
                 let may_leave = waits || matches!(request, Request::ToAll { .. });

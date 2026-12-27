@@ -1189,6 +1189,93 @@ fn what_the_extension_for_pi_says_is_shown_in_full() {
     holds(&user.report(), &format!("== bark-pi\n\n{said}"));
 }
 
+/// The same for OpenCode.
+#[test]
+fn what_the_extension_for_opencode_says_is_shown_in_full() {
+    let user = User::with(&["opencode"]);
+    let report = user.report();
+    has(&report, "bark-opencode, agent program: not found");
+    assert!(!report.contains("== bark-opencode"), "{report}");
+
+    process::write_program(
+        &user.path("bin/opencode"),
+        "#!/bin/sh\necho opencode v2.6.7\n",
+    );
+    let folder = user.path("zebra-home/.config/opencode");
+    fs::create_dir_all(folder.join("plugins/bark")).unwrap();
+    let bark = user.bark();
+    let link = user.path("zebra-home/bark");
+    std::os::unix::fs::symlink(&bark, &link).unwrap();
+    let script = |bark: &str| {
+        include_str!("../../../extensions/bark-opencode/src/server.js")
+            .replace("/the/path/of/bark", bark)
+    };
+    let window = include_str!("../../../extensions/bark-opencode/src/tui.js").to_owned();
+    let server = |command: &str, off: bool| {
+        let entry = json!({"command": [command, "mcp"], "disabled": off, "environment": {"TOKEN": "zebra"}});
+        json!({"mcp": {"servers": {"bark": entry}}}).to_string()
+    };
+    let (this, link) = (bark.to_str().unwrap(), link.to_str().unwrap());
+    for (service, service_stands, windows, windows_stand, servers, server_stands) in [
+        (
+            script(this),
+            "starts this bark",
+            window.clone(),
+            "is there",
+            "{}".to_owned(),
+            "none",
+        ),
+        (
+            script(link),
+            "starts this bark, by another path",
+            "zebra".into(),
+            "another file has the name",
+            server(this, false),
+            "starts this bark",
+        ),
+        (
+            script("/home/zebra/bark"),
+            "starts another bark than this one",
+            window.clone(),
+            "is there",
+            server(this, true),
+            "starts this bark, turned off",
+        ),
+        (
+            script(this),
+            "starts this bark, turned off in the settings",
+            window.clone(),
+            "is there",
+            r#"{"plugins": ["-bark"], "mcp": {"bark": 7}}"#.into(),
+            "another server has the name",
+        ),
+        (
+            script(this),
+            "starts this bark, and the settings may turn it off",
+            window.clone(),
+            "is there",
+            "zebra".into(),
+            "not understood",
+        ),
+    ] {
+        fs::write(folder.join("plugins/bark/server.js"), service).unwrap();
+        fs::write(folder.join("plugins/bark/tui.js"), windows).unwrap();
+        fs::write(folder.join("opencode.json"), servers).unwrap();
+        let report = user.report();
+        has(&report, "bark-opencode, agent program: 2.6.7");
+        holds(
+            &report,
+            &format!(
+                "== bark-opencode\n\nFile for the service: {service_stands}\nFile for the windows: {windows_stand}\n\
+                Server in the settings: {server_stands}\nWaking: off\n\n== "
+            ),
+        );
+    }
+    fs::remove_dir_all(folder.join("plugins")).unwrap();
+    let report = user.report();
+    holds(&report, "\nFile for the windows: missing\n");
+}
+
 /// On a Mac, bark is started through a link, and its extensions lie next to the real file. bark is named by the
 /// link there, and on Linux by the real file: so only a Mac shows whether it looks in both places.
 #[test]

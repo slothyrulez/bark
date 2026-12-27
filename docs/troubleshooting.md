@@ -29,6 +29,13 @@ The mark goes away by itself as soon as a hook reports.
 waking is on again and the window waits: after `/reload`, or when its next turn has ended. bark also says it when that something
 has not reported for a minute, for example because `bark-pi` is not there any more: `bark setup pi` says what is missing.
 
+And it says so when it has given up: three times in a row it woke the window, and the node did not hear that pi had the line. Each time
+would cost a turn. `/new` or `/reload` begins anew. The log of the node, which `bark status` names, may say what is wrong.
+
+**In OpenCode**, bark's plugin there wakes the session that a window shows. bark says this at once of a session that no window shows, and of all
+of them when you turned waking off with `bark-opencode setup --write --no-wake`. The mark goes away when a window shows the session, or
+when waking is on again and the next turn has ended.
+
 **In any other agent program**, the extension for it wakes a session. bark says this when there is no extension, when it does
 not wake sessions, or when you turned that off: as soon as the session has called a tool of bark for the first time.
 
@@ -40,6 +47,8 @@ Where bark is not certain, it says only `running`:
   the node before. That is so for each session that was open when the node started again, as after an update, and for one that
   started the node itself. A session that you start afterwards is marked if nothing wakes it
 - for a window of pi in which waking was on and was turned off later. After `/new` or `/reload`, bark knows it
+- for a session of OpenCode in which waking was on and was turned off later, or that no window shows any more. One that is idle just
+  then is even said to be woken, until its next turn or message
 - for a session of pi that has bark's server from `mcp.json` and not from bark's file, while waking is on. Nothing wakes it:
   `bark setup pi` says what to do
 - for a session on another machine, in `who` and `send`: look at `bark status` there

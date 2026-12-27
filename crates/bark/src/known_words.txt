@@ -290,6 +290,7 @@ one
 ones
 only
 open
+opencode
 operation
 option
 or
@@ -464,6 +465,7 @@ variable
 version
 virtual
 wait
+waiter
 waiting
 waits
 wakes
@@ -478,6 +480,7 @@ while
 who
 whole
 will
+windows
 with
 without
 woken

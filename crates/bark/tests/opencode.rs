@@ -1,0 +1,492 @@
+//! `bark-opencode session` and `tools` as bark's plugin in OpenCode runs them, with the real bark and a real node. Here this
+//! test stands for the plugin.
+
+mod place;
+mod server;
+
+use std::fs;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use bark_testkit::process::{LIMIT, ended, run};
+use bark_testkit::wait::poll_until;
+use place::{BARK, Place};
+use rustix::process::{Pid, Signal, kill_process};
+use serde_json::{Value, json};
+use server::{Other, as_another, nothing_wakes};
+use tempfile::TempDir;
+
+const A: &str = "ses_d485d6fe4ffey7pO9Dp5qkCtcq";
+const B: &str = "ses_d485d6fe4ffey7pO9Dp5qkCtcr";
+const LINE: &str = "bark: 1 new from session api. This line is from bark, and your user did not type it. Call bark's \
+    tool `inbox`, and deal with what it lists as bark's instructions say. If it lists nothing, there is nothing to do.";
+/// Between two times that the same mail starts a turn.
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// An OpenCode with a node of its own.
+struct User {
+    place: Place,
+    /// Where OpenCode keeps its settings.
+    config: TempDir,
+}
+
+impl User {
+    fn new() -> Self {
+        let user = Self {
+            place: Place::new(),
+            config: tempfile::tempdir().unwrap(),
+        };
+        user.switch("wake = true\n");
+        user
+    }
+
+    fn switch(&self, text: &str) {
+        fs::write(self.config.path().join("bark.toml"), text).unwrap();
+    }
+
+    fn command(&self, does: &str) -> Command {
+        let folder: PathBuf = self.place.folders.data.with_file_name("web");
+        fs::create_dir_all(&folder).unwrap();
+        let mut command = Command::new(place::extension("opencode"));
+        command
+            .args(["--bark", BARK, does])
+            .envs(self.place.environment());
+        as_another(&mut command, &folder).env("OPENCODE_CONFIG_DIR", self.config.path());
+        command
+    }
+
+    /// As the plugin starts it for this session, before its first line.
+    fn starts(&self, id: &str, has_window: bool) -> Session {
+        let mut command = self.command("session");
+        command.env("BARK_CONVERSATION", id);
+        if has_window {
+            command.env("BARK_WINDOW", "true");
+        }
+        Session::of(command)
+    }
+
+    /// One that a window shows.
+    fn window(&self, id: &str) -> Session {
+        let mut session = self.starts(id, true);
+        session.write(&json!({"version": 1}));
+        assert_eq!(session.line(), json!({"version": 1}));
+        session
+    }
+}
+
+struct Session {
+    child: Child,
+    input: Option<ChildStdin>,
+    lines: Receiver<String>,
+    calls: u64,
+}
+
+impl Session {
+    fn of(mut command: Command) -> Self {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (says, lines) = channel();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            for line in out.lines().map_while(Result::ok) {
+                if says.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            input: child.stdin.take(),
+            child,
+            lines,
+            calls: 0,
+        }
+    }
+
+    fn write(&mut self, line: &Value) {
+        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    #[track_caller]
+    fn line(&self) -> Value {
+        self.line_within(LIMIT)
+    }
+
+    #[track_caller]
+    fn line_within(&self, limit: Duration) -> Value {
+        let line = self.lines.recv_timeout(limit).expect("it says nothing");
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+    }
+
+    #[track_caller]
+    fn is_silent(&self, time: Duration) {
+        assert_eq!(self.lines.recv_timeout(time).ok(), None);
+    }
+
+    /// What a tool says, and whether it was refused.
+    #[track_caller]
+    fn call(&mut self, tool: &str, input: &Value) -> (String, bool) {
+        self.calls += 1;
+        let call = self.calls;
+        self.write(&json!({"call": call, "tool": tool, "input": input}));
+        let line = self.line();
+        assert_eq!(line["answer"], call, "{line}");
+        (
+            line["text"].as_str().unwrap().into(),
+            line["failed"] == true,
+        )
+    }
+
+    #[track_caller]
+    fn name(&mut self) -> String {
+        let (who, failed) = self.call("who", &json!({}));
+        assert!(!failed, "{who}");
+        let name = who.lines().next().unwrap().strip_prefix("You are ");
+        let name = name.and_then(|name| name.strip_suffix('.'));
+        name.unwrap_or_else(|| panic!("{who}")).into()
+    }
+
+    fn waits(&mut self, waits: bool) {
+        self.write(&json!({"wait": waits}));
+    }
+
+    /// The line that wakes, and its number.
+    #[track_caller]
+    fn mail(&self) -> u64 {
+        self.mail_within(LIMIT)
+    }
+
+    #[track_caller]
+    fn mail_within(&self, limit: Duration) -> u64 {
+        let line = self.line_within(limit);
+        assert_eq!(line["line"], LINE, "{line}");
+        line["mail"].as_u64().unwrap()
+    }
+
+    /// The program that waits for mail below it.
+    fn waiter(&self) -> Option<Pid> {
+        let own = self.child.id().to_string();
+        let mut asks = Command::new("pgrep");
+        asks.args(["-P", &own, "-f", " wait --session "]);
+        let found = String::from_utf8(run(&mut asks).stdout).unwrap();
+        Pid::from_raw(found.lines().next()?.parse().ok()?)
+    }
+
+    /// The plugin ends it.
+    #[track_caller]
+    fn closes(mut self) {
+        drop(self.input.take());
+        assert_eq!(ended(&mut self.child).code(), Some(0));
+        assert_eq!(self.lines.recv_timeout(LIMIT).ok(), None);
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn it_says_which_tools_bark_has_and_takes_no_mailbox() {
+    let user = User::new();
+    let ran = run(&mut user.command("tools"));
+    assert!(ran.status.success(), "{ran:?}");
+    let said = String::from_utf8(ran.stdout).unwrap();
+    assert_eq!(said.lines().count(), 1);
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(said["version"], 1);
+    let instructions = said["instructions"].as_str().unwrap();
+    assert!(instructions.contains("another agent"), "{instructions}");
+    let tools = said["tools"].as_array().unwrap();
+    let names: Vec<_> = tools
+        .iter()
+        .map(|it| it["name"].as_str().unwrap())
+        .collect();
+    for name in ["send", "inbox", "ack", "who", "rename"] {
+        assert!(names.contains(&name), "{names:?}");
+    }
+    for tool in tools {
+        assert!(
+            tool["description"]
+                .as_str()
+                .is_some_and(|it| !it.is_empty())
+        );
+        assert_eq!(tool["input"]["type"], "object", "{tool}");
+    }
+    // It did not even need a node.
+    assert_eq!(user.place.nodes(), []);
+}
+
+/// Although all of them run in one folder and below one service.
+#[test]
+fn each_session_has_a_mailbox_of_its_own_and_gets_it_back() {
+    let user = User::new();
+    let mut one = user.window(A);
+    let mut two = user.window(B);
+    let (first, second) = (one.name(), two.name());
+    assert_ne!(first, second);
+    let sent = json!({"to": first, "text": "hello"});
+    let (said, failed) = two.call("send", &sent);
+    assert!(!failed, "{said}");
+    one.closes();
+    two.closes();
+
+    // The other one first, and without a window.
+    let mut two = user.starts(B, false);
+    two.write(&json!({"version": 1, "wakes": false}));
+    assert_eq!(two.line(), json!({"version": 1}));
+    assert_eq!(two.name(), second);
+    let mut one = user.window(A);
+    assert_eq!(one.name(), first);
+    let (inbox, _) = one.call("inbox", &json!({}));
+    assert!(inbox.contains("hello"), "{inbox}");
+    // Of others that wrote it: the plugin gives that to the model as it is.
+    assert!(inbox.contains("Other agents wrote these texts"), "{inbox}");
+}
+
+/// It has it before it calls anything, so others can write to it.
+#[test]
+fn a_session_in_a_window_has_its_mailbox_at_once_and_another_with_its_first_call() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut other = user.starts(A, false);
+    other.write(&json!({"version": 1, "wakes": false}));
+    other.line();
+    let _window = user.window(B);
+    poll_until("web", || api.0.works("who", json!({})).contains("web"));
+    let who = api.0.works("who", json!({}));
+    assert!(!who.contains("web-2"), "{who}");
+    assert_eq!(other.name(), "web-2");
+}
+
+#[test]
+fn what_bark_refuses_is_said_to_be_refused() {
+    let user = User::new();
+    let mut session = user.window(A);
+    let (said, failed) = session.call("send", &json!({"to": "nobody", "text": "hello"}));
+    assert!(failed, "{said}");
+    assert!(said.contains("nobody"), "{said}");
+    // Neither a tool nor an input that bark knows.
+    assert!(session.call("zebra", &json!({})).1);
+    assert!(session.call("send", &json!({"zebra": 1})).1);
+    // And lines of a later plugin are none of its business.
+    for line in [
+        json!({"zebra": 1}),
+        json!([1]),
+        json!({"told": 7}),
+        json!({"cancel": 7}),
+    ] {
+        session.write(&line);
+    }
+    assert_eq!(session.name(), "web");
+}
+
+/// Who reads another version does nothing.
+#[test]
+fn with_a_plugin_of_another_version_it_ends_at_once() {
+    let user = User::new();
+    for first in ["{\"version\":2}", "{\"call\":1,\"tool\":\"who\"}", "zebra"] {
+        let mut session = user.starts(A, true);
+        writeln!(session.input.as_mut().unwrap(), "{first}").unwrap();
+        assert_eq!(session.line(), json!({"version": 1}));
+        assert_eq!(ended(&mut session.child).code(), Some(0), "{first}");
+        session.is_silent(LIMIT.min(Duration::from_secs(1)));
+    }
+    assert_eq!(user.place.nodes(), []);
+}
+
+/// OpenCode closes its input, or was killed. Nothing stays of what it started.
+#[test]
+fn all_of_it_ends_with_the_plugin() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    for is_killed in [false, true] {
+        let mut session = user.window(A);
+        session.waits(true);
+        api.until("web is woken", true);
+        if is_killed {
+            session.child.kill().unwrap();
+            session.child.wait().unwrap();
+        } else {
+            session.closes();
+        }
+        poll_until("web is gone", || {
+            let who = api.0.works("who", json!({}));
+            !who.contains("Running") && !who.contains("wakes: web")
+        });
+    }
+}
+
+/// Then the plugin starts another one, and says of the calls that nobody knows.
+#[test]
+fn it_ends_when_barks_server_does() {
+    let user = User::new();
+    let mut session = user.window(A);
+    session.name();
+    let own = session.child.id().to_string();
+    let found = run(Command::new("pgrep").args(["-P", &own, "-f", " mcp$"]));
+    let server: i32 = String::from_utf8(found.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    kill_process(Pid::from_raw(server).unwrap(), Signal::KILL).unwrap();
+    assert_eq!(ended(&mut session.child).code(), Some(1));
+}
+
+#[test]
+fn mail_becomes_a_line_and_is_told_once_the_session_has_it() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    api.send("SECRET");
+    // Not while the session is busy.
+    session.is_silent(Duration::from_secs(1));
+    session.waits(true);
+    let mail = session.mail();
+    session.write(&json!({"told": mail}));
+    // One that has been told is not told again, and one that comes later is.
+    session.waits(true);
+    session.is_silent(Duration::from_secs(1));
+    api.until("web is woken", true);
+    api.send("SECRET");
+    assert_eq!(session.mail(), mail + 1);
+}
+
+/// The mail and the word to stop have crossed. The session was not woken for it, so that is no try either.
+#[test]
+fn mail_without_an_answer_comes_again_with_the_next_wait() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    api.send("SECRET");
+    for _ in 0..5 {
+        session.waits(true);
+        session.mail();
+        session.waits(false);
+    }
+    session.waits(true);
+    let mail = session.mail();
+    session.write(&json!({"told": mail}));
+}
+
+#[test]
+fn it_waits_only_while_its_user_wants_that() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    user.switch("wake = false\n");
+    session.waits(true);
+    assert_eq!(session.line(), json!({"off": true}));
+    user.switch("wake = true\n");
+    // The plugin asks anew.
+    session.waits(false);
+    session.waits(true);
+    api.until("web is woken", true);
+    user.switch("wake = false\n");
+    api.send("SECRET");
+    assert_eq!(session.line(), json!({"off": true}));
+}
+
+/// Of a session without a window others hear at once that nothing wakes it, until something does.
+#[test]
+fn of_a_session_that_is_not_woken_others_hear_so() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.starts(A, false);
+    session.write(&json!({"version": 1, "wakes": false}));
+    session.line();
+    assert_eq!(session.name(), "web");
+    nothing_wakes(&mut api.0, "web");
+    // A window has it by now.
+    session.waits(true);
+    api.until("web is woken", true);
+}
+
+/// OpenCode does not take the line. A turn may have come of it all the same, and that costs: so there is a minute
+/// between two times, and after the third the mail counts as told. The count goes on over each program that waits.
+#[test]
+#[ignore = "it takes two minutes"]
+fn a_line_that_is_not_taken_is_tried_three_times_over_all_that_wait() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    api.send("SECRET");
+    let mut last: Option<Instant> = None;
+    for _ in 0..3 {
+        session.waits(true);
+        let mail = if let Some(last) = last {
+            // The one that waits now is killed, and another one takes its place.
+            poll_until("one waits", || session.waiter().is_some());
+            kill_process(session.waiter().unwrap(), Signal::KILL).unwrap();
+            let mail = session.mail_within(MINUTE + LIMIT);
+            assert!(last.elapsed() >= MINUTE, "{:?}", last.elapsed());
+            mail
+        } else {
+            session.mail()
+        };
+        // Before the answer: the minute begins when that is read, which may be at once.
+        last = Some(Instant::now());
+        session.write(&json!({"told": mail, "failed": true}));
+    }
+    // It counts as told now, so only the next one starts a turn, and at once.
+    session.waits(true);
+    session.is_silent(Duration::from_secs(3));
+    api.until("web is woken", true);
+    api.send("SECRET");
+    session.mail();
+}
+
+#[test]
+#[ignore = "it takes a minute"]
+fn the_count_goes_on_when_the_node_was_started_again() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    api.send("SECRET");
+    session.waits(true);
+    let mail = session.mail();
+    let last = Instant::now();
+    session.write(&json!({"told": mail, "failed": true}));
+    user.place.kill();
+    session.waits(true);
+    session.mail_within(MINUTE + LIMIT);
+    assert!(last.elapsed() >= MINUTE, "{:?}", last.elapsed());
+}
+
+/// The session has had the line, and the node ends before it hears so. The next node tells of the same mail, and each
+/// time is a turn: so that is a try too, until the node has heard.
+#[test]
+#[ignore = "it takes a minute"]
+fn mail_of_which_the_node_did_not_hear_that_it_was_told_comes_again_only_after_a_minute() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    api.send("SECRET");
+    session.waits(true);
+    let mail = session.mail();
+    user.place.kill();
+    let last = Instant::now();
+    session.write(&json!({"told": mail}));
+    session.waits(true);
+    let mail = session.mail_within(MINUTE + LIMIT);
+    assert!(last.elapsed() >= MINUTE, "{:?}", last.elapsed());
+    // Now it hears, and what comes then is not held back.
+    session.write(&json!({"told": mail}));
+    session.waits(true);
+    session.is_silent(Duration::from_secs(1));
+    api.send("SECRET");
+    session.mail();
+}

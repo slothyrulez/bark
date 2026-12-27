@@ -350,7 +350,8 @@ fn in_pi_it_is_so_as_long_as_its_user_has_turned_waking_off() {
     let mut waiter = window.waits().spawn().unwrap();
     listens(&mut api, "web");
     drop(waiter.stdin.take());
-    assert!(process::ended(&mut waiter).success());
+    // It had no word that pi has a line.
+    assert_eq!(process::ended(&mut waiter).code(), Some(1));
     only_runs(&mut api, "web");
     drop(node);
     let node = Timed::start(&place);
@@ -359,6 +360,56 @@ fn in_pi_it_is_so_as_long_as_its_user_has_turned_waking_off() {
     std::thread::sleep(Duration::from_secs(3));
     a_minute_is_over(&node, &mut window.web, "api");
     assert!(sees(&mut api, RUNS));
+}
+
+/// When each word that pi has the line was lost, `bark-pi` wakes the window no more, and says so for as long as it is idle.
+#[test]
+fn in_pi_it_is_so_when_waking_was_given_up() {
+    let place = Place::new();
+    let node = Timed::start(&place);
+    let mut window = Window::new(&place, true);
+    let mut api = without_hooks(&place, "/src/api");
+    assert_eq!(window.web.name(), "web");
+    api.works("send", json!({"to": "web", "text": "hello"}));
+    let gives_up = |window: &Window| window.waits().arg("--gave-up").spawn().unwrap();
+    let mut gave_up = gives_up(&window);
+    nothing_wakes(&mut api, "web");
+    // As where its user turned that off, the session itself is not told: it reads this in a turn, and then it is not so.
+    let who = window.web.works("who", json!({}));
+    assert!(!who.contains("Nothing wakes you"), "{who}");
+    // The next node hears it too.
+    drop(node);
+    let _node = Timed::start(&place);
+    assert_eq!(api.name(), "api");
+    nothing_wakes(&mut api, "web");
+    // In a turn nobody says so.
+    drop(gave_up.stdin.take());
+    let ended = gave_up.wait_with_output().unwrap();
+    assert_eq!(ended.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(ended.stdout).unwrap(),
+        "",
+        "it told of mail"
+    );
+    only_runs(&mut api, "web");
+
+    // Until something waits for the mail again, or waking is turned off. What the session has read wakes nobody.
+    window.web.works("inbox", json!({}));
+    let mut gave_up = gives_up(&window);
+    nothing_wakes(&mut api, "web");
+    let mut waiter = window.waits().spawn().unwrap();
+    listens(&mut api, "web");
+    // `ended` closes the input, which would end it too.
+    let input = gave_up.stdin.take();
+    assert_eq!(process::ended(&mut gave_up).code(), Some(1));
+    drop(input);
+    drop(waiter.stdin.take());
+    process::ended(&mut waiter);
+    let mut gave_up = gives_up(&window);
+    nothing_wakes(&mut api, "web");
+    window.wakes(false);
+    let _input = gave_up.stdin.take();
+    assert_eq!(process::ended(&mut gave_up).code(), Some(3));
 }
 
 /// Then none waits before the first turn has ended. The one that pi's file starts and ends at once is enough, whether
@@ -374,7 +425,7 @@ fn a_pi_that_was_started_with_a_prompt_is_not_said_to_wake_for_nothing() {
         poll_until("web", || sees(&mut api, RUNS));
         api.works("send", json!({"to": "web", "text": "hello"}));
         let ran = process::run(&mut window.waits());
-        assert_eq!(ran.status.code(), Some(if wakes { 0 } else { 3 }));
+        assert_eq!(ran.status.code(), Some(if wakes { 1 } else { 3 }));
         assert_eq!(String::from_utf8(ran.stdout).unwrap(), "");
         node.goes_on(1000);
         std::thread::sleep(Duration::from_secs(1));
@@ -391,4 +442,38 @@ fn a_pi_that_was_started_with_a_prompt_is_not_said_to_wake_for_nothing() {
             process::ended(&mut waiter);
         }
     }
+}
+
+/// A session of OpenCode that begins with a long turn: nothing waits for its mail then, and nobody shall hear that nothing
+/// wakes it. This test is bark's plugin in there.
+#[test]
+fn an_opencode_that_begins_with_a_turn_is_not_said_to_wake_for_nothing() {
+    let place = Place::new();
+    let node = Timed::start(&place);
+    let mut api = without_hooks(&place, "/src/api");
+    assert_eq!(api.name(), "api");
+    let settings = tempfile::tempdir().unwrap();
+    std::fs::write(settings.path().join("bark.toml"), "wake = true\n").unwrap();
+    let folder = place.folders.data.with_file_name("web");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut command = Command::new(extension("opencode"));
+    command.args(["--bark", BARK, "session"]);
+    command.envs(place.environment());
+    as_another(&mut command, &folder)
+        .env("OPENCODE_CONFIG_DIR", settings.path())
+        .env("BARK_CONVERSATION", "ses_d485d6fe4ffey7pO9Dp5qkCtcq")
+        .env("BARK_WINDOW", "true")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+    let mut session = command.spawn().unwrap();
+    let mut plugin = session.stdin.take().unwrap();
+    std::io::Write::write_all(&mut plugin, b"{\"version\":1}\n").unwrap();
+    poll_until("web", || sees(&mut api, RUNS));
+    // It says that by a program of its own, which takes a moment.
+    std::thread::sleep(Duration::from_secs(2));
+    node.goes_on(1000);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(sees(&mut api, RUNS));
+    drop(plugin);
+    assert!(process::ended(&mut session).success());
 }
