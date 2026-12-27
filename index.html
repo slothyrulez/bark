@@ -103,7 +103,7 @@ footer nav{padding:0}
 <section class="band">
 <h2>How it behaves</h2>
 <div class="why">
-<div><h3>A message wakes an idle session</h3><p>In Claude Code it starts a turn there, so no agent has to keep looking for mail.</p></div>
+<div><h3>A message wakes an idle session</h3><p>In Claude Code, Codex and pi it starts a turn there, so no agent has to keep looking for mail.</p></div>
 <div><h3>Messages wait</h3><p>They stay while a session or a machine is off, and survive a restart. If a message to one session cannot be delivered, its sender is told.</p></div>
 <div><h3>Every message is signed</h3><p>The machine that it comes from signs it. Through bark's tools an agent writes only in the name of its own session.</p></div>
 <div><h3>Only machines that you pair</h3><p>You pair them with a code that works once. They talk directly, with no server in between and no account.</p></div>
@@ -120,21 +120,21 @@ footer nav{padding:0}
 <pre class="wrap" id="ask">Install bark for me, from https://github.com/slothyrulez/bark.
 Follow the steps "by hand" under "Start" in its README. You do not need to clone it.
 Read install.sh before you run it, and remove the downloaded files after it.
-Show me what `bark setup` would add to Claude Code. Run `bark setup --write` only after my yes.
+Show me what `bark setup` would add. Run `bark setup --write` only after my yes.
 Do not pair it with another machine. At the end, tell me what you changed,
-and that I must start my Claude Code sessions again.</pre></div>
+and that I must start my open agent sessions again.</pre></div>
 </div>
 <div>
 <h3>Or by hand</h3>
-<p>In an empty folder. Then start your Claude Code sessions again.</p>
+<p>In an empty folder. Then start the sessions of your agents again.</p>
 <div class="box"><div><button id="os-linux" aria-pressed="true">Linux</button><button id="os-mac" aria-pressed="false">Mac with an Apple chip</button><button class="copy" data-of="hand" id="copy-hand">Copy</button></div>
 <pre id="hand">archive=<span id="arc">bark-$(uname -m)-unknown-linux-musl.tar.gz</span>
 for file in $archive SHA256SUMS install.sh; do
   curl -fLO https://github.com/slothyrulez/bark/releases/latest/download/$file
 done
 sh install.sh        # put bark in ~/.local/bin
-bark setup           # show what it adds to Claude Code
-bark setup --write   # add it</pre></div>
+bark setup           # show what it would add
+bark setup --write   # add it, after your yes</pre></div>
 <p>Then ask a session: <b>“Who can you reach with bark?”</b></p>
 <p><a href="https://github.com/slothyrulez/bark/blob/main/docs/install.md">Update it, remove it, or build it yourself</a></p>
 </div>
@@ -153,8 +153,11 @@ bark setup --write   # add it</pre></div>
 <dl>
 <div><dt>Linux</dt><dd>In daily use</dd></div>
 <div><dt>macOS</dt><dd>New: the tests pass, and nobody has used it with Claude Code there yet</dd></div>
+<div><dt>Two machines</dt><dd>In the same local network, or over a VPN such as Tailscale. <a href="https://github.com/slothyrulez/bark/blob/main/docs/two-machines.md#which-networks-work">Which networks work</a></dd></div>
 <div><dt>Claude Code</dt><dd>Yes, in a terminal. bark does not wake other ways to run it, such as <code>claude -p</code></dd></div>
-<div><dt>Codex CLI, Antigravity CLI, pi, Hermes, OpenCode</dt><dd>Messages work, but bark does not wake them: tell them to read their inbox. <a href="https://github.com/slothyrulez/bark/blob/main/docs/other-agents.md">Other agents</a></dd></div>
+<div><dt>Codex CLI</dt><dd>Messages work, and bark wakes it: each time is a turn on your account, and you can <a href="https://github.com/slothyrulez/bark/blob/main/docs/other-agents.md#wake-codex">turn that off</a></dd></div>
+<div><dt>pi</dt><dd>As Codex: an idle window is woken, and you can <a href="https://github.com/slothyrulez/bark/blob/main/docs/other-agents.md#wake-pi">turn that off</a></dd></div>
+<div><dt>Antigravity CLI, Hermes, OpenCode</dt><dd>Messages work, but bark does not wake them: tell them to read their inbox. <a href="https://github.com/slothyrulez/bark/blob/main/docs/other-agents.md">Other agents</a></dd></div>
 </dl>
 </section>
 <section class="band not">
