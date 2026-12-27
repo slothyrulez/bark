@@ -1,4 +1,5 @@
-//! The MCP server of one session. It keeps nothing but a connection to the node.
+//! The MCP server of one session. It keeps nothing but a connection to the node, and how the last messages
+//! of the session began.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,6 +17,7 @@ use crate::{agents, starter};
 
 mod arrival;
 mod look_up;
+mod own;
 mod shown;
 mod tools;
 mod wake;

@@ -41,7 +41,7 @@ pub use words::{CALL_INBOX, WENT_ON, ago, before_now, named_now, unexpected, wen
 // Parts of requests and replies.
 pub use bark_proto::{
     Acked, Address, AgentName, Break, Broadcast, Change, Checked, ContentType, DEPTH_MAX, End,
-    Load, MachineKey, MachineName, Message, MessageId, Notice, Notices, Page, PairingNews,
-    Presence, Queue, Reason, Refusal, Renamed, Sent, SessionAddress, SessionName, Share, Step,
-    Text, Track, Waiting, Why,
+    Load, MachineKey, MachineName, Message, MessageId, NAME_MAX, Notice, Notices, Page,
+    PairingNews, Presence, Queue, Reason, Refusal, Renamed, Sent, SessionAddress, SessionName,
+    Share, Step, Text, Track, Waiting, Why,
 };

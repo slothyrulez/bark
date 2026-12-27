@@ -1,0 +1,184 @@
+# Builds the ready-made bark, for a tag that starts with v, or a branch try-release/**. For a tag it also signs where the files
+# come from. It only hands them over: it publishes nothing. CONTRIBUTING.md says how a release is made.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+    branches: ["try-release/**"]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      # Neither kache nor its settings are there.
+      RUSTC_WRAPPER: ""
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Rust, cargo-about and cargo-auditable
+        run: |
+          mkdir -p ~/.cargo/bin
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v rustup || { echo "no rustup on this image" >&2; exit 1; }
+          # The one in rust-toolchain.toml.
+          rustup toolchain install
+          curl --proto '=https' -fsSL -o /tmp/about.tar.gz \
+            https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-aarch64-apple-darwin.tar.gz
+          echo "45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349  /tmp/about.tar.gz" | shasum -a 256 -c -
+          tar -xzf /tmp/about.tar.gz -C /tmp
+          cp /tmp/cargo-about-0.9.3-aarch64-apple-darwin/cargo-about ~/.cargo/bin/
+          curl --proto '=https' -fsSL -o /tmp/auditable.tar.xz \
+            https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-aarch64-apple-darwin.tar.xz
+          echo "1bbebe331e6e3f97e9dbfdf9394b2604c725b80aafa66c5c991b89478f92f3c7  /tmp/auditable.tar.xz" | shasum -a 256 -c -
+          tar -xJf /tmp/auditable.tar.xz -C /tmp
+          cp /tmp/cargo-auditable-aarch64-apple-darwin/cargo-auditable ~/.cargo/bin/
+      - run: scripts/package.sh aarch64-apple-darwin
+      - name: Install it, as somebody with a new Mac would
+        run: |
+          home=$(mktemp -d)
+          scripts/try-package.sh "$home"
+          bark=$home/.local/bin/bark
+          codesign --verify --verbose=2 "$bark"
+          codesign -dv "$bark" 2>&1 | grep -i signature
+          tar -tvzf dist/bark-aarch64-apple-darwin.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bark-mac
+          path: dist/bark-aarch64-apple-darwin.tar.gz
+          if-no-files-found: error
+          retention-days: 5
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: The tag names the version
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^$/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [ -n "$version" ] || { echo "no version in Cargo.toml" >&2; exit 1; }
+          case $GITHUB_REF in
+          "refs/tags/v$version") ;;
+          refs/tags/*) echo "the tag is $GITHUB_REF_NAME, and bark is $version" >&2; exit 1 ;;
+          esac
+      # No cache: what another run left there would get into the release.
+      - name: Install Rust, zig, cargo-zigbuild, cargo-about and cargo-auditable
+        run: |
+          mkdir -p ~/.cargo/bin
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v rustup || { echo "no rustup on this image" >&2; exit 1; }
+          # The one in rust-toolchain.toml.
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          tools=$(mktemp -d)
+          get() {
+            curl --proto '=https' -fsSL -o "$tools/$1" "$2"
+            echo "$3  $tools/$1" | sha256sum -c -
+            tar -xf "$tools/$1" -C "$tools"
+          }
+          get zig.tar.xz https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz \
+            1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+          get zigbuild.tar.xz \
+            https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.25.0/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz \
+            f9cc0d0a3d055ff276f097bf5fe0c879c674f27f1bd815fced4bdb0937264cb8
+          get about.tar.gz \
+            https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz \
+            3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+          get auditable.tar.xz \
+            https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-x86_64-unknown-linux-musl.tar.xz \
+            6de0005fc0d414551da45d679bca258565d521ff8ee51c9da10ceed6b957a033
+          for tool in cargo-zigbuild cargo-about cargo-auditable; do
+            find "$tools" -type f -name "$tool" -exec cp {} ~/.cargo/bin/ \;
+            [ -x ~/.cargo/bin/"$tool" ]
+          done
+          echo "$tools/zig-x86_64-linux-0.17.0" >> "$GITHUB_PATH"
+      - run: scripts/package.sh x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+        env:
+          CARGO_INCREMENTAL: "0"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bark-linux
+          path: dist/bark-*-unknown-linux-musl.tar.gz
+          if-no-files-found: error
+          retention-days: 5
+  try:
+    needs: linux
+    strategy:
+      matrix:
+        runs-on: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: bark-linux
+          path: dist
+      - name: Install it, as somebody with a new computer would
+        run: |
+          cp scripts/install.sh dist/
+          (cd dist && sha256sum bark-*.tar.gz >SHA256SUMS)
+          scripts/try-package.sh "$(mktemp -d)"
+          tar -tvzf "dist/bark-$(uname -m)-unknown-linux-musl.tar.gz"
+  # All that a release has, also for a branch, so that a tag only adds who signed it.
+  gather:
+    needs: [mac, linux, try]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/install.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: bark-mac
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: bark-linux
+          path: dist
+      - name: Exactly the three archives, install.sh, and the checksums of all four
+        run: |
+          cd dist
+          expected='bark-aarch64-apple-darwin.tar.gz
+          bark-aarch64-unknown-linux-musl.tar.gz
+          bark-x86_64-unknown-linux-musl.tar.gz'
+          [ "$(LC_ALL=C ls -A)" = "$expected" ] || { ls -lA >&2; exit 1; }
+          cp ../scripts/install.sh .
+          sha256sum bark-*.tar.gz install.sh >SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bark-release
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 5
+  # Nothing is compiled here, and nothing of what was built is started: whatever runs in this job could sign.
+  attest:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: gather
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: bark-release
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/*

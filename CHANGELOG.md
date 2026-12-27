@@ -85,8 +85,14 @@ that, so there is no way back to 0.2.0.
 - **`send` says that a delivered message is maybe not seen yet.** It is in the other mailbox. Agents took it for "the other one knows"
 - **`inbox` says what became of a message that the session sent**, with `sent` and its id: whether it waits, was listed, or has
   ended. It wakes nobody. Of a message to another machine, bark does not know whether it was listed, and says so
+- **`inbox` shows with an answer how the question began**, as `your_message`: the first 80 characters of what the session sent.
+  The tools of the session keep them for its last 100 messages, and only in memory
+- **An agent hears that its mailbox may be older than its conversation**, as after `/clear`. It said that it had never sent what
+  somebody answered
 - **An agent hears that the node is older than its tools**, and that `bark restart` helps. Until now it could hear
   that something may have been done, and to try again
+- **You can check where a release comes from.** GitHub builds the archives for Linux too now, and signs from which commit they are.
+  [Install bark](docs/install.md#a-ready-made-bark) says how to check that. `SHA256SUMS` has a line for `install.sh`
 - **`bark restart` stops the node and starts the installed one**, after an update or a change of the configuration. It says which
   version runs then, and whether the link is open. It also restarts the service, and hands a node that a session started over to it
 - **`inbox` shows the exact time of each message** as `sent_at`, next to "5 h ago", and says that the news of a pairing needs no
@@ -161,7 +167,8 @@ that, so there is no way back to 0.2.0.
   refuses at once what `--write` refused only after you had read the plan: a server `bark` of another bark with variables in
   its `env`
 - **`bark join` asks for the code**, or reads it from its input: `bark join NAME`. In the command line it stayed in the history of
-  the shell. `bark join CODE NAME` works as before. No error repeats a whole code any more
+  the shell. `bark join CODE NAME` works as before. No error repeats a whole code any more. A name may hold `bark1_`, which a
+  code starts with
 - **A file of another user in bark's folders gets a warning in the log**, also when its mode lets nobody else open it: its owner
   can
 - **`ack` takes at most 1000 ids at once**, and says so. Tens of thousands in one call held up all sessions for seconds

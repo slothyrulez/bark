@@ -30,7 +30,19 @@ fn it_is_one_word_that_a_double_click_selects_from_its_start() {
     assert!(text.starts_with("bark1_"), "{text}");
     let is_allowed = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
     assert!(text.chars().all(is_allowed), "{text}");
-    assert!(text.len() < 100, "{text}");
+}
+
+/// `bark` tells a code from a name by it: a name has at most 64 characters.
+#[test]
+fn every_one_has_94_characters() {
+    for at in [
+        "192.0.2.7:1",
+        "192.0.2.7:65535",
+        "[2001:db8::7]:4501",
+        "[::1]:1",
+    ] {
+        assert_eq!(code(at).to_string().len(), 94, "{at}");
+    }
 }
 
 #[test]
