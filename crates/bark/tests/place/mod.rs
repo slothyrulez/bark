@@ -90,6 +90,8 @@ pub fn only(name: &str, agents: &[&str]) -> PathBuf {
             bark_testkit::process::copy_program(&from, &new);
         }
         fs::rename(&new, &to).unwrap();
+        // It stays when another test was as fast: a rename does nothing between two names of the same file.
+        let _ = fs::remove_file(&new);
     }
     folder
 }
