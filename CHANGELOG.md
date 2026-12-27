@@ -14,6 +14,11 @@ wait.
   deletes the tokens
 - When you go back to an older conversation in an Antigravity window, bark's hook says so with each prompt there. So the window
   hears of the mail for that conversation at once. Before, that took a call of a bark tool
+- Mail that came while bark's background process started again, during the last wake for older mail, got no wake of its own. The
+  session heard of it only with the next message or call. Now it is woken for that mail too
+- When a wake did not work for now, and the next one not at all, `who` said at once that a message wakes the session. Now bark first
+  asks the extension again whether it does. If it says no, bark asks once more a minute later: the agent program may be away for a
+  moment, as during an update
 
 ## 0.3.0 — 2026-12-28
 

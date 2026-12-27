@@ -233,6 +233,8 @@ struct Waiting {
     reply: oneshot::Sender<Reply>,
     /// It says `Heard`. Who does not has heard its answer as far as anybody knows.
     says_heard: bool,
+    /// Its answer also has the newest message that is to wake. An older one could not read that.
+    hears_newest: bool,
 }
 
 /// Whom a connection was told to wake.
@@ -523,11 +525,15 @@ impl Node {
                             conversation: conversation.filter(|it| is_conversation(it)),
                             reply,
                             says_heard,
+                            hears_newest: false,
                         };
                         return self.wait(peer, session, waiting).await;
                     }
-                    Request::WaitForMail if !self.sessions.contains_key(&peer.number) => {
-                        return self.wait_for_mail(peer, reply).await;
+                    Request::WaitForMail | Request::WaitForNewestMail
+                        if !self.sessions.contains_key(&peer.number) =>
+                    {
+                        let hears_newest = matches!(*request, Request::WaitForNewestMail);
+                        return self.wait_for_mail(peer, hears_newest, reply).await;
                     }
                     Request::NothingWakes(why) if !self.sessions.contains_key(&peer.number) => {
                         return self.nothing_wakes(peer, why, reply);
@@ -643,7 +649,12 @@ impl Node {
 
     /// For the session of the process that asks, which nothing in the request names: the system says who is
     /// on the other side of the socket. So no process waits for a mailbox of another one.
-    async fn wait_for_mail(&mut self, peer: Peer, reply: oneshot::Sender<Reply>) {
+    async fn wait_for_mail(
+        &mut self,
+        peer: Peer,
+        hears_newest: bool,
+        reply: oneshot::Sender<Reply>,
+    ) {
         let number = peer.number;
         let Some((session, reply)) = self.session_of(peer, reply) else {
             return;
@@ -654,6 +665,7 @@ impl Node {
             conversation: None,
             reply,
             says_heard: true,
+            hears_newest,
         };
         if let Some(old) = self.waiting.insert(session, waiting) {
             let _ = old.reply.send(Reply::Replaced);
@@ -701,6 +713,7 @@ impl Node {
                 reply,
                 // It is told of no mail.
                 says_heard: false,
+                hears_newest: false,
             },
         };
         if let Some(old) = self.claims.insert((session, why), claim) {
@@ -1038,6 +1051,7 @@ impl Node {
             && let Some(waiting) = self.waiting.remove(&woken)
         {
             self.woken.insert(woken, Instant::now());
+            let newest = unsaid.as_ref().and_then(Told::newest);
             let told = Waked {
                 woken,
                 mailbox,
@@ -1047,6 +1061,7 @@ impl Node {
             self.told.insert(waiting.number, told);
             let _ = waiting.reply.send(Reply::Unread(Unread {
                 from,
+                newest: newest.filter(|_| waiting.hears_newest),
                 ..Unread::default()
             }));
         }
@@ -1148,6 +1163,7 @@ impl Node {
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
                 went_on: self.hears_that_it_went_on(process),
                 went_to: self.has_to_hear(&mailbox).await?,
+                newest: None,
             }));
         }
         if let Request::Titled { session, title } = request {
@@ -1377,6 +1393,7 @@ impl Node {
             Request::Enter { .. }
             | Request::Wait { .. }
             | Request::WaitForMail
+            | Request::WaitForNewestMail
             | Request::NothingWakes(_)
             | Request::Unread { .. }
             | Request::InConversation { .. }
@@ -2635,7 +2652,10 @@ async fn serve(stream: UnixStream, number: u64, node: mpsc::Sender<Event>) {
                 let (reply, answer) = oneshot::channel();
                 let waits = matches!(
                     request,
-                    Request::Wait { .. } | Request::WaitForMail | Request::NothingWakes(_)
+                    Request::Wait { .. }
+                        | Request::WaitForMail
+                        | Request::WaitForNewestMail
+                        | Request::NothingWakes(_)
                 ) || request.pairs();
                 // A broadcast is not sent for whoever has left.
                 let may_leave = waits || matches!(request, Request::ToAll { .. });
@@ -2643,6 +2663,7 @@ async fn serve(stream: UnixStream, number: u64, node: mpsc::Sender<Event>) {
                 says_heard = matches!(
                     request,
                     Request::WaitForMail
+                        | Request::WaitForNewestMail
                         | Request::Wait {
                             says_heard: true,
                             ..
