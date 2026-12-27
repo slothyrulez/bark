@@ -421,6 +421,30 @@ fn the_window_gets_the_mailbox_of_its_conversation_with_the_prompt() {
     assert!(!listed.contains("for the other one"), "{listed}");
 }
 
+/// The hook had put it into the mailbox of another one. It did not get through at the next prompt, or is turned off by then.
+#[test]
+fn a_call_is_for_the_mailbox_of_its_conversation_whatever_the_hook_said_before() {
+    let older = "0b1f8a52-4c8e-4f0e-9d57-2f6f0c1f7a11";
+    let place = Place::with_node();
+    let mut before = Server::start(place.mcp());
+    assert!(before.call_in(older, "who").starts_with("You are web.\n"));
+    let mut web = Server::start(place.mcp());
+    assert!(web.call_in(ROOT, "who").starts_with("You are web-2.\n"));
+    drop(before);
+    let mut api = place.other();
+    api.send("web", "for the older one");
+    let mut goes_back = input(0, older);
+    goes_back["rootConversationId"] = json!(older);
+    let said = place.says(&goes_back.to_string());
+    assert!(said.contains("you are web now"), "{said}");
+    let listed = web.call_in(ROOT, "inbox");
+    assert!(!listed.contains("for the older one"), "{listed}");
+    let who = web.call_in(ROOT, "who");
+    assert!(who.starts_with("You are web-2.\n"), "{who}");
+    let listed = web.call_in(older, "inbox");
+    assert!(listed.contains("for the older one"), "{listed}");
+}
+
 /// Its input may leave the conversation out. Then it is not named, and the mail is.
 #[test]
 fn without_a_conversation_it_asks_for_the_mail_alone() {

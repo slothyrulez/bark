@@ -569,7 +569,8 @@ If `agy` handed the line over and did not answer in time, the window may get it 
 
 After `/new` the window keeps its mailbox, and the line goes to the new conversation. If you go back to an older conversation
 that has a mailbox of its own, the window is in that one from your first prompt there on: the hook tells bark which conversation it
-is. Mail for the other one waits until you go on with that.
+is, and so does each call of a bark tool. Mail for the other one waits until you go on with that. If bark's background process
+starts again before the agent has called a tool there, the window is in the other mailbox until your next prompt or that call.
 
 ### `bark-pi setup`
 

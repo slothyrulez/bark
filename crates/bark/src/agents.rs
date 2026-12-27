@@ -90,6 +90,12 @@ pub fn thread(agent: &AgentName) -> Option<&'static str> {
     its.conversation
 }
 
+/// Whether its hook says too in which conversation the session is. Only one that keeps its server when it goes on with
+/// another conversation needs that.
+pub fn hook_names(agent: &AgentName) -> bool {
+    known(agent).is_some_and(|known| known.conversation.is_some() && !known.shares_parent)
+}
+
 /// Whether the parent of its MCP server serves other sessions too.
 pub fn shares_parent(agent: &AgentName) -> bool {
     known(agent).is_some_and(|known| known.shares_parent)

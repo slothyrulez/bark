@@ -12,8 +12,8 @@ wait.
   is a turn on your account, and because bark then keeps a token of each open window on this computer. A message puts one line
   into the window, always the same, which sends it to its inbox. `bark-agy setup --write --no-wake` turns it off at once and
   deletes the tokens
-- When you go back to an older conversation in an Antigravity window, bark's hook says so with your first prompt there. The window
-  is in the mailbox of that conversation from then on, and hears of its mail at once. Before, that took a call of a bark tool
+- When you go back to an older conversation in an Antigravity window, bark's hook says so with each prompt there. So the window
+  hears of the mail for that conversation at once. Before, that took a call of a bark tool
 
 ## 0.3.0 — 2026-12-28
 
