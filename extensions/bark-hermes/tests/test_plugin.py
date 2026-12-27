@@ -351,14 +351,17 @@ class Waking(unittest.TestCase):
             hermes.open("a")
             until("the wait", lambda: hermes.got("wait")[-1] == {"wait": True})
 
-    def test_when_the_user_turned_waking_off_it_does_not_ask_again(self):
+    def test_when_the_user_turned_waking_off_it_asks_again_only_after_a_turn(self):
         with Hermes().load().ready() as hermes:
             hermes.set("off")
             self.idle(hermes)
             until("the wait", lambda: {"wait": True} in hermes.got("wait"))
-            hermes.turn("a").begin().end()
             later(40)
-            self.assertEqual(hermes.got("wait").count({"wait": True}), 1)
+            self.assertEqual(hermes.got("wait"), [{"wait": True}])
+            hermes.unset("off")
+            hermes.set("mail", "bark: mail")
+            hermes.turn("a").begin().end()
+            until("the wake", lambda: hermes.injected)
 
 
 class Ends(unittest.TestCase):

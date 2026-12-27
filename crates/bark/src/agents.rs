@@ -24,8 +24,8 @@ pub struct Agent {
 }
 
 /// Only those whose handshake somebody measured, and that have a program that knows them: Claude Code
-/// 2.1.358, Codex 0.180.0, Antigravity, pi 1.11.0 and OpenCode 2.6.7.
-pub const AGENTS: [Agent; 5] = [
+/// 2.1.358, Codex 0.180.0, Antigravity, pi 1.11.0, OpenCode 2.6.7 and Hermes 1.0.8.
+pub const AGENTS: [Agent; 6] = [
     Agent {
         word: "claude",
         name: "Claude Code",
@@ -70,6 +70,17 @@ pub const AGENTS: [Agent; 5] = [
         program: "opencode",
         // Also of the server that somebody added by hand, which serves all sessions of a folder.
         client: "opencode",
+        // As with pi.
+        conversation: None,
+        shares_parent: false,
+        hooks: true,
+    },
+    Agent {
+        word: "hermes",
+        name: "Hermes",
+        program: "hermes",
+        // Also of the server that somebody added by hand, which serves all sessions.
+        client: "hermes-agent",
         // As with pi.
         conversation: None,
         shares_parent: false,

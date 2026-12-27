@@ -41,6 +41,9 @@ And it says so when it has given up: three times in a row it gave the session a 
 would cost a turn. The next turn that you start begins it anew, but not one in the minute after the third line: then it is the turn after
 that. OpenCode does not say who began a turn, so one that another plugin began counts too.
 
+**In Hermes** it is the same, with `bark-hermes setup --write --no-wake`. bark also says it of each session in plain `hermes chat`: that
+shows nothing of a turn that bark starts, so bark starts none there.
+
 **In any other agent program**, the extension for it wakes a session. bark says this when there is no extension, when it does
 not wake sessions, or when you turned that off: as soon as the session has called a tool of bark for the first time.
 
@@ -52,7 +55,7 @@ Where bark is not certain, it says only `running`:
   the node before. That is so for each session that was open when the node started again, as after an update, and for one that
   started the node itself. A session that you start afterwards is marked if nothing wakes it
 - for a window of pi in which waking was on and was turned off later. After `/new` or `/reload`, bark knows it
-- for a session of OpenCode in which waking was on and was turned off later, or that no window shows any more. One that is idle just
+- for a session of OpenCode or Hermes in which waking was on and was turned off later, or that no window shows any more. One that is idle just
   then is even said to be woken, until its next turn or message
 - for a session of pi that has bark's server from `mcp.json` and not from bark's file, while waking is on. Nothing wakes it:
   `bark setup pi` says what to do

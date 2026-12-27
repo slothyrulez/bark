@@ -1,7 +1,7 @@
 # Extensions
 
 bark passes messages. What it has to know about one agent program, such as Claude Code or Codex, is in a program of its own: an
-extension. `bark-claude`, `bark-codex`, `bark-agy`, `bark-pi` and `bark-opencode` come with bark. This page says what bark expects of one, for whoever
+extension. `bark-claude`, `bark-codex`, `bark-agy`, `bark-pi`, `bark-opencode` and `bark-hermes` come with bark. This page says what bark expects of one, for whoever
 writes another.
 
 ## Where it lies and what it is called
@@ -307,7 +307,7 @@ that it found, so say the file and the place.
 
 Some agent programs have one process for all their sessions, and start each server once for all of them or for each folder. There a
 plugin of bark's in that process can start a program for each session, which stands for the session: `bark-<agent> session`. It starts
-`bark mcp` below itself, so the session has a mailbox of its own, and it waits for mail. `bark-opencode` does it so. In
+`bark mcp` below itself, so the session has a mailbox of its own, and it waits for mail. `bark-opencode` and `bark-hermes` do it so. In
 bark's repository all of this is in `bark_client`: `session::session`, `session::tools` and `waits`.
 
 The plugin starts it in the folder of the session, with the two variables above, and with pipes for its input and output. When the plugin

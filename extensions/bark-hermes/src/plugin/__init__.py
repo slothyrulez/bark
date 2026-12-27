@@ -207,6 +207,8 @@ class Bark:
         its.turns.add(turn.id)
         # The turn that bark started has come.
         its.told = None
+        # Its user may have turned waking on again.
+        its.is_off = False
         # Also when nothing waits: bark gives up on a session that does not take its lines, until it has a turn of another's.
         self._wait(its, False, is_turn=not turn.is_barks)
         return its

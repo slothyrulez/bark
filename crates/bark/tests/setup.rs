@@ -20,7 +20,7 @@ const BARK: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/only-claude/bark");
 
 /// What setup says where it finds none of the agent programs that it knows. Only then is one that is missing
 /// spoken of.
-const NONE: &str = "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi, OpenCode\n";
+const NONE: &str = "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi, OpenCode, Hermes\n";
 
 /// Does to `.claude.json` what the real one does, and notes how it was called.
 const CLAUDE: &str = r#"#!/bin/sh
@@ -1471,10 +1471,10 @@ esac
 "#;
 
 /// The real parts together. The reference shows how that looks for Claude Code with bark, Codex without, and no
-/// Antigravity, no pi and no OpenCode, so its example is what comes here.
+/// Antigravity, no pi, no OpenCode and no Hermes, so its example is what comes here.
 #[test]
 fn the_real_parts_go_together() {
-    let all = ["claude", "codex", "agy", "pi", "opencode"];
+    let all = ["claude", "codex", "agy", "pi", "opencode", "hermes"];
     let bark = place::only("every-part", &all).join("bark");
     let home = Home::with(SETTINGS);
     write_program(&home.path("bin/codex"), CODEX_KEEPS);
@@ -1485,6 +1485,7 @@ fn the_real_parts_go_together() {
             .env_remove("CODEX_HOME")
             .env_remove("PI_CODING_AGENT_DIR")
             .env_remove("OPENCODE_CONFIG_DIR")
+            .env_remove("HERMES_HOME")
             .env_remove("XDG_CONFIG_HOME");
         command
     };
@@ -1575,7 +1576,21 @@ fn the_real_parts_go_together() {
     let script = fs::read_to_string(plugin.join("server.js")).unwrap();
     assert!(script.contains(bark.to_str().unwrap()), "{script}");
     let sleeps = home.path(".config/opencode/bark.toml");
-    assert!(works(&[]).ends_with(&format!(" turns that off, in {}.\n", sleeps.display())));
+    let all_in = works(&[]);
+    assert!(all_in.ends_with(&format!(" turns that off, in {}.\n", sleeps.display())));
+
+    // And Hermes, whose own commands change its settings.
+    let hermes = include_str!("../../../extensions/bark-hermes/tests/place/hermes.py");
+    write_program(&home.path("bin/hermes"), hermes);
+    let plan = alone("hermes");
+    assert!(plan.starts_with("bark needs a plugin in Hermes."), "{plan}");
+    assert_eq!(works(&[]), format!("{all_in}\n{plan}\n\n{last}"));
+    let wrote = works(&["--write"]);
+    let now = format!("{all_in}\nbark is in Hermes now.");
+    assert!(wrote.starts_with(&now), "{wrote}");
+    let code = home.path(".hermes/plugins/bark/__init__.py");
+    let text = fs::read_to_string(&code).unwrap();
+    assert!(text.contains(bark.to_str().unwrap()), "{text}");
 
     // Without its program, the part takes out its hook and says what stays. The others are out all the same.
     fs::rename(home.path("bin/agy"), home.path("agy")).unwrap();
@@ -1593,7 +1608,7 @@ fn the_real_parts_go_together() {
     assert!(!home.path(".pi/agent/extensions/bark.js").exists());
     assert!(out.starts_with(gone), "{out}");
     assert!(!home.path(".codex/bark.toml").exists() && !switch.exists());
-    assert!(!plugin.exists() && !sleeps.exists());
+    assert!(!plugin.exists() && !sleeps.exists() && !code.exists());
     // And where there is none of them any more, nobody is told of a fault in one.
     for program in all {
         fs::remove_file(home.path("bin").join(program)).unwrap();
@@ -1601,7 +1616,7 @@ fn the_real_parts_go_together() {
     let none = why(run(&mut setup(&["--remove"])));
     assert_eq!(
         none,
-        "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi, OpenCode"
+        "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi, OpenCode, Hermes"
     );
 }
 

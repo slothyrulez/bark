@@ -330,6 +330,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bark-hermes"
+version = "0.3.0"
+dependencies = [
+ "bark-client",
+ "bark-testkit",
+ "clap",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bark-link"
 version = "0.3.0"
 dependencies = [
