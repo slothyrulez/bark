@@ -40,16 +40,6 @@ bark setup codex --write
 It has Codex add this bark. [`bark setup codex`](reference.md#bark-codex-setup) alone shows the command for that and changes
 nothing.
 
-Codex starts bark without `XDG_RUNTIME_DIR`. bark 0.2.0 does not start then, and Codex does not say so. Later versions do not
-need the variable. With 0.2.0, pass it on in `~/.codex/config.toml`:
-
-```toml
-[mcp_servers.bark]
-command = "/home/you/.local/bin/bark"
-args = ["mcp"]
-env_vars = ["XDG_RUNTIME_DIR"]
-```
-
 **Antigravity CLI**
 
 ```

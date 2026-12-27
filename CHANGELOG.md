@@ -8,8 +8,30 @@ wait.
 
 ## Not released yet
 
-**The link between machines changes.** Update all paired machines together. An older bark cannot open the database any more after
-that, so there is no way back to 0.2.0.
+**The link between machines changes.** To update from 0.2.0, on all paired machines, one right after the other:
+
+1. Run the `install.sh` of this release, with its archive
+2. `bark restart`
+3. `bark setup --write`
+4. Start the sessions of your agents again. Until then they go on with their old tools and hooks. In Claude Code,
+   `/mcp reconnect bark` brings the new tools at once. Do one of the two soon: a message with `no_hurry` closes the inbox to the
+   old ones. They then say `the node is another version of bark: restart it`. It is the session that has to be started again,
+   not the node
+
+0.2.0 cannot open the new database. If you may want to go back, [make a copy](docs/install.md#the-way-back) before the first step.
+
+**In short:**
+
+- Codex, Antigravity and pi can use bark too: `bark setup` finds them and adds it
+- A message wakes an idle session of Codex. Each time is a turn on your account, and you can turn that off
+- A session has the name that you give it in Claude Code, and keeps its mailbox when you move it to the background with the left
+  arrow, or when bark starts again
+- A message to everybody reaches all paired machines. One that is in no hurry wakes nobody. And an agent can ask what became of
+  a message that it sent
+- On Linux, bark can run as a service: then messages arrive before you open an agent
+- A computer that is only slow is not taken for a broken bark any more
+
+**All of it:**
 
 - **bark is several programs now**: `bark`, and next to it one for each agent program that has a part of its own, `bark-claude`,
   `bark-codex`, `bark-agy` and `bark-pi`. The installer and `make install` put all of them in place. **Update with the
@@ -97,8 +119,8 @@ that, so there is no way back to 0.2.0.
 - **A session whose mailbox is somebody else's now hears what to do**: what became of the messages, and whether to call the tool
   again
 - **After an update, one message that a session's older tools cannot read no longer hides the others.** The inbox shows those, and
-  says what to do: `/mcp reconnect bark` in that session. This helps from the next update on. **For this update, do that once in each open
-  session,** because the bark they still run cannot do it yet: one message with `no_hurry` closes the whole inbox to them
+  says what to do: `/mcp reconnect bark` in that session. This helps from the next update on. **For this update, start each open
+  session again:** the bark they still run cannot do it yet, and one message with `no_hurry` closes the whole inbox to them
 - **`bark status` names a paired machine by its label** in the list of what is queued, as everywhere else. It showed the long key
 - **`bark service --write` no longer says that the service runs the node** while a node that a session started still does
 - **`bark service --write` starts a service again that systemd gave up on**, and `bark service` says where the reason is
