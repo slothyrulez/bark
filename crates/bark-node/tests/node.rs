@@ -1362,6 +1362,43 @@ async fn one_that_stays_silent_gives_way_after_a_minute() {
     }
 }
 
+/// Between two times that it wakes a session, it sleeps too, and does not look again and again.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_node_rests_while_a_session_gets_its_pause() {
+    use rustix::time::{ClockId, clock_gettime};
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let its = Node::start(&folders, None).await.unwrap();
+    // On this thread, which does nothing else.
+    let node = Running {
+        folders,
+        stop: None,
+        thread: None,
+    };
+    let worked = || {
+        let time = clock_gettime(ClockId::ThreadCPUTime);
+        Duration::new(time.tv_sec.unsigned_abs(), time.tv_nsec as u32)
+    };
+    let test = async {
+        let (mut api, _) = node.session("/src/api").await;
+        let _web = node.session("/src/web").await;
+        for text in ["1", "2"] {
+            send(&mut api, "web", text, None).await;
+            let before = worked();
+            let (mut hook, heard) = holds(&node).await;
+            assert_eq!(heard, mail(&[("api", 1)]));
+            assert_eq!(hook.ask(&Request::Heard).await.unwrap(), Reply::Noted);
+            let took = worked() - before;
+            assert!(took < Duration::from_millis(500), "{text}: {took:?}");
+        }
+    };
+    tokio::select! {
+        () = its.run(std::future::pending()) => panic!("the node ended"),
+        () = test => {}
+    }
+}
+
 /// No file of this process may grow any more: to the node this looks like a full disk.
 #[cfg(target_os = "linux")]
 fn fills_the_disk(folders: &Folders, is_full: bool) {

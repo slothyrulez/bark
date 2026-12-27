@@ -333,6 +333,7 @@ async fn what_ran_out_of_time_is_told_to_nobody() {
     let later = SystemTime::now() + EXPIRY_MAX + Duration::from_secs(1);
     let mut store = mailbox.store.with_clock(move || later);
     assert_eq!(store.news(&name("web")).await.unwrap().0, []);
+    assert!(store.ended_by_time(), "its sender waits to hear it");
 }
 
 /// A quiet one is told with one that wakes, and does not wake later either.
