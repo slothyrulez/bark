@@ -741,6 +741,24 @@ fn an_agent_program_that_names_no_conversation_is_woken_without_one() {
     assert_eq!(asked(&extension, 2), got);
 }
 
+/// Only the hooks of Claude Code wake its sessions. Of every other agent program it is known with the answer of the
+/// extension, and nobody waits a minute for a hook.
+#[test]
+fn where_the_extension_wakes_nobody_it_is_known_at_once() {
+    for (agent, client) in [
+        ("codex", CODEX),
+        ("agy", "antigravity-client"),
+        ("pi", "pi"),
+    ] {
+        let place = Place::new();
+        let extension = StandIn::new(agent);
+        extension.ends("ask", 1);
+        let mut here = extension.session(&place, client);
+        calls(&mut here, "who", &json!({}), Some(THREAD));
+        nothing_wakes(&mut other(&place), "here");
+    }
+}
+
 /// An agent program that bark does not know has no extension that bark could name.
 #[test]
 fn a_session_of_an_unknown_agent_program_asks_no_extension() {

@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
-    MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page, PairingNews,
-    Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent, SessionAddress,
-    SessionName, Text, Unwoken, WENT_ON, Waiting,
+    Folders, MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page,
+    PairingNews, Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent,
+    SessionAddress, SessionName, Text, Unwoken, WENT_ON, Waiting,
 };
 use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
@@ -59,12 +59,14 @@ const NEWEST: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 
 pub async fn serve(
     session: Arc<Mutex<Session>>,
+    folders: Folders,
     went_on: Arc<AtomicBool>,
     agent: Said,
     wake: Arc<Seen>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = Server {
         session,
+        folders,
         went_on,
         agent,
         wake,
@@ -76,13 +78,16 @@ pub async fn serve(
 }
 
 struct Server {
+    /// Another call may hold it for as long as the node is silent.
     session: Arc<Mutex<Session>>,
+    /// For connections besides that of the session.
+    folders: Folders,
     went_on: Arc<AtomicBool>,
     /// Which agent program the first handshake was from.
     agent: Said,
     /// Hears of each call, for the one that wakes the session when mail comes.
     wake: Arc<Seen>,
-    /// The agent was asked to tell its user that nothing wakes the session: once is enough.
+    /// The agent was asked to tell its user that nothing wakes the session: once is enough for each server.
     has_said_unwoken: AtomicBool,
 }
 
@@ -269,8 +274,10 @@ impl Server {
             Ok(Reply::Who { name, others }) => (name, others),
             other => return Err(unexpected(other)),
         };
-        let unwoken = unwoken(&self.session).await;
-        let mut said = sessions(&name, &others, &unwoken, &self.has_said_unwoken);
+        let unwoken = unwoken(&self.folders).await;
+        let is_unwoken = unwoken.get(&name) == Some(&Unwoken::NoHook);
+        let has_said_it = self.has_said_unwoken.load(Ordering::Relaxed);
+        let mut said = sessions(&name, &others, &unwoken, !has_said_it);
         said.extend(match self.ask(&Request::Elsewhere, context).await {
             Ok(Reply::Elsewhere(machines)) => elsewhere(&machines),
             other => {
@@ -280,6 +287,10 @@ impl Server {
                 )]
             }
         });
+        // Nobody hears the answer to a cancelled call. Rather twice than never.
+        if is_unwoken && !context.ct.is_cancelled() {
+            self.has_said_unwoken.store(true, Ordering::Relaxed);
+        }
         Ok(said.join("\n"))
     }
 
@@ -381,7 +392,7 @@ impl Server {
                     name.machine.is_none() && copy.state == Sent::Delivered
                 };
                 let unwoken = match wakes && to.iter().zip(&outcomes).any(arrived_here) {
-                    true => unwoken(&self.session).await,
+                    true => unwoken(&self.folders).await,
                     false => HashMap::new(),
                 };
                 sent(
@@ -408,10 +419,9 @@ impl Server {
         outcomes: &mut [Outcome],
         context: &RequestContext<RoleServer>,
     ) -> HashSet<MachineName> {
-        let folders = self.session.lock().await.folders.clone();
         // Nobody hears the answer to a cancelled call.
         tokio::select! {
-            away = settle(&folders, to, outcomes) => away,
+            away = settle(&self.folders, to, outcomes) => away,
             () = context.ct.cancelled() => HashSet::new(),
         }
     }
@@ -683,15 +693,15 @@ fn sessions(
     name: &SessionName,
     others: &[(SessionName, Presence)],
     unwoken: &HashMap<SessionName, Unwoken>,
-    has_said_it: &AtomicBool,
+    tell_user: bool,
 ) -> Vec<String> {
     let mut lines = vec![format!("You are {name}.")];
     // Where the extension does not wake, the user may have chosen that.
     if unwoken.get(name) == Some(&Unwoken::NoHook) {
         let state = "Nothing wakes you: no hook of bark has reported in this session.";
-        lines.push(match has_said_it.swap(true, Ordering::Relaxed) {
-            true => state.into(),
-            false => format!("{state} Tell your user: `bark test {name}` says what to do."),
+        lines.push(match tell_user {
+            true => format!("{state} Tell your user: `bark test {name}` says what to do."),
+            false => state.into(),
         });
     }
     lines.extend(by_presence(others, unwoken, |name| name.to_string()));
