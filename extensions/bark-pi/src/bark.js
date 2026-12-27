@@ -27,6 +27,8 @@ export default function (pi) {
   let ctx, id;
   // `bark-pi wait`, while the window is idle. It ends when its input does, so also with pi, however pi ends.
   let waiter, timer;
+  // Whether one has been started. It tells bark that this file runs in the window, also when it ends at once.
+  let ran = false;
   // When somebody sent a prompt of which no turn has come yet, or may have.
   let typed = 0;
   // Ends the look at the keys.
@@ -69,6 +71,7 @@ export default function (pi) {
       if (id) args.push("--conversation", id);
       const own = spawn(program, args, { stdio: ["pipe", "pipe", "ignore"] });
       waiter = own;
+      ran = true;
       // It says one line, and maybe only when it has been ended already.
       createInterface({ input: own.stdout }).once("line", (line) => {
         if (own === waiter) tell(line);
@@ -122,6 +125,8 @@ export default function (pi) {
   // While it works nobody waits: what comes then is told when the turn has ended.
   pi.on("agent_start", () => {
     typed = 0;
+    // pi may have been started with a prompt. Without a word in a long turn, bark would say that nothing wakes the window.
+    if (!ran) wait();
     end();
   });
   pi.on("agent_settled", wait);

@@ -208,8 +208,10 @@ a hook does not hear from bark that mail has come. Its extension can tell it, if
 a session that runs. `bark-codex` does, with `codex queue`, unless its user has turned that off.
 
 An agent program that can run something of the extension while its session is idle needs none of this: `bark-pi wait` waits at
-the node as the hook of Claude Code does, and `bark-pi` does not know `wake`, which is a no. In Rust, `wait_for_news` of
-`bark-client` waits, and `Switch` there keeps whether the user wants it.
+the node as the hook of Claude Code does. Of `bark-pi wake --ask` only a 3 counts: the user of pi has turned waking off, and
+bark says at once that nothing wakes the session, until something waits for its mail again. In Rust, `wait_for_news` of
+`bark-client` waits, `says_that_it_runs` keeps bark from saying that nothing does, and `Switch` there keeps whether the user
+wants it.
 
 After the first tool call of a session, its `bark mcp` asks the extension of its agent program whether it wakes sessions, with
 `wake --ask`. When mail comes, it has the extension wake the session, with `wake`. What bark does depends on how they end:

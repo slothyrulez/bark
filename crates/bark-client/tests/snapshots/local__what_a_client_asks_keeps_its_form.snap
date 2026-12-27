@@ -22,6 +22,7 @@ expression: lines(requests())
 {"nothing_wakes":"extension"}
 {"agent":"codex"}
 {"unread":{"session":42}}
+{"runs":{"session":42}}
 {"titled":{"session":42,"title":"Web"}}
 "is_back"
 "status"

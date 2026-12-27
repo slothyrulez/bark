@@ -841,21 +841,37 @@ fn an_agent_program_that_names_no_conversation_is_woken_without_one() {
     assert_eq!(asked(&extension, 2), got);
 }
 
-/// Only the hooks of Claude Code wake its sessions. Of every other agent program it is known with the answer of the
-/// extension, and nobody waits a minute for a hook.
+/// The hooks of Claude Code wake its sessions, and in pi something waits as they do. Of every other agent program it is
+/// known with the answer of the extension, and nobody waits a minute for a hook.
 #[test]
 fn where_the_extension_wakes_nobody_it_is_known_at_once() {
-    for (agent, client) in [
-        ("codex", CODEX),
-        ("agy", "antigravity-client"),
-        ("pi", "pi"),
-    ] {
+    for (agent, client) in [("codex", CODEX), ("agy", "antigravity-client")] {
         let place = Place::new();
         let extension = StandIn::new(agent);
         extension.ends("ask", 1);
         let mut here = extension.session(&place, client);
         calls(&mut here, "who", &json!({}), Some(THREAD));
         nothing_wakes(&mut other(&place), "here");
+    }
+}
+
+/// It waits by itself, so any other answer than "turned off" says nothing about whether something wakes its session.
+#[test]
+fn of_pi_only_a_no_of_its_user_is_known_at_once() {
+    for (code, is_off) in [(1, false), (2, false), (3, true)] {
+        let place = Place::new();
+        let extension = StandIn::new("pi");
+        extension.ends("ask", code);
+        let mut here = extension.session(&place, "pi");
+        here.name();
+        assert_eq!(asked(&extension, 1), [extension.got("wake --ask", None)]);
+        let mut api = other(&place);
+        if is_off {
+            nothing_wakes(&mut api, "here");
+        } else {
+            std::thread::sleep(NEVER_YET);
+            only_runs(&mut api, "here");
+        }
     }
 }
 

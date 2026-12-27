@@ -141,7 +141,7 @@ pub struct Node {
     /// For each connection that is still open.
     told: HashMap<u64, Waked>,
     /// The sessions that nothing wakes, by the connections that have their mailboxes: what their servers say.
-    claims: HashMap<u64, Claim>,
+    claims: HashMap<(u64, Unwoken), Claim>,
     /// Every process that runs and of which a hook has reported since this node started.
     hooked: HashSet<Process>,
     /// The news of pairings in the answer to each hook that has not said yet that it heard them.
@@ -212,7 +212,6 @@ struct Waked {
 
 /// The word of a server that nothing wakes its session.
 struct Claim {
-    why: Unwoken,
     since: Instant,
     waiting: Waiting,
 }
@@ -534,7 +533,7 @@ impl Node {
                 // With its session, nothing is left to wake: the connection that waits for it ends.
                 self.waiting.remove(&Woken::Server(number));
                 self.claims
-                    .retain(|session, its| *session != number && its.waiting.number != number);
+                    .retain(|(session, _), its| *session != number && its.waiting.number != number);
                 // Whoever tests it hears that from the end of the reply.
                 self.tests.remove(&number);
                 if let Some(told) = self.told.remove(&number)
@@ -569,7 +568,7 @@ impl Node {
             let _ = waiting.reply.send(Reply::Failed(NOT_ITS_SESSION.into()));
             return;
         };
-        self.reported(process);
+        self.reported(process, true);
         let hook = Woken::Hook(process);
         if let Some(old) = self.waiting.insert(hook, waiting) {
             let _ = old.reply.send(Reply::Replaced);
@@ -639,7 +638,6 @@ impl Node {
             return;
         }
         let claim = Claim {
-            why,
             since: (self.hook_clock)(),
             waiting: Waiting {
                 number: peer.number,
@@ -648,18 +646,19 @@ impl Node {
                 says_heard: false,
             },
         };
-        if let Some(old) = self.claims.insert(session, claim) {
+        if let Some(old) = self.claims.insert((session, why), claim) {
             let _ = old.waiting.reply.send(Reply::Replaced);
         }
     }
 
-    /// A hook of this process has said something: they run there.
-    fn reported(&mut self, process: Process) {
+    /// A hook of this process has said something: they run there. One that `waits` shows too that whoever turned waking
+    /// off has turned it on again.
+    fn reported(&mut self, process: Process, waits: bool) {
         self.hooked.insert(process);
         let sessions = &self.sessions;
-        let is_answered = |session: &u64, claim: &mut Claim| {
+        let is_answered = |(session, why): &(u64, Unwoken), _: &mut Claim| {
             let its = sessions.get(session).and_then(|its| its.process);
-            claim.why == Unwoken::NoHook && its == Some(process)
+            its == Some(process) && (waits || *why == Unwoken::NoHook)
         };
         for (_, claim) in self.claims.extract_if(is_answered) {
             let _ = claim.waiting.reply.send(Reply::Noted);
@@ -681,16 +680,19 @@ impl Node {
         let claims = self
             .claims
             .iter()
-            .filter(|(session, claim)| match claim.why {
+            .filter(|((session, why), claim)| match why {
                 Unwoken::NoHook => {
-                    self.would_know_its_hooks(session) && now.duration_since(claim.since) >= NO_HOOK
+                    // The extension knows better why.
+                    !self.claims.contains_key(&(*session, Unwoken::Extension))
+                        && self.would_know_its_hooks(session)
+                        && now.duration_since(claim.since) >= NO_HOOK
                 }
                 Unwoken::Extension => true,
             });
-        let named = claims.filter_map(|(session, claim)| {
+        let named = claims.filter_map(|((session, why), _)| {
             let mailbox = &self.sessions.get(session)?.mailbox;
             // Something waits to wake it after all.
-            (self.presence(mailbox) == Presence::Running).then(|| (mailbox.clone(), claim.why))
+            (self.presence(mailbox) == Presence::Running).then(|| (mailbox.clone(), *why))
         });
         let mut named: Vec<_> = named.collect();
         named.sort_by(|(one, _), (other, _)| one.cmp(other));
@@ -993,12 +995,19 @@ impl Node {
 
     async fn answer(&mut self, peer: Peer, request: Request) -> Result<Reply, StoreError> {
         let number = peer.number;
+        if let Request::Runs { session } = request {
+            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+                return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
+            };
+            self.reported(process, false);
+            return Ok(Reply::Noted);
+        }
         if let Request::Unread { session } = request {
             let process = peer.pid.and_then(|pid| Process::above(session, pid));
             let Some(process) = process else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process);
+            self.reported(process, false);
             let Some(mailbox) = self.mailbox(process).cloned() else {
                 return Ok(Reply::Unread(Unread::default()));
             };
@@ -1019,7 +1028,7 @@ impl Node {
             let Some(process) = process else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process);
+            self.reported(process, false);
             return Ok(Reply::Titled(self.titled(process, &title).await?));
         }
         if let Request::IsBack = request {
@@ -1166,7 +1175,7 @@ impl Node {
                 // If its server waits for mail, it hears of none any more: the mail there is the new owner's.
                 for (number, _) in ended {
                     self.ended.insert(number);
-                    self.claims.remove(&number);
+                    self.claims.retain(|(session, _), _| *session != number);
                 }
                 held.retain(|name| name != left);
             }
@@ -1204,6 +1213,7 @@ impl Node {
             | Request::WaitForMail
             | Request::NothingWakes(_)
             | Request::Unread { .. }
+            | Request::Runs { .. }
             | Request::Titled { .. }
             | Request::IsBack
             | Request::Status

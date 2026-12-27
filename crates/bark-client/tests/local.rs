@@ -139,6 +139,7 @@ fn requests() -> Vec<Request> {
         Request::NothingWakes(Unwoken::Extension),
         Request::Agent("codex".parse().unwrap()),
         Request::Unread { session: 42 },
+        Request::Runs { session: 42 },
         Request::Titled {
             session: 42,
             title: "Web".into(),
@@ -181,6 +182,7 @@ fn requests() -> Vec<Request> {
             | Request::NothingWakes(_)
             | Request::Agent(_)
             | Request::Unread { .. }
+            | Request::Runs { .. }
             | Request::Titled { .. }
             | Request::IsBack
             | Request::Status

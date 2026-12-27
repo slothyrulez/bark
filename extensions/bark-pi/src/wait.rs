@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use bark_client::switch::{Switch, Waking};
-use bark_client::{CALL_INBOX, Folders, News, WAKE_OFF, Waited, wait_for_news};
+use bark_client::{CALL_INBOX, Folders, News, WAKE_OFF, Waited, says_that_it_runs, wait_for_news};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::timeout;
 
@@ -29,14 +29,20 @@ pub async fn wait(
     conversation: Option<String>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let switch = setup::switch()?;
+    let folders = Folders::locate(|name| std::env::var_os(name))?;
+    // Also when waking is turned off, or a turn has begun already: else bark would tell the user after a minute that
+    // nothing of bark runs in this window.
+    let says = says_that_it_runs(&folders, bark, PATIENCE, session);
+    let _ = timeout(PATIENCE, says).await;
     if switch.stands() != Waking::On {
         return Ok(WAKE_OFF.into());
     }
-    let folders = Folders::locate(|name| std::env::var_os(name))?;
     let mut pi = pi();
     let waited = tokio::select! {
-        waited = wait_for_news(&folders, bark, PATIENCE, session, conversation) => waited,
+        // When pi has gone already, nobody is to hear of mail.
+        biased;
         () = gone(&mut pi) => return Ok(ExitCode::SUCCESS),
+        waited = wait_for_news(&folders, bark, PATIENCE, session, conversation) => waited,
     };
     let told = match waited {
         Waited::Told(told) => told,

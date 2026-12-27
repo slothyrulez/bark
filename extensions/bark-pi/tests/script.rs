@@ -496,9 +496,21 @@ const ctx = session("an-id", "tui");
 is("session_start", ctx);
 await pause(300);
 same(log(), []);
-await turn(ctx);
-await logged("start", "word:taken");
+// The turn is long. One is started all the same, and ended: bark hears from it that this file runs here.
+idle = false;
+await is("agent_start", ctx);
+await logged("start", "end");
+await pause(300);
+same([log().length, sent], [2, []]);
+idle = true;
+await is("agent_settled", ctx);
+await logged("start", "end", "start", "word:taken");
 same(sent.length, 1);
+// Once is enough.
+await is("agent_start", ctx);
+await logged("start", "end", "start", "word:taken", "end");
+await pause(300);
+same(log().length, 5);
 is("session_shutdown", ctx);
 "#;
     let pi = Pi::new().says("bark: a line\n");
