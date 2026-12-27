@@ -2886,13 +2886,8 @@ fn who_over(session: &mut Server, stub: &Stub, line: &mut Line) -> String {
         "params": {"name": "who", "arguments": {}}});
     session.write(&call.to_string());
     assert_eq!(line.any(), Request::Who);
-    answers_who(session, stub, line, "web")
-}
-
-/// The node was asked for `who`, and says that nobody else is there.
-fn answers_who(session: &mut Server, stub: &Stub, line: &mut Line, name: &str) -> String {
     line.say(&Reply::Who {
-        name: name.parse().unwrap(),
+        name: "web".parse().unwrap(),
         others: vec![],
     });
     stub.says_unwoken(&Reply::Unwoken(vec![]));
@@ -3185,35 +3180,84 @@ fn only_a_conversation_that_bark_knows_to_read_goes_to_the_node() {
     }
 }
 
+/// The connection of a session to a stand-in for an older node, once it has one, and what else it has open.
+#[derive(Default)]
+struct Older {
+    line: Option<Line>,
+    kept: Vec<Line>,
+}
+
+impl Older {
+    /// The tool `who` in this conversation, and what the node hears besides. The session also asks that by itself, at any
+    /// moment, before it says that nothing wakes it. After each of the two comes another connection.
+    fn hears_with_who(
+        &mut self,
+        stub: &Stub,
+        session: &mut Server,
+        conversation: &str,
+    ) -> Vec<Request> {
+        let call = call_with("who", &json!({}), &json!({"threadId": conversation}));
+        let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": call});
+        session.write(&call.to_string());
+        let next = || Line(BufReader::new(stub.accept()));
+        let line = self.line.get_or_insert_with(next);
+        let name = || "here".parse().unwrap();
+        let mut heard = Vec::new();
+        loop {
+            match line.any() {
+                Request::Enter { conversation, .. } => {
+                    heard.extend(conversation.map(Request::Conversation));
+                    line.say(&Reply::Entered(name()));
+                }
+                Request::Who => {
+                    line.say(&Reply::Who {
+                        name: name(),
+                        others: vec![],
+                    });
+                    let mut aside = next();
+                    match aside.hear() {
+                        Request::Unwoken => aside.say(&Reply::Unwoken(vec![])),
+                        asked => assert!(matches!(asked, Request::NothingWakes(_)), "{asked:?}"),
+                    }
+                    self.kept.push(aside);
+                }
+                Request::Elsewhere => {
+                    line.say(&Reply::Elsewhere(vec![]));
+                    session.line();
+                    return heard;
+                }
+                other => {
+                    heard.push(other);
+                    line.say_json(
+                        &json!({"failed": "not a request that this version of bark knows"}),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A node of an older bark goes on without it. It hears each conversation once, and the next node both: the one
 /// that its predecessor knew, and the new one.
 #[test]
 fn an_older_node_hears_a_conversation_once_and_the_next_node_again() {
     let place = Place::new();
-    let mut stub = Stub::new(&place);
+    let stub = Stub::new(&place);
     let mut session = another_as(&place, "codex-mcp-client");
-    let asks = |session: &mut Server, thread: &str| {
-        let call = call_with("who", &json!({}), &json!({"threadId": thread}));
-        let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": call});
-        session.write(&call.to_string());
-    };
     let is = |conversation: &str| Request::Conversation(conversation.into());
-    asks(&mut session, "one");
-    let mut line = Line(BufReader::new(stub.accept()));
-    let mut heard = vec![before_it_asks(&mut line, "here")];
-    for thread in ["one", "two", "two"] {
-        answers_who(&mut session, &stub, &mut line, "here");
-        asks(&mut session, thread);
-        heard.push(before_it_asks(&mut line, "here"));
+    let mut node = Older::default();
+    for (conversation, expected) in [
+        ("one", vec![is("one"), is("one")]),
+        ("one", vec![]),
+        ("two", vec![is("two")]),
+        ("two", vec![]),
+    ] {
+        let heard = node.hears_with_who(&stub, &mut session, conversation);
+        assert_eq!(heard, expected, "{conversation}");
     }
-    let expected = [vec![is("one"), is("one")], vec![], vec![is("two")], vec![]];
-    assert_eq!(heard, expected);
-    answers_who(&mut session, &stub, &mut line, "here");
 
-    drop((line, stub.watch.take()));
-    asks(&mut session, "three");
-    let mut line = Line(BufReader::new(stub.accept()));
-    let heard = before_it_asks(&mut line, "here");
+    drop(node);
+    let heard = Older::default().hears_with_who(&stub, &mut session, "three");
     assert_eq!(heard, [is("two"), is("three")]);
 }
 
@@ -3472,12 +3516,46 @@ fn a_node_that_is_slow_to_say_whom_nothing_wakes_holds_up_no_answer() {
     for round in 0..10 {
         let asked = Instant::now();
         delivers(&mut web, &mut line, &json!("api"));
-        let mut aside = Line(BufReader::new(stub.accept()));
-        assert_eq!(aside.hear(), Request::Unwoken);
+        let mut asides = [(); 2].map(|()| Line(BufReader::new(stub.accept())));
+        let asked = asides.each_mut().map(Line::hear);
+        assert!(
+            matches!(asked, [Request::Ended(_), Request::Unwoken]),
+            "{asked:?}"
+        );
         let said = answer(&mut web);
         assert!(
             said.starts_with("api: delivered, maybe not seen yet, id "),
             "{said}"
+        );
+        quickest = quickest.min(asked.elapsed());
+        if round > 0 && quickest < Duration::from_secs(2) {
+            return;
+        }
+    }
+    panic!("{quickest:?}");
+}
+
+/// What `who` says is then the same as over an older node.
+#[test]
+fn a_node_that_is_slow_to_say_who_has_ended_holds_up_no_list() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    let mut quickest = Duration::MAX;
+    for round in 0..10 {
+        let asked = Instant::now();
+        web.write(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"who"}}"#);
+        assert_eq!(line.hear(), Request::Who);
+        line.say(&Reply::Who {
+            name: "web".parse().unwrap(),
+            others: vec![("api".parse().unwrap(), Presence::Away)],
+        });
+        let _asides = [(); 2].map(|()| stub.accept());
+        assert_eq!(line.hear(), Request::Elsewhere);
+        line.say(&Reply::Elsewhere(vec![]));
+        let said = answer(&mut web);
+        assert_eq!(
+            said,
+            "You are web.\nNot connected now, messages wait for them: api."
         );
         quickest = quickest.min(asked.elapsed());
         if round > 0 && quickest < Duration::from_secs(2) {
