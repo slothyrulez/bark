@@ -24,6 +24,10 @@ fn machine(number: u8) -> SigningKey {
 
 /// To this machine.
 fn message(from: &SigningKey) -> Verified {
+    message_as(from, false)
+}
+
+fn message_as(from: &SigningKey, no_hurry: bool) -> Verified {
     from.sign(Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
@@ -32,7 +36,7 @@ fn message(from: &SigningKey) -> Verified {
         in_reply_to: None,
         depth: 0,
         broadcast: None,
-        no_hurry: false,
+        no_hurry,
         sent_at_ms: 0,
         content_type: None,
         text: Text::from("x".repeat(600)),
@@ -150,7 +154,7 @@ async fn full_disk() {
 
     // What a session has heard counts, although that cannot be written. Whatever comes next writes it.
     for next in ["news", "announce", "sweep"] {
-        let new = message();
+        let new = message(&machine(1));
         store.handed(&new, EXPIRY_MAX, &LIMITS).await.unwrap();
         let (from, told) = store.news(&web).await.unwrap();
         assert!(!from.is_empty(), "{next}");
@@ -170,6 +174,19 @@ async fn full_disk() {
             .unwrap();
         assert_eq!(store.news(&web).await.unwrap().0, [], "{next}");
     }
+
+    // One in no hurry that came meanwhile wakes nobody by itself, also when that is all that is left to tell.
+    let [loud, quiet, later] = [false, true, false].map(|quiet| message_as(&machine(1), quiet));
+    store.handed(&loud, EXPIRY_MAX, &LIMITS).await.unwrap();
+    let (_, told) = store.news(&web).await.unwrap();
+    store.handed(&quiet, EXPIRY_MAX, &LIMITS).await.unwrap();
+    limit_files(Some(log_size(&path)));
+    store.heard(&told).await.unwrap_err();
+    assert_eq!(store.news(&web).await.unwrap().0, []);
+    limit_files(None);
+    assert_eq!(store.news(&web).await.unwrap().0, []);
+    store.handed(&later, EXPIRY_MAX, &LIMITS).await.unwrap();
+    assert_eq!(store.news(&web).await.unwrap().0.len(), 2);
     println!("all checked");
 }
 
