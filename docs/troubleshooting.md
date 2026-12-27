@@ -20,12 +20,13 @@ reported. Likely causes, and what to do:
 
 The mark goes away by itself as soon as a hook reports.
 
-**In another agent program**, the extension for it wakes a session. bark says this at once when there is no extension, when it does
-not wake sessions, or when you turned that off.
+**In another agent program**, the extension for it wakes a session. bark says this when there is no extension, when it does
+not wake sessions, or when you turned that off: as soon as the session has called a tool of bark for the first time.
 
 Where bark is not certain, it says only `running`:
 
-- in the first minute, for a session of an older bark or of a program that it does not know, and for `claude -p`
+- in the first minute, and in another agent program before the session has called a tool of bark
+- for a session of an older bark or of a program that it does not know, and for `claude -p`
 - for a session of Claude Code that is older than bark's node, which is what keeps the messages: its hooks may have reported to
   the node before. That is so for each session that was open when the node started again, as after an update, and for one that
   started the node itself. A session that you start afterwards is marked if nothing wakes it

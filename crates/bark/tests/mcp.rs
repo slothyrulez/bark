@@ -1245,14 +1245,20 @@ fn who_shows_what_each_paired_machine_says() {
     ];
     line.say(&Reply::Who {
         name: "web".parse().unwrap(),
-        others: vec![("api".parse().unwrap(), Presence::Listening)],
+        others: vec![
+            ("api".parse().unwrap(), Presence::Listening),
+            ("docs".parse().unwrap(), Presence::Running),
+        ],
     });
-    stub.says_unwoken(&Reply::Unwoken(vec![]));
+    // The machine laptop has one with this name too, of which bark here knows nothing.
+    let here = vec![("docs".parse().unwrap(), bark_node::Unwoken::NoHook)];
+    stub.says_unwoken(&Reply::Unwoken(here));
     assert_eq!(line.hear(), Request::Elsewhere);
     let machines = machines.map(|(label, said)| (label.parse().unwrap(), said));
     line.say(&Reply::Elsewhere(machines.into()));
     let expected = [
         "You are web.",
+        "Nothing wakes these, they see a message when they call `inbox`: docs.",
         "A message wakes: api.",
         "The machine desk is not connected now. Messages to a session there wait.",
         "The machine laptop says that it has these:",
@@ -2821,7 +2827,9 @@ fn delivers(web: &mut Server, line: &mut Line, to: &Value) {
 fn a_node_that_is_slow_to_say_whom_nothing_wakes_holds_up_no_answer() {
     let place = Place::new();
     let (stub, mut web, mut line) = entered(&place);
-    for _ in 0..2 {
+    // A busy computer may be slow once, but it is never quicker than bark waits.
+    let mut quickest = Duration::MAX;
+    for round in 0..10 {
         let asked = Instant::now();
         delivers(&mut web, &mut line, &json!("api"));
         let mut aside = Line(BufReader::new(stub.accept()));
@@ -2831,8 +2839,76 @@ fn a_node_that_is_slow_to_say_whom_nothing_wakes_holds_up_no_answer() {
             said.starts_with("api: delivered, maybe not seen yet, id "),
             "{said}"
         );
-        let took = asked.elapsed();
-        assert!(took < Duration::from_secs(5), "{took:?}");
+        quickest = quickest.min(asked.elapsed());
+        if round > 0 && quickest < Duration::from_secs(2) {
+            return;
+        }
+    }
+    panic!("{quickest:?}");
+}
+
+/// The other call may wait for as long as the node is silent.
+#[test]
+fn a_send_that_is_done_does_not_wait_for_another_call_of_the_session() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    let send = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
+        "params": {"name": "send", "arguments": {"to": "api", "text": "hello"}}});
+    web.write(&send.to_string());
+    let Request::Send { to, .. } = line.hear() else {
+        panic!("no send");
+    };
+    web.write(r#"{"jsonrpc":"2.0","id":78,"method":"tools/call","params":{"name":"inbox"}}"#);
+    // It has begun with that call when it answers this.
+    web.ask("ping", json!({}));
+    line.say(&Reply::Sent {
+        outcomes: vec![Outcome {
+            id: to[0].1,
+            state: Sent::Delivered,
+            reason: None,
+        }],
+        answered: None,
+        too_deep: false,
+    });
+    assert_eq!(line.hear(), Request::Inbox { after: 0 });
+    let unwoken = vec![("api".parse().unwrap(), bark_node::Unwoken::NoHook)];
+    stub.says_unwoken(&Reply::Unwoken(unwoken));
+    let said = answer(&mut web);
+    assert!(
+        said.starts_with("api: delivered, but nothing wakes that session."),
+        "{said}"
+    );
+}
+
+/// Nobody hears the answer to a cancelled call, so the next one asks the agent to tell its user.
+#[test]
+fn a_who_that_was_cancelled_does_not_count_as_told() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    for (id, is_cancelled, tells) in [(76, true, false), (77, false, true), (77, false, false)] {
+        let who = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "who", "arguments": {}}});
+        web.write(&who.to_string());
+        assert_eq!(line.hear(), Request::Who);
+        line.say(&Reply::Who {
+            name: "web".parse().unwrap(),
+            others: vec![],
+        });
+        let why = bark_node::Unwoken::NoHook;
+        stub.says_unwoken(&Reply::Unwoken(vec![("web".parse().unwrap(), why)]));
+        assert_eq!(line.hear(), Request::Elsewhere);
+        if is_cancelled {
+            let cancel = json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": {"requestId": id}});
+            web.write(&cancel.to_string());
+            web.ask("ping", json!({}));
+        }
+        line.say(&Reply::Elsewhere(vec![]));
+        if !is_cancelled {
+            let said = answer(&mut web);
+            assert!(said.contains("Nothing wakes you"), "{said}");
+            assert_eq!(said.contains("Tell your user"), tells, "{said}");
+        }
     }
 }
 

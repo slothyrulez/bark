@@ -32,8 +32,9 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let went_on = Arc::new(AtomicBool::new(false));
     let said = Said::default();
     let seen = Arc::new(wake::Seen::default());
+    let folders = Folders::locate(|name| std::env::var_os(name))?;
     let session = Arc::new(Mutex::new(Session {
-        folders: Folders::locate(|name| std::env::var_os(name))?,
+        folders: folders.clone(),
         program: std::env::current_exe()?,
         folder: starter::folder()?,
         name: None,
@@ -49,7 +50,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if starter::is_interactive() {
         tokio::spawn(stay(Arc::clone(&session), Arc::clone(&seen)));
     }
-    let served = tools::serve(session, went_on, said, Arc::clone(&seen)).await;
+    let served = tools::serve(session, folders, went_on, said, Arc::clone(&seen)).await;
     seen.end().await;
     served
 }
@@ -308,11 +309,9 @@ const ASIDE: Duration = Duration::from_secs(1);
 /// The sessions that nothing wakes. None from a node that is too old to say it, or that does not say it soon: it may
 /// be writing, and what the agent asked for is done. Over a connection of its own, because one that is cut short is
 /// of no use any more, and the session has its mailbox over the other.
-async fn unwoken(session: &Mutex<Session>) -> HashMap<SessionName, Unwoken> {
+async fn unwoken(folders: &Folders) -> HashMap<SessionName, Unwoken> {
     let asked = async {
-        // Another call may hold it for as long as the node is silent.
-        let folders = session.lock().await.folders.clone();
-        let mut node = Client::connect(&folders).await?;
+        let mut node = Client::connect(folders).await?;
         node.ask(&Request::Unwoken).await
     };
     match timeout(ASIDE, asked).await {
