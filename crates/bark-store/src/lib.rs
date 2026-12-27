@@ -3,6 +3,7 @@
 #![deny(clippy::disallowed_methods)]
 
 mod compare;
+mod here;
 mod history;
 mod key;
 mod machines;
@@ -13,6 +14,7 @@ mod store;
 mod tracks;
 mod values;
 
+pub use here::{Done, Here};
 pub use history::Entry;
 pub use key::StoreKey;
 pub use machines::{INVITED, Paired, Pairing, Partner};

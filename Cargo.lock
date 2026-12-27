@@ -402,6 +402,7 @@ name = "bark-store"
 version = "0.2.0"
 dependencies = [
  "bark-proto",
+ "bark-testkit",
  "blake3",
  "data-encoding",
  "getrandom 0.4.4",
@@ -422,6 +423,7 @@ version = "0.2.0"
 dependencies = [
  "rustix 1.1.6",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]

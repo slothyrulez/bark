@@ -19,6 +19,7 @@ const LIMITS: Limits = Limits {
     mailbox_messages: 4,
 };
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
 const MOMENT: Duration = Duration::from_millis(1);
 const UNKNOWN: Received = Received::Refused(Refusal::UnknownRecipient);
 
@@ -420,6 +421,22 @@ async fn d17_a_mailbox_in_use_is_never_abandoned() {
     // The node stops without a word from the session.
     node = node.reopen().await;
     node.wait(DAY * 30 - MOMENT).await;
+    assert_eq!(node.handed("web").await.0, Received::Accepted);
+    node.wait(MOMENT).await;
+    assert_eq!(node.handed("web").await.0, UNKNOWN);
+}
+
+/// That a session is there is noted once an hour, so after the end of a node it may be known an hour less exactly.
+#[tokio::test]
+async fn d17_a_mailbox_counts_from_at_most_an_hour_before_the_node_ended() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    for _ in 0..3 {
+        node.wait(HOUR).await;
+    }
+    node.wait(HOUR - MOMENT).await;
+    node = node.reopen().await;
+    node.wait(DAY * 30 - HOUR).await;
     assert_eq!(node.handed("web").await.0, Received::Accepted);
     node.wait(MOMENT).await;
     assert_eq!(node.handed("web").await.0, UNKNOWN);
