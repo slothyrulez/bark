@@ -39,7 +39,8 @@ pub async fn wait(
     }
     let mut pi = pi();
     let waited = tokio::select! {
-        // When pi has gone already, nobody is to hear of mail.
+        // When pi has gone already, this need not ask for mail. No mail depends on that: without `heard`, the next one
+        // that waits is told of it.
         biased;
         () = gone(&mut pi) => return Ok(ExitCode::SUCCESS),
         waited = wait_for_news(&folders, bark, PATIENCE, session, conversation) => waited,

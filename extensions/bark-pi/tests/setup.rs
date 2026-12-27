@@ -1544,6 +1544,26 @@ fn a_switch_that_is_somebodys_stays_and_wakes_nobody() {
     assert_eq!(fs::read_to_string(theirs).unwrap(), "wake = true\n");
 }
 
+/// bark says of a window that nothing wakes it when this ends with 3, and only then.
+#[test]
+fn it_says_that_waking_is_off_unless_it_is_on() {
+    let home = Home::new();
+    let asks = |switch: Option<&str>| {
+        let _ = fs::remove_file(home.switch());
+        if let Some(text) = switch {
+            fs::write(home.switch(), text).unwrap();
+        }
+        let mut command = home.program(&home.path("bin/bark-pi"));
+        let ran = run(command.args(["wake", "--ask"]));
+        (ran.status.code(), String::from_utf8(ran.stderr).unwrap())
+    };
+    let no = "bark: a window of pi is woken by `bark-pi wait`, not by this\n";
+    assert_eq!(asks(Some("wake = true\n")), (Some(1), no.into()));
+    for off in [None, Some("wake = false\n"), Some("zebra")] {
+        assert_eq!(asks(off), (Some(3), String::new()), "{off:?}");
+    }
+}
+
 /// Nothing would wake there, and whoever turned bark off may want nothing of it now.
 #[test]
 fn waking_is_not_turned_on_for_a_bark_that_is_turned_off() {
