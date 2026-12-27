@@ -693,6 +693,7 @@ impl Node {
             since: (self.hook_clock)(),
             waiting: Waiting {
                 number: peer.number,
+                conversation: None,
                 reply,
             },
         };
