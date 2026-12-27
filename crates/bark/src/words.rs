@@ -1,7 +1,5 @@
 //! Words that the tools and the commands share.
 
-use std::time::{Duration, SystemTime};
-
 use bark_node::{Reason, Refusal};
 
 pub fn refused(reason: Option<Reason>) -> &'static str {
@@ -18,18 +16,5 @@ pub fn refused(reason: Option<Reason>) -> &'static str {
             }
         },
         None => "for a reason that is not known",
-    }
-}
-
-/// `then` is in milliseconds since 1970.
-pub fn ago(then: u64) -> String {
-    let sent = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(then));
-    let passed = sent.and_then(|sent| SystemTime::now().duration_since(sent).ok());
-    let minutes = passed.unwrap_or_default().as_secs() / 60;
-    match minutes {
-        0 => "just now".into(),
-        1..60 => format!("{minutes} min ago"),
-        60..2880 => format!("{} h ago", minutes / 60),
-        _ => format!("{} days ago", minutes / 1440),
     }
 }

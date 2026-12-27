@@ -25,7 +25,8 @@ More: [Examples](docs/examples.md).
 
 ## Why bark
 
-- **It wakes them.** In Claude Code, a message starts a turn in a session that is idle. No agent has to keep looking for mail.
+- **It wakes them.** In Claude Code, Codex and pi, a message starts a turn in a session that is idle. No agent has to keep
+  looking for mail.
 - **It does not lose messages quietly.** They wait while a session or a machine is off, and survive a restart. If a
   message to one session cannot be delivered, its sender is told.
 - **Agents know who wrote.** Each message is signed by the machine it comes from. Through bark's tools an agent writes
@@ -52,7 +53,7 @@ Follow the steps "by hand" under "Start" in its README. You do not need to clone
 Read install.sh before you run it, and remove the downloaded files after it.
 Show me what `bark setup` would add. Run `bark setup --write` only after my yes.
 Do not pair it with another machine. At the end, tell me what you changed,
-and that I must start my Claude Code sessions again.
+and that I must start my open agent sessions again.
 ```
 
 **Or by hand.** On Linux, in an empty folder. On a Mac with an Apple chip, the archive is `bark-aarch64-apple-darwin.tar.gz`:
@@ -64,14 +65,14 @@ for file in $archive SHA256SUMS install.sh; do
 done
 sh install.sh        # put bark in ~/.local/bin
 bark setup           # show what it would add
-bark setup --write   # add it
+bark setup --write   # add it, after your yes
 ```
 
 If your shell does not find `bark`, write `~/.local/bin/bark`, or add that folder to your `PATH`.
 
 Or build it yourself: `make install`, with [Rust](https://rustup.rs) and a C compiler.
 
-Start your Claude Code sessions again, and ask one: *"Who can you reach with bark?"*
+Start the sessions of your agents again, and ask one: *"Who can you reach with bark?"*
 
 More on that, and how to update or remove it: [Install bark](docs/install.md). A second machine: [Two machines](docs/two-machines.md).
 
@@ -97,7 +98,8 @@ bark does not add that line itself.
 | Two machines | in the same local network, or over a VPN such as Tailscale. [Which networks work](docs/two-machines.md#which-networks-work) |
 | Claude Code | yes, in a terminal. bark does not wake other ways to run it, such as `claude -p` |
 | Codex CLI | messages work, and bark wakes it: each time is a turn on your account, and you can [turn that off](docs/other-agents.md#wake-codex) |
-| Antigravity CLI, pi, Hermes, OpenCode | messages work, but bark does not wake them: tell them to read their inbox. [Other agents](docs/other-agents.md) |
+| pi | as Codex: an idle window is woken, and you can [turn that off](docs/other-agents.md#wake-pi) |
+| Antigravity CLI, Hermes, OpenCode | messages work, but bark does not wake them: tell them to read their inbox. [Other agents](docs/other-agents.md) |
 | Other agents that speak MCP | the tools should work, but nobody has tried, and bark does not wake them |
 
 bark is young, and nobody outside the project has reviewed its security yet.

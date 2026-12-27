@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use bark_node::Node;
 use bark_testkit::process;
+use bark_testkit::wait::poll_until;
 use place::{BARK, Place, extension};
 use serde_json::{Value, json};
-use server::{Server, as_claude, nothing_wakes, sees};
+use server::{Server, as_another, as_claude, listens, nothing_wakes, only_runs, sees};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
@@ -267,4 +268,127 @@ fn of_sessions_that_nobody_uses_and_of_unknown_programs_it_says_nothing() {
     assert_eq!(api.name(), "api");
     a_minute_is_over(&node, &mut web, "api");
     assert!(sees(&mut api, "Running, sees a message later: db, web."));
+}
+
+/// A window of pi: this test is pi, and starts bark's server and the one that waits.
+struct Window {
+    web: Server,
+    /// Where pi keeps its settings.
+    agent: tempfile::TempDir,
+    environment: Vec<(&'static str, std::path::PathBuf)>,
+}
+
+impl Window {
+    fn new(place: &Place, wakes: bool) -> Self {
+        extension("pi");
+        let agent = tempfile::tempdir().unwrap();
+        let folder = place.folders.data.with_file_name("web");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut environment = place.environment().to_vec();
+        environment.push(("PI_CODING_AGENT_DIR", agent.path().into()));
+        let mut command = Command::new(BARK);
+        command.arg("mcp").envs(environment.clone());
+        as_another(&mut command, &folder)
+            .env("BARK_CONVERSATION", "019b5a3c-7d1e-7c42-9f0a-3b6d5e8f1a27")
+            .env("BARK_WINDOW", "true");
+        let mut web = Server::run(command);
+        web.initialize_as(json!({"name": "pi", "version": "1.11.0"}), "2025-11-25");
+        let window = Self {
+            web,
+            agent,
+            environment,
+        };
+        window.wakes(wakes);
+        window
+    }
+
+    fn wakes(&self, wakes: bool) {
+        let file = self.agent.path().join("bark.toml");
+        std::fs::write(file, format!("wake = {wakes}\n")).unwrap();
+    }
+
+    /// `bark-pi wait`, as pi's file starts it.
+    fn waits(&self) -> Command {
+        let mut waits = Command::new(extension("pi"));
+        waits
+            .args(["--bark", BARK, "wait", "--session"])
+            .arg(std::process::id().to_string())
+            .envs(self.environment.clone())
+            .env_remove("CLAUDE_PID")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        waits
+    }
+}
+
+/// The user chose that, so it is said at once, and stays so: bark's server has two reasons to give then. The first one
+/// that waits ends it for good, also for a node that comes later.
+#[test]
+fn in_pi_it_is_so_as_long_as_its_user_has_turned_waking_off() {
+    let place = Place::new();
+    let node = Timed::start(&place);
+    let mut window = Window::new(&place, false);
+    let mut api = without_hooks(&place, "/src/api");
+    assert_eq!(window.web.name(), "web");
+    nothing_wakes(&mut api, "web");
+    node.goes_on(61);
+    // One whose word was replaced would give it again after half a minute.
+    let until = std::time::Instant::now() + Duration::from_secs(40);
+    while std::time::Instant::now() < until {
+        let who = api.works("who", json!({}));
+        assert!(
+            who.contains("Nothing wakes these, they see a message when they call `inbox`: web."),
+            "{who}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // To the session it is no fault to tell its user of.
+    let who = window.web.works("who", json!({}));
+    assert!(!who.contains("Nothing wakes you"), "{who}");
+
+    window.wakes(true);
+    let mut waiter = window.waits().spawn().unwrap();
+    listens(&mut api, "web");
+    drop(waiter.stdin.take());
+    assert!(process::ended(&mut waiter).success());
+    only_runs(&mut api, "web");
+    drop(node);
+    let node = Timed::start(&place);
+    assert_eq!(window.web.name(), "web");
+    assert_eq!(api.name(), "api");
+    std::thread::sleep(Duration::from_secs(3));
+    a_minute_is_over(&node, &mut window.web, "api");
+    assert!(sees(&mut api, RUNS));
+}
+
+/// Then none waits before the first turn has ended. The one that pi's file starts and ends at once is enough, whether
+/// waking is on or not, and it is told of no mail.
+#[test]
+fn a_pi_that_was_started_with_a_prompt_is_not_said_to_wake_for_nothing() {
+    for wakes in [true, false] {
+        let place = Place::new();
+        let node = Timed::start(&place);
+        let mut api = without_hooks(&place, "/src/api");
+        assert_eq!(api.name(), "api");
+        let mut window = Window::new(&place, wakes);
+        poll_until("web", || sees(&mut api, RUNS));
+        api.works("send", json!({"to": "web", "text": "hello"}));
+        let ran = process::run(&mut window.waits());
+        assert_eq!(ran.status.code(), Some(if wakes { 0 } else { 3 }));
+        assert_eq!(String::from_utf8(ran.stdout).unwrap(), "");
+        node.goes_on(1000);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(sees(&mut api, RUNS));
+        let who = window.web.works("who", json!({}));
+        assert!(!who.contains("Nothing wakes you"), "{who}");
+        if wakes {
+            let mut waiter = window.waits().spawn().unwrap();
+            let mut line = String::new();
+            let mut out = std::io::BufReader::new(waiter.stdout.take().unwrap());
+            std::io::BufRead::read_line(&mut out, &mut line).unwrap();
+            assert!(line.starts_with("bark: 1 new from session api."), "{line}");
+            drop(waiter.stdin.take());
+            process::ended(&mut waiter);
+        }
+    }
 }

@@ -14,10 +14,11 @@ use bark_node::{
     Missed, Node, PairingCode, Reply, Request, Sent, Status, Text, Unread, log_to_file, store_key,
 };
 use bark_proto::{
-    Broadcast, Draft, End, Frame, HOPS_MAX, MachineKey, Message, Presence, Refusal, SESSIONS_MAX,
-    SigningKey,
+    Broadcast, Draft, End, Frame, HOPS_MAX, MachineKey, Message, Presence, Refusal, Renamed,
+    SESSIONS_MAX, SigningKey,
 };
 use bark_store::Store;
+use bark_testkit::clock::movable;
 use bark_testkit::network::own_address;
 use bark_testkit::wait::{DEADLINE, LONG};
 use tempfile::TempDir;
@@ -357,6 +358,7 @@ async fn a_session_cannot_pair() {
         conversation: None,
         window: None,
         agent: None,
+        shares_parent: false,
     };
     ask(&mut session, enter).await;
     let label = || "desk".parse().unwrap();
@@ -646,6 +648,7 @@ async fn every_session_hears_of_a_new_pairing_once() {
         conversation: None,
         window: None,
         agent: None,
+        shares_parent: false,
     };
     ask(&mut session, enter).await;
     let before = std::time::SystemTime::now();
@@ -681,6 +684,7 @@ impl Computer {
             conversation: None,
             window: None,
             agent: None,
+            shares_parent: false,
         };
         match ask(&mut client, request).await {
             Reply::Entered(_) => client,
@@ -696,6 +700,17 @@ fn send_to(to: &str, id: MessageId, text: &str) -> Request {
         text: Text::from(text),
         content_type: None,
         in_reply_to: None,
+        forward: None,
+        no_hurry: false,
+    }
+}
+
+fn answer_to(to: &str, question: MessageId, text: &str) -> Request {
+    Request::Send {
+        to: vec![(to.parse().unwrap(), MessageId::random())],
+        text: Text::from(text),
+        content_type: None,
+        in_reply_to: Some(question),
         forward: None,
         no_hurry: false,
     }
@@ -857,17 +872,6 @@ async fn clocks_an_hour_apart_change_nothing_about_when_a_message_expires() {
     }
 }
 
-/// A clock that the test moves, for a node's store.
-fn movable() -> (
-    Arc<AtomicU64>,
-    impl Fn() -> SystemTime + Send + Sync + 'static,
-) {
-    let ahead = Arc::new(AtomicU64::new(0));
-    let its = ahead.clone();
-    let clock = move || SystemTime::now() + Duration::from_secs(its.load(Ordering::Relaxed));
-    (ahead, clock)
-}
-
 const HOUR: u64 = 60 * 60;
 
 /// A message that nobody read in time ends when its mailbox is looked at. Its sender hears so then,
@@ -1018,14 +1022,7 @@ async fn an_answer_goes_back_and_ends_what_it_answers() {
     state(&mut api, &asked).await;
     arrived(&mut web).await;
 
-    let reply = Request::Send {
-        to: vec![("api@desk".parse().unwrap(), MessageId::random())],
-        text: Text::from("the long one"),
-        content_type: None,
-        in_reply_to: Some(question),
-        forward: None,
-        no_hurry: false,
-    };
+    let reply = answer_to("api@desk", question, "the long one");
     // Asked again, it says what the first time did.
     for expected in [Acked::Now, Acked::Before] {
         match ask(&mut web, reply.clone()).await {
@@ -1037,6 +1034,48 @@ async fn an_answer_goes_back_and_ends_what_it_answers() {
     assert_eq!(answer.in_reply_to, Some(question));
     assert_eq!(answer.depth, 1);
     until_sent(&mut api, &asked, Sent::Acked).await;
+}
+
+/// The word that the question was dealt with comes before the answer to it, and its name is another's by
+/// then.
+#[tokio::test]
+async fn an_answer_goes_to_who_asked_and_not_to_who_has_the_name_now() {
+    let (ahead, clock) = movable();
+    let mut one = Computer::off();
+    one.listens_on(&one.at.to_string());
+    one.start_with(|node| {
+        node.settled_after(Duration::ZERO, Duration::ZERO)
+            .clock(clock)
+    })
+    .await;
+    let other = Computer::new().await;
+    pair(&one, &other).await;
+    let (mut api, mut web) = (
+        one.session("/src/api").await,
+        other.session("/src/web").await,
+    );
+    let question = MessageId::random();
+    let asked = send_to("web@laptop", question, "which form?");
+    state(&mut api, &asked).await;
+    arrived(&mut web).await;
+    let renamed = ask(&mut api, Request::Rename("back".parse().unwrap())).await;
+    assert_eq!(renamed, Reply::Renamed(Renamed::Done));
+    ask(&mut web, Request::Ack(vec![question])).await;
+    until_sent(&mut api, &asked, Sent::Acked).await;
+    ahead.store(8 * 24 * HOUR, Ordering::Relaxed);
+    let mut new = one.session("/other/api").await;
+
+    let answer = answer_to("api@desk", question, "the long one");
+    let plain = send_to("api@desk", MessageId::random(), "are you new?");
+    for request in [&answer, &plain] {
+        state(&mut web, request).await;
+        until_sent(&mut web, request, Sent::Delivered).await;
+    }
+    for (session, expected) in [(&mut api, "the long one"), (&mut new, "are you new?")] {
+        let messages = arrived(session).await;
+        let texts: Vec<_> = messages.iter().map(|it| it.text.as_str()).collect();
+        assert_eq!(texts, [expected]);
+    }
 }
 
 #[tokio::test]
@@ -1685,14 +1724,7 @@ async fn a_reply_to_a_machine_that_is_not_paired_any_more_does_not_go_to_the_nex
     drop(before);
     let _now = Peer::of(&one).await;
 
-    let reply = Request::Send {
-        to: vec![("api@raw".parse().unwrap(), MessageId::random())],
-        text: Text::from("for the one before"),
-        content_type: None,
-        in_reply_to: Some(id),
-        forward: None,
-        no_hurry: false,
-    };
+    let reply = answer_to("api@raw", id, "for the one before");
     let why = why(ask(&mut web, reply).await);
     assert!(why.contains("not paired any more"), "{why}");
 }
@@ -1724,14 +1756,7 @@ async fn a_reply_to_an_id_of_two_machines_that_goes_to_neither_is_refused() {
     };
     assert_eq!(count, 3);
 
-    let reply = |to: &str, id| Request::Send {
-        to: vec![(to.parse().unwrap(), MessageId::random())],
-        text: Text::from("which one?"),
-        content_type: None,
-        in_reply_to: Some(id),
-        forward: None,
-        no_hurry: false,
-    };
+    let reply = |to, id| answer_to(to, id, "which one?");
     for to in ["db", "api@zed"] {
         let why = why(ask(&mut web, reply(to, id)).await);
         assert!(

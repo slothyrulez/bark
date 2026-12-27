@@ -483,6 +483,20 @@ async fn what_a_message_answers_is_known_after_it_ended() {
     }
 }
 
+/// One that waits because the mailbox is full, for example.
+#[tokio::test]
+async fn d22_an_answer_on_its_way_names_the_mailbox_that_asked() {
+    const WEEK: u64 = 7 * 24 * 60 * 60 * 1000;
+    let mut here = Here::new().await;
+    let question = message((1, "web"), (1, "api"));
+    let asked = here.queue(100, &question, EXPIRY_MAX).await;
+    let front = name("front");
+    here.at(200).rename(&name("web"), &front).await.unwrap();
+    let answer = answer((1, "api"), (1, "web"), Some(asked));
+    let waits = here.queue(200 + WEEK, &answer, EXPIRY_MAX).await;
+    assert_eq!(here.track(waits).await.to_mailbox, Some(1));
+}
+
 #[tokio::test]
 async fn a_message_on_its_way_names_the_mailbox_that_it_would_get_to() {
     let mut here = Here::new().await;
@@ -519,7 +533,8 @@ async fn a_message_on_its_way_names_the_mailbox_that_it_would_get_to() {
 async fn a_mailbox_says_which_conversation_it_had_after_its_session_left() {
     let mut here = Here::new().await;
     let (web, api) = (name("web"), name("api"));
-    here.at(100).remember(&web, "one").await.unwrap();
+    let went = here.at(100).goes_on(&web, "one", &[], "ended", true).await;
+    assert_eq!(went.unwrap(), None);
     here.at(100).leave(&web).await.unwrap();
     let mailboxes = here.store.unended(&key(1)).await.unwrap().mailboxes;
     let had = mailboxes.into_iter().map(|it| (it.name, it.conversation));

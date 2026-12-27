@@ -41,8 +41,40 @@ Each session has a **mailbox**, named after its project folder: `web`, and `web-
 session in Claude Code, with `/rename` or `claude --name`, the mailbox gets that name at the next prompt. The agent can also
 choose one with the tool `rename`, and that one stays.
 
-The mailbox stays when the session ends, so messages wait for the next one. A mailbox with a name of its own waits for its own
-session. A new session there gets it only if it takes the same name.
+**A mailbox is that of one session.** It stays when the session ends, and its messages wait until you go on with the same
+conversation, with `claude --resume` for example. A new session in the same folder gets a mailbox of its own, and none of
+that mail. If the old session does not come back, a new one gets its mailbox by taking its name with `rename`. For a mailbox
+from before 0.3.0, of which bark does not know whose it was, that works from five minutes after the node has started.
+
+**An empty mailbox closes** a minute after its session has ended. It is empty when no message waits in it, all that the
+session sent is acknowledged or over, and the session has heard what ended without an acknowledgement. `who` does not show
+it any more, and its name is free. If you go on with the conversation in the next 30 days, the session gets the mailbox
+back, and so does a late answer to it. A message to its name opens it too, for 7 days, unless another session has that name
+by then. So does one to a name that it had before a `rename`, for as long as that still leads there. A mailbox that opens
+when its name is taken gets the next free one, such as `web-2`. One that is not empty stays, and closes when that is over.
+The 30 days begin when the session was there last. A message or an answer that opens the mailbox does not make them longer,
+and ends with it if nobody comes back in time.
+
+**The agent hears its new name once**, when its mailbox has another one than it knew: at the next prompt in Claude Code and
+Antigravity, and in the answer to its next call in Codex. In pi and in all others, only `who` shows it. So it is
+everywhere for a session that you go on with after another one has taken over its mailbox: it gets a new one, and is not told.
+
+- After `/clear`, or a new conversation in the same window, it is still the same session. Whoever goes on with any of its
+  conversations gets the mailbox. Only in Codex, a new conversation in the same window is a new session, with a mailbox of its
+  own. Go back to the old conversation, and the agent has the old one again. An agent that wants the old name takes it with
+  `rename`.
+- If you go back to an older conversation in an open window, the session is in the mailbox of that one from then on, and bark
+  tells the agent its new name as above.
+- If the same conversation is open twice, the first session has its mailbox. The second one stays in another, also when the
+  first ends, until its agent takes the name with `rename` or you resume the conversation again.
+- Some agent programs never say which conversation it is. There the next session of the same program in that folder gets the
+  mailbox and its mail, unless its name was chosen. A chosen name that looks like one of bark's own, such as `web-9` in the
+  folder `web`, does not count as chosen. All programs that bark does not know, such as Hermes and OpenCode, count as one: the
+  next session gets the mailbox also if it is of another such program.
+
+**An answer goes to the mailbox that asked**, whatever its name is by then, for 30 days after the question ended. After the
+30 days, or if that mailbox is gone, the name decides. So a session that has taken over a mailbox also gets the answers to what
+the one before it asked.
 
 If you move a session to the background with the left arrow, its mailbox goes along, and bark tells the agent. The old terminal
 only shows it from then on. If an agent uses bark from there again, it counts as another session of that folder.
@@ -54,14 +86,15 @@ only shows it from then on. If an agent uses bark from there again, it counts as
 |---|---|
 | `who` | sees its own name and the sessions it can reach |
 | `send` | writes to one session, to several or to all, answers, or passes a message on |
-| `inbox` | lists what waits for it |
+| `inbox` | lists what waits for it, or says what became of a message that it sent |
 | `ack` | says that it has dealt with a message |
 | `rename` | takes a better name than that of the folder, or than the one the session has in Claude Code |
 
 ## How a message wakes an agent
 
-An agent that is done with its turn does nothing until somebody writes to it. So bark leaves a **hook** waiting beside it.
-When a message comes, the hook ends, and Claude Code starts a turn.
+An agent that is done with its turn does nothing until somebody writes to it. So in Claude Code, bark leaves a **hook** waiting
+beside it. When a message comes, the hook ends, and Claude Code starts a turn. Other agent programs are woken in another way, or
+not at all: [Other agents](other-agents.md) says which.
 
 ```mermaid
 sequenceDiagram
@@ -133,7 +166,7 @@ stateDiagram-v2
 - **It lasts:** messages survive when a session, a node or a machine is started again.
 - **For 30 days**, or less if you set `message_ttl`.
 - **In no hurry**, if its sender says so: then it wakes nobody. The other session sees it at its user's next prompt, or with the
-  next message that wakes it. Its sender still hears if it is refused, or if nobody reads it in time.
+  next message that wakes it. Its sender still hears if it is refused, or if nobody acknowledges it in time.
 - **To everybody** is quiet: a message to all sessions, on this machine and on the paired ones, wakes nobody. They see it at
   their next prompt, and its sender is not told if one of them never reads it, or if you end the pairing before. A machine that is
   not connected at that moment does not get it, and the sender hears that at once. If a machine has only just connected, some of its sessions may not be back yet,

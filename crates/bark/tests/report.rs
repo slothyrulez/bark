@@ -879,8 +879,7 @@ async fn the_log_names_a_session_on_another_machine_by_the_label_of_its_machine(
         .pair(&own, &"laptop".parse().unwrap(), &partner)
         .await
         .unwrap();
-    let folder = std::path::Path::new("/src/web");
-    assert_eq!(store.enter(folder, None).await.unwrap().as_str(), "web");
+    assert_eq!(place::enter_here(&mut store).await.as_str(), "web");
     let limits = Limits {
         message_bytes: 100,
         mailbox_messages: 10,
@@ -1231,7 +1230,7 @@ fn status_says_which_agent_program_each_mailbox_has() {
     codex.end();
     poll_until("the session of Codex has left", || {
         let status = works(&place, &["status"]);
-        mailboxes(&status)[0] == "  here (Codex): not running"
+        mailboxes(&status)[0] == "  here (Codex): closed"
     });
     let said = parsed(&works(&place, &["status", "--json"]));
     assert_eq!(agents(&said), expected);
@@ -1268,6 +1267,7 @@ fn status_shows_the_word_of_an_agent_program_that_it_has_no_name_for() {
                 "\"status\"" => json!({"status": {"machine": key, "queues": [], "log": null,
                     "history": null, "link": null, "mailboxes": mailboxes}}),
                 "\"processes\"" => json!({"processes": []}),
+                "{\"ended\":[]}" => json!({"ended": {"sessions": ["docs"], "messages": []}}),
                 "\"version\"" => json!({"version": "9.9.9"}),
                 _ => json!({"failed": "not a request that this version of bark knows (column 3)"}),
             };
@@ -1280,11 +1280,11 @@ fn status_shows_the_word_of_an_agent_program_that_it_has_no_name_for() {
     let lines: Vec<_> = lines.skip(1).take_while(|line| !line.is_empty()).collect();
     let expected = [
         "  api (Antigravity): running",
-        "  docs (zed-9): not running",
+        "  docs (zed-9): closed",
         "  shop: running",
-        "  tests: not running",
+        "  tests: not connected",
         "  web (Claude Code): a message wakes it",
-        "  worker: not running",
+        "  worker: not connected",
     ];
     assert_eq!(lines, expected, "{status}");
     // For other programs it stays the word.

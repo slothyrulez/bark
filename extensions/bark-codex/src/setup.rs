@@ -8,14 +8,15 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use bark_client::shown::{self, path, said, visible};
+use bark_client::switch::{Switch, Waking};
 use bark_client::{
-    Answer, NOT_INSTALLED, NOTHING_TO_DO, NotRead, Unanswered, ask, is_version, on_path, read_file,
-    same_program, state_fits,
+    Answer, NOT_INSTALLED, NOTHING_TO_DO, Unanswered, ask, is_version, on_path, same_program,
+    state_fits, table,
 };
 use serde_json::{Map, Value};
 
 use crate::Result;
-use crate::wake::{Switch, Waking};
+use crate::wake;
 
 /// Not `mcp list`: that one asks every server of the user that is reached over the network, and waits for it.
 const GET: [&str; 4] = ["mcp", "get", "bark", "--json"];
@@ -189,13 +190,7 @@ pub fn remove(program: Option<&Path>, place: Option<&str>) -> Result<Said> {
 
 /// Turns waking off and does nothing else, so neither Codex nor a bark has to be there. Then says how it stands.
 pub fn turn_off() -> Result<Said> {
-    let switch = Switch::at(place()?.as_deref())?;
-    let is_ours = switch.turn_off()?;
-    let mut said = Said::done(waking(&switch.stands(), Serves::Already, &switch.shown()));
-    if !is_ours {
-        said.text.push_str("That file stays as it is.\n");
-    }
-    Ok(said)
+    Ok(Said::done(wake::switch(place()?.as_deref())?.turn_off()?))
 }
 
 /// Shows what bark needs in Codex, or adds it, and says what came of it. Then whether bark wakes a session. It turns
@@ -216,14 +211,13 @@ pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
     };
     let place = place()?;
     let place = place.as_deref();
-    let switch = Switch::at(place)?;
+    let switch = wake::switch(place)?;
     if wake && let Some(why) = switch.stays() {
         return Err(format!("{} {why}, so nothing changed", switch.shown()).into());
     }
     let (mut said, serves) = serves(&agent, place, write, program)?;
     // Not for a server that somebody turned off: nothing would wake, and they may want nothing of bark now.
     let by_itself = switch.is_unsaid() && serves != Serves::Off;
-    let file = switch.shown();
     if !write {
         if by_itself && serves == Serves::Already {
             said = Said::done(
@@ -238,8 +232,8 @@ pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
         }
         let will = is_plan && (by_itself || stands == Waking::On);
         said.text.push_str(&match will {
-            true => will_wake(&file, folder(place)?.is_dir()),
-            false => waking(&stands, serves, &file),
+            true => switch.will_wake(),
+            false => waking(&switch, &stands, serves),
         });
         return Ok(said);
     }
@@ -249,7 +243,7 @@ pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
         false => Ok(()),
     };
     let stands = switch.stands();
-    said.text.push_str(&waking(&stands, serves, &file));
+    said.text.push_str(&waking(&switch, &stands, serves));
     match turned {
         Err(error) => said.failed = Some(error),
         // For a new server that is said already.
@@ -261,36 +255,15 @@ pub fn setup(write: bool, program: &Path, wake: bool) -> Result<Said> {
     Ok(said)
 }
 
-/// What a yes to the plan costs, and how to have it off. Where Codex has no folder yet there is no place for a no.
-fn will_wake(file: &str, has_folder: bool) -> String {
-    let when = match has_folder {
-        true => "now or later",
-        false => "once bark is in Codex",
-    };
-    format!(
-        "bark will then wake an idle Codex session when mail comes for it. Each time is a turn on your account. \
-        `bark-codex setup --write --no-wake` turns that off, {when}, in {file}.\n"
-    )
-}
-
 /// Whether bark wakes a session, and what is missing if it would.
-fn waking(stands: &Waking, serves: Serves, file: &str) -> String {
+fn waking(switch: &Switch, stands: &Waking, serves: Serves) -> String {
     match (stands, serves) {
-        (Waking::On, Serves::Already | Serves::New | Serves::Planned) => {
-            format!(
-                "bark wakes an idle Codex session when mail comes for it. Each time is a turn on your \
-                account. `bark-codex setup --write --no-wake` turns that off, in {file}.\n"
-            )
-        }
         (Waking::On, Serves::Off) => format!(
-            "Waking is turned on, in {file}. bark's server is turned off in Codex, so new sessions are not \
-            woken.\n"
+            "Waking is turned on, in {}. bark's server is turned off in Codex, so new sessions are not \
+            woken.\n",
+            switch.shown()
         ),
-        (Waking::Off, _) => format!(
-            "bark does not wake a Codex session: it sees its mail when it calls `inbox`. `bark-codex setup \
-            --write --wake` turns that on, in {file}.\n"
-        ),
-        (Waking::Odd(why), _) => format!("bark does not wake a Codex session: {file} {why}.\n"),
+        _ => switch.means(stands),
     }
 }
 
@@ -385,49 +358,12 @@ fn serves(
 /// What the user's file has for the server `bark`, if anything, or why that cannot be said. No file has
 /// nothing.
 fn entry(settings: &Path) -> std::result::Result<Option<toml::Value>, String> {
-    let file = table(settings, LONGEST).map_err(|no| no.why)?;
+    let file = table(settings, LONGEST, "Codex").map_err(|no| no.why)?;
     let file = file.unwrap_or_default();
     let entry = file
         .get("mcp_servers")
         .and_then(|servers| servers.get("bark"));
     Ok(entry.cloned())
-}
-
-/// Why it cannot be said what a file holds, for after its path.
-pub struct NoTable {
-    pub why: String,
-    /// The system does not let bark read it, so it may hold anything.
-    pub is_unread: bool,
-}
-
-impl From<&str> for NoTable {
-    fn from(why: &str) -> Self {
-        Self {
-            why: why.into(),
-            is_unread: false,
-        }
-    }
-}
-
-/// What a file in the folder of Codex holds, if it is there.
-///
-/// Only a file is read, and only as far as such a file is ever long: a pipe under that name would never end,
-/// and a start of a file is not what it holds.
-pub fn table(file: &Path, longest: u64) -> std::result::Result<Option<toml::Table>, NoTable> {
-    let text = match read_file(file, longest) {
-        Ok(Some(text)) => text,
-        Ok(None) => return Ok(None),
-        Err(NotRead::NotAFile) => return Err("is not a file".into()),
-        Err(NotRead::TooLong) => return Err("is too long for a file of Codex".into()),
-        Err(NotRead::Failed(error)) => {
-            return Err(NoTable {
-                why: format!("cannot be read ({error})"),
-                is_unread: true,
-            });
-        }
-    };
-    let text = String::from_utf8(text).map_err(|_| "is not TOML")?;
-    Ok(Some(text.parse().map_err(|_| "is not TOML")?))
 }
 
 fn holds(settings: &Path) -> std::result::Result<Holds, String> {
@@ -614,12 +550,8 @@ pub fn state(program: Option<&Path>) -> String {
     let agent = said.lines().find_map(version);
     let agent = agent.unwrap_or("says nothing");
     let stands = stands(asked(&GET), program.and_then(Path::to_str));
-    let switch = place().and_then(|place| Switch::at(place.as_deref()));
-    let waking = match switch.map(|switch| switch.stands()) {
-        Ok(Waking::On) => "on",
-        Ok(Waking::Off) => "off",
-        Ok(Waking::Odd(_)) | Err(_) => "not understood",
-    };
+    let switch = place().and_then(|place| wake::switch(place.as_deref()));
+    let waking = switch.map_or("not understood", |switch| switch.stands().word());
     format!("agent: {agent}\nServer: {stands}\nWaking: {waking}\n")
 }
 
