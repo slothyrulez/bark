@@ -1,0 +1,336 @@
+"""bark's part in Hermes. Run with `python3 -m unittest discover -s tests`."""
+
+import json
+import time
+import unittest
+
+from hermes import Hermes, until
+
+
+def later(times=12):
+    time.sleep(0.01 * times)
+
+
+class Tools(unittest.TestCase):
+    # The names are those that the tools of an MCP server `bark` have. So a user's rules for them in `approvals.tools` still hold.
+    def test_the_tools_of_bark_are_there_with_the_rule_about_messages(self):
+        with Hermes().load().ready() as hermes:
+            self.assertEqual(list(hermes.tools), [f"mcp__bark__{it}" for it in ["send", "inbox", "ack", "who", "rename"]])
+            who = hermes.tools["mcp__bark__who"]
+            schema = {"name": "mcp__bark__who", "description": "Does who", "parameters": {"type": "object"}}
+            self.assertEqual((who["toolset"], who["schema"]), ("bark", schema))
+            self.assertEqual(hermes.sections, {"bark": "The rule."})
+            self.assertEqual(hermes.started(), [])
+
+    def test_hermes_does_not_wait_for_bark_also_when_that_hangs(self):
+        with Hermes(LIST=0.3) as hermes:
+            hermes.set("hangs")
+            begun = time.monotonic()
+            hermes.load()
+            self.assertLess(time.monotonic() - begun, 0.2)
+            later(40)
+            self.assertEqual(hermes.tools, {})
+
+    def test_the_tools_come_once_bark_works(self):
+        with Hermes() as hermes:
+            hermes.set("broken")
+            hermes.load()
+            until("a try", lambda: hermes.lines())
+            later(5)
+            self.assertEqual(hermes.tools, {})
+            hermes.unset("broken")
+            hermes.ready()
+
+    def test_those_of_another_release_are_not_offered(self):
+        with Hermes() as hermes, self.assertLogs(level="WARNING") as logs:
+            hermes.set("newer")
+            hermes.load()
+            until("the word", lambda: logs.output)
+            self.assertIn("different releases", logs.output[0])
+            self.assertEqual(hermes.tools, {})
+
+    def test_when_bark_is_gone_nothing_breaks(self):
+        with Hermes() as hermes:
+            hermes.program.unlink()
+            hermes.load().open("a")
+            hermes.turn("a").begin().end()
+            self.assertEqual(hermes.tools, {})
+
+    def test_the_program_is_found_beside_the_real_file_when_bark_is_a_link(self):
+        with Hermes() as hermes:
+            (hermes.home / "bin" / "bark").write_text("")
+            link = hermes.folder("links") / "bark"
+            link.symlink_to(hermes.home / "bin" / "bark")
+            hermes.load(link).ready()
+
+
+class Conversations(unittest.TestCase):
+    def test_each_conversation_has_a_process_of_its_own_in_its_folder(self):
+        with Hermes().load().ready() as hermes:
+            a, b = hermes.turn("a", cwd="one").begin(), hermes.turn("b", cwd="two").begin()
+            self.assertEqual([a.call("who"), b.call("who"), a.call("who")], ["you are a", "you are b", "you are a"])
+            self.assertEqual(hermes.started(), ["a", "b"])
+            start = next(it for it in hermes.lines() if it.get("env", {}).get("BARK_CONVERSATION") == "a")
+            self.assertEqual(start["start"], ["--bark", str(hermes.home / "bin" / "bark"), "session"])
+            self.assertEqual(start["cwd"], str(hermes.folder("one")))
+
+    def test_one_that_a_window_shows_has_its_mailbox_with_its_first_turn(self):
+        with Hermes().load().ready() as hermes:
+            hermes.open("a")
+            hermes.turn("a").begin()
+            until("the start", hermes.started)
+            self.assertEqual(hermes.lines()[1]["env"]["BARK_WINDOW"], "true")
+
+    def test_one_without_a_window_has_it_with_its_first_call(self):
+        with Hermes().load().ready() as hermes:
+            turn = hermes.turn("a", surface="telegram").begin()
+            later()
+            self.assertEqual(hermes.started(), [])
+            turn.call("who")
+            self.assertEqual(hermes.lines()[1]["env"]["BARK_WINDOW"], "false")
+
+    def test_a_plugin_that_came_in_the_middle_of_a_turn_knows_the_folder_too(self):
+        with Hermes().load().ready() as hermes:
+            hermes.turn("a", cwd="one").call("who")
+            self.assertEqual(hermes.lines()[1]["cwd"], str(hermes.folder("one")))
+
+    def test_a_subagent_uses_the_mailbox_of_its_conversation(self):
+        with Hermes().load().ready() as hermes:
+            hermes.open("a")
+            hermes.turn("a").begin()
+            child = hermes.turn("child", root="a", child=True).begin()
+            self.assertEqual(child.call("who"), "you are a")
+            child.end()
+            self.assertEqual(hermes.started(), ["a"])
+
+    def test_after_a_compression_it_is_the_same_mailbox(self):
+        with Hermes().load().ready() as hermes:
+            hermes.open("a2")
+            turn = hermes.turn("a2", root="a", first=False).begin()
+            later()
+            self.assertEqual(hermes.started(), [])
+            turn.end()
+            until("the start", hermes.started)
+            self.assertEqual(hermes.turn("a2", root="a", first=False).begin().call("who"), "you are a")
+            self.assertEqual(hermes.started(), ["a"])
+
+    def test_keys_and_other_secrets_of_hermes_are_not_handed_on(self):
+        import os
+
+        os.environ["OPENAI_API_KEY"] = "secret"
+        os.environ["BARK_DATA"] = "kept"
+        try:
+            with Hermes().load().ready() as hermes:
+                hermes.turn("a").call("who")
+                for start in (it["env"] for it in hermes.lines() if "start" in it):
+                    self.assertNotIn("OPENAI_API_KEY", start)
+                    self.assertEqual((start["BARK_DATA"], start["PATH"]), ("kept", os.environ["PATH"]))
+        finally:
+            del os.environ["OPENAI_API_KEY"], os.environ["BARK_DATA"]
+
+    def test_an_id_that_is_not_plain_starts_nothing(self):
+        with Hermes().load().ready() as hermes:
+            for id in ["-a", "a b", "a\nb", "a/b", "", "a" * 101]:
+                self.assertIn("the id", json.loads(hermes.turn(id).call("who"))["error"])
+            self.assertEqual(hermes.started(), [])
+
+
+class Calls(unittest.TestCase):
+    def test_a_call_that_bark_refuses_is_an_error(self):
+        with Hermes().load().ready() as hermes:
+            self.assertEqual(json.loads(hermes.turn("a").call("ack")), {"error": "no such message"})
+
+    def test_lines_that_it_does_not_know_are_ignored(self):
+        with Hermes().load().ready() as hermes:
+            self.assertEqual(hermes.turn("a").call("inbox", after=3), "empty")
+            self.assertEqual(hermes.got("call"), [{"call": 1, "tool": "inbox", "input": {"after": 3}}])
+
+    def test_when_bark_ends_in_a_call_it_says_that_it_is_not_certain_and_the_next_one_works(self):
+        with Hermes().load().ready() as hermes:
+            turn = hermes.turn("a")
+            self.assertIn("not certain", json.loads(turn.call("rename"))["error"])
+            self.assertEqual(turn.call("who"), "you are a")
+
+    def test_each_side_says_its_version_first(self):
+        with Hermes().load().ready() as hermes:
+            hermes.turn("a").call("who")
+            got = [it["got"] for it in hermes.lines() if "got" in it]
+            self.assertEqual(got[0], {"version": 1})
+
+    def test_with_bark_of_another_release_it_says_so_and_does_nothing(self):
+        with Hermes().load().ready() as hermes:
+            hermes.set("newer")
+            self.assertIn("different releases", json.loads(hermes.turn("a").call("inbox"))["error"])
+
+    def test_a_long_answer_comes_whole(self):
+        with Hermes(CALL=20).load().ready() as hermes:
+            self.assertEqual(len(hermes.turn("a").call("send", long=True)), 3_000_000)
+
+    def test_when_bark_does_not_start_nothing_was_done(self):
+        with Hermes().load().ready() as hermes:
+            hermes.program.unlink()
+            self.assertIn("Nothing was done", json.loads(hermes.turn("a").call("who"))["error"])
+
+    def test_a_call_without_an_answer_ends_and_is_cancelled(self):
+        with Hermes().load().ready() as hermes:
+            self.assertIn("not certain", json.loads(hermes.turn("a").call("send"))["error"])
+            self.assertEqual(until("the cancel", lambda: hermes.got("cancel")), [{"cancel": 1}])
+
+
+class Waking(unittest.TestCase):
+    def idle(self, hermes, session="a", **more):
+        hermes.open(session)
+        turn = hermes.turn(session, **more).begin()
+        until("the start", hermes.started)
+        return turn.end()
+
+    def test_mail_starts_a_turn_in_the_idle_conversation_and_bark_hears_of_it(self):
+        with Hermes().load().ready() as hermes:
+            self.idle(hermes)
+            until("the wait", lambda: hermes.got("wait"))
+            hermes.set("mail", "bark: mail")
+            self.assertEqual(until("the word", lambda: hermes.got("told")), [{"told": 1}])
+            self.assertEqual(hermes.injected, [("agent:main:a", "bark: mail")])
+
+    def test_a_line_that_hermes_does_not_take_was_not_told(self):
+        with Hermes().load().ready() as hermes:
+            hermes.accepts = False
+            self.idle(hermes)
+            hermes.set("mail", "bark: mail")
+            self.assertEqual(until("the word", lambda: hermes.got("told")), [{"told": 1, "failed": True}])
+            waits = len(hermes.got("wait"))
+            later(5)
+            self.assertEqual(len(hermes.got("wait")), waits)
+            until("the next try", lambda: len(hermes.got("wait")) > waits)
+
+    def test_it_waits_only_between_turns(self):
+        with Hermes().load().ready() as hermes:
+            self.idle(hermes)
+            until("the wait", lambda: hermes.got("wait") == [{"wait": True}])
+            turn = hermes.turn("a").begin()
+            until("the stop", lambda: hermes.got("wait") == [{"wait": True}, {"wait": False}])
+            hermes.set("mail", "bark: mail")
+            later()
+            self.assertEqual(hermes.injected, [])
+            turn.end()
+            until("the wake", lambda: hermes.injected)
+
+    def test_after_a_wake_it_waits_again_once_that_turn_has_ended(self):
+        with Hermes(PAUSE=60).load().ready() as hermes:
+            self.idle(hermes)
+            for number in (1, 2):
+                hermes.set("mail", f"bark: {number}")
+                until("the wake", lambda count=number: len(hermes.got("told")) == count)
+                hermes.turn("a").begin().end()
+
+    def test_a_subagent_that_ends_does_not_end_the_turn(self):
+        with Hermes().load().ready() as hermes:
+            hermes.open("a")
+            hermes.turn("a").begin()
+            hermes.turn("child", root="a", child=True).begin().end()
+            later()
+            self.assertEqual(hermes.got("wait"), [])
+
+    def test_a_subagent_is_not_taken_for_the_conversation_itself(self):
+        with Hermes().load().ready() as hermes:
+            hermes.open("a")
+            turn = hermes.turn("a").begin()
+            hermes.turn("child", root="a", first=False, child=True).begin().call("who")
+            turn.end()
+            until("the wait", lambda: hermes.got("wait"))
+
+    def test_two_turns_at_once_have_to_end_both(self):
+        with Hermes().load().ready() as hermes:
+            hermes.open("a")
+            first, second = hermes.turn("a").begin(), hermes.turn("a").begin()
+            second.end()
+            later()
+            self.assertEqual(hermes.got("wait"), [])
+            first.end()
+            until("the wait", lambda: hermes.got("wait"))
+
+    def test_mail_that_crosses_with_the_word_to_stop_is_not_told(self):
+        with Hermes().load().ready() as hermes:
+            hermes.set("crosses")
+            self.idle(hermes)
+            until("the wait", lambda: hermes.got("wait"))
+            hermes.turn("a").begin()
+            until("the stop", lambda: {"wait": False} in hermes.got("wait"))
+            later()
+            self.assertEqual((hermes.injected, hermes.got("told")), ([], []))
+
+    def test_the_plain_chat_is_not_woken_because_it_would_not_show_it(self):
+        with Hermes().load().ready() as hermes:
+            self.idle(hermes, surface="cli")
+            later()
+            self.assertEqual(hermes.got("wait"), [])
+
+    def test_one_that_nobody_looks_at_is_not_woken(self):
+        with Hermes(KEPT=60).load().ready() as hermes:
+            self.idle(hermes)
+            until("the wait", lambda: hermes.got("wait"))
+            hermes.open("a", viewers=0)
+            until("the stop", lambda: hermes.got("wait")[-1] == {"wait": False})
+            hermes.open("a")
+            until("the wait", lambda: hermes.got("wait")[-1] == {"wait": True})
+
+    def test_when_the_user_turned_waking_off_it_does_not_ask_again(self):
+        with Hermes().load().ready() as hermes:
+            hermes.set("off")
+            self.idle(hermes)
+            until("the wait", lambda: hermes.got("wait"))
+            hermes.turn("a").begin().end()
+            later(40)
+            self.assertEqual(hermes.got("wait").count({"wait": True}), 1)
+
+
+class Ends(unittest.TestCase):
+    def test_a_conversation_that_is_finalized_ends_and_can_come_back(self):
+        with Hermes().load().ready() as hermes:
+            hermes.turn("a").call("who")
+            hermes.finalize("a")
+            until("the end", lambda: hermes.ended() == 1)
+            self.assertEqual(hermes.turn("a", first=False).call("who"), "you are a")
+
+    def test_one_that_a_window_shows_stays(self):
+        with Hermes(KEPT=0.1).load().ready() as hermes:
+            hermes.open("a")
+            hermes.turn("a").begin().end()
+            until("the start", hermes.started)
+            later(30)
+            self.assertEqual(hermes.ended(), 0)
+
+    def test_without_a_window_it_ends_some_time_after_its_last_turn(self):
+        with Hermes(KEPT=0.1).load().ready() as hermes:
+            turn = hermes.turn("a", surface="telegram").begin()
+            turn.call("who")
+            later(30)
+            self.assertEqual(hermes.ended(), 0)
+            turn.end()
+            until("the end", lambda: hermes.ended() == 1)
+
+    def test_a_process_that_ends_at_once_is_not_started_in_a_loop(self):
+        with Hermes(PAUSE=0.2).load().ready() as hermes:
+            hermes.set("dies")
+            hermes.open("a")
+            hermes.turn("a").begin().end()
+            until("the start", hermes.started)
+            later()
+            self.assertEqual(len(hermes.started()), 1)
+            until("the next try", lambda: len(hermes.started()) == 2)
+
+    def test_when_hermes_takes_the_plugin_out_all_of_it_ends(self):
+        with Hermes().load().ready() as hermes:
+            hermes.turn("a").call("who")
+            hermes.turn("b").call("who")
+            for unload in hermes.unloads:
+                unload()
+            until("the end", lambda: hermes.ended() == 2)
+            hermes.open("a")
+            hermes.turn("a").begin()
+            later()
+            self.assertEqual(len(hermes.started()), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
