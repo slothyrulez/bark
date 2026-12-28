@@ -85,7 +85,8 @@ few seconds later, without a new start. bark then also [wakes an idle session](#
 If you added bark with `opencode mcp add` before, as this page said, bark's setup takes that out and keeps the file from before.
 Rules of yours for bark's tools, such as `bark_send`, hold as before. **Before you run setup, tell OpenCode in each folder where you use it:**
 *"Read your bark inbox."* All sessions there had one mailbox together. Now each gets a new one, and nobody sees any more what still waits in
-the old one. Setup names such a mailbox, if bark runs.
+the old one. Setup names such a mailbox, if bark runs. The old one stays in `who` as not connected until OpenCode's service has ended,
+because that was its session. Until then its name is taken, so in the folder `web` the first new session is called `web-2`.
 
 For Hermes, with the place of your bark, if it is another one than `~/.local/bin/bark`.
 
@@ -133,6 +134,9 @@ Once `bark setup opencode --write` has added bark, a message starts a turn in an
 is a turn on the account that this session uses.** The window shows `bark: mail`, and what you have typed stays. While OpenCode works,
 nothing comes: one line tells of all the mail when the turn has ended. A session that no window shows is not woken, also not one in a tab
 behind another, and neither is `opencode run` nor an editor. If a rule denies the agent bark's tool `inbox`, it is not woken either.
+
+No hook of bark runs in OpenCode at a prompt. So a session hears no more of a message that it has listed and not acknowledged: that stays in
+its `inbox` until it is acknowledged or its time runs out. A new message wakes the session as always.
 
 ```
 bark-opencode setup --write --no-wake
