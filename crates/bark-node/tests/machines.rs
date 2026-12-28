@@ -1555,6 +1555,34 @@ async fn a_hook_names_each_pairing_once_and_the_inbox_keeps_it() {
     assert_eq!(changes, [Change::Paired, Change::Unpaired]);
 }
 
+/// The hook for Antigravity does not name pairings, and never says that it did. So they are new at each of its prompts,
+/// and what was listed before must not come along each time.
+#[tokio::test]
+async fn a_pairing_that_no_hook_names_does_not_repeat_what_was_listed_before() {
+    let (one, other) = two().await;
+    // The hook speaks for the newest session of this process.
+    let mut api = one.session("/src/api").await;
+    let mut web = one.session("/src/web").await;
+    let sent = send_to("web", MessageId::random(), "hello");
+    assert_eq!(state(&mut api, &sent).await, Sent::Delivered);
+    let Reply::Inbox { page, .. } = ask(&mut web, Request::Inbox { after: 0 }).await else {
+        panic!("not an inbox");
+    };
+    assert_eq!(page.messages.len(), 1);
+    let (code, mut inviting) = one.invite("laptop").await;
+    other.join(&code, "desk").await;
+    ask(&mut inviting, Request::Invited).await;
+    let session = std::os::unix::process::parent_id().cast_signed();
+    for listed in [1, 0, 0] {
+        match ask(&mut one.client().await, Request::Unread { session }).await {
+            Reply::Unread(unread) => {
+                assert_eq!((unread.pairings.len(), unread.listed), (1, listed));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 /// What a hook of the test's session hears now.
 async fn unread(computer: &Computer) -> Vec<(String, usize)> {
     let session = std::os::unix::process::parent_id().cast_signed();

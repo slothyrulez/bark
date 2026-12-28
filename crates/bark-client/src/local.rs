@@ -464,8 +464,9 @@ pub struct Unread {
     pub from: Vec<(String, usize)>,
     /// How many messages of the session ended unread, without a notice being shown.
     pub notices: usize,
-    /// How many messages and notices the session has listed, but not acknowledged. Left out when there
-    /// are none: a hook that waits may be older than the node, and must understand its answer.
+    /// How many messages and notices the session has listed, but not acknowledged. 0 also when a hook has
+    /// mentioned them a short time ago. Left out when 0: a hook that waits may be older than the node, and
+    /// must understand its answer.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub listed: usize,
     /// What became of pairings that the session has not listed yet.

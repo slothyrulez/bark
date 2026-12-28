@@ -5,9 +5,7 @@ use std::io::{IsTerminal as _, Read as _};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bark_client::{
-    Client, Folders, Process, Reply, Request, Unread, before_prompt, went_to,
-};
+use bark_client::{Client, Folders, Process, Reply, Request, Unread, before_prompt, went_to};
 use serde::Deserialize;
 use serde_json::json;
 
