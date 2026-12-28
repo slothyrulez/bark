@@ -1,0 +1,3 @@
+name: bark
+version: "1"
+description: Messages between agent sessions, with a mailbox for each conversation

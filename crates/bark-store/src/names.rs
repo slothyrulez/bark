@@ -341,8 +341,9 @@ impl Store {
             Ok(Some(name))
         })
         .await?;
-        if let Some(name) = &went {
-            self.live.remove(own);
+        if let Some(name) = &went
+            && self.live.remove(own)
+        {
             self.live.insert(name.clone());
         }
         Ok(went)

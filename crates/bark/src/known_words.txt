@@ -1,5 +1,6 @@
 a
 aarch
+about
 absolute
 accept
 acknowledged
@@ -172,6 +173,7 @@ has
 have
 held
 here
+hermes
 history
 holds
 hook
@@ -320,6 +322,7 @@ pi
 pipe
 place
 plain
+plugin
 port
 position
 pragma

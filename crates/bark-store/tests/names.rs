@@ -1212,6 +1212,22 @@ async fn a_session_that_goes_on_with_another_conversation_goes_to_its_mailbox() 
     assert_eq!(node.waiting("web-2").await, [waits]);
 }
 
+/// Its hook may say so when its server has just ended. Then its mailbox moves without a session, and the next server finds
+/// the new one free.
+#[tokio::test]
+async fn a_session_that_has_left_takes_no_mailbox_when_its_hook_names_another_conversation() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    node.leave("web").await;
+    assert_eq!(node.resume("/src/web", "two").await, "web-2");
+    node.store.confirms(&name("web-2"), "two").await.unwrap();
+    node.leave("web-2").await;
+    assert_eq!(node.goes_on("web-2", "one", &[]).await.unwrap(), "web");
+    let all = [(name("web"), false), (name("web-2"), false)];
+    assert_eq!(node.store.mailboxes().await.unwrap(), all);
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+}
+
 /// Another session has it, or runs and is not back yet.
 #[tokio::test]
 async fn a_session_stays_where_it_is_while_the_other_mailbox_is_in_use() {

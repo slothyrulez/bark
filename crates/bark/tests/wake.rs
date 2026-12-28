@@ -1004,13 +1004,16 @@ fn where_the_extension_wakes_nobody_it_is_known_at_once() {
 /// It waits by itself, so any other answer than "turned off" says nothing about whether something wakes its session.
 #[test]
 fn where_something_else_wakes_only_a_no_of_its_user_is_known_at_once() {
-    for agent in ["pi", "opencode"] {
+    for (agent, client) in [
+        ("pi", "pi"),
+        ("opencode", "opencode"),
+        ("hermes", "hermes-agent"),
+    ] {
         for (code, is_off) in [(1, false), (2, false), (3, true)] {
             let place = Place::new();
             let extension = StandIn::new(agent);
             extension.ends("ask", code);
-            // That is also what it calls itself.
-            let mut here = extension.session(&place, agent);
+            let mut here = extension.session(&place, client);
             here.name();
             assert_eq!(asked(&extension, 1), [extension.got("wake --ask", None)]);
             let mut api = other(&place);
@@ -1093,7 +1096,7 @@ fn another_process_cannot_wait_for_the_mail_of_a_session() {
 /// they say so at once, those that know the question with 3, and do nothing for it.
 #[test]
 fn the_extensions_of_this_bark_say_at_once_that_they_do_not_wake() {
-    for agent in ["claude", "codex", "agy", "pi", "opencode"] {
+    for agent in ["claude", "codex", "agy", "pi", "opencode", "hermes"] {
         let home = tempfile::tempdir().unwrap();
         let mut asks = Command::new(extension(agent));
         asks.args(["--bark", BARK, "wake", "--ask"]);

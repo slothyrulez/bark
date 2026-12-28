@@ -624,7 +624,7 @@ impl Node {
     }
 
     /// The node hears that a connection has ended only after all that was asked before. Its server may have ended
-    /// long ago, and whoever comes back for the mailbox must not find it in use.
+    /// long ago, and whoever comes for the mailbox must not find it in use.
     async fn ended_leave(&mut self) {
         let has_ended = |its: &Session| its.server().is_some_and(Process::has_ended);
         let all = self.sessions.iter();
@@ -905,6 +905,7 @@ impl Node {
         conversation: &str,
         hears: bool,
     ) -> Result<Option<SessionName>, StoreError> {
+        self.ended_leave().await;
         let held = held(&self.holders().await?, own);
         let ended = Holder::ENDED.stored();
         let went = (self.store).goes_on(mailbox, conversation, &held, &ended, hears);
@@ -931,6 +932,7 @@ impl Node {
     ) -> Result<Renamed, StoreError> {
         let mut renamed = self.store.rename(from, to).await?;
         if renamed == Renamed::Taken {
+            self.ended_leave().await;
             let is_free = match self.last_in(to).await? {
                 Some(its) => !is_held(&its, own),
                 // An older bark did not write down who it was.
