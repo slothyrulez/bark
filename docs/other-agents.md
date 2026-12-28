@@ -99,7 +99,9 @@ with Hermes's own commands, and those may first finish an update of Hermes. So d
 also its gateway if that runs. bark then also [wakes an idle session](#wake-hermes).
 
 If you added bark with `hermes mcp add` before, as this page said, bark's setup has Hermes take that out. What you have said about bark's
-tools under `approvals.tools`, such as `mcp__bark__send: ask`, holds as before.
+tools under `approvals.tools`, such as `mcp__bark__send: ask`, holds as before. **Before you run setup, tell Hermes:** *"Read your bark
+inbox."* All sessions had one mailbox together. Now each gets a new one, and nobody sees any more what still waits in the old one. Setup
+names that mailbox, if bark runs.
 
 ## Wake Codex
 

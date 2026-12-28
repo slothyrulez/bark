@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bark_client::setup::{
     AGAIN, Blocker, Lies, NOTHING, Texts, Unread, beside, can_write_beside, checked,
-    named_or_beside, put,
+    named_or_beside, put, shared_with_mail,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{NOT_INSTALLED, NOTHING_TO_DO, Unanswered, ask, same_program, shown, state_fits};
@@ -744,12 +744,29 @@ impl Plan {
                 );
             }
         }
+        if let Some(waits) = self.still_waits("have") {
+            plan += &format!(
+                "\n{waits} once the plugin is in. So first tell Hermes: \"Read your bark inbox.\"\n"
+            );
+        }
         plan += "\n";
         plan += &match self.is_unsaid() || self.files.switch.stands() == Waking::On {
             true if !self.takes_no_lines() => self.files.switch.will_wake(),
             _ => self.waking(),
         };
         Ok((plan, 0))
+    }
+
+    /// What is to say of mail in the mailbox of the server that goes: each session has its own with the plugin.
+    fn still_waits(&self, have: &str) -> Option<String> {
+        self.settings.server.as_ref()?;
+        let names = shared_with_mail(HERMES.word);
+        (!names.is_empty()).then(|| {
+            format!(
+                "Mail still waits in {}, a mailbox that all sessions of Hermes {have} together. No session gets that one",
+                names.join(" and in ")
+            )
+        })
     }
 
     /// What a step is for, behind its command.
@@ -860,6 +877,7 @@ impl Plan {
                 said += &format!("It took the place of a file of bark that {was}.\n");
             }
         }
+        let waits = self.still_waits("had");
         for (number, step) in steps.iter().enumerate() {
             // Until the plugin is in, a session has its bark from the server.
             if *step == Step::RemoveServer && number > 0 {
@@ -881,6 +899,11 @@ impl Plan {
                 "The server `bark`{started} is gone from {}: the plugin does its work.\n",
                 self.files.settings()
             );
+            if let Some(waits) = waits {
+                said += &format!(
+                    "{waits} again: ask whoever sent it to send it again. `bark log` names them.\n"
+                );
+            }
         }
         if !steps.is_empty() {
             self.did(&steps).map_err(|why| failed(why, true))?;

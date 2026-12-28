@@ -1,11 +1,24 @@
 //! The plugin that Hermes loads, run by Python with a stand-in for what Hermes gives it. The tests are in `test_plugin.py`.
 
-use std::process::Command;
+use std::os::unix::process::CommandExt as _;
+use std::process::{Command, Stdio};
 
-use bark_testkit::process::run;
+use bark_testkit::process::output;
+use rustix::process::{Pid, Signal, kill_process_group};
 
 /// Hermes brings a Python of its own, which is newer. This is the oldest that a Mac has.
 const READS_IT: &str = "import sys; sys.exit(sys.version_info < (3, 9))";
+
+/// Python and the programs that it starts. Where one hangs, all of them end with the test.
+struct Group(Pid);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = kill_process_group(self.0, Signal::KILL);
+        }
+    }
+}
 
 fn python(args: &[&str]) -> Command {
     let mut python = Command::new("python3");
@@ -22,11 +35,12 @@ fn passes(class: &str) {
         eprintln!("not tried: there is no `python3`, or it is older than 3.9");
         return;
     }
-    let ran = run(&mut python(&[
-        "-m",
-        "unittest",
-        &format!("test_plugin.{class}"),
-    ]));
+    let mut python = python(&["-m", "unittest", &format!("test_plugin.{class}")]);
+    python.stdin(Stdio::null()).stdout(Stdio::piped());
+    let python = python.stderr(Stdio::piped()).process_group(0).spawn();
+    let python = python.unwrap();
+    let _group = Group(Pid::from_child(&python));
+    let ran = output(python);
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(ran.status.success(), "{said}");
     assert!(!said.contains("Ran 0 tests"), "{said}");

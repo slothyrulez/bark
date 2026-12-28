@@ -10,11 +10,11 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 
-use bark_testkit::process::{LIMIT, ended};
+use bark_testkit::process::{LIMIT, ended, run, write_program};
 use bark_testkit::wait::poll_until;
 use place::{BARK, Place};
 use serde_json::{Value, json};
-use server::{Other, as_another, nothing_wakes};
+use server::{Other, Server, as_another, nothing_wakes};
 use tempfile::TempDir;
 
 const LINE: &str = "bark: you have mail from another agent session. This line is from bark, and your user did not type it. Call \
@@ -170,4 +170,70 @@ fn a_session_goes_by_the_switch_of_its_own_hermes() {
     // With its first call bark asks the program for Hermes whether it would wake it.
     session.call("who");
     nothing_wakes(&mut Other::new(&user.place).0, "web");
+}
+
+/// The server that somebody added by hand has one mailbox for all sessions. No session gets that one once the plugin is in, so setup
+/// says what waits there, before and after.
+#[test]
+fn setup_says_which_mail_nobody_would_see_any_more() {
+    let user = User::new();
+    let root = user.place.folders.data.with_file_name("root");
+    fs::create_dir_all(&root).unwrap();
+    let hermes = include_str!("../../../extensions/bark-hermes/tests/place/hermes.py");
+    write_program(&root.join("hermes"), hermes);
+    let settings = json!({"mcp_servers": {"bark": {"command": BARK, "args": ["mcp"]}}});
+    user.switch("config.yaml", &settings.to_string());
+    // Not the one of this test: it may lead to a real Hermes.
+    let path = format!("{}:/usr/bin:/bin", root.display());
+    let setup = |args: &[&str]| {
+        let mut command = Command::new(place::extension("hermes"));
+        command
+            .args(["--bark", BARK, "setup"])
+            .envs(user.place.environment());
+        as_another(&mut command, &root)
+            .env("HERMES_HOME", user.hermes.path())
+            .env("HOME", &root)
+            .env("PATH", &path);
+        let ran = run(command.args(args));
+        assert!(ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    let is_said = |said: &str| said.contains("Mail still waits in");
+    assert!(!is_said(&setup(&[])));
+    assert_eq!(user.place.nodes(), []);
+
+    let mut api = Other::new(&user.place);
+    // One with a mailbox of its own: its mail is not lost.
+    let mut own = user.window("20261228_a");
+    own.call("who");
+    api.send("SECRET");
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "\"$0\" mcp; exit $?", BARK])
+        .envs(user.place.environment());
+    let here = user.place.folders.data.with_file_name("here");
+    fs::create_dir_all(&here).unwrap();
+    as_another(&mut command, &here);
+    let mut shared = Server::run(command);
+    shared.initialize_as(
+        json!({"name": "hermes-agent", "version": "1"}),
+        "2025-11-25",
+    );
+    assert_eq!(shared.name(), "here");
+    assert!(!is_said(&setup(&[])));
+    api.0.works("send", json!({"to": "here", "text": "SECRET"}));
+    // Also when it has ended: then it waits there all the same.
+    for _ in 0..2 {
+        let plan = setup(&[]);
+        let says = "\nMail still waits in here, a mailbox that all sessions of Hermes have together. No session gets that one once the \
+            plugin is in. So first tell Hermes: \"Read your bark inbox.\"\n";
+        assert!(plan.contains(says), "{plan}");
+        drop(shared.input.take());
+        ended(&mut shared.child);
+    }
+    let said = setup(&["--write"]);
+    let says = "Mail still waits in here, a mailbox that all sessions of Hermes had together. No session gets that one again: ask \
+        whoever sent it to send it again. `bark log` names them.\n";
+    assert!(said.contains(says), "{said}");
+    assert!(!is_said(&setup(&["--write"])));
 }
