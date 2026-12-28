@@ -76,9 +76,9 @@ fn a_large_and_an_empty_file_have_the_hash_of_what_is_in_them() {
 
 #[test]
 fn a_folder_brings_all_that_is_in_it_in_the_order_of_the_names() {
-    let place = place(&["a/z", "a/b/c", "a/b/a", "a/.hidden", "b"]);
+    let place = place(&["a/z", "a/b/c", "a/b/a", "a/hidden", "b"]);
     let walked = walk(place.path(), Rules::default(), &["a"]).unwrap();
-    assert_eq!(names(&walked), ["a/.hidden", "a/b/a", "a/b/c", "a/z"]);
+    assert_eq!(names(&walked), ["a/b/a", "a/b/c", "a/hidden", "a/z"]);
 }
 
 #[test]
@@ -271,7 +271,11 @@ fn two_files_that_would_be_one_on_a_mac_refuse_the_send() {
 fn the_limits_count_all_paths_together() {
     let place = place(&["a/1", "a/2", "b/3"]);
     let rules = |files, bytes| Rules {
-        limits: Limits { files, bytes },
+        limits: Limits {
+            files,
+            bytes,
+            names: 100,
+        },
         ..Rules::default()
     };
     assert!(walk(place.path(), rules(3, 9), &["a", "b"]).is_ok());
@@ -360,6 +364,7 @@ fn names_can_be_refused_and_left_out() {
     let rules = || Rules {
         refused: vec![".env".into()],
         left_out: vec![".git".into()],
+        hidden: true,
         ..Rules::default()
     };
     refuses(place.path(), rules(), &["a"], Fault::NotSent, "a/.env");
@@ -378,6 +383,70 @@ fn names_can_be_refused_and_left_out() {
     for path in ["c/.git", "c/.git/config", "c/.git/x/y"] {
         refuses(place.path(), rules(), &[path], Fault::NotSent, "c/.git");
     }
+}
+
+#[test]
+fn what_is_hidden_is_left_out_at_any_depth_and_told() {
+    let place = place(&["a", ".git/x", "b/.venv/lib/y", "b/.env", "b/c", "b/..g/h"]);
+    symlink("a", place.path().join(".link")).unwrap();
+    let walked = walk(place.path(), Rules::default(), &["."]).unwrap();
+    assert_eq!(names(&walked), ["a", "b/c"]);
+    assert_eq!(
+        walked.left_out,
+        [".git", ".link", "b/..g", "b/.env", "b/.venv"]
+    );
+    // Whoever names it wants it.
+    for (path, at) in [
+        (".git", ".git"),
+        (".git/x", ".git"),
+        ("b/.env", "b/.env"),
+        ("b/.venv/lib/y", "b/.venv"),
+    ] {
+        refuses(place.path(), Rules::default(), &[path], Fault::Hidden, at);
+    }
+    // The session may work in one.
+    let inside = walk(&place.path().join("b/.venv"), Rules::default(), &["lib"]).unwrap();
+    assert_eq!(names(&inside), ["lib/y"]);
+    let rules = Rules {
+        hidden: true,
+        ..Rules::default()
+    };
+    assert_eq!(
+        names(&walk(place.path(), rules, &["b"]).unwrap()),
+        ["b/..g/h", "b/.env", "b/.venv/lib/y", "b/c"]
+    );
+}
+
+/// It is not sent, so nobody has to look into it.
+#[test]
+fn a_hidden_folder_that_cannot_be_read_refuses_nothing() {
+    let place = place(&["a", ".b/c"]);
+    let set = |mode| {
+        fs::set_permissions(place.path().join(".b"), fs::Permissions::from_mode(mode)).unwrap()
+    };
+    set(0o000);
+    let walked = walk(place.path(), Rules::default(), &["."]);
+    set(0o700);
+    assert_eq!(walked.unwrap().left_out, [".b"]);
+}
+
+#[test]
+fn a_folder_with_names_that_are_too_long_together_is_refused() {
+    let place = place(&["a/bcd", "a/efg"]);
+    let rules = Rules {
+        limits: Limits {
+            names: 9,
+            ..Limits::default()
+        },
+        ..Rules::default()
+    };
+    refuses(
+        place.path(),
+        rules,
+        &["a"],
+        Fault::LongNames { most: 9 },
+        "a/efg",
+    );
 }
 
 /// A Mac opens `.env` for `.ENV`.

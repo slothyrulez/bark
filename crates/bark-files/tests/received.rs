@@ -15,6 +15,7 @@ use tempfile::TempDir;
 const LIMITS: Limits = Limits {
     files: 100,
     bytes: 100_000_000,
+    names: 10_000,
 };
 
 fn found(name: &str, text: &[u8]) -> Found {
@@ -34,23 +35,26 @@ fn offer() -> Vec<Found> {
 struct Place {
     _temporary: TempDir,
     root: PathBuf,
+    halves: PathBuf,
     received: Received,
     id: MessageId,
 }
 
 fn place() -> Place {
     let temporary = tempfile::tempdir().unwrap();
-    let root = temporary.path().canonicalize().unwrap().join("files");
+    let data = temporary.path().canonicalize().unwrap();
+    let (root, halves) = (data.join("files"), data.join("half"));
     Place {
-        received: Received::open(&root).unwrap(),
+        received: Received::open(&root, &halves).unwrap(),
         _temporary: temporary,
         root,
+        halves,
         id: MessageId::random(),
     }
 }
 
 impl Place {
-    fn begin(&self, files: Vec<Found>) -> Result<Taking<'_>, Refusal> {
+    fn begin(&self, files: Vec<Found>) -> Result<Taking, Refusal> {
         self.received.begin(&self.id, files, &LIMITS, 0)
     }
 
@@ -59,7 +63,7 @@ impl Place {
     }
 
     fn half(&self) -> PathBuf {
-        self.root.join(".half").join(self.id.to_string())
+        self.halves.join(self.id.to_string())
     }
 }
 
@@ -133,11 +137,34 @@ fn a_message_is_there_when_all_its_files_are_and_not_before() {
     assert!(!place.half().exists());
 }
 
+/// Agents may read all that is in there without a question.
+#[test]
+fn nothing_is_in_the_folder_before_it_is_whole() {
+    let place = place();
+    let mut taking = place.begin(offer()).unwrap();
+    put_all(&mut taking);
+    drop(taking);
+    assert_eq!(fs::read_dir(&place.root).unwrap().count(), 0);
+    assert_eq!(tree(&place.half()), offered());
+}
+
+/// The rule that lets an agent read there compares the paths as they are, and follows no link.
+#[test]
+fn the_folder_of_a_message_is_told_without_links() {
+    let place = place();
+    let link = place.halves.with_file_name("link");
+    symlink(&place.root, &link).unwrap();
+    let received = Received::open(&link, &place.halves).unwrap();
+    let mut taking = received.begin(&place.id, offer(), &LIMITS, 0).unwrap();
+    put_all(&mut taking);
+    assert_eq!(taking.finish().unwrap(), place.whole());
+}
+
 #[test]
 fn only_the_user_may_read_what_arrived() {
     let place = place();
     fs::set_permissions(&place.root, fs::Permissions::from_mode(0o755)).unwrap();
-    let received = Received::open(&place.root).unwrap();
+    let received = Received::open(&place.root, &place.halves).unwrap();
     let mut taking = received.begin(&place.id, offer(), &LIMITS, 0).unwrap();
     put_all(&mut taking);
     let whole = taking.finish().unwrap();
@@ -147,7 +174,7 @@ fn only_the_user_may_read_what_arrived() {
         &whole,
         &whole.join("b"),
         &whole.join("b/d"),
-        &place.root.join(".half"),
+        &place.halves,
     ] {
         assert_eq!(mode(folder), 0o700);
     }
@@ -255,7 +282,11 @@ fn a_file_that_is_there_under_another_spelling_is_not_written_over() {
 #[test]
 fn nothing_is_made_for_an_offer_that_is_refused() {
     let place = place();
-    let small = Limits { files: 2, bytes: 5 };
+    let small = Limits {
+        files: 2,
+        bytes: 5,
+        names: 100,
+    };
     let begin = |files, limits| place.received.begin(&place.id, files, limits, 0);
     refused(
         begin(offer(), &small),
@@ -321,6 +352,7 @@ fn it_goes_on_with_a_large_offer_too() {
     let limits = Limits {
         files: 1_100,
         bytes: 0,
+        names: 100_000,
     };
     let begin = || {
         place
@@ -410,6 +442,37 @@ fn the_files_of_one_message_can_be_deleted() {
     assert!(!place.whole().exists());
 }
 
+/// Files are written beside the thread of the messages.
+#[test]
+fn it_can_go_on_in_another_thread() {
+    let place = place();
+    let mut taking = place.begin(offer()).unwrap();
+    let there = std::thread::spawn(move || {
+        put_all(&mut taking);
+        taking
+    });
+    assert_eq!(there.join().unwrap().finish().unwrap(), place.whole());
+    assert_eq!(tree(&place.whole()), offered());
+}
+
+/// What is not sent at first is for those who send. Whoever has other rules may offer it.
+#[test]
+fn hidden_files_and_folders_arrive_like_all_others() {
+    let place = place();
+    let files = || {
+        [".a", ".b/c", "d/.e/.f"]
+            .map(|name| found(name, name.as_bytes()))
+            .to_vec()
+    };
+    let mut taking = place.begin(files()).unwrap();
+    put_all(&mut taking);
+    drop(taking);
+    let taking = place.begin(files()).unwrap();
+    assert!(missing(&taking).is_empty(), "{:?}", missing(&taking));
+    taking.finish().unwrap();
+    assert!(place.begin(files()).unwrap().missing().next().is_none());
+}
+
 /// Nobody can tell then what is there, so it is not said to be gone.
 #[test]
 fn a_folder_that_cannot_be_looked_at_is_a_fault() {
@@ -477,9 +540,11 @@ fn takes_until_it_is_killed() {
     let Ok(place) = std::env::var(KILLED) else {
         return;
     };
-    let (root, id) = place.split_once('|').unwrap();
+    let mut parts = place.split('|');
+    let mut part = || parts.next().unwrap();
+    let (root, halves, id) = (part(), part(), part());
     take_large(
-        &Received::open(Path::new(root)).unwrap(),
+        &Received::open(Path::new(root), Path::new(halves)).unwrap(),
         &id.parse().unwrap(),
     );
     println!("whole");
@@ -495,7 +560,15 @@ fn files_arrive_also_when_the_home_folder_cannot_be_looked_at() {
     set(0o000);
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "takes_until_it_is_killed"])
-        .env(KILLED, format!("{}|{}", place.root.display(), place.id))
+        .env(
+            KILLED,
+            format!(
+                "{}|{}|{}",
+                place.root.display(),
+                place.halves.display(),
+                place.id
+            ),
+        )
         .env("HOME", closed.path().join("home"))
         .output();
     set(0o700);
@@ -515,7 +588,10 @@ fn a_kill_at_any_moment_leaves_all_or_nothing() {
         let id = MessageId::random();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "takes_until_it_is_killed"])
-            .env(KILLED, format!("{}|{id}", place.root.display()))
+            .env(
+                KILLED,
+                format!("{}|{}|{id}", place.root.display(), place.halves.display()),
+            )
             .stdout(Stdio::null())
             .spawn()
             .unwrap();

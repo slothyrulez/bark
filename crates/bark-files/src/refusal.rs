@@ -18,6 +18,8 @@ pub enum Fault {
     Own,
     #[error("files with this name are not sent")]
     NotSent,
+    #[error("a name that begins with a dot is not sent: a copy under another name can be")]
+    Hidden,
     #[error("it is a link")]
     Link,
     #[error("it is neither a file nor a folder")]
@@ -42,6 +44,8 @@ pub enum Fault {
     Nothing,
     #[error("more than {most} files")]
     TooMany { most: usize },
+    #[error("the names of the files have more than {most} bytes in all")]
+    LongNames { most: usize },
     #[error("more than {most} files and folders to look at")]
     TooMuchToWalk { most: usize },
     #[error("more than {most} bytes in all")]

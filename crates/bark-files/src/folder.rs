@@ -36,6 +36,9 @@ pub struct Rules {
     /// A file or folder with one of these names is not sent, and told. Whoever asks for it by its own path is
     /// refused.
     pub left_out: Vec<String>,
+    /// Whether files and folders are sent whose name begins with a dot. If not, it is as if they were in `left_out`.
+    /// The folder that the session works in may have any name.
+    pub hidden: bool,
     pub links: Links,
 }
 
@@ -48,6 +51,7 @@ impl Default for Rules {
             too_wide: std::env::home_dir().into_iter().collect(),
             refused: Vec::new(),
             left_out: Vec::new(),
+            hidden: false,
             links: Links::default(),
         }
     }
@@ -291,6 +295,8 @@ impl Folder {
             Rule::Refused
         } else if self.rules.left_out.contains(&part) {
             Rule::LeftOut
+        } else if part.starts_with('.') && !self.rules.hidden {
+            Rule::Hidden
         } else {
             Rule::Sent
         }
@@ -303,11 +309,11 @@ enum Thing {
     Folder(File),
 }
 
-#[derive(PartialEq)]
 enum Rule {
     Sent,
     Refused,
     LeftOut,
+    Hidden,
 }
 
 struct Walk<'a> {
@@ -327,8 +333,10 @@ impl Walk<'_> {
                 .map_err(|error| Refusal::new(error, &name))?;
         }
         for (part, so_far) in parts(&name) {
-            if self.folder.rule(part) != Rule::Sent {
-                return Err(Refusal::new(Fault::NotSent, so_far));
+            match self.folder.rule(part) {
+                Rule::Sent => {}
+                Rule::Hidden => return Err(Refusal::new(Fault::Hidden, so_far)),
+                Rule::Refused | Rule::LeftOut => return Err(Refusal::new(Fault::NotSent, so_far)),
             }
         }
         let thing = self.folder.reach(&name)?;
@@ -366,7 +374,7 @@ impl Walk<'_> {
                 let refused = |fault| Refusal::new(fault, &whole);
                 match self.folder.rule(&part) {
                     Rule::Refused => return Err(refused(Fault::NotSent)),
-                    Rule::LeftOut => {
+                    Rule::LeftOut | Rule::Hidden => {
                         self.left_out.push(whole);
                         continue;
                     }
@@ -428,7 +436,7 @@ impl Walk<'_> {
             return Ok(());
         }
         self.count
-            .add(bytes, &self.folder.rules.limits)
+            .add(name.as_str(), bytes, &self.folder.rules.limits)
             .map_err(refused)?;
         self.files.insert(name, bytes);
         Ok(())

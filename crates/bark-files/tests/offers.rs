@@ -5,6 +5,7 @@ use bark_files::{Fault, FileNameError, Limits, Refusal, check};
 const LIMITS: Limits = Limits {
     files: 3,
     bytes: 100,
+    names: 5_000,
 };
 
 fn refused(files: &[(&str, u64)]) -> Refusal {
@@ -109,4 +110,19 @@ fn no_error_says_a_name() {
         "the name has a backslash or a character that cannot be seen, as some emoji have: rename it"
     );
     assert_eq!(format!("{refusal:?}"), "Refusal(Name(Character))");
+}
+
+#[test]
+fn the_names_together_have_a_limit() {
+    let limits = Limits {
+        names: 9,
+        ..Limits::default()
+    };
+    let check = |names: &[&str]| check(names.iter().map(|name| (*name, 0)), &limits);
+    // In bytes: `é` has two.
+    assert_eq!(check(&["abc", "d/é", "fg"]).unwrap().len(), 3);
+    let refusal = check(&["abc", "d/é", "fgh", "i"]).unwrap_err();
+    assert_eq!(refusal.fault(), Fault::LongNames { most: 9 });
+    assert_eq!(refusal.at(), Some("fgh"));
+    assert_eq!(Limits::default().names, 131_072);
 }

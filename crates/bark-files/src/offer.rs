@@ -9,6 +9,8 @@ pub struct Limits {
     pub files: usize,
     /// Of all files together.
     pub bytes: u64,
+    /// Bytes in the names of all files together. They go with the message, beside its text.
+    pub names: usize,
 }
 
 impl Default for Limits {
@@ -16,6 +18,7 @@ impl Default for Limits {
         Self {
             files: 1000,
             bytes: 1024 * 1024 * 1024,
+            names: 128 * 1024,
         }
     }
 }
@@ -31,7 +34,7 @@ pub fn check<'a>(
     let mut names = Vec::new();
     for (text, bytes) in files {
         let refused = |fault: Fault| Refusal::new(fault, text);
-        count.add(bytes, limits).map_err(refused)?;
+        count.add(text, bytes, limits).map_err(refused)?;
         let name = text.parse().map_err(|error| Refusal::new(error, text))?;
         together.add(&name).map_err(refused)?;
         names.push(name);
@@ -42,22 +45,27 @@ pub fn check<'a>(
     Ok(names)
 }
 
-/// Files and bytes so far.
+/// What the files so far have together.
 #[derive(Default)]
 pub(crate) struct Count {
     files: usize,
     bytes: u64,
+    names: usize,
 }
 
 impl Count {
-    pub(crate) fn add(&mut self, bytes: u64, limits: &Limits) -> Result<(), Fault> {
+    pub(crate) fn add(&mut self, name: &str, bytes: u64, limits: &Limits) -> Result<(), Fault> {
         self.files += 1;
         self.bytes = self.bytes.saturating_add(bytes);
+        self.names = self.names.saturating_add(name.len());
         if self.files > limits.files {
             return Err(Fault::TooMany { most: limits.files });
         }
         if self.bytes > limits.bytes {
             return Err(Fault::TooLarge { most: limits.bytes });
+        }
+        if self.names > limits.names {
+            return Err(Fault::LongNames { most: limits.names });
         }
         Ok(())
     }

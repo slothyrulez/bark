@@ -11,26 +11,30 @@ use rustix::io::Errno;
 use crate::folder::{above, parts};
 use crate::{Fault, FileName, Folder, Found, Limits, Refusal, Rules, check};
 
-/// Where the files of a message lie until all of them are whole. No message has an id like that.
-const HALF: &str = ".half";
 /// How much is read and written at once, whatever size a file has.
 const PIECE: usize = 131_072;
 
 /// The folder for all files that arrive. Each message has a folder of its own in it, by its id, and that is
-/// there only when all of its files are whole. What is not whole yet lies in `.half`.
+/// there only when all of its files are whole. What is not whole yet lies in another folder, `half`: whoever may read
+/// what has arrived may not see it before.
 ///
 /// One node uses it at a time.
 pub struct Received {
     root: PathBuf,
+    half: PathBuf,
 }
 
 impl Received {
-    /// Makes the folder if it is not there. Only the user may look into it.
-    pub fn open(root: &Path) -> Result<Self, Refusal> {
-        let made = make_private(root).and_then(|()| root.canonicalize());
-        let root = made.map_err(|error| unwritten(&error))?;
-        make_private(&root.join(HALF)).map_err(|error| unwritten(&error))?;
-        Ok(Self { root })
+    /// Makes both folders if they are not there. Only the user may look into them. They have to be on one disk.
+    pub fn open(root: &Path, half: &Path) -> Result<Self, Refusal> {
+        let made = |folder: &Path| {
+            let made = make_private(folder).and_then(|()| folder.canonicalize());
+            made.map_err(|error| unwritten(&error))
+        };
+        Ok(Self {
+            root: made(root)?,
+            half: made(half)?,
+        })
     }
 
     /// Begins to take the files of a message, or goes on after a stop. What lies there is read and checked again.
@@ -44,14 +48,15 @@ impl Received {
         files: Vec<Found>,
         limits: &Limits,
         leave_free: u64,
-    ) -> Result<Taking<'_>, Refusal> {
+    ) -> Result<Taking, Refusal> {
         let offered = files.iter().map(|file| (file.name.as_str(), file.bytes));
         check(offered, limits)?;
         let (whole, half) = (self.whole(id), self.half(id));
         if is_there(&whole)? {
             return match looked_at(&whole, &files) {
                 Some(there) if there.iter().all(|there| *there) => Ok(Taking {
-                    received: self,
+                    root: self.root.clone(),
+                    half: self.half.clone(),
                     files,
                     there,
                     at: None,
@@ -91,7 +96,8 @@ impl Received {
             }
         }
         Ok(Taking {
-            received: self,
+            root: self.root.clone(),
+            half: self.half.clone(),
             files,
             there,
             at: Some(at),
@@ -103,7 +109,7 @@ impl Received {
     pub fn halves(&self) -> Result<Vec<MessageId>, Refusal> {
         let read = || {
             let mut halves = Vec::new();
-            for entry in fs::read_dir(self.root.join(HALF))? {
+            for entry in fs::read_dir(&self.half)? {
                 let name = entry?.file_name();
                 halves.extend(
                     name.to_str()
@@ -126,13 +132,14 @@ impl Received {
     }
 
     fn half(&self, id: &MessageId) -> PathBuf {
-        self.root.join(HALF).join(id.to_string())
+        self.half.join(id.to_string())
     }
 }
 
 /// The files of one message on their way in. What was put stays when this is dropped, for the next time.
-pub struct Taking<'a> {
-    received: &'a Received,
+pub struct Taking {
+    root: PathBuf,
+    half: PathBuf,
     files: Vec<Found>,
     /// For each file whether it is there and whole.
     there: Vec<bool>,
@@ -141,7 +148,7 @@ pub struct Taking<'a> {
     whole: PathBuf,
 }
 
-impl Taking<'_> {
+impl Taking {
     /// What still has to be put, in the order of the offer.
     pub fn missing(&self) -> impl Iterator<Item = &Found> {
         let files = self.files.iter().zip(&self.there);
@@ -187,10 +194,9 @@ impl Taking<'_> {
         }
         fsync(at)?;
         let id = self.whole.file_name().unwrap_or_default();
-        let halves = self.received.root.join(HALF);
-        fs::rename(halves.join(id), &self.whole)?;
-        fsync(File::open(&self.received.root)?)?;
-        Ok(fsync(File::open(halves)?)?)
+        fs::rename(self.half.join(id), &self.whole)?;
+        fsync(File::open(&self.root)?)?;
+        Ok(fsync(File::open(&self.half)?)?)
     }
 }
 
@@ -201,9 +207,11 @@ fn looked_at(place: &Path, files: &[Found]) -> Option<Vec<bool>> {
         limits: Limits {
             files: files.len(),
             bytes: u64::MAX,
+            names: usize::MAX,
         },
         entries: usize::MAX,
-        // That is for those who send, and may be a folder that cannot be looked at.
+        // This and the home folder are for those who send.
+        hidden: true,
         too_wide: Vec::new(),
         ..Rules::default()
     };
