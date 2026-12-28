@@ -21,6 +21,8 @@ wait.
   moment, as during an update
 - `bark restart` says to wait first when the old node does not stop in 10 seconds: it may still be writing to a slow disk. Before,
   the first thing it named was `kill -KILL`
+- **With nothing unread, the line before a prompt no longer sends an agent to its inbox.** For messages that it has listed and not
+  acknowledged, it now says that `inbox` lists them again if the agent does not know them. Some agents called it for nothing
 
 ## 0.3.0 — 2026-12-28
 
