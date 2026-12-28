@@ -8,6 +8,7 @@ mod client;
 mod files;
 mod folders;
 mod local;
+pub mod own;
 pub mod plugin;
 mod process;
 mod program;

@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use crate::setup::{FileStep, Lies, Texts, Unread, can_write_beside, put};
+use crate::own::{FileStep, Lies, Texts};
+use crate::setup::{Unread, can_write_beside, put};
 use crate::shown;
 
 pub struct PluginFile {

@@ -4,8 +4,8 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 
+use bark_client::own::{Lies, Texts};
 use bark_client::plugin::{Plugin, PluginFile, PluginPlan, Stopped};
-use bark_client::setup::{Lies, Texts};
 use tempfile::TempDir;
 
 static FILES: [PluginFile; 2] = [

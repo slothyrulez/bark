@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use bark_client::own::{FileStep, Lies, not_written};
 use bark_client::setup::{
-    AGAIN, Asks, Blocker, Change, FileStep, LONGEST, Lies, NOTHING, Unread, beside,
-    can_write_beside, checked, full, is_bark, key, keys, not_written, put,
+    AGAIN, Asks, Blocker, Change, LONGEST, NOTHING, Unread, beside, can_write_beside, checked,
+    full, is_bark, key, keys, put,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{

@@ -5,7 +5,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bark_client::setup::{Asks, Change, Texts, full, is_bark, not_written};
+use bark_client::own::{Texts, not_written};
+use bark_client::setup::{Asks, Change, full, is_bark};
 use bark_client::switch::{Agent, Switch};
 use bark_client::{Unanswered, WAKE_OFF};
 

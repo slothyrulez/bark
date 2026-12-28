@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use bark_client::own::{Lies, Texts, not_written};
 use bark_client::plugin::{Plugin, PluginFile, PluginPlan};
 use bark_client::setup::{
-    AGAIN, Asks, Blocker, Change, LONGEST, Lies, NOTHING, Texts, beside, checked, named_or_beside,
-    not_written, shared_with_mail,
+    AGAIN, Asks, Blocker, Change, LONGEST, NOTHING, beside, checked, named_or_beside,
+    shared_with_mail,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{NOT_INSTALLED, NOTHING_TO_DO, ask, shown, state_fits};
