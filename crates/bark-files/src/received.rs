@@ -423,6 +423,8 @@ fn write_note(half: &Path, until: SystemTime, files: Made) -> io::Result<()> {
     let mut file = File::create_new(&new)?;
     let Made { number, born } = files;
     file.write_all(format!("{seconds} {number} {born}").as_bytes())?;
+    // After a loss of power an empty one would say that the files are somebody else's, for good.
+    file.sync_all()?;
     fs::rename(new, half.join(UNTIL))
 }
 

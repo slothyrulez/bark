@@ -1049,6 +1049,22 @@ fn what_is_in_the_way_is_no_hindrance() {
     }
 }
 
+/// What it leads to could change after it was checked, and is not bark's to give away.
+#[test]
+fn a_link_to_the_same_files_does_not_count_as_them() {
+    let place = place();
+    let mut taking = place.begin(offer()).unwrap();
+    put_all(&mut taking);
+    drop(taking);
+    let files = place.half();
+    let outside = place.halves.with_file_name("outside");
+    fs::rename(&files, &outside).unwrap();
+    symlink(&outside, &files).unwrap();
+    let taking = place.begin(offer()).unwrap();
+    assert_eq!(taking.missing().count(), offer().len());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 2);
+}
+
 /// Its author chooses the id, so two machines can choose the same.
 #[test]
 fn two_machines_with_the_same_id_do_not_meet() {
@@ -1097,7 +1113,9 @@ fn asks_the_disk_to_keep_it() {
     }
     let place = place();
     let step = |name: &str| fs::write(place.halves.with_file_name(name), "").unwrap();
+    step("STEP-begin");
     let mut taking = place.begin(offer()).unwrap();
+    step("STEP-put");
     put_all(&mut taking);
     step("STEP-whole");
     let whole = taking.whole().unwrap();
@@ -1140,6 +1158,8 @@ fn all_is_safe_on_the_disk_before_it_is_in_its_place() {
             );
         }
     };
+    // It says whose the files are. An empty one would keep them for nobody.
+    ends(&synced("STEP-begin", "STEP-put"), &["/until.new"]);
     let files = ["/a", "/b/c", "/b/d/e", "/b", "/b/d"];
     let whole = synced("STEP-whole", "STEP-place");
     ends(&whole, &files);
