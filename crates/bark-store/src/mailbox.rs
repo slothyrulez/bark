@@ -8,6 +8,7 @@ use serde::Serialize;
 use turso::Connection;
 
 use crate::closing::open;
+use crate::files;
 use crate::history::{Way, change};
 use crate::machines::unheard;
 use crate::names::{named, recipient};
@@ -188,6 +189,7 @@ impl Store {
             {
                 let message = from_json(row.get(1)?)?;
                 bytes = bytes.saturating_add(message.bytes());
+                bytes = bytes.saturating_add(files::listed(&message));
                 if bytes > part.bytes && !messages.is_empty() {
                     break;
                 }
