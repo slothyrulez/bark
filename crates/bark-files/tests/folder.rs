@@ -472,6 +472,27 @@ fn a_session_that_works_in_the_home_folder_or_above_can_be_refused() {
 }
 
 #[test]
+fn a_session_that_works_in_the_home_folder_or_above_is_refused_unless_told_otherwise() {
+    let home = std::env::home_dir().unwrap();
+    for root in [&home, Path::new("/")] {
+        let refusal = Folder::open(root, Rules::default())
+            .err()
+            .expect("a refusal");
+        assert_eq!(refusal.fault(), Fault::TooWide);
+        let said = refusal.to_string();
+        assert!(
+            said.contains("start the session in a project's folder"),
+            "{said}"
+        );
+    }
+    let rules = Rules {
+        too_wide: Vec::new(),
+        ..Rules::default()
+    };
+    assert!(Folder::open(&home, rules).is_ok());
+}
+
+#[test]
 fn a_session_without_a_folder_sends_nothing() {
     let place = place(&["a"]);
     for (root, fault) in [("gone", Fault::Missing), ("a", Fault::Special)] {

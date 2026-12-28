@@ -29,7 +29,7 @@ pub struct Rules {
     pub entries: usize,
     /// Nothing in these folders is sent: bark's own.
     pub own: Vec<PathBuf>,
-    /// A session that works in one of these folders, or above one, sends no files: the user's home.
+    /// A session that works in one of these folders, or above one, sends no files. At first it is the user's home.
     pub too_wide: Vec<PathBuf>,
     /// A file or folder with one of these names refuses the whole send. Large and small letters are the same.
     pub refused: Vec<String>,
@@ -45,7 +45,7 @@ impl Default for Rules {
             limits: Limits::default(),
             entries: 10_000,
             own: Vec::new(),
-            too_wide: Vec::new(),
+            too_wide: std::env::home_dir().into_iter().collect(),
             refused: Vec::new(),
             left_out: Vec::new(),
             links: Links::default(),

@@ -485,6 +485,28 @@ fn takes_until_it_is_killed() {
     println!("whole");
 }
 
+/// The home folder is for those who send.
+#[test]
+fn files_arrive_also_when_the_home_folder_cannot_be_looked_at() {
+    let place = place();
+    take_large(&place.received, &place.id);
+    let closed = tempfile::tempdir().unwrap();
+    let set = |mode| fs::set_permissions(closed.path(), fs::Permissions::from_mode(mode)).unwrap();
+    set(0o000);
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "takes_until_it_is_killed"])
+        .env(KILLED, format!("{}|{}", place.root.display(), place.id))
+        .env("HOME", closed.path().join("home"))
+        .output();
+    set(0o700);
+    let child = child.unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+}
+
 #[test]
 fn a_kill_at_any_moment_leaves_all_or_nothing() {
     let place = place();

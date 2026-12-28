@@ -203,6 +203,8 @@ fn looked_at(place: &Path, files: &[Found]) -> Option<Vec<bool>> {
             bytes: u64::MAX,
         },
         entries: usize::MAX,
+        // That is for those who send, and may be a folder that cannot be looked at.
+        too_wide: Vec::new(),
         ..Rules::default()
     };
     if place.is_symlink() {

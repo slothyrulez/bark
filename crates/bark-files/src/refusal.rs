@@ -10,7 +10,9 @@ pub enum Fault {
     Name(#[from] FileNameError),
     #[error("it is not in the folder that the session works in")]
     Outside,
-    #[error("the session works in the home folder or in one above it")]
+    #[error(
+        "the session works in the home folder or in one above it: start the session in a project's folder"
+    )]
     TooWide,
     #[error("it is in a folder of bark")]
     Own,
