@@ -41,3 +41,24 @@ fn without_a_command_it_says_what_it_has_and_that_bark_starts_it() {
     // Not 2: as a hook of Claude Code it would reject every prompt of the user.
     assert_eq!(ran.status.code(), Some(1));
 }
+
+/// Its hooks wake a session, and this wakes none. bark asks only to hear of one in which they do not.
+#[test]
+fn it_says_of_which_sessions_it_is_certain_that_no_hook_wakes_them() {
+    let asked = |entry: Option<&str>| {
+        let mut wake = Command::new(PROGRAM);
+        wake.args(["--bark", "/nowhere/bark", "wake", "--ask"]);
+        match entry {
+            Some(entry) => wake.env("CLAUDE_CODE_ENTRYPOINT", entry),
+            None => wake.env_remove("CLAUDE_CODE_ENTRYPOINT"),
+        };
+        wake.output().unwrap().status.code()
+    };
+    for entry in ["sdk-ts", "sdk-py", "claude-vscode"] {
+        assert_eq!(asked(Some(entry)), Some(3), "{entry}");
+    }
+    // `claude -p` ends by itself, and one that says nothing may be anything.
+    for entry in [Some("cli"), Some("sdk-cli"), Some(""), None] {
+        assert_eq!(asked(entry), Some(1), "{entry:?}");
+    }
+}

@@ -909,6 +909,37 @@ fn of_pi_only_a_no_of_its_user_is_known_at_once() {
     }
 }
 
+/// Codex has the variables of the Claude Code that started it. Its user turned waking off, and `who` leaves that alone.
+#[test]
+fn only_claude_code_itself_hears_that_it_is_woken_in_a_terminal_only() {
+    for (word, client, hears) in [("claude", "claude-code", true), ("codex", CODEX, false)] {
+        let place = Place::new();
+        let extension = StandIn::new(word);
+        extension.ends("ask", 3);
+        let mut here = extension.session_in_an_editor(&place, client);
+        calls(&mut here, "who", &json!({}), Some(THREAD));
+        let mut api = other(&place);
+        nothing_wakes(&mut api, "here");
+        let said = calls(&mut here, "who", &json!({}), Some(THREAD));
+        assert_eq!(
+            said.contains("Nothing wakes you"),
+            hears,
+            "{client}: {said}"
+        );
+        // Another one, which only sends.
+        let mut sends = extension.session_in_an_editor(&place, client);
+        calls(&mut sends, "inbox", &json!({}), Some(THREAD));
+        nothing_wakes(&mut api, "here, here-2");
+        let to_api = json!({"to": "api", "text": "hello"});
+        let said = calls(&mut sends, "send", &to_api, Some(THREAD));
+        assert_eq!(
+            said.contains("Nothing wakes you"),
+            hears,
+            "{client}: {said}"
+        );
+    }
+}
+
 /// An agent program that bark does not know has no extension that bark could name.
 #[test]
 fn a_session_of_an_unknown_agent_program_asks_no_extension() {

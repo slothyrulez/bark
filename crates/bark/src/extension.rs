@@ -360,7 +360,8 @@ pub enum Woke {
     NotYet,
     /// Nothing in time. The computer may be busy just now, which says nothing about whether it wakes.
     Silent,
-    /// Not now and not later: its user turned waking off, or nobody knows which conversation it would be.
+    /// Not now and not later: its user turned waking off, what wakes the others does not run in this session, or nobody knows
+    /// which conversation it would be.
     Off,
 }
 

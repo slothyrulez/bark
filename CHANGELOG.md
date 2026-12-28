@@ -8,6 +8,9 @@ wait.
 
 ## Not released yet
 
+- `send`, `who` and `bark status` say that nothing wakes a session of Claude Code in an editor. Before, they said only that it runs
+- In such a session `who`, and once `send`, tells the agent that no message is announced to it, so that it does not end its turn to wait for an answer
+
 ## 0.3.0 — 2026-12-28
 
 **The link between machines changes.** To update from 0.2.0, on all paired machines, one right after the other:

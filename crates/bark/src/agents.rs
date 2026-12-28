@@ -19,7 +19,7 @@ pub struct Agent {
     /// that server is no session.
     pub shares_parent: bool,
     /// Whether its hooks wake a session, or something that waits as they do. Then of its extension only counts when it
-    /// says that its user turned that off.
+    /// says that its user turned that off, or that none of them waits in this session.
     pub hooks: bool,
 }
 
