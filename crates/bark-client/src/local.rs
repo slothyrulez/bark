@@ -156,6 +156,13 @@ pub enum Request {
         session: i32,
         title: String,
     },
+    /// The same from a hook that waits: it cannot say anything to the session without waking it. So the session hears its
+    /// new name at the next prompt, in the answer to `Titled` or to `Unread`. The answer is `Noted`, also if nothing
+    /// changed, and `Failed` as long as the session has no mailbox. A node that does not know this refuses it.
+    Called {
+        session: i32,
+        title: String,
+    },
     /// Whether the mailbox that it entered is one that its session had before, maybe with another name.
     IsBack,
     /// For the user, as `Log` is. Neither needs a mailbox, changes anything or holds a text.
@@ -367,7 +374,7 @@ pub enum Reply {
     /// One for each id, in the same order.
     Acked(Vec<Acked>),
     Renamed(Renamed),
-    /// The new name, if it changed.
+    /// The new name, if it changed or the session has not heard it yet.
     Titled(Option<SessionName>),
     IsBack(bool),
     Unread(Unread),

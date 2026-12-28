@@ -136,8 +136,12 @@ impl Node {
     }
 
     async fn entitle(&mut self, own: &str, title: &str) -> Option<String> {
-        let named = self.store.entitle(&name(own), title).await.unwrap();
-        named.map(|name| name.to_string())
+        self.entitle_as(own, title, true).await
+    }
+
+    async fn entitle_as(&mut self, own: &str, title: &str, hears: bool) -> Option<String> {
+        let named = self.store.entitle(&name(own), title, hears).await;
+        named.unwrap().map(|name| name.to_string())
     }
 
     async fn leads_to(&self, one: &str, other: &str) -> bool {
@@ -1551,6 +1555,51 @@ async fn a_title_names_a_mailbox_unless_somebody_chose_its_name() {
     assert!(node.store.leads_to(&name("web")).await.unwrap().is_some());
     node = node.reopen().await;
     assert_eq!(node.entitle("other", "more").await.as_deref(), Some("more"));
+}
+
+/// Whoever passes the title on may have no way to say so to the session. Then the name is still to hear.
+#[tokio::test]
+async fn a_session_hears_once_that_its_title_named_its_mailbox() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    let front = name("front");
+    let named = node.entitle_as("web", "front", false).await;
+    assert_eq!(named.as_deref(), Some("front"));
+    // Once more, by the next one that cannot say it either.
+    assert_eq!(node.entitle_as("front", "Front!", false).await, None);
+    assert!(node.store.is_named_anew(&front).await.unwrap());
+    assert!(!node.store.is_named_anew(&front).await.unwrap(), "once");
+    // Whoever can say it gets it as if the title were new.
+    node.entitle_as("front", "back", false).await;
+    let said = node.entitle("back", "back").await;
+    assert_eq!(said.as_deref(), Some("back"));
+    assert_eq!(node.entitle("back", "back").await, None, "once");
+    assert!(!node.store.is_named_anew(&name("back")).await.unwrap());
+    // One that is said at once is not to hear, and neither is one that did not change.
+    assert_eq!(
+        node.entitle("back", "front").await.as_deref(),
+        Some("front")
+    );
+    assert!(!node.store.is_named_anew(&front).await.unwrap());
+    assert_eq!(node.enter("/src/api").await, "api");
+    assert_eq!(node.entitle_as("api", "api", false).await, None);
+    assert!(!node.store.is_named_anew(&name("api")).await.unwrap());
+}
+
+/// Its mailbox opened under another name, and then its title says just that one.
+#[tokio::test]
+async fn a_title_that_says_the_name_of_the_mailbox_hides_nothing_that_is_to_hear() {
+    for hears in [false, true] {
+        let mut node = Node::new().await;
+        node.resume("/src/web", "one").await;
+        assert!(node.ends("web").await);
+        node.resume("/src/web", "two").await;
+        assert_eq!(node.resume("/src/web", "one").await, "web-2");
+        let said = node.entitle_as("web-2", "web 2", hears).await;
+        assert_eq!(said.as_deref(), hears.then_some("web-2"));
+        let is_to_hear = node.store.is_named_anew(&name("web-2")).await.unwrap();
+        assert_eq!(is_to_hear, !hears);
+    }
 }
 
 /// Its session may come back for the mail.

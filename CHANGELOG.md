@@ -48,6 +48,9 @@ wait.
 - In such a session `who`, and once `send`, tells the agent that no message is announced to it, so that it does not end its turn to wait for an answer
 - **The node starts in a container whose session began outside of it.** Before, it could stop at once there
 - On a Mac, the name of a session that has ended is free at once. Before, that could wait until the program that started it had looked
+- **A session that you start with a name in Claude Code has it from the start**, with `claude --name` or `claude --bg --name`. Before,
+  others could write to it by that name only after its first prompt, and until then `send` said that no session has it. For that,
+  the node has to be the new one too: `bark restart` after the update
 
 ## 0.3.0 — 2026-12-28
 

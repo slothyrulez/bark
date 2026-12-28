@@ -154,6 +154,10 @@ fn requests() -> Vec<Request> {
             session: 42,
             title: "Web".into(),
         },
+        Request::Called {
+            session: 42,
+            title: "Web".into(),
+        },
         Request::IsBack,
         Request::Status,
         Request::Processes,
@@ -199,6 +203,7 @@ fn requests() -> Vec<Request> {
             | Request::Runs { .. }
             | Request::GaveUp { .. }
             | Request::Titled { .. }
+            | Request::Called { .. }
             | Request::IsBack
             | Request::Status
             | Request::Processes

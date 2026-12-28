@@ -698,6 +698,80 @@ fn a_session_gets_the_name_that_it_has_in_claude_code() {
     assert_eq!(web.name(), "mine");
 }
 
+/// The hook that waits, as Claude Code starts it at this event in a session with this title.
+fn waits_at(place: &Place, event: &str, title: &str) -> Child {
+    let input = json!({"session_id": "1", "hook_event_name": event, "session_title": title});
+    let mut command = hook(place, "wait");
+    let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    child
+}
+
+/// Until `api` could wake a session with this name.
+fn until_known(api: &mut Other, name: &str) {
+    let expected = format!("Your message wakes: {name}.");
+    poll_until(&expected, || {
+        api.0.works("who", json!({})).contains(&expected)
+    });
+}
+
+/// Nobody has to prompt it before others can write to it by the name that its user sees.
+#[test]
+fn a_session_that_is_started_with_a_name_has_it_before_any_prompt() {
+    let place = Place::new();
+    let mut api = Other::new(&place);
+    // The hook is there before the mailbox.
+    let waits = waits_at(&place, "SessionStart", "Fix the login!");
+    std::thread::sleep(Duration::from_millis(300));
+    let mut web = Server::ready(&place, "/src/web");
+    until_known(&mut api, "fix-the-login");
+    assert_eq!(web.name(), "fix-the-login");
+    let expected = "bark: you are fix-the-login now, after the name of your session.\n";
+    assert_eq!(prompt(&place, "Fix the login!"), expected);
+    assert_eq!(prompt(&place, "Fix the login!"), "", "only once");
+    let to = json!({"to": "fix-the-login", "text": "SECRET"});
+    let (sent, failed) = api.0.call("send", to);
+    assert!(!failed, "{sent}");
+    let expected = "bark: 1 new from session api. The tool `inbox` lists them.\n";
+    assert_eq!(end(waits), (Some(2), String::new(), expected.into()));
+}
+
+/// Such a node may run on after an update. It refuses the title, and the hook wakes the session as before.
+#[test]
+fn a_hook_waits_also_when_an_older_node_does_not_take_the_title() {
+    use std::io::{BufRead as _, BufReader};
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let listener = UnixListener::bind(place.folders.socket()).unwrap();
+    let waits = waits_at(&place, "SessionStart", "front");
+    let mut waiting = None;
+    let mut refused = 0;
+    // The hook may ask in any order. After the second refusal there is mail.
+    while refused < 2 || waiting.is_none() {
+        let (mut client, _) = listener.accept().unwrap();
+        let mut request = String::new();
+        let mut lines = BufReader::new(client.try_clone().unwrap());
+        lines.read_line(&mut request).unwrap();
+        if request.starts_with("{\"wait\"") {
+            waiting = Some((client, lines));
+        } else {
+            assert!(request.starts_with("{\"called\""), "{request}");
+            let unknown = "not a request that this version of bark knows (column 9)";
+            writeln!(client, "{}", json!({"failed": unknown})).unwrap();
+            refused += 1;
+        }
+    }
+    let (mut client, mut lines) = waiting.unwrap();
+    let mail = json!({"unread": {"from": [["api", 1]], "notices": 0}});
+    writeln!(client, "{mail}").unwrap();
+    let mut heard = String::new();
+    lines.read_line(&mut heard).unwrap();
+    assert_eq!(heard, "\"heard\"\n");
+    writeln!(client, "\"noted\"").unwrap();
+    assert_eq!(end(waits).0, Some(2));
+}
+
 /// Choosing the name that it has keeps it too.
 #[test]
 fn a_chosen_name_does_not_follow_the_title() {

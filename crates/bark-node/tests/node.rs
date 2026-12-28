@@ -2067,6 +2067,10 @@ async fn a_hook_speaks_only_for_a_session_that_started_it() {
                 session,
                 title: "mine".into(),
             },
+            Request::Called {
+                session,
+                title: "mine".into(),
+            },
         ] {
             let reply = hook.ask(&request).await.unwrap();
             assert!(matches!(reply, Reply::Failed(_)), "{session}: {reply:?}");
@@ -2368,6 +2372,50 @@ async fn went_to(node: &Running) -> Option<String> {
         Reply::Unread(unread) => unread.went_to.map(|name| name.to_string()),
         other => panic!("{other:?}"),
     }
+}
+
+fn called(title: &str) -> Request {
+    Request::Called {
+        session: session(),
+        title: title.into(),
+    }
+}
+
+/// A hook that waits passes the title on, and has no way to say anything to the session without waking it.
+#[tokio::test]
+async fn a_session_that_got_the_name_of_its_title_while_idle_hears_it_at_the_next_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let mut hook = node.client().await;
+    // Not `Noted`: whoever asks has to ask again.
+    let early = in_time(hook.ask(&called("Front"))).await.unwrap();
+    assert!(matches!(early, Reply::Failed(_)), "{early:?}");
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut web, _) = node.session("/src/web").await;
+    for _ in 0..2 {
+        assert_eq!(hook.ask(&called("Front")).await.unwrap(), Reply::Noted);
+        assert_eq!(others(&mut api).await, ["front"]);
+    }
+    assert_eq!(went_to(&node).await.as_deref(), Some("front"));
+    assert_eq!(went_to(&node).await, None, "once");
+    // The hook at a prompt knows the title too, and then can say where the name is from.
+    assert_eq!(hook.ask(&called("Back")).await.unwrap(), Reply::Noted);
+    let title = Request::Titled {
+        session: session(),
+        title: "Back".into(),
+    };
+    let said = Reply::Titled(Some("back".parse().unwrap()));
+    assert_eq!(hook.ask(&title).await.unwrap(), said);
+    assert_eq!(hook.ask(&title).await.unwrap(), Reply::Titled(None), "once");
+    assert_eq!(went_to(&node).await, None);
+    // One that has a name already is not taken over, and one that was chosen stays.
+    assert_eq!(hook.ask(&called("api")).await.unwrap(), Reply::Noted);
+    assert_eq!(went_to(&node).await.as_deref(), Some("api-2"));
+    let mine = Request::Rename("mine".parse().unwrap());
+    web.ask(&mine).await.unwrap();
+    assert_eq!(hook.ask(&called("Front")).await.unwrap(), Reply::Noted);
+    assert_eq!(others(&mut api).await, ["mine"]);
+    assert_eq!(went_to(&node).await, None);
 }
 
 /// Every mailbox but the one of this client, by name.
@@ -4614,7 +4662,7 @@ fn no_hook(name: &str) -> Vec<(String, Unwoken)> {
 }
 
 /// Whatever a hook says to the node, it runs.
-fn reports() -> [Request; 5] {
+fn reports() -> [Request; 6] {
     [
         Request::Unread { session: session() },
         Request::Titled {
@@ -4630,6 +4678,10 @@ fn reports() -> [Request; 5] {
         Request::InConversation {
             session: session(),
             conversation: "1".into(),
+        },
+        Request::Called {
+            session: session(),
+            title: "web".into(),
         },
     ]
 }

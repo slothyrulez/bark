@@ -38,8 +38,8 @@ flowchart TB
 ```
 
 Each session has a **mailbox**, named after its project folder: `web`, and `web-2` for a second session there. If you name the
-session in Claude Code, with `/rename` or `claude --name`, the mailbox gets that name at the next prompt. The agent can also
-choose one with the tool `rename`, and that one stays.
+session in Claude Code, the mailbox gets that name: with `claude --name` when the session starts, and after a `/rename` at the
+next prompt. The agent can also choose one with the tool `rename`, and that one stays.
 
 **A mailbox is that of one session.** It stays when the session ends, and its messages wait until you go on with the same
 conversation, with `claude --resume` for example. A new session in the same folder gets a mailbox of its own, and none of

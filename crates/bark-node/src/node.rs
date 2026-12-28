@@ -990,17 +990,21 @@ impl Node {
         self.wake().await;
     }
 
-    /// Names the mailbox of that session after its title. The new name, if there is one.
+    /// Names the mailbox of that session after its title. The name, if there is one to say. `hears` if the session is told
+    /// so now.
     async fn titled(
         &mut self,
         process: Process,
         title: &str,
+        hears: bool,
     ) -> Result<Option<SessionName>, StoreError> {
         let Some(own) = self.mailbox(process).cloned() else {
             return Ok(None);
         };
-        let named = self.store.entitle(&own, title).await?;
-        if let Some(name) = &named {
+        let named = self.store.entitle(&own, title, hears).await?;
+        if let Some(name) = &named
+            && *name != own
+        {
             self.moved(&own, name).await;
         }
         Ok(named)
@@ -1246,7 +1250,18 @@ impl Node {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
             self.reported(process, false);
-            return Ok(Reply::Titled(self.titled(process, &title).await?));
+            return Ok(Reply::Titled(self.titled(process, &title, true).await?));
+        }
+        if let Request::Called { session, title } = request {
+            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+                return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
+            };
+            self.reported(process, false);
+            if self.newest(process).is_none() {
+                return Ok(Reply::Failed(NO_SESSION_OF_ITS_OWN.into()));
+            }
+            self.titled(process, &title, false).await?;
+            return Ok(Reply::Noted);
         }
         if let Request::IsBack = request {
             let session = self.sessions.get(&peer.number);
@@ -1475,6 +1490,7 @@ impl Node {
             | Request::Runs { .. }
             | Request::GaveUp { .. }
             | Request::Titled { .. }
+            | Request::Called { .. }
             | Request::IsBack
             | Request::Status
             | Request::Processes

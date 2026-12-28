@@ -372,6 +372,10 @@ Tells a Claude Code session about its mail. Claude Code runs it.
 - `bark hook wait` waits in the background until there is mail, and then wakes the session
 - `bark hook unread` says before a prompt how much is unread
 
+Both also pass on what you called the session in Claude Code, and its mailbox gets that name: `bark hook wait` when the session
+starts, so that others can write to it by that name before its first prompt, and `bark hook unread` at each prompt. A title that
+Claude Code made up itself is never used.
+
 ```
 bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
 ```

@@ -493,37 +493,57 @@ impl Store {
     /// Names the mailbox after the title of its session, unless somebody chose its name. The new name, if
     /// it changed. It never gets a name that another mailbox has, also of a closed session: that may
     /// come back for its mail.
+    ///
+    /// `hears` if whoever asks tells the session. Then the answer is also a name that did not change now, if the
+    /// session has not heard it yet. Otherwise `is_named_anew` tells it.
     pub async fn entitle(
         &mut self,
         own: &SessionName,
         title: &str,
+        hears: bool,
     ) -> Result<Option<SessionName>, StoreError> {
         let Some(wanted) = title_name(title, 1) else {
             return Ok(None);
         };
         let now = self.now();
         let named = whole(&mut self.connection, async |step| {
-            let sql = "SELECT folder, titled FROM mailboxes WHERE name = ?1";
+            let sql = "SELECT folder, titled, position, unheard FROM mailboxes WHERE name = ?1";
             let mut rows = step.query(sql, (own.to_string(),)).await?;
             let Some(row) = rows.next().await? else {
                 return Ok(None);
             };
             let (folder, titled): (Vec<u8>, Option<String>) = (row.get(0)?, row.get(1)?);
+            let (mailbox, is_unheard): (i64, bool) = (row.get(2)?, row.get(3)?);
             drop(rows);
             let is_given = match &titled {
                 None => is_default(Path::new(OsStr::from_bytes(&folder)), own),
                 Some(titled) => !titled.is_empty(),
             };
-            // `front-2` stays that when `front` ends.
-            if !is_given || titled.is_some_and(|titled| titled == wanted.as_str()) {
+            if !is_given {
                 return Ok(None);
             }
-            for name in (1..=TITLED).map_while(|number| title_name(title, number)) {
-                if change(step, now, own, &name, wanted.as_str()).await? == Renamed::Done {
-                    return Ok((name != *own).then_some(name));
+            let mut named = None;
+            // `front-2` stays that when `front` ends.
+            if titled.is_some_and(|titled| titled == wanted.as_str()) {
+                named = Some(own.clone());
+            } else {
+                for name in (1..=TITLED).map_while(|number| title_name(title, number)) {
+                    if change(step, now, own, &name, wanted.as_str()).await? == Renamed::Done {
+                        named = Some(name);
+                        break;
+                    }
                 }
             }
-            Ok(None)
+            let Some(name) = named else {
+                return Ok(None);
+            };
+            let is_new = name != *own;
+            let is_to_hear = is_unheard || is_new;
+            if is_to_hear {
+                let sql = "UPDATE mailboxes SET unheard = ?2 WHERE position = ?1";
+                step.execute(sql, (mailbox, i64::from(!hears))).await?;
+            }
+            Ok((is_new || hears && is_to_hear).then_some(name))
         })
         .await?;
         if let Some(name) = &named
