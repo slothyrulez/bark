@@ -833,11 +833,15 @@ fn one_that_does_not_wait_is_started_again_after_a_pause() {
     }
     let does = r#"
 const ctx = session("an-id", "tui");
+const begun = Date.now();
 is("session_start", ctx);
 await pause(1_000);
 if (log().length > 3) throw new Error(`${log().length} times`);
-if (process.argv[2] === "again") await until("a second one", () => log().length > 1);
-else same(log().length, 1);
+if (process.argv[2] === "again") {
+  await until("a second one", () => log().length > 1);
+  // Ten times the pause between them, for a busy computer.
+  if (Date.now() - begun > 5_000) throw new Error(`the second one after ${Date.now() - begun} ms`);
+} else same(log().length, 1);
 const starts = log().length;
 // The end of a turn is another reason to look.
 await turn(ctx);
