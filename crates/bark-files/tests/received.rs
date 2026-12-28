@@ -948,3 +948,73 @@ fn a_file_that_cannot_be_written_to_its_end_leaves_nothing() {
         "{said}"
     );
 }
+
+/// One of them may be settled while somebody asks for all.
+#[test]
+fn halves_can_be_asked_for_while_some_go() {
+    let place = place();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let id = MessageId::random();
+                drop(
+                    place
+                        .received
+                        .begin(&id, offer(), &LIMITS, 0, until())
+                        .unwrap(),
+                );
+                place.received.settled(&id).unwrap();
+            }
+        });
+        let all: Vec<_> = (0..20_000).map(|_| place.received.halves()).collect();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            all.iter()
+                .any(|halves| halves.as_ref().is_ok_and(|it| !it.is_empty()))
+        );
+        assert_eq!(all.into_iter().find_map(Result::err), None);
+    });
+}
+
+/// Whatever lies in `half` where a message or its time should be, it is not followed, not waited for, and it goes.
+#[test]
+fn what_is_in_the_way_is_no_hindrance() {
+    let place = place();
+    let outside = place.halves.with_file_name("outside");
+    let made = place.halves.join(place.id.to_string());
+    let link = |at: &Path| symlink(&outside, at).unwrap();
+    let pipe = |at: &Path| assert!(Command::new("mkfifo").arg(at).status().unwrap().success());
+    let ways: [Change; 6] = [
+        &|half| fs::write(half, "").unwrap(),
+        &link,
+        &pipe,
+        &|half| {
+            fs::create_dir(half).unwrap();
+            link(&half.join("until.new"));
+        },
+        &|half| {
+            fs::create_dir(half).unwrap();
+            pipe(&half.join("until.new"));
+        },
+        &|half| {
+            fs::create_dir(half).unwrap();
+            fs::create_dir(half.join("until.new")).unwrap();
+        },
+    ];
+    for (count, way) in ways.iter().enumerate() {
+        for remove in [false, true] {
+            fs::write(&outside, "mine").unwrap();
+            way(&made);
+            if remove {
+                place.received.remove(&place.id).unwrap();
+                assert!(made.symlink_metadata().is_err(), "{count}");
+            }
+            let mut taking = place.begin(offer()).unwrap();
+            put_all(&mut taking);
+            finish(taking).unwrap();
+            assert_eq!(fs::read(&outside).unwrap(), b"mine", "{count}");
+            place.received.remove(&place.id).unwrap();
+        }
+    }
+}

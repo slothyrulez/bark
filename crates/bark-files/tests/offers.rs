@@ -74,6 +74,8 @@ fn two_names_that_differ_in_case_are_refused() {
         ("src/A", "SRC/a"),
         ("É", "é"),
         ("STRASSE", "straße"),
+        ("ẞ", "ß"),
+        ("ẞ", "SS"),
         ("ΟΔΟΣ", "οδος"),
     ] {
         let refusal = refused(&[(one, 1), (other, 1)]);

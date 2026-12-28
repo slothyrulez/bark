@@ -95,7 +95,8 @@ impl Received {
                 _ => Err(Fault::Taken.into()),
             };
         }
-        if half.is_symlink() {
+        // It follows no link, and `is_dir` alone would.
+        if half.is_symlink() || !half.is_dir() {
             remove(&half)?;
         }
         // Whatever else is with the files would arrive too, so then it begins anew.
@@ -148,13 +149,16 @@ impl Received {
     pub fn halves(&self) -> Result<Vec<Half>, Refusal> {
         let half = |id| {
             let folder = self.half(&id);
-            Ok(Half {
-                id,
-                until: read_until(&folder),
-                begun: folder.symlink_metadata()?.modified()?,
-            })
+            let begun = match folder.symlink_metadata().and_then(|it| it.modified()) {
+                Ok(begun) => begun,
+                // It was settled since its name was read.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+                Err(error) => return Some(Err(error)),
+            };
+            let until = read_until(&folder);
+            Some(Ok(Half { id, until, begun }))
         };
-        let halves = ids(&self.half).and_then(|ids| ids.into_iter().map(half).collect());
+        let halves = ids(&self.half).and_then(|ids| ids.into_iter().filter_map(half).collect());
         halves.map_err(|error| unreadable(&error))
     }
 
@@ -172,9 +176,12 @@ impl Received {
         moved.map_err(|error| unwritten(&error))
     }
 
-    /// The message is kept, and its files do not have to go back any more.
+    /// The message is kept, and its files do not have to go back any more. It waits for the disk: from here on they are
+    /// in their place also after a loss of power.
     pub fn settled(&self, id: &MessageId) -> Result<(), Refusal> {
         let _hold = self.hold(id)?;
+        let kept = File::open(&self.root).and_then(|root| Ok(fsync(root)?));
+        kept.map_err(|error| unwritten(&error))?;
         remove(&self.half(id))
     }
 
@@ -339,7 +346,10 @@ fn ids(folder: &Path) -> io::Result<Vec<MessageId>> {
 fn write_until(half: &Path, until: SystemTime) -> io::Result<()> {
     let seconds = until.duration_since(UNIX_EPOCH).unwrap_or_default();
     let new = half.join("until.new");
-    fs::write(&new, seconds.as_secs().to_string())?;
+    // It may be a link or a pipe, so nothing is written to what is there.
+    delete(&new)?;
+    let mut file = File::create_new(&new)?;
+    file.write_all(seconds.as_secs().to_string().as_bytes())?;
     fs::rename(new, half.join(UNTIL))
 }
 
@@ -486,10 +496,19 @@ fn is_there(path: &Path) -> Result<bool, Refusal> {
     }
 }
 
-/// It follows no link.
-fn remove(folder: &Path) -> Result<(), Refusal> {
-    match fs::remove_dir_all(folder) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(unwritten(&error)),
+fn remove(path: &Path) -> Result<(), Refusal> {
+    delete(path).map_err(|error| unwritten(&error))
+}
+
+/// Whatever it is. It follows no link, and it is no fault if there is nothing.
+fn delete(path: &Path) -> io::Result<()> {
+    let deleted = match path.symlink_metadata() {
+        Ok(it) if it.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) => Err(error),
+    };
+    match deleted {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
 }

@@ -608,6 +608,53 @@ fn a_session_that_works_in_the_home_folder_or_above_is_refused_unless_told_other
     assert!(Folder::open(&home, rules).is_ok());
 }
 
+const NO_HOME: &str = "BARK_FILES_NO_HOME";
+
+/// Not a test by itself: it runs where `HOME` is wrong.
+#[test]
+fn opens_nothing_where_home_is_wrong() {
+    if std::env::var(NO_HOME).is_err() {
+        return;
+    }
+    let place = place(&["a"]);
+    for root in [place.path(), Path::new("/")] {
+        let refusal = Folder::open(root, Rules::default())
+            .err()
+            .expect("a refusal");
+        assert_eq!(refusal.fault(), Fault::NoHome);
+    }
+    println!("it was so");
+}
+
+/// Else whoever has a wrong one sends from the whole disk.
+#[test]
+fn without_a_home_folder_nothing_is_sent() {
+    let not_a_folder = place(&["file"]);
+    let file = not_a_folder.path().join("file");
+    // The second is there, seen from the folder that the tests run in.
+    for home in [Path::new("/nowhere/at/all"), Path::new("src"), &file] {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "opens_nothing_where_home_is_wrong",
+                "--nocapture",
+            ])
+            .env("HOME", home)
+            .env(NO_HOME, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(said.contains("it was so"), "{home:?}: {said}");
+    }
+}
+
+#[test]
+fn what_is_left_out_is_told_once() {
+    let place = place(&["a/b", "a/.c"]);
+    let walked = walk(place.path(), Rules::default(), &["a", ".", "a"]).unwrap();
+    assert_eq!(walked.left_out, ["a/.c"]);
+}
+
 #[test]
 fn a_session_without_a_folder_sends_nothing() {
     let place = place(&["a"]);

@@ -30,6 +30,7 @@ pub struct Rules {
     /// Nothing in these folders is sent: bark's own.
     pub own: Vec<PathBuf>,
     /// A session that works in one of these folders, or above one, sends no files. At first it is the user's home.
+    /// Each has to be there: who has a wrong one would send from everywhere.
     pub too_wide: Vec<PathBuf>,
     /// A file or folder with one of these names refuses the whole send. Large and small letters are the same.
     pub refused: Vec<String>,
@@ -48,7 +49,8 @@ impl Default for Rules {
             limits: Limits::default(),
             entries: 10_000,
             own: Vec::new(),
-            too_wide: std::env::home_dir().into_iter().collect(),
+            // If there is none, then a folder without a name, and that is never found.
+            too_wide: vec![std::env::home_dir().unwrap_or_default()],
             refused: Vec::new(),
             left_out: Vec::new(),
             hidden: false,
@@ -116,35 +118,35 @@ impl Folder {
     pub fn open(path: &Path, mut rules: Rules) -> Result<Self, Refusal> {
         let failed = |error: io::Error| Refusal::from(fault(&error));
         let real = path.canonicalize().map_err(failed)?;
-        let flags = [OFlags::RDONLY, OFlags::DIRECTORY, OFlags::CLOEXEC];
+        let flags = [OFlags::NOFOLLOW, OFlags::DIRECTORY, OFlags::CLOEXEC];
         let flags = flags.into_iter().collect();
         let root = match open(&real, flags, Mode::empty()) {
             Ok(root) => File::from(root),
             Err(Errno::NOTDIR) => return Err(Fault::Special.into()),
             Err(error) => return Err(failed(error.into())),
         };
-        let id = Id::from(&root.metadata().map_err(failed)?);
+        // From here on it is asked what was opened. At its path there may be another one by now.
+        let above = above_open(&root).map_err(failed)?;
 
-        // A folder that is not there holds nothing. One that cannot be looked at might.
-        let ids = |paths: &[PathBuf], above: bool| {
-            let mut ids = Vec::new();
-            for path in paths {
-                match with_above(path, above) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    found => ids.extend(found.map_err(failed)?),
-                }
+        for wide in &rules.too_wide {
+            let ids = match wide.is_absolute() && wide.is_dir() {
+                true => with_above(wide).map_err(failed)?,
+                false => return Err(Fault::NoHome.into()),
+            };
+            if above.first().is_some_and(|root| ids.contains(root)) {
+                return Err(Fault::TooWide.into());
             }
-            Ok::<_, Refusal>(ids)
-        };
-        if ids(&rules.too_wide, true)?.contains(&id) {
-            return Err(Fault::TooWide.into());
         }
-        let own = ids(&rules.own, false)?;
-        if with_above(&real, true)
-            .map_err(failed)?
-            .iter()
-            .any(|above| own.contains(above))
-        {
+        let mut own = Vec::new();
+        for path in &rules.own {
+            match path.metadata() {
+                Ok(it) => own.push(Id::from(&it)),
+                // A folder that is not there holds nothing. One that cannot be looked at might.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(failed(error)),
+            }
+        }
+        if above.iter().any(|above| own.contains(above)) {
             return Err(Fault::Own.into());
         }
         for name in rules.refused.iter_mut().chain(&mut rules.left_out) {
@@ -513,12 +515,32 @@ fn kind(folder: &File, name: &str) -> Result<FileType, Fault> {
     Ok(FileType::from_raw_mode(is.st_mode))
 }
 
-/// A folder, and those above it if they are wanted too.
-fn with_above(path: &Path, above: bool) -> io::Result<Vec<Id>> {
+/// A folder, and those above it, by its path.
+fn with_above(path: &Path) -> io::Result<Vec<Id>> {
     let path = path.canonicalize()?;
-    let take = if above { usize::MAX } else { 1 };
-    let folders = path.ancestors().take(take);
+    let folders = path.ancestors();
     folders.map(|it| Ok(Id::from(&it.metadata()?))).collect()
+}
+
+/// An open folder, and those above it, wherever it is by now.
+fn above_open(folder: &File) -> io::Result<Vec<Id>> {
+    let mut ids: Vec<Id> = Vec::new();
+    let mut path = ".".to_owned();
+    loop {
+        let is = statat(folder, &path, AtFlags::empty())?;
+        // Their types are not the same on each system.
+        #[allow(clippy::unnecessary_cast)]
+        let id = Id {
+            disk: is.st_dev as u64,
+            number: is.st_ino as u64,
+        };
+        // Above the last one there is only itself.
+        if ids.last() == Some(&id) {
+            return Ok(ids);
+        }
+        ids.push(id);
+        path.push_str("/..");
+    }
 }
 
 fn fault(error: &io::Error) -> Fault {

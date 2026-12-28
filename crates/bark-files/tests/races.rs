@@ -149,6 +149,48 @@ fn no_moment_lets_a_link_through() {
     assert!(read > 0 && refused > 0, "{read} read, {refused} refused");
 }
 
+/// It is the folder that was opened that must not be bark's own, and not the one that is at its path a moment later.
+#[test]
+fn no_moment_lets_a_folder_of_bark_through() {
+    let place = tempfile::tempdir().unwrap();
+    for folder in ["work", "own/below"] {
+        fs::create_dir_all(place.path().join(folder)).unwrap();
+    }
+    for file in ["own/key", "own/below/key"] {
+        fs::write(place.path().join(file), "secret").unwrap();
+    }
+    symlink("own", place.path().join("link")).unwrap();
+    symlink("own/below", place.path().join("below")).unwrap();
+    let mut opened = 0;
+    let pairs = [("work", "link"), ("work", "below")];
+    while_they_swap(place.path(), &pairs, || {
+        let rules = Rules {
+            own: vec![place.path().join("own")],
+            ..Rules::default()
+        };
+        if let Ok(folder) = Folder::open(&place.path().join("work"), rules) {
+            opened += 1;
+            assert!(folder.list(&["key"]).is_err());
+        }
+    });
+    assert!(opened > 0);
+}
+
+/// Somebody may write on and on to it.
+#[test]
+fn a_file_is_not_read_much_further_than_it_was_long() {
+    let place = tempfile::tempdir().unwrap();
+    let file = fs::File::create(place.path().join("file")).unwrap();
+    // No disk holds that much, and nobody reads it in the time of a test.
+    file.set_len(1 << 42).unwrap();
+    let folder = Folder::open(place.path(), Rules::default()).unwrap();
+    let seen = Seen {
+        name: "file".parse().unwrap(),
+        bytes: 5,
+    };
+    assert_eq!(folder.hash(&seen).unwrap_err().fault(), Fault::Changed);
+}
+
 /// Without an end, if it does.
 #[test]
 fn no_moment_lets_a_pipe_hold_it_up() {

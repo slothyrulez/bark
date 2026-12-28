@@ -14,6 +14,10 @@ pub enum Fault {
         "the session works in the home folder or in one above it: start the session in a project's folder"
     )]
     TooWide,
+    #[error(
+        "the home folder is not known, so nobody can tell whether the session works in it: `HOME` has to name it"
+    )]
+    NoHome,
     #[error("it is in a folder of bark")]
     Own,
     #[error("files with this name are not sent")]

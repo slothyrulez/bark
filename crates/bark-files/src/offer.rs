@@ -105,8 +105,11 @@ impl Together {
 }
 
 /// A text without the difference between large and small letters. First up and then down: `ß` and `SS` are the
-/// same, and so are the two small forms of `Σ`.
+/// same, and so are the two small forms of `Σ`. And then again, for `ẞ`: it has `ß` below it.
 pub(crate) fn folded(text: &str) -> String {
-    let up = text.chars().flat_map(char::to_uppercase);
-    up.flat_map(char::to_lowercase).collect()
+    let once = |text: &str| {
+        let up = text.chars().flat_map(char::to_uppercase);
+        up.flat_map(char::to_lowercase).collect::<String>()
+    };
+    once(&once(text))
 }
