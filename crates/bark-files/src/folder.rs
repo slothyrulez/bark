@@ -86,14 +86,21 @@ pub struct Listed {
     pub left_out: Vec<String>,
 }
 
-/// Which folder it is, whatever its path is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Id {
-    disk: u64,
-    number: u64,
+/// Which folder it is, whatever its path is. Once it is deleted, a new one may get the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderId {
+    pub disk: u64,
+    pub number: u64,
 }
 
-impl From<&Metadata> for Id {
+impl FolderId {
+    /// The one at this path now, also through a link.
+    pub fn of(path: &Path) -> io::Result<Self> {
+        Ok(Self::from(&path.metadata()?))
+    }
+}
+
+impl From<&Metadata> for FolderId {
     fn from(it: &Metadata) -> Self {
         Self {
             disk: it.dev(),
@@ -110,7 +117,7 @@ pub struct Folder {
     root: File,
     /// How its path may be written: as the session has it, and without links.
     paths: [PathBuf; 2],
-    own: Vec<Id>,
+    own: Vec<FolderId>,
     rules: Rules,
 }
 
@@ -143,7 +150,7 @@ impl Folder {
         let mut own = Vec::new();
         for path in &rules.own {
             match path.metadata() {
-                Ok(it) => own.push(Id::from(&it)),
+                Ok(it) => own.push(FolderId::from(&it)),
                 // A folder that is not there holds nothing. One that cannot be looked at might.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(failed(error)),
@@ -161,6 +168,13 @@ impl Folder {
             own,
             rules,
         })
+    }
+
+    /// Of the one that is open, and not of what is at its path now.
+    pub fn id(&self) -> Result<FolderId, Refusal> {
+        let is = self.root.metadata();
+        is.map(|it| FolderId::from(&it))
+            .map_err(|error| fault(&error).into())
     }
 
     /// Finds the files. Each path is one of a file or a folder, from this folder on or from the root of the disk.
@@ -283,7 +297,7 @@ impl Folder {
         };
         let is = open.metadata().map_err(|error| fault(&error))?;
         if is.is_dir() {
-            match self.own.contains(&Id::from(&is)) {
+            match self.own.contains(&FolderId::from(&is)) {
                 true => Err(Fault::Own),
                 false => Ok(Thing::Folder(open)),
             }
@@ -533,21 +547,23 @@ fn homes() -> Vec<PathBuf> {
 }
 
 /// A folder, and those above it, by its path.
-fn with_above(path: &Path) -> io::Result<Vec<Id>> {
+fn with_above(path: &Path) -> io::Result<Vec<FolderId>> {
     let path = path.canonicalize()?;
     let folders = path.ancestors();
-    folders.map(|it| Ok(Id::from(&it.metadata()?))).collect()
+    folders
+        .map(|it| Ok(FolderId::from(&it.metadata()?)))
+        .collect()
 }
 
 /// An open folder, and those above it, wherever it is by now.
-fn above_open(folder: &File) -> io::Result<Vec<Id>> {
-    let mut ids: Vec<Id> = Vec::new();
+fn above_open(folder: &File) -> io::Result<Vec<FolderId>> {
+    let mut ids: Vec<FolderId> = Vec::new();
     let mut path = ".".to_owned();
     loop {
         let is = statat(folder, &path, AtFlags::empty())?;
         // Their types are not the same on each system.
         #[allow(clippy::unnecessary_cast)]
-        let id = Id {
+        let id = FolderId {
             disk: is.st_dev as u64,
             number: is.st_ino as u64,
         };

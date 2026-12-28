@@ -6,7 +6,9 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
 
-use bark_files::{Fault, FileNameError, Folder, Limits, Links, Refusal, Rules, Seen, Walked};
+use bark_files::{
+    Fault, FileNameError, Folder, FolderId, Limits, Links, Refusal, Rules, Seen, Walked,
+};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tempfile::TempDir;
 
@@ -683,6 +685,22 @@ fn what_is_left_out_is_told_once() {
     let place = place(&["a/b", "a/.c"]);
     let walked = walk(place.path(), Rules::default(), &["a", ".", "a"]).unwrap();
     assert_eq!(walked.left_out, ["a/.c"]);
+}
+
+/// So whoever knows which folder it was can tell that another one is at its path.
+#[test]
+fn an_open_folder_says_which_one_it_is() {
+    let place = place(&["work/a", "other/a"]);
+    let [work, other, old] = ["work", "other", "old"].map(|name| place.path().join(name));
+    let [first, second] = [&work, &other].map(|path| FolderId::of(path).unwrap());
+    assert_ne!(first, second);
+    let folder = Folder::open(&work, Rules::default()).unwrap();
+    fs::rename(&work, &old).unwrap();
+    symlink(&other, &work).unwrap();
+    assert_eq!(folder.id().unwrap(), first);
+    let folder = Folder::open(&work, Rules::default()).unwrap();
+    assert_eq!(folder.id().unwrap(), second);
+    assert_eq!(FolderId::of(&work).unwrap(), second);
 }
 
 #[test]

@@ -1286,3 +1286,17 @@ fn many_first_messages_of_a_machine_can_come_at_once() {
         });
     }
 }
+
+/// A session cannot write there, but another program of the user can.
+#[test]
+fn nothing_is_written_through_a_folder_that_became_a_link() {
+    let place = place();
+    let outside = place.halves.with_file_name("outside");
+    fs::create_dir(&outside).unwrap();
+    let mut taking = place
+        .begin(vec![found("a", b"one"), found("b/c", b"two")])
+        .unwrap();
+    symlink(&outside, place.half().join("b")).unwrap();
+    assert!(taking.put(&name("b/c"), &b"two"[..]).is_err());
+    assert!(tree(&outside).is_empty());
+}
