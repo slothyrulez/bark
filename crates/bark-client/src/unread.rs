@@ -15,16 +15,22 @@ use crate::{Client, ClientError, Folders, Reply, Request, Unread, unexpected};
 pub(crate) const ANSWERS: Duration = Duration::from_secs(4);
 
 /// Prints a line of JSON, or nothing when nothing waits: `text` is what `line` makes of it, and `once` the same of what the node says
-/// only once, if that is in it. `session` is the process of the session, which must have started this one.
+/// only once, if that is in it. `session` is the process of the session, which must have started this one. If that
+/// process may have several sessions, `conversation` says which one it is about.
 #[tokio::main(flavor = "current_thread")]
 pub async fn says_unread(
     session: i32,
+    conversation: Option<String>,
     line: fn(&Unread) -> Option<String>,
 ) -> Result<ExitCode, Box<dyn Error>> {
     let folders = Folders::locate(|name| std::env::var_os(name))?;
     let asked = async {
         let mut node = Client::connect(&folders).await?;
-        node.ask(&Request::Unread { session }).await
+        node.ask(&Request::Unread {
+            session,
+            conversation,
+        })
+        .await
     };
     let unread = match timeout(ANSWERS, asked).await {
         Ok(Ok(Reply::Unread(unread))) => unread,

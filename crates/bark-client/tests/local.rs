@@ -143,7 +143,14 @@ fn requests() -> Vec<Request> {
         Request::NothingWakes(Unwoken::Extension),
         Request::Agent("codex".parse().unwrap()),
         Request::Conversation("c1".into()),
-        Request::Unread { session: 42 },
+        Request::Unread {
+            session: 42,
+            conversation: None,
+        },
+        Request::Unread {
+            session: 42,
+            conversation: Some("c1".into()),
+        },
         Request::InConversation {
             session: 42,
             conversation: "c1".into(),

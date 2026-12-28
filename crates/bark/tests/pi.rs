@@ -101,15 +101,16 @@ impl Window {
     /// What bark's file in pi gets before a prompt of the user.
     #[track_caller]
     fn unread(&self) -> Option<Value> {
-        self.unread_for(std::process::id(), 0)
+        self.unread_for(std::process::id(), ID, 0)
     }
 
     #[track_caller]
-    fn unread_for(&self, pi: u32, ends: i32) -> Option<Value> {
+    fn unread_for(&self, pi: u32, conversation: &str, ends: i32) -> Option<Value> {
         let mut command = Command::new(place::extension("pi"));
         command
             .args(["--bark", BARK, "unread", "--session"])
             .arg(pi.to_string())
+            .args(["--conversation", conversation])
             .envs(self.place.environment())
             .env_remove("CLAUDE_PID");
         let ran = process::run(&mut command);
@@ -529,8 +530,35 @@ fn pi_hears_its_new_name_before_a_prompt_and_apart_from_the_rest() {
 fn only_pi_itself_hears_what_waits_for_it() {
     let mut window = Window::new();
     window.api.send("SECRET");
-    assert_eq!(window.unread_for(window.server.child.id(), 1), None);
+    assert_eq!(window.unread_for(window.server.child.id(), ID, 1), None);
     assert!(window.unread().is_some());
+}
+
+/// An extension of pi may open more sessions in the process of the window, with bark's server or without.
+#[test]
+fn each_session_in_the_process_of_pi_hears_only_of_its_own_mail() {
+    let mut window = Window::new();
+    let mut second = opens(&window.place, &[BARK, "mcp"], "second");
+    assert_eq!(second.name(), "web-2");
+    let own = std::process::id();
+    window.api.send("SECRET");
+    assert_eq!(window.unread_for(own, "second", 0), None);
+    assert_eq!(window.unread_for(own, "third", 0), None);
+    let unread = |number| {
+        let from = match number {
+            1 => "1 unread from session api".to_owned(),
+            _ => format!("{number} unread from session api ({number})"),
+        };
+        let text = format!("bark: {from}. The tool `inbox` lists them. {NOT_TYPED}");
+        Some(json!({"text": text}))
+    };
+    assert_eq!(window.unread(), unread(1));
+    for _ in 0..2 {
+        let mail = json!({"to": "web-2", "text": "SECRET"});
+        window.api.0.works("send", mail);
+    }
+    assert_eq!(window.unread_for(own, "second", 0), unread(2));
+    assert_eq!(window.unread(), unread(1));
 }
 
 /// To ask at a prompt is what a hook does, and the node notes that hooks run where one asks. Here they still wake nobody.

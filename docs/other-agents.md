@@ -132,8 +132,9 @@ question that you have not answered yet, a turn of bark's may start first. The s
 changed pi's key for sending to one without Enter. pi then refuses the prompt: get it back with the Up key, and send it again.
 
 **Before each prompt of yours bark says what waits,** also when waking is turned off: how much is unread, and what the agent has listed and
-not acknowledged. The window shows the line under `[bark]` above your prompt, and no turn starts for it. A prompt goes without it
-when you send it while pi works, or start pi with it.
+not acknowledged. The window shows the line under `[bark]` above your prompt, and no turn starts for it. A prompt that
+you send while pi works goes without it. So does one that you start pi with, or send at once after you went on with another session: the
+next one has it.
 
 ```
 bark-pi setup --write --no-wake

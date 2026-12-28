@@ -1,7 +1,7 @@
 //! The file that pi loads, run by the Node.js that pi runs on, with a stand-in for what pi gives it.
 
-use std::fs;
-use std::os::unix::fs::symlink;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -574,12 +574,14 @@ fn what_bark_has_to_say_stands_before_the_prompt_and_starts_no_turn() {
     }
     let does = r#"
 await prompts("one");
+// Another session in this process has a mailbox of its own.
+is("session_start", session("an-id", "print"));
 await prompts("two");
 same(told, [line("bark: 1 unread"), "one", line("bark: 1 unread"), "two"]);
 same(sent, []);
 const asks = readFileSync(`${process.env.LOG}.asks`, "utf8").trim().split("\n");
 const ask = `--bark ${process.argv[2]} unread --session ${process.pid}`;
-same(asks, [ask, ask]);
+same(asks, [ask, `${ask} --conversation an-id`]);
 "#;
     let pi = Pi::asked("", r#"{"text":"bark: 1 unread","later":7}"#, 20_000);
     pi.runs(does, &pi.bark());
@@ -635,6 +637,14 @@ fn a_prompt_goes_whatever_bark_does() {
     let gone = Pi::asked("", good, 20_000);
     fs::remove_file(gone.path("bin/bark-pi")).unwrap();
     gone.runs(prompt, "");
+    // Such as one that is not whole yet, while bark is updated.
+    let no_program = Pi::asked("", good, 20_000);
+    fs::set_permissions(
+        no_program.path("bin/bark-pi"),
+        Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    no_program.runs(prompt, "");
     Pi::asked("", good, 20_000).runs(&format!("breaks = true; {prompt}"), "");
 }
 

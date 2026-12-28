@@ -28,18 +28,20 @@ const MOST = 3;
 // An Enter, as terminals send it, also with Alt or from the number pad.
 const ENTER = /^(\x1b?\r|\n|\x1bOM|\x1b\[(13|57414)[;:\d]*u|\x1b\[27;\d+;13~)$/;
 
-// Starts `bark-pi`, for this process of pi. It lies next to bark, or next to the real file when bark is a link.
-const run = (command, stdin, ...more) => {
+// Starts `bark-pi`, for this session of pi. It lies next to bark, or next to the real file when bark is a link. An extension
+// may open more sessions in this process, and then only the id tells them apart.
+const run = (command, id, stdin, ...more) => {
   const beside = (bark) => join(dirname(bark), "bark-pi");
   const program = existsSync(beside(BARK)) ? beside(BARK) : beside(realpathSync(BARK));
-  const args = ["--bark", BARK, command, "--session", String(process.pid), ...more];
-  return spawn(program, args, { stdio: [stdin, "pipe", "ignore"] });
+  const args = ["--bark", BARK, command, "--session", String(process.pid)];
+  if (id) args.push("--conversation", id);
+  return spawn(program, [...args, ...more], { stdio: [stdin, "pipe", "ignore"] });
 };
 
 // What `bark-pi unread` prints: a line of JSON, or nothing.
-const unread = () =>
+const unread = (id) =>
   new Promise((done) => {
-    const own = run("unread", "ignore");
+    const own = run("unread", id, "ignore");
     // pi may want to end before it does.
     own.unref();
     own.stdout.unref();
@@ -103,9 +105,7 @@ export default function (pi) {
     end();
     if (ctx?.mode !== "tui") return;
     try {
-      const more = id ? ["--conversation", id] : [];
-      if (unsure >= MOST) more.push("--gave-up");
-      const own = run("wait", "pipe", ...more);
+      const own = run("wait", id, "pipe", ...(unsure >= MOST ? ["--gave-up"] : []));
       waiter = own;
       ran = true;
       // It says one line, and maybe only when it has been ended already.
@@ -157,10 +157,11 @@ export default function (pi) {
   // With it, pi keeps the line for the next request that it makes anyway. Before the prompt has gone, the line stands before that.
   // Too late, only what bark says once is still worth it: the rest is asked anew at the next prompt.
   const saysUnread = async (prompt) => {
-    const { text, once } = JSON.parse(await unread());
+    const { text, once } = JSON.parse(await unread(id));
     const line = prompt.isGone ? once : text;
     // pi ends when it has to show anything else.
     if (typeof line !== "string" || !line) return;
+    // After a `/new` or a `/reload` pi refuses it. Then the name is lost, and only bark's `who` still shows it.
     pi.sendMessage({ customType: "bark", content: line, display: true }, { triggerTurn: false });
   };
 

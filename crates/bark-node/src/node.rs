@@ -154,7 +154,7 @@ pub struct Node {
     /// Every process that runs and of which a hook has reported since this node started.
     hooked: HashSet<Process>,
     /// The news of pairings in the answer to each hook that has not said yet that it heard them.
-    naming: HashMap<u64, (Process, Vec<PairingNews>)>,
+    naming: HashMap<u64, (u64, Vec<PairingNews>)>,
     /// Who tests each connection of a hook, and waits until that has heard it.
     tests: HashMap<u64, oneshot::Sender<Reply>>,
     /// When a session may be woken that was woken just before.
@@ -206,6 +206,21 @@ impl Session {
     /// On the other side of its connection.
     fn server(&self) -> Option<Process> {
         self.holder.and_then(|its| its.server)
+    }
+}
+
+/// Who asks for a session, which is not on the same connection.
+struct Asks {
+    /// Of the session. It may have several.
+    process: Process,
+    /// Which one of them, if it says so.
+    conversation: Option<String>,
+}
+
+impl Asks {
+    fn is_from(&self, session: &Session) -> bool {
+        session.process() == Some(self.process)
+            && (self.conversation.is_none() || self.conversation == session.conversation)
     }
 }
 
@@ -964,9 +979,9 @@ impl Node {
     }
 
     /// Whether the hook mentions now what the agent has listed before. In a line that is there anyway it always does.
-    fn reminds(&mut self, process: Process, has_a_line: bool) -> bool {
+    fn reminds(&mut self, session: u64, has_a_line: bool) -> bool {
         let now = (self.hook_clock)();
-        let Some(session) = self.newest_session(process) else {
+        let Some(session) = self.sessions.get_mut(&session) else {
             return true;
         };
         // The others hear of it anyway, so they need not be kept.
@@ -1016,10 +1031,10 @@ impl Node {
         Ok(last.and_then(|last| Holder::restored(&last)))
     }
 
-    /// Whether the session of this process has to hear it. It hears it once.
-    fn hears_that_it_went_on(&mut self, process: Process) -> bool {
+    /// Whether the session that asks has to hear it. It hears it once.
+    fn hears_that_it_went_on(&mut self, asks: &Asks) -> bool {
         let mut sessions = self.sessions.values_mut();
-        sessions.any(|its| its.process() == Some(process) && std::mem::take(&mut its.went_on))
+        sessions.any(|its| asks.is_from(its) && std::mem::take(&mut its.went_on))
     }
 
     /// The name of this mailbox, if its session does not know it yet. It hears it once.
@@ -1035,19 +1050,14 @@ impl Node {
     fn not_named_yet(
         &mut self,
         number: u64,
-        process: Process,
+        session: u64,
         mut news: Vec<PairingNews>,
     ) -> Vec<PairingNews> {
-        self.naming.insert(number, (process, news.clone()));
-        if let Some(session) = self.newest_session(process) {
+        self.naming.insert(number, (session, news.clone()));
+        if let Some(session) = self.sessions.get(&session) {
             news.retain(|it| !session.named.contains(it));
         }
         news
-    }
-
-    fn newest_session(&mut self, of: Process) -> Option<&mut Session> {
-        let number = self.newest(of)?;
-        self.sessions.get_mut(&number)
     }
 
     fn mailbox(&self, of: Process) -> Option<&SessionName> {
@@ -1057,9 +1067,17 @@ impl Node {
 
     /// Its newest connection, because an MCP server may be started again.
     fn newest(&self, of: Process) -> Option<u64> {
-        let its = self.sessions.iter();
-        let its = its.filter(|(_, session)| session.process() == Some(of));
-        its.map(|(number, _)| *number).max()
+        let asks = Asks {
+            process: of,
+            conversation: None,
+        };
+        self.newest_that(&asks).map(|(number, _)| number)
+    }
+
+    fn newest_that(&self, asks: &Asks) -> Option<(u64, &Session)> {
+        let its = self.sessions.iter().filter(|(_, its)| asks.is_from(its));
+        its.map(|(number, its)| (*number, its))
+            .max_by_key(|its| its.0)
     }
 
     fn mailbox_of(&self, woken: Woken) -> Option<&SessionName> {
@@ -1218,28 +1236,38 @@ impl Node {
             }
             return Ok(Reply::Noted);
         }
-        if let Request::Unread { session } = request {
+        if let Request::Unread {
+            session,
+            conversation,
+        } = request
+        {
             let process = peer.pid.and_then(|pid| Process::above(session, pid));
             let Some(process) = process else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
             self.reported(process, false);
-            let Some(mailbox) = self.mailbox(process).cloned() else {
+            // What is said once stays for the one that it is for.
+            let asks = Asks {
+                process,
+                conversation,
+            };
+            let Some((session, its)) = self.newest_that(&asks) else {
                 return Ok(Reply::Unread(Unread::default()));
             };
+            let mailbox = its.mailbox.clone();
             let unread = self.store.unread(&mailbox).await?;
             let pairings = self
-                .not_named_yet(number, process, unread.pairings)
+                .not_named_yet(number, session, unread.pairings)
                 .into_iter();
             // Not every hook names pairings. For one that does not, they are news at each prompt.
             let has_a_line = !unread.from.is_empty() || unread.notices > 0;
-            let reminds = unread.listed > 0 && self.reminds(process, has_a_line);
+            let reminds = unread.listed > 0 && self.reminds(session, has_a_line);
             return Ok(Reply::Unread(Unread {
                 from: self.named(unread.from).await?,
                 notices: unread.notices,
                 listed: if reminds { unread.listed } else { 0 },
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
-                went_on: self.hears_that_it_went_on(process),
+                went_on: self.hears_that_it_went_on(&asks),
                 went_to: self.has_to_hear(&mailbox).await?,
                 newest: None,
             }));
@@ -1281,8 +1309,8 @@ impl Node {
             if let Some(test) = self.tests.remove(&number) {
                 let _ = test.send(Reply::Noted);
             }
-            if let Some((process, news)) = self.naming.remove(&number)
-                && let Some(session) = self.newest_session(process)
+            if let Some((session, news)) = self.naming.remove(&number)
+                && let Some(session) = self.sessions.get_mut(&session)
             {
                 session.named = news;
             }

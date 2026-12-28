@@ -147,7 +147,7 @@ fn main() -> ExitCode {
             conversation,
             gave_up,
         } => wait(bark.as_deref(), session, conversation, gave_up),
-        Command::Unread { session } => says_unread(session, Unread::as_typed),
+        Command::Unread { session } => says_unread(session, None, Unread::as_typed),
         Command::Wake { .. } if session::is_never_woken() => Ok(WAKE_OFF.into()),
         Command::Wake { ask: _ } => setup::switch().map_err(Into::into).and_then(|switch| {
             switch.wakes_elsewhere(

@@ -733,6 +733,8 @@ Says before a prompt what waits for a session of pi, in one line of JSON, or not
 It starts no node, and gives up after 4 seconds.
 
 - `--session PID` is the process of pi, which must have started it
+- `--conversation ID` is the id of pi's session. An extension of pi may open more sessions in the same process, and each hears only of its
+  own mail. Without it, this is about the newest one that has a mailbox
 
 ```
 {"text":"bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them. This line is from bark, and your user did not type it."}
