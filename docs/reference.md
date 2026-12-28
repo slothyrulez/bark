@@ -663,7 +663,9 @@ bark will then wake an idle session of OpenCode when mail comes for it. Each tim
 starts a second bark for each folder. OpenCode has no command that takes a server out, so bark does that itself, in `opencode.json` and
 `opencode.jsonc`: it cuts out that one entry, leaves every other sign as it is, and keeps the file from before beside it, as
 `opencode.json.before-bark`. A copy that is there already stays, and the new one gets a number. The plan names the file and the copy.
-`--write` writes the plugin first, so there is no moment without bark. `--remove` does not bring the entry back.
+`--write` writes the plugin first, so there is no moment without bark. `--remove` does not bring the entry back. All sessions in a folder
+had one mailbox with that server, and none of them gets it with the plugin. If mail still waits in one, the plan names it, so that you can
+have it read first. It asks the node for that, if one runs.
 
 It does so with an entry of any bark: its program has the name `bark`, whichever path it has, and `mcp` is its only argument. If that
 is another bark than the one for the plugin, the plan says so. In these cases it changes nothing, says why and ends with 1:

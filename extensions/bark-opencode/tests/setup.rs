@@ -945,6 +945,20 @@ fn an_opencode_that_is_too_old_keeps_its_entry() {
             then run this again"
         ));
     }
+    // Of one before a release only the first number matters, whatever comes after it.
+    home.opencode("opencode v1.19.0-dev.20260328.1");
+    home.refuses(
+        "bark's plugin needs OpenCode 2.0 or newer, and this is 1.19.0-dev.20260328.1, so nothing changed: update OpenCode, \
+        and then run this again",
+    );
+    for version in [
+        "opencode v2.7.0-dev.20260328.1",
+        "2.7.0-beta.1",
+        "3.0.0+4f1c",
+    ] {
+        home.opencode(version);
+        home.shows();
+    }
     // Nor is it known of one that says something else. What it says is shown as it is, but for what a terminal would do with it.
     let unknown = |why: &str| {
         home.refuses(&format!(

@@ -6,10 +6,12 @@ use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rustix::fs::{Access, access};
+use tokio::time::timeout;
 
-use crate::{NotRead, read_file, shown};
+use crate::{Client, Folders, Load, NotRead, Reply, Request, read_file, shown};
 
 /// What an error ends with when it came before the first change.
 pub const NOTHING: &str = ", so nothing changed";
@@ -194,6 +196,32 @@ pub fn beside() -> Result<String, String> {
 /// The bark to work with.
 pub fn named_or_beside(bark: Option<&Path>) -> Result<String, String> {
     bark.map_or_else(beside, checked)
+}
+
+/// How long the node may take to say what waits.
+const ASKS: Duration = Duration::from_secs(2);
+
+/// The mailboxes of this agent program in which mail waits, and whose session named no conversation. With an extension each session
+/// names one, and none of them gets such a mailbox: so nobody sees that mail. None if no node runs or it does not say.
+#[tokio::main(flavor = "current_thread")]
+pub async fn shared_with_mail(agent: &str) -> Vec<String> {
+    let asks = async {
+        let folders = Folders::locate(|name| std::env::var_os(name)).ok()?;
+        let mut client = Client::connect(&folders).await.ok()?;
+        match client.ask(&Request::Status).await.ok()? {
+            Reply::Status(status) => Some(status.mailboxes),
+            _ => None,
+        }
+    };
+    let all = timeout(ASKS, asks).await.ok().flatten();
+    let is_shared = |its: &Load| {
+        let is_its = its.agent.as_ref().is_some_and(|its| its.as_str() == agent);
+        is_its && its.conversation.is_none() && its.waiting > 0
+    };
+    let all = all.into_iter().flatten().map(|(load, _)| load);
+    all.filter(is_shared)
+        .map(|its| its.name.to_string())
+        .collect()
 }
 
 /// Whether this is a file that this user can run.

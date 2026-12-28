@@ -85,7 +85,7 @@ few seconds later, without a new start. bark then also [wakes an idle session](#
 If you added bark with `opencode mcp add` before, as this page said, bark's setup takes that out and keeps the file from before.
 Rules of yours for bark's tools, such as `bark_send`, hold as before. **Before you run setup, tell OpenCode in each folder where you use it:**
 *"Read your bark inbox."* All sessions there had one mailbox together. Now each gets a new one, and nobody sees any more what still waits in
-the old one.
+the old one. Setup names such a mailbox, if bark runs.
 
 For Hermes, with the place of your bark, if it is another one than `~/.local/bin/bark`.
 
