@@ -1300,3 +1300,59 @@ fn nothing_is_written_through_a_folder_that_became_a_link() {
     assert!(taking.put(&name("b/c"), &b"two"[..]).is_err());
     assert!(tree(&outside).is_empty());
 }
+
+/// A half folder may have lost its files before that: for want of room, or by a kill. That says nothing of whose files
+/// are in their place, also if their folder has the number of the one that was deleted.
+#[test]
+fn a_half_message_that_lost_its_files_takes_no_others() {
+    let other = SigningKey::from_bytes(&[2; 32]).machine_key();
+    for way in [
+        "no room",
+        "a kill in the middle",
+        "never noted",
+        "deleted from its place",
+    ] {
+        let place = place();
+        let begin = |files, leave_free| {
+            place
+                .received
+                .begin(&other, &place.id, files, &LIMITS, leave_free, until())
+        };
+        let half = place
+            .halves
+            .join(other.to_string())
+            .join(place.id.to_string());
+        let mut taking = begin(offer(), 0).unwrap();
+        put_all(&mut taking);
+        match way {
+            "no room" => {
+                drop(taking);
+                refused(begin(vec![found("x", b"x")], u64::MAX), Fault::NoRoom, None);
+            }
+            "a kill in the middle" => {
+                drop(taking);
+                fs::remove_dir_all(half.join("files")).unwrap();
+            }
+            "never noted" => {
+                drop(taking);
+                fs::remove_dir_all(half.join("files")).unwrap();
+                fs::remove_file(half.join("until")).unwrap();
+            }
+            _ => {
+                finish(taking).unwrap();
+                place.received.remove(&place.id).unwrap();
+            }
+        }
+        assert!(half.is_dir() && !half.join("files").exists(), "{way}");
+
+        let mut taking = place.begin(offer()).unwrap();
+        put_all(&mut taking);
+        finish(taking).unwrap();
+        refused(begin(offer(), 0), Fault::Taken, None);
+        place.received.back(&other, &place.id).unwrap();
+        assert_eq!(tree(&place.whole()), offered(), "{way}");
+        assert_eq!(missing(&place.begin(offer()).unwrap()), [""; 0], "{way}");
+        place.received.back(&from(), &place.id).unwrap();
+        assert!(!place.whole().exists(), "{way}");
+    }
+}

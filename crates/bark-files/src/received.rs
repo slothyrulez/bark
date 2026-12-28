@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashSet};
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -125,9 +125,9 @@ impl Received {
         }
         let made = make_private(&self.half.join(from.to_string()))
             .and_then(|()| make_private(&half))
-            .and_then(|()| write_until(&half, until))
             .and_then(|()| make_private(&half.join(FILES)))
-            .and_then(|()| File::open(half.join(FILES)));
+            .and_then(|()| File::open(half.join(FILES)))
+            .and_then(|at| write_note(&half, until, Made::of(&at.metadata()?)).map(|()| at));
         let at = made.map_err(|error| unwritten(&error))?;
         for (file, _) in missing() {
             // One that is not whole, if it is there.
@@ -162,7 +162,7 @@ impl Received {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
                 Err(error) => return Some(Err(error)),
             };
-            let until = read_until(&folder);
+            let until = read_note(&folder).map(|(until, _)| until);
             Some(Ok(Half {
                 from,
                 id,
@@ -247,11 +247,13 @@ impl Received {
         })
     }
 
-    /// Whether what is in its place came from this machine and is not settled. Then the time when it is over is still
-    /// there, without the files.
+    /// Whether what is in its place came from this machine and is not settled. Then it is the folder that was made for
+    /// its files.
     fn is_from(&self, from: &MachineKey, id: &MessageId) -> Result<bool, Refusal> {
-        let half = self.half(from, id);
-        Ok(is_folder(&half) && !is_there(&half.join(FILES))?)
+        let place = self.place(id).symlink_metadata();
+        let place = place.map_err(|error| unreadable(&error))?;
+        let noted = read_note(&self.half(from, id));
+        Ok(noted.is_some_and(|(_, made)| made == Made::of(&place)))
     }
 
     fn place(&self, id: &MessageId) -> PathBuf {
@@ -390,18 +392,41 @@ fn called<T: FromStr>(folder: &Path) -> io::Result<Vec<T>> {
     Ok(all)
 }
 
-/// Beside first: the time that is there is right until the new one is.
-fn write_until(half: &Path, until: SystemTime) -> io::Result<()> {
-    let seconds = until.duration_since(UNIX_EPOCH).unwrap_or_default();
+/// Which folder was made for the files of a message. It is the same one after it was put in its place.
+#[derive(PartialEq, Eq)]
+struct Made {
+    number: u64,
+    /// In nanoseconds since 1970: a new folder may get the number of one that was deleted. 0 where nobody knows.
+    born: u128,
+}
+
+impl Made {
+    fn of(folder: &Metadata) -> Self {
+        let born = folder.created().ok();
+        let born = born.and_then(|it| it.duration_since(UNIX_EPOCH).ok());
+        Self {
+            number: folder.ino(),
+            born: born.unwrap_or_default().as_nanos(),
+        }
+    }
+}
+
+/// When the message is over, and where its files are. Beside first: what is there is right until the new one is.
+fn write_note(half: &Path, until: SystemTime, files: Made) -> io::Result<()> {
+    let seconds = until
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let new = half.join("until.new");
     // It may be a link or a pipe, so nothing is written to what is there.
     delete(&new)?;
     let mut file = File::create_new(&new)?;
-    file.write_all(seconds.as_secs().to_string().as_bytes())?;
+    let Made { number, born } = files;
+    file.write_all(format!("{seconds} {number} {born}").as_bytes())?;
     fs::rename(new, half.join(UNTIL))
 }
 
-fn read_until(half: &Path) -> Option<SystemTime> {
+fn read_note(half: &Path) -> Option<(SystemTime, Made)> {
     let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let flags = flags.bits().try_into().ok()?;
     let file = fs::OpenOptions::new()
@@ -409,8 +434,14 @@ fn read_until(half: &Path) -> Option<SystemTime> {
         .custom_flags(flags)
         .open(half.join(UNTIL));
     let mut text = String::new();
-    file.ok()?.take(32).read_to_string(&mut text).ok()?;
-    UNIX_EPOCH.checked_add(Duration::from_secs(text.parse().ok()?))
+    file.ok()?.take(128).read_to_string(&mut text).ok()?;
+    let mut words = text.split(' ');
+    let seconds = words.next()?.parse().ok()?;
+    let files = Made {
+        number: words.next()?.parse().ok()?,
+        born: words.next()?.parse().ok()?,
+    };
+    Some((UNIX_EPOCH.checked_add(Duration::from_secs(seconds))?, files))
 }
 
 /// Which of these files are there and whole. None if there is anything else, or nothing at all.
