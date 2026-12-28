@@ -139,7 +139,7 @@ pub fn describe(send: &mut Tool, limits: &FileLimits) {
         "Files and folders to send along, as paths in the folder that you work in: nothing outside of it can be sent. At \
          most {} and {} files in one message. Of a folder, everything whose name begins with a dot is left out. A link \
          refuses the whole message. Name what the other agent needs, not a whole project. Only to sessions on this \
-         machine so far, and not with `*` or `forward`.",
+         machine so far, and not with `*` or `forward`. Your other calls of bark wait while files are copied.",
         size(limits.bytes),
         limits.files
     );

@@ -1176,6 +1176,8 @@ Not sent: tests/.cache. Left out is what begins with a dot, …
   [settings](settings.md).
 - **To whom:** so far only to sessions on this machine, by name. Not with `*`, and a message with files cannot be passed on.
 - **How long:** the copies are in `files` in bark's data folder, until 7 days after the message has ended.
+- **Meanwhile:** while files are copied, the other calls of the same session wait, also `inbox`. Other sessions do not. If you stop
+  the call, such as with Esc in Claude Code, nothing is sent.
 
 These rules keep an agent from sending something by mistake. They do not hold against an agent that has a shell: it can copy
 a file under another name. bark finds the home folder in `HOME` and in `/etc/passwd`. On a Mac, and for users that come from the

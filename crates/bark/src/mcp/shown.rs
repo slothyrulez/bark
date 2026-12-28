@@ -24,8 +24,8 @@ pub fn clean(text: &str) -> (String, usize) {
     (shown, hidden)
 }
 
-/// JSON in which nothing looks like a tag. Claude Code marks what it says itself with tags, and a
-/// text could end one early or open its own. It is the same JSON to whoever parses it.
-pub fn without_tags(json: &str) -> String {
-    json.replace('<', "\\u003c").replace('>', "\\u003e")
+/// The same with nothing in it that looks like a tag. Claude Code marks what it says itself with tags, and a
+/// text could end one early or open its own. JSON stays the same to whoever parses it.
+pub fn without_tags(text: &str) -> String {
+    text.replace('<', "\\u003c").replace('>', "\\u003e")
 }

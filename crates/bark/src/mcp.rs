@@ -237,6 +237,16 @@ impl Session {
         self.ask(request, cancelled).await
     }
 
+    /// After a call that was cut short, which has closed the connection: so the node drops what it was doing. The session
+    /// goes back to its mailbox at once, since nothing wakes it without.
+    async fn hangs_up(&mut self) -> Failure {
+        if let Err(Failure::Moved { to, .. }) = self.ask(&Request::Who, || false).await {
+            self.moved = Some(to);
+        }
+        // It may have been done just before.
+        failed(std::io::Error::other("the call was cancelled").into(), true)
+    }
+
     /// If the node is gone, it is started again and asked again. No request does more when it is
     /// carried out twice. A cancelled call stops before it asks.
     async fn ask(

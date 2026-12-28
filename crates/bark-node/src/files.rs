@@ -210,7 +210,13 @@ impl Files {
         let done = running.await;
         self.running = None;
         done.unwrap_or_else(|error| {
-            log(&format!("the work on files broke off: {error}"));
+            // Not what it says: that could quote a name.
+            let how = if error.is_panic() {
+                "a panic"
+            } else {
+                "a stop"
+            };
+            log(&format!("the work on files broke off: {how}"));
             Done::Settled
         })
     }

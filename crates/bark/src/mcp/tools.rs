@@ -314,7 +314,22 @@ impl Server {
             if let Some(conversation) = self.conversation(context) {
                 session.is_in(conversation, self.hook_names());
             }
-            session.call(request, || context.ct.is_cancelled()).await
+            let answer = session.call(request, || context.ct.is_cancelled());
+            // Any other request is done at once. Files are copied for a while, and must not go out after a stop.
+            let stops = async {
+                match request {
+                    Request::SendFiles { .. } => context.ct.cancelled().await,
+                    _ => std::future::pending().await,
+                }
+            };
+            let answer = tokio::select! {
+                answer = answer => Some(answer),
+                () = stops => None,
+            };
+            match answer {
+                Some(answer) => answer,
+                None => Err(session.hangs_up().await),
+            }
         };
         // Only now: mail that came before this list must not wake the session after it.
         if let Ok(Reply::Inbox { .. }) = asked {
@@ -360,14 +375,14 @@ impl Server {
 
     fn result(&self, answer: Answer) -> CallToolResult {
         let mut result = match answer {
-            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
-            Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
+            Ok(text) => CallToolResult::success(vec![shown(&text)]),
+            Err(text) => CallToolResult::error(vec![shown(&text)]),
         };
         let Unheard { went_on, named } = std::mem::take(&mut *self.news.unheard());
         let went_on = went_on.then(|| WENT_ON.to_owned());
         for news in went_on.into_iter().chain(named) {
             // The agent sees both parts in one line otherwise.
-            result.content.push(ContentBlock::text(format!("\n{news}")));
+            result.content.push(shown(&format!("\n{news}")));
         }
         result
     }
@@ -748,6 +763,11 @@ impl ServerHandler for Server {
         context.peer.set_peer_info(request.clone());
         self.negotiate_initialize(&request)
     }
+}
+
+/// The only way in which a tool says something. Names, paths and texts in it may come from anybody.
+fn shown(text: &str) -> ContentBlock {
+    ContentBlock::text(without_tags(text))
 }
 
 /// Otherwise Claude Code hides a tool until the agent searches for it.
@@ -1337,5 +1357,5 @@ fn list(
         pairings: pairings.collect(),
     };
     let listed = serde_json::to_string(&listed);
-    without_tags(&listed.unwrap_or_else(|_| unreachable!("it holds only what JSON can")))
+    listed.unwrap_or_else(|_| unreachable!("it holds only what JSON can"))
 }

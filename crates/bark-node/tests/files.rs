@@ -4,6 +4,8 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt as _, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
@@ -14,10 +16,15 @@ use bark_node::{
 use bark_proto::{MachineKey, MessageId, SessionAddress, SessionName, Text};
 use bark_testkit::process::LIMIT;
 use bark_testkit::wait::{DEADLINE, INTERVAL};
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+use serde::Deserialize as _;
+use serde_json::Value;
 use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::UnixStream;
 use tokio::runtime::Builder;
 use tokio::sync::oneshot;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -666,4 +673,160 @@ async fn a_node_without_a_place_for_files_still_passes_messages() {
     };
     assert!(matches!(api.ask(&send).await.unwrap(), Reply::Sent { .. }));
     assert_eq!(inbox(&mut web).await.len(), 1);
+}
+
+/// A message as 0.3.0 reads it. The tools of a session stay the old ones after an update, until it starts again.
+mod v0_3_0 {
+    use bark_proto::{Broadcast, ContentType, MachineKey, MessageId, SessionName, Signature, Text};
+    use serde::Deserialize;
+
+    #[derive(Debug, Deserialize)]
+    pub struct Waiting {
+        pub position: i64,
+        pub message: Message,
+        pub seen: bool,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code, reason = "it only has to be read")]
+    pub struct Message {
+        pub id: MessageId,
+        pub from: SessionName,
+        pub from_machine: MachineKey,
+        pub to: SessionName,
+        pub to_machine: MachineKey,
+        pub in_reply_to: Option<MessageId>,
+        #[serde(default)]
+        pub depth: u32,
+        pub broadcast: Option<Broadcast>,
+        #[serde(default)]
+        pub no_hurry: bool,
+        pub sent_at_ms: u64,
+        pub content_type: Option<ContentType>,
+        pub text: Text,
+        pub signature: Signature,
+        #[serde(default)]
+        pub forward: Option<Box<Message>>,
+    }
+}
+
+/// It leaves out what it cannot read and shows the others, by the position. A message with files must be one that it
+/// cannot read: shown without them, its agent would answer to something that it does not see.
+#[tokio::test]
+async fn a_session_with_the_tools_of_0_3_0_reads_all_but_the_message_with_files() {
+    let place = Place::new("");
+    let node = place.start();
+    let (mut api, web) = (node.session("api").await, node.session("web").await);
+    let plain = |text: &str| Request::Send {
+        to: vec![("web".parse().unwrap(), MessageId::random())],
+        text: Text::from(text),
+        content_type: None,
+        in_reply_to: None,
+        forward: None,
+        no_hurry: false,
+    };
+    api.ask(&plain("before")).await.unwrap();
+    let files = place.files(&["a"]);
+    sends(&mut api, &request(&[("web", MessageId::random())], files)).await;
+    api.ask(&plain("after")).await.unwrap();
+    drop(web);
+
+    // Its words on the way to the node are the same as before.
+    let mut web = BufReader::new(UnixStream::connect(place.folders.socket()).await.unwrap());
+    let enter = r#"{"enter":{"folder":{"Unix":[47,115,114,99,47,119,101,98]},"before":"web"}}"#;
+    let inbox = r#"{"inbox":{"after":0}}"#;
+    let mut said = Vec::new();
+    for line in [enter, inbox] {
+        web.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        web.read_line(&mut reply).await.unwrap();
+        said.push(serde_json::from_str::<Value>(&reply).unwrap());
+    }
+    assert_eq!(said[0], serde_json::json!({"entered": "web"}));
+    let messages = said[1].pointer("/inbox/page/messages").unwrap();
+    let read: Vec<_> = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| {
+            assert!(it["position"].is_i64());
+            v0_3_0::Waiting::deserialize(it)
+        })
+        .collect();
+    let texts: Vec<_> = read
+        .iter()
+        .map(|it| it.as_ref().ok().map(|it| it.message.text.as_str()))
+        .collect();
+    assert_eq!(texts, [Some("before"), None, Some("after")]);
+    let shown: Vec<_> = read.iter().flatten().collect();
+    assert!(shown[0].position < shown[1].position && !shown[0].seen);
+}
+
+/// Somebody swaps a folder, a file or the whole folder of the session for others all the time: nothing from outside of
+/// it goes along, and nothing stays of what is refused.
+#[tokio::test]
+#[ignore = "it takes 20 s"]
+async fn nothing_from_outside_goes_along_whatever_is_swapped() {
+    let place = Place::new("");
+    let root = place.root.path().to_owned();
+    let (work, outside) = (place.work(), root.join("outside"));
+    fs::create_dir_all(outside.join("work/x")).unwrap();
+    for name in ["s", "f", "work/x/s", "work/f"] {
+        fs::write(outside.join(name), "SECRET").unwrap();
+    }
+    place.write("x/s", "public");
+    place.write("f", "public");
+    symlink(&outside, root.join("x-link")).unwrap();
+    symlink(outside.join("f"), root.join("f-link")).unwrap();
+    let node = place.start();
+    let (mut api, mut web) = (node.session("api").await, node.session("web").await);
+    let files = place.files(&["x", "f"]);
+    for (one, other) in [
+        (work.join("x"), root.join("x-link")),
+        (work.join("f"), root.join("f-link")),
+        (work.clone(), outside.join("work")),
+    ] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let swaps = std::thread::spawn({
+            let stop = Arc::clone(&stop);
+            move || {
+                let swap = || renameat_with(CWD, &one, CWD, &other, RenameFlags::EXCHANGE);
+                let mut number = 0_u64;
+                // An even number of times, so that all is as before.
+                while !stop.load(Ordering::Relaxed) || !number.is_multiple_of(2) {
+                    swap().unwrap();
+                    number += 1;
+                    if number.is_multiple_of(7) {
+                        std::thread::sleep(Duration::from_micros(number % 300));
+                    }
+                }
+            }
+        });
+        let (mut sent, mut refused) = (0, 0);
+        let until = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < until {
+            let id = MessageId::random();
+            let asked = request(&[("web", id)], files.clone());
+            match api.ask(&asked).await.unwrap() {
+                Reply::SentFiles { .. } => {
+                    sent += 1;
+                    for name in tree(&place.arrived(id)) {
+                        let text = fs::read(place.arrived(id).join(&name)).unwrap();
+                        assert_eq!(text, b"public", "{name}");
+                    }
+                    assert_eq!(inbox(&mut web).await.len(), 1);
+                    ack(&mut web, id).await;
+                    fs::remove_dir_all(place.arrived(id)).unwrap();
+                }
+                Reply::Rejected(_) => refused += 1,
+                other => panic!("{other:?}"),
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        swaps.join().unwrap();
+        println!("sent {sent}, refused {refused}");
+        assert!(sent > 0 && refused > 0, "sent {sent}, refused {refused}");
+    }
+    place.nothing_stays().await;
 }
