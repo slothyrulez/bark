@@ -13,7 +13,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use bark_testkit::process;
-use bark_testkit::wait::{poll_until, poll_until_for};
+use bark_testkit::wait::{DEADLINE, poll_for, poll_until, poll_until_for};
 use place::{BARK, Place};
 use rustix::process::{Signal, kill_process};
 use serde_json::{Value, json};
@@ -895,12 +895,17 @@ fn a_hook_waits_also_when_an_older_node_does_not_take_the_title() {
     let place = Place::new();
     place.folders.prepare().unwrap();
     let listener = UnixListener::bind(place.folders.socket()).unwrap();
+    // A hook that asks no more is to fail this at once, not when somebody ends the test.
+    listener.set_nonblocking(true).unwrap();
     let waits = titled(&place, "wait", "front");
     let mut waiting = None;
     let mut refused = 0;
     // The hook may ask in any order. After the second refusal there is mail.
     while refused < 2 || waiting.is_none() {
-        let (mut client, _) = listener.accept().unwrap();
+        let (mut client, _) = poll_for("the hook asks", || listener.accept().ok());
+        // On a Mac it is like the listener.
+        client.set_nonblocking(false).unwrap();
+        client.set_read_timeout(Some(DEADLINE)).unwrap();
         let mut request = String::new();
         let mut lines = BufReader::new(client.try_clone().unwrap());
         lines.read_line(&mut request).unwrap();
