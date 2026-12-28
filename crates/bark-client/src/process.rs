@@ -103,6 +103,16 @@ impl Process {
         pid > 0 && is_over(pid, |_| false)
     }
 
+    /// Whether the system gives it what others have started and left behind when they ended. What it is the parent of may be
+    /// of anybody. So it is no session, also not where an agent program is the first process of a container.
+    pub fn adopts(self) -> bool {
+        #[cfg(target_os = "linux")]
+        let is_of_the_user = is_service_manager(self);
+        #[cfg(target_os = "macos")]
+        let is_of_the_user = false;
+        self.pid == 1 || is_of_the_user
+    }
+
     /// For one that has ended, whichever it was. No process has this pid.
     pub const ENDED: Self = Self {
         pid: -1,
@@ -214,8 +224,11 @@ fn is_over(pid: i32, is_another: impl FnOnce(Process) -> bool) -> bool {
     use rustix::io::Errno;
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => read(pid, &stat).is_none_or(|(now, _)| is_another(now)),
-        // The second one comes when it ends while somebody reads.
-        Err(why) => matches!(Errno::from_io_error(&why), Some(Errno::NOENT | Errno::SRCH)),
+        // The second one comes when it ends while somebody reads. Where nobody can look, not even this one is there.
+        Err(why) => {
+            matches!(Errno::from_io_error(&why), Some(Errno::NOENT | Errno::SRCH))
+                && std::fs::exists("/proc/self/stat").unwrap_or(false)
+        }
     }
 }
 
@@ -228,6 +241,13 @@ fn is_over(pid: i32, is_another: impl FnOnce(Process) -> bool) -> bool {
         Some((now, _, is_zombie)) => is_zombie || is_another(now),
         None => Pid::from_raw(pid).is_some_and(|its| getpgid(Some(its)) == Err(Errno::SRCH)),
     }
+}
+
+/// The `systemd --user` of somebody.
+#[cfg(target_os = "linux")]
+fn is_service_manager(it: Process) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", it.pid));
+    stat.is_ok_and(|stat| read(it.pid, &stat) == Some((it, 1)) && stat.contains(" (systemd) "))
 }
 
 /// A process that is there, and its parent.

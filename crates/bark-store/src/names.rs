@@ -497,6 +497,15 @@ impl Store {
         Ok(absent)
     }
 
+    /// Another process than [`Self::processes`] says.
+    pub async fn is_held_by(&self, name: &SessionName, process: &str) -> Result<(), StoreError> {
+        let sql = "UPDATE mailboxes SET process = ?2 WHERE name = ?1";
+        self.connection
+            .execute(sql, (name.to_string(), process))
+            .await?;
+        Ok(())
+    }
+
     /// The process of each mailbox, where it is known.
     pub async fn processes(&self) -> Result<Vec<(SessionName, String)>, StoreError> {
         let sql = "SELECT name, process FROM mailboxes WHERE process IS NOT NULL";

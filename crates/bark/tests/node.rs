@@ -164,6 +164,32 @@ fn in_the_background_a_job_of_a_shell_does_not_run_there_either() {
     assert!(said.contains("not permitted"), "{said}");
 }
 
+/// It cannot tell who asks, or whether that has ended.
+#[tokio::test]
+#[ignore = "it needs bubblewrap, and a kernel that lets it make namespaces"]
+async fn a_node_that_cannot_look_at_processes_lets_everybody_in() {
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let mut command = Command::new("bwrap");
+    command.args([
+        "--dev-bind",
+        "/",
+        "/",
+        "--tmpfs",
+        "/proc",
+        "--die-with-parent",
+    ]);
+    command.args([BARK, "node"]);
+    let mut node = command.envs(place.environment()).spawn().unwrap();
+    poll_until("the node listens", || {
+        assert_eq!(node.try_wait().unwrap(), None, "it does not run");
+        place.folders.socket().exists()
+    });
+    let _web = place.session("/src/web").await;
+    node.kill().unwrap();
+    node.wait().unwrap();
+}
+
 #[tokio::test]
 async fn a_second_node_says_why_it_stops() {
     let place = Place::new();

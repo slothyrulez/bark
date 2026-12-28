@@ -218,39 +218,73 @@ fn is_conversation(text: &str) -> bool {
     (1..=CONVERSATION_MAX).contains(&text.len())
 }
 
-/// Who asks for a mailbox. When a process ends, the system gives what that has started another parent, which may run on
-/// for ever. So of what has ended by now the word of the server counts, which it noted at its start. Of what runs only
-/// that of the system.
-fn comes(pid: Option<i32>, shares_parent: bool, starters: Option<Starters>) -> Option<Holder> {
-    let mut above = Process::upwards(pid?);
-    let server = above.next()?;
-    let session = match shares_parent {
-        true => Some(server),
-        false => above.next(),
+/// Who asks for a mailbox. When a process ends, the system gives what that has started to another one, which may run on for
+/// ever: who adopts is neither a session nor the starter of one. So of what has ended by now the word of the server counts,
+/// which it noted at its start. Of what runs only that of the system.
+///
+/// `None` if the node cannot look. That is no reason to refuse anybody.
+fn comes(
+    pid: Option<i32>,
+    shares_parent: bool,
+    starters: Option<Starters>,
+) -> Result<Option<Holder>, &'static str> {
+    let Some(pid) = pid else {
+        return Ok(None);
     };
+    let not_there = || match Process::is_gone(pid) {
+        true => Err(HAS_ENDED),
+        false => Ok(None),
+    };
+    let mut above = Process::upwards(pid);
+    let Some(server) = above.next() else {
+        return not_there();
+    };
+    let above_it = above.next();
+    // In a container it sees others. Another start time alone would say that it has ended, but it may be by chance that one
+    // in a container has the same pid out here.
     let starters = starters.filter(|its| its.server == server);
+    let of_session = starters.and_then(|its| its.of_session);
     // Asked after the system: any of them may end at any time.
-    if let Some(its) = starters
-        && its.of_server.has_ended()
-    {
+    let is_orphan = above_it.is_some_and(Process::adopts)
+        || starters.is_some_and(|its| its.of_server.has_ended());
+    if is_orphan {
         // No session of its own is left above it. So the mailbox is in use until this ends, and not longer.
-        return Some(Holder {
+        return Ok(Some(Holder {
             session: server,
             server: Some(server),
-            parent: its.of_session.and(Some(its.of_server)),
-        });
+            parent: of_session.and(Some(Process::ENDED)),
+        }));
     }
-    let parent = starters.and_then(|its| its.of_session).and_then(|said| {
-        let now = above.next();
-        match now != Some(said) && said.has_ended() {
-            true => Some(said),
+    let session = match shares_parent {
+        true => Some(server),
+        false => above_it,
+    };
+    let Some(session) = session else {
+        return not_there();
+    };
+    let parent = of_session.and_then(|said| {
+        let now = match shares_parent {
+            true => above_it,
+            false => above.next(),
+        };
+        let is_orphan = now.is_some_and(Process::adopts) || (now != Some(said) && said.has_ended());
+        match is_orphan {
+            true => Some(Process::ENDED),
             false => now,
         }
     });
-    Some(Holder {
-        session: session?,
+    Ok(Some(Holder {
+        session,
         server: Some(server),
         parent,
+    }))
+}
+
+/// As an older node left it, which took who adopts for the session: it has the mailbox for ever then. `None` if that is not so.
+fn without_who_adopts(its: Holder) -> Option<Holder> {
+    its.session.adopts().then(|| Holder {
+        session: its.server.unwrap_or(Process::ENDED),
+        ..its
     })
 }
 
@@ -351,6 +385,14 @@ impl Node {
         };
         let mut store = Store::open(&path, &store_key).await.map_err(failed)?;
         store.invite_ended().await.map_err(failed)?;
+        for (mailbox, its) in store.processes().await.map_err(failed)? {
+            if let Some(its) = Holder::restored(&its).and_then(without_who_adopts) {
+                store
+                    .is_held_by(&mailbox, &its.stored())
+                    .await
+                    .map_err(failed)?;
+            }
+        }
         let machines = match config.listen {
             Some(at) => {
                 let paired = store.machines().await.map_err(failed)?;
@@ -1436,12 +1478,12 @@ impl Node {
             };
             let folder = Path::new(&folder);
             let conversation = conversation.filter(|it| is_conversation(it));
-            let came = comes(peer.pid, shares_parent, starters);
-            // It asked while the node was busy or stopped. The mailbox would be in use until its connection ends, and that
-            // comes after the next session of its conversation.
-            if came.is_none() && peer.pid.is_some_and(Process::is_gone) {
-                return Ok(Reply::Failed(HAS_ENDED.into()));
-            }
+            let came = match comes(peer.pid, shares_parent, starters) {
+                Ok(came) => came,
+                // It asked while the node was busy or stopped. The mailbox would be in use until its connection ends, and
+                // that comes after the next session of its conversation.
+                Err(why) => return Ok(Reply::Failed(why.into())),
+            };
             let process = came.map(|its| its.session);
             // Its hook may have been there first, and knows better.
             let hook = process.and_then(|process| self.waiting.get(&Woken::Hook(process)));

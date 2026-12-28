@@ -5538,6 +5538,123 @@ async fn what_a_session_says_of_its_starter_counts_only_against_it() {
     }
 }
 
+/// Of one that has lost what started it before it could look.
+fn adopted(orphan: Process) -> Process {
+    let by = Process::parent(orphan.pid).expect("somebody has adopted it");
+    assert!(
+        by.adopts(),
+        "this test does not know who adopts here: {by:?}"
+    );
+    by
+}
+
+/// Started by a script that ends at once, or its session was killed in the first moment. Who adopts it never ends.
+#[tokio::test]
+async fn a_server_that_was_adopted_before_it_looked_has_the_mailbox_only_until_its_own_end() {
+    for stands_for_it in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let node = start(&folders(&root));
+        let mut last = programs(&node, AGENT);
+        last.kill(last.session());
+        let server = last.server();
+        let its = Starters {
+            of_server: adopted(server),
+            ..last.noted(stands_for_it.then_some(last.all[0]))
+        };
+        let enter = says(for_conversation("1"), Some(its));
+        assert_eq!(last.enters(&enter), "web");
+        let mut next = programs(&node, SESSION);
+        let own = if stands_for_it { "web" } else { "web-2" };
+        assert_eq!(next.enters(&for_conversation("1")), own);
+        drop(next);
+        drop(last.input.take());
+        poll_until("the end of the server", || server.has_ended());
+        let mut one_more = programs(&node, SESSION);
+        assert_eq!(one_more.enters(&for_conversation("1")), "web");
+    }
+}
+
+/// An older one says nothing. Without this all of them would be servers of one session.
+#[tokio::test]
+async fn adopted_servers_have_a_mailbox_each() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let mut api = node.client().await;
+    enter(&mut api, "/src/api", None).await;
+    let mut one = programs(&node, AGENT);
+    one.kill(one.session());
+    adopted(one.server());
+    assert_eq!(one.enters(&says(for_conversation("1"), None)), "web");
+    send(&mut api, "web", "for conversation 1", None).await;
+    drop(one.input.take());
+    poll_until("the end of the server", || one.server().has_ended());
+    let mut two = programs(&node, AGENT);
+    two.kill(two.session());
+    adopted(two.server());
+    assert_eq!(two.enters(&says(for_conversation("2"), None)), "web-2");
+    assert!(two.listed().is_empty());
+}
+
+/// It has nothing true to say of its starter then. The system does not start two sessions of a conversation either.
+#[tokio::test]
+async fn a_session_that_was_adopted_before_it_looked_gives_way_to_the_next_one() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let mut last = programs(&node, AGENT);
+    last.kill(last.all[0]);
+    let its = last.noted(Some(adopted(last.session())));
+    assert_eq!(last.enters(&says(for_conversation("1"), Some(its))), "web");
+    let mut next = programs(&node, SESSION);
+    assert_eq!(next.enters(&for_conversation("1")), "web");
+    assert!(last.session().runs() && last.server().runs());
+}
+
+/// An older node took who adopts for the session, which never ends. If its server still runs, that is who has the mailbox.
+#[tokio::test]
+async fn a_mailbox_that_was_left_to_the_system_is_that_of_its_server() {
+    let first = Process::with(1).unwrap();
+    for (server, own) in [(Process::ENDED, "web"), (this_test(), "web-2")] {
+        let root = tempfile::tempdir().unwrap();
+        let folders = folders(&root);
+        start(&folders).stop();
+        let mut store = store(&folders).await;
+        let its = Holder {
+            session: first,
+            server: Some(server),
+            parent: None,
+        };
+        let comer = Comer {
+            process: Some(&its.stored()),
+            conversation: Some("1"),
+            ..Comer::default()
+        };
+        let name = store.enter_as(Path::new("/src/web"), &comer).await;
+        assert_eq!(name.unwrap().as_str(), "web");
+        store.close().await.unwrap();
+        let node = start(&folders);
+        let mut next = programs(&node, SESSION);
+        assert_eq!(next.enters(&for_conversation("1")), own);
+    }
+}
+
+/// What it said first stays.
+#[tokio::test]
+async fn a_session_that_says_later_that_its_starter_has_ended_keeps_its_mailbox() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let mut last = programs(&node, AGENT);
+    assert_eq!(last.enters(&for_conversation("1")), "web");
+    node.stop();
+    let node = start(&folders);
+    assert_eq!(last.ask(&Request::Who), None, "that node has ended");
+    let its = last.noted(Some(Process::ENDED));
+    assert_eq!(last.enters(&says(with_before("web"), Some(its))), "web");
+    let mut other = programs(&node, AGENT);
+    assert_eq!(other.enters(&for_conversation("1")), "web-2");
+    assert!(last.listed().is_empty(), "it is still there");
+}
+
 /// It had this mailbox.
 fn with_before(name: &str) -> Request {
     enter_for("/src/web", Some(name), "1", true)
