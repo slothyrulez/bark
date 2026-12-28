@@ -13,11 +13,14 @@ wait.
   into the window, always the same, which sends it to its inbox. `bark-agy setup --write --no-wake` turns it off at once and
   deletes the tokens
 - When you go back to an older conversation in an Antigravity window, bark's hook says so with each prompt there. So the window
-  hears of the mail for that conversation at once. Before, that took a call of a bark tool
+  hears of the mail for that conversation at once. Before, that took a call of a bark tool. **After this update, start the
+  Antigravity windows again that are open,** also if waking stays off. Until then, after you went back to an older conversation, a
+  call from another one in that window may list the mail of the older one
 - **With nothing unread, the line before a prompt no longer sends an agent to its inbox.** For messages that it has listed and not
   acknowledged, it now says that `inbox` lists them again if the agent does not know them. Some agents called it for nothing
 - **bark mentions such messages once, and then every ten minutes at most**, and no longer before every prompt. It does so again
-  when the agent has listed its mail, and in a new conversation. Unread mail it tells every time, as before
+  when the agent has listed its mail, and in a new conversation once bark knows of that, mostly at the first prompt. Unread mail
+  it tells every time, as before
 - Mail that came while bark's background process started again, during the last wake for older mail, got no wake of its own. The
   session heard of it only with the next message or call. Now it is woken for that mail too
 - When a wake did not work for now, and the next one not at all, `who` said at once that a message wakes the session. Now bark first

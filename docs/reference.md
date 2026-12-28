@@ -374,8 +374,9 @@ bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
 ```
 
 Unread mail is in that line at every prompt. If there is only mail that the agent has listed and not acknowledged, the hook
-mentions that once after each list, and then every ten minutes at most. In a new conversation it does so at the first prompt.
-After Claude Code has summarized the conversation, it can take up to ten minutes until the agent hears of such mail again.
+mentions that once after each list, and then every ten minutes at most. In a new conversation it does so at the first prompt, if
+`bark hook wait` has told bark of that conversation by then. If that comes later, it is the second prompt. Where `bark hook
+wait` does not run, it can take up to ten minutes, as it can after Claude Code has summarized the conversation.
 
 ### `bark-agy setup`
 
@@ -528,15 +529,21 @@ one after your prompt:
 bark: 2 unread, 1 listed before, not acknowledged. The tool `inbox` lists them.
 ```
 
-What was listed before it mentions as rarely as [the hook for Claude Code](#bark-hook).
+What was listed before it mentions as rarely as [the hook for Claude Code](#bark-hook), and in a new conversation at the first
+prompt, because it names the conversation itself.
 
 A window gets its mailbox with its first call of one of bark's tools, so the hook says nothing before that. It also tells bark
 which conversation the window is in: if you went back to an older one that has a mailbox of its own, the window is in that one
-from then on, and the hook says its name. The hook speaks only for the window right above it: its command starts with `exec`, so
-that no shell stays between them. When waking is turned on, it also asks the agent of a window once to run `bark-agy here`. It
-wakes no window and starts no node. Antigravity takes one JSON object from a hook and nothing else, so it always answers with
-one and never fails: with the empty one when there is nothing to say, and whatever goes wrong. It finds the node as `bark mcp`
-does, from the same variables: one that only the server's entry in `mcp_config.json` names does not reach the hook.
+from then on, and the hook says its name.
+
+A window that has been open since before an update from 0.3.0 still runs the old server. Start it again. Until then, after you
+went back to an older conversation, a call from another conversation of that window may list the mail of the older one.
+
+The hook speaks only for the window right above it: its command starts with `exec`, so that no shell stays between them. When
+waking is turned on, it also asks the agent of a window once to run `bark-agy here`. It wakes no window and starts no node.
+Antigravity takes one JSON object from a hook and nothing else, so it always answers with one and never fails: with the empty
+one when there is nothing to say, and whatever goes wrong. It finds the node as `bark mcp` does, from the same variables: one
+that only the server's entry in `mcp_config.json` names does not reach the hook.
 
 ### `bark-agy state`
 
