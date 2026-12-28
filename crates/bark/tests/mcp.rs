@@ -899,6 +899,10 @@ fn a_send_that_failed_does_not_blame_the_age_of_the_node() {
 fn a_call_that_an_older_node_does_not_know_says_so_and_what_helps() {
     for (tool, arguments) in [
         ("send", json!({"to": "api", "text": "hello"})),
+        (
+            "send",
+            json!({"to": "api", "text": "hello", "files": ["a"]}),
+        ),
         ("inbox", json!({})),
         ("rename", json!({"name": "shop"})),
     ] {

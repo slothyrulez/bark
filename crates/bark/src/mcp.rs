@@ -16,6 +16,7 @@ use tokio::time::{sleep, timeout};
 use crate::{agents, starter};
 
 mod arrival;
+mod files;
 mod look_up;
 mod own;
 mod shown;
@@ -54,10 +55,12 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let said = Said::default();
     let seen = Arc::new(wake::Seen::default());
     let folders = Folders::locate(|name| std::env::var_os(name))?;
+    let folder = starter::folder()?;
+    let works_in = files::WorksIn::now(folder.clone());
     let session = Arc::new(Mutex::new(Session {
         folders: folders.clone(),
         program: std::env::current_exe()?,
-        folder: starter::folder()?,
+        folder,
         name: None,
         moved: None,
         conversation: Conversation::default(),
@@ -72,7 +75,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if starter::is_interactive() {
         tokio::spawn(stay(Arc::clone(&session), Arc::clone(&seen)));
     }
-    let served = tools::serve(session, folders, news, said, Arc::clone(&seen)).await;
+    let served = tools::serve(session, folders, works_in, news, said, Arc::clone(&seen)).await;
     seen.end().await;
     served
 }
