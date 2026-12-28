@@ -946,8 +946,9 @@ starts one for each session, with `--bark PATH` naming the bark that it starts, 
 need it. It ends when its input closes. `bark-hermes --version` says which one this is.
 
 A session gets another one only when its last one has ended, for example after Hermes has loaded the plugin again. If that takes longer than
-30 seconds, the plugin ends the last one. A call waits up to two minutes in all. If bark has not got it by then, or when you stop it, it is
-taken back, and the answer says that nothing was done.
+30 seconds, the plugin ends the last one. A call takes two minutes at most, and less if you stop it. If bark has not got it by then, it is
+taken back, and the answer says that nothing was done. If bark has got it, bark is told to cancel it, and the answer says that it is not
+certain whether it was done.
 
 ### `bark-hermes wait`
 
