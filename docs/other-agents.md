@@ -20,7 +20,7 @@ mail. A stand-in took the place of the model, and no session of Claude Code took
 
 - **bark does not wake them**, except for [Codex](#wake-codex), [pi](#wake-pi), [OpenCode](#wake-opencode), [Hermes](#wake-hermes), and
   Antigravity if you [turn that on](#wake-antigravity). A message waits until the agent looks. Tell it: *"Read your bark inbox."*
-  With `bark-agy` and `bark-opencode`, a session of Antigravity or OpenCode is told at each prompt how much mail is unread.
+  With `bark-agy`, `bark-pi` and `bark-opencode`, a session of Antigravity, pi or OpenCode is told at each prompt how much mail is unread.
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
   with: *"Who can you reach with bark?"* With `bark-pi`, a window of pi has its mailbox from its start on, and with
   `bark-opencode` or `bark-hermes` a session of OpenCode or Hermes as soon as a window shows it, which is after its first prompt.
@@ -130,6 +130,10 @@ one line tells of all the mail when the turn has ended. Only windows are woken, 
 bark waits while you send a prompt. But if another extension holds that prompt back for more than 10 seconds, such as with a
 question that you have not answered yet, a turn of bark's may start first. The same goes for any time that it takes, if you have
 changed pi's key for sending to one without Enter. pi then refuses the prompt: get it back with the Up key, and send it again.
+
+**Before each prompt of yours bark says what waits,** also when waking is turned off: how much is unread, and what the agent has listed and
+not acknowledged. The window shows the line under `[bark]` above your prompt, and no turn starts for it. A prompt goes without it
+when you send it while pi works, or start pi with it.
 
 ```
 bark-pi setup --write --no-wake

@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use bark_testkit::process::{run, write_program};
 use serde_json::{Value, json};
@@ -15,14 +16,19 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import load from "./bark.mjs";
 const does = {}, registered = [], sent = [];
 let tools = [], active = [];
-let idle = true, breaks = false;
+let idle = true, breaks = false, isOver = false;
+// What the model gets, in this order.
+const told = [];
 load({
   on: (event, it) => { if (does[event]) throw new Error(event); does[event] = it; },
   getAllTools: () => tools,
   getActiveTools: () => active,
   registerMcpServer: (name, server) => registered.push([name, server]),
   sendMessage: (message, options) => {
-    if (breaks) throw new Error("breaks");
+    if (breaks || isOver) throw new Error("breaks");
+    // pi keeps it, and gives it to the model with the next request that it makes anyway. It takes any `content`, and ends
+    // when it shows one that is no text.
+    if (options?.triggerTurn === false) return void told.push(typeof message.content === "string" ? message : "pi ends");
     if (!idle) throw new Error("not idle");
     sent.push([message, options]);
     idle = false;
@@ -35,7 +41,10 @@ const onTerminalInput = (it) => { looks.add(it); return () => looks.delete(it); 
 const session = (id, mode) =>
   ({ mode, ui: { onTerminalInput }, isIdle: () => idle, sessionManager: { getSessionId: () => id ?? undefined } });
 const press = (key) => looks.forEach((it) => same(it(key) ?? "as it was", "as it was"));
-const is = (event, ctx) => does[event]({ type: event }, ctx);
+const is = (event, ctx) => {
+  isOver = event === "session_shutdown";
+  return does[event]({ type: event }, ctx);
+};
 const pause = (time) => new Promise((ready) => setTimeout(ready, time));
 // What `bark-pi` wrote down: how it was started, each word that it got, and its end.
 const log = () => (existsSync(process.env.LOG) ? readFileSync(process.env.LOG, "utf8").trim().split("\n") : []);
@@ -50,6 +59,16 @@ const logged = (...lines) => until(lines.join(), () => log().map((it) => it.spli
 const same = (one, other) => {
   if (JSON.stringify(one) !== JSON.stringify(other)) throw new Error(`${JSON.stringify(one)} is not ${JSON.stringify(other)}`);
 };
+// A turn begins with this. pi waits for its extensions, however long they take, and is busy from then on.
+const startsTurn = async (messageType, prompt) => {
+  idle = false;
+  const systemPromptOptions = { sections: {} };
+  await does.before_agent_start({ type: "before_agent_start", messageType, prompt, systemPromptOptions }, session("an-id", "tui"));
+  if (!("bark" in systemPromptOptions.sections)) throw new Error("no section");
+  told.push(prompt);
+};
+const prompts = async (prompt) => { await startsTurn("user", prompt); idle = true; };
+const line = (content) => ({ customType: "bark", content, display: true });
 const turn = async (ctx) => { idle = false; await is("agent_start", ctx); idle = true; await is("agent_settled", ctx); };
 "#;
 
@@ -60,6 +79,17 @@ for (const [id, mode] of JSON.parse(process.argv[2])) {
   is("session_shutdown", session(id, mode));
 }
 console.log(JSON.stringify(registered));
+"#;
+
+/// The stand-in for `bark-pi unread`. It says what the file `unread` holds, and does before that what `asked` says.
+const ASKED: &str = r#"#!/bin/sh
+case "$*" in *" unread "*)
+  echo "$*" >> "$LOG.asks"
+  [ -e "$LOG.asked" ] && . "$LOG.asked"
+  [ -e "$LOG.unread" ] && cat "$LOG.unread"
+  echo "$*" >> "$LOG.answers"
+  exit ;;
+esac
 "#;
 
 /// The stand-in for `bark-pi`. It complains, which nobody may see. It says what the file `says` holds, if it is there, and ends when its input does, or
@@ -97,13 +127,16 @@ fn has_node() -> bool {
 
 struct Pi {
     folder: TempDir,
+    /// How long a prompt waits for bark, in milliseconds. Long, unless a test is about that: this computer may be busy.
+    limit: u32,
 }
 
 impl Pi {
     fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
         fs::create_dir(folder.path().join("bin")).unwrap();
-        let pi = Self { folder };
+        let limit = 20_000;
+        let pi = Self { folder, limit };
         write_program(&pi.path("bin/bark-pi"), WAITS);
         pi
     }
@@ -123,6 +156,17 @@ impl Pi {
     fn with(program: &str) -> Self {
         let pi = Self::new();
         write_program(&pi.path("bin/bark-pi"), program);
+        pi
+    }
+
+    /// With this as `bark-pi unread`, which does this before it answers. A prompt waits for it so many milliseconds.
+    fn asked(does: &str, says: &str, limit: u32) -> Self {
+        let pi = Self {
+            limit,
+            ..Self::with(ASKED)
+        };
+        fs::write(pi.path("log.asked"), does).unwrap();
+        fs::write(pi.path("log.unread"), says).unwrap();
         pi
     }
 
@@ -152,6 +196,7 @@ impl Pi {
             ("TYPED = 10_000;", format!("TYPED = {typed};")),
             ("LOOK = 1_000;", "LOOK = 20;".to_owned()),
             ("PAUSE = 60_000;", "PAUSE = 400;".to_owned()),
+            ("LIMIT = 1_000;", format!("LIMIT = {};", self.limit)),
         ] {
             assert_eq!(text.matches(from).count(), 1, "{from}");
             text = text.replace(from, &to);
@@ -520,6 +565,128 @@ tools = undefined;
 same(written(begins()), { other: "stays" });
 "#;
     Pi::new().runs(does, "");
+}
+
+#[test]
+fn what_bark_has_to_say_stands_before_the_prompt_and_starts_no_turn() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+await prompts("one");
+await prompts("two");
+same(told, [line("bark: 1 unread"), "one", line("bark: 1 unread"), "two"]);
+same(sent, []);
+const asks = readFileSync(`${process.env.LOG}.asks`, "utf8").trim().split("\n");
+const ask = `--bark ${process.argv[2]} unread --session ${process.pid}`;
+same(asks, [ask, ask]);
+"#;
+    let pi = Pi::asked("", r#"{"text":"bark: 1 unread","later":7}"#, 20_000);
+    pi.runs(does, &pi.bark());
+}
+
+/// Such as bark's own line for mail that has just come.
+#[test]
+fn a_turn_that_no_prompt_starts_hears_nothing() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+await startsTurn("custom");
+await startsTurn(undefined);
+same([told.length, existsSync(`${process.env.LOG}.asks`)], [2, false]);
+"#;
+    Pi::asked("", r#"{"text":"bark: 1 unread"}"#, 20_000).runs(does, "");
+}
+
+/// pi waits for bark without a limit of its own, shows its user every error, and ends when it has to show a message that is no text.
+#[test]
+fn a_prompt_goes_whatever_bark_does() {
+    if !has_node() {
+        return;
+    }
+    let good = r#"{"text":"bark: 1 unread","once":"bark: you are web now"}"#;
+    let prompt = "await prompts(\"go on\"); same(told, [\"go on\"]);";
+    for says in [
+        "",
+        "\n\n",
+        "bark: 1 unread",
+        "{",
+        "null",
+        "7",
+        "[]",
+        "{}",
+        r#"{"text":7,"once":7}"#,
+        r#"{"text":""}"#,
+        r#"{"text":["bark"]}"#,
+        r#"{"once":"bark: you are web now"}"#,
+    ] {
+        eprintln!("{says:?}");
+        Pi::asked("", says, 20_000).runs(prompt, "");
+    }
+    for does in ["trap 'exit 1' EXIT", "kill -9 $$"] {
+        eprintln!("{does}");
+        Pi::asked(does, good, 20_000).runs(prompt, "");
+    }
+    // It takes longer than anybody would wait for this test.
+    let begun = Instant::now();
+    Pi::asked("exec sleep 300", good, 150).runs(prompt, "");
+    assert!(begun.elapsed() < Duration::from_secs(60));
+    let gone = Pi::asked("", good, 20_000);
+    fs::remove_file(gone.path("bin/bark-pi")).unwrap();
+    gone.runs(prompt, "");
+    Pi::asked("", good, 20_000).runs(&format!("breaks = true; {prompt}"), "");
+}
+
+/// The process of bark says a new name only once. Counts are asked anew at the next prompt: the agent may have dealt with that mail.
+#[test]
+fn of_an_answer_that_comes_too_late_only_what_is_said_once_is_given() {
+    if !has_node() {
+        return;
+    }
+    let late = r#"until [ -e "$LOG.go" ]; do [ -e "$0" ] || exit; sleep 0.01; done"#;
+    let does = r#"
+const LOG = process.env.LOG;
+await prompts("one");
+same(told, ["one"]);
+idle = false;
+writeFileSync(`${LOG}.go`, "");
+await until("the answer", () => existsSync(`${LOG}.answers`));
+const { once } = JSON.parse(readFileSync(`${LOG}.unread`, "utf8"));
+const isSaid = typeof once === "string";
+if (isSaid) await until("the name", () => told.length === 2);
+await pause(200);
+same(told, isSaid ? ["one", line(once)] : ["one"]);
+same(sent, []);
+"#;
+    for says in [
+        r#"{"text":"bark: you are web now. 3 unread","once":"bark: you are web now"}"#,
+        r#"{"text":"bark: 3 unread"}"#,
+        r#"{"text":"bark: 3 unread","once":7}"#,
+    ] {
+        eprintln!("{says}");
+        Pi::asked(late, says, 150).runs(does, "");
+    }
+}
+
+/// pi refuses it then, and an error that nobody catches would end pi.
+#[test]
+fn an_answer_that_comes_after_the_session_is_lost() {
+    if !has_node() {
+        return;
+    }
+    let late = r#"until [ -e "$LOG.go" ]; do [ -e "$0" ] || exit; sleep 0.01; done"#;
+    let does = r#"
+const LOG = process.env.LOG;
+await prompts("one");
+is("session_shutdown", session("an-id", "tui"));
+writeFileSync(`${LOG}.go`, "");
+await until("the answer", () => existsSync(`${LOG}.answers`));
+await pause(200);
+same(told, ["one"]);
+"#;
+    let once = r#"{"text":"bark: you are web now","once":"bark: you are web now"}"#;
+    Pi::asked(late, once, 150).runs(does, "");
 }
 
 /// Such as a node that ends each time just then. bark then says the same line again, and each is a turn on somebody's

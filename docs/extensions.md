@@ -209,7 +209,7 @@ a session that runs. `bark-codex` does, with `codex queue`, unless its user has 
 `agy agentapi`, when its user has turned that on.
 
 An agent program that can run something of the extension while its session is idle needs none of this: `bark-pi wait` waits at
-the node as the hook of Claude Code does. Of `bark-pi wake --ask` only a 3 counts: the user of pi has turned waking off, and
+the node as the hook of Claude Code does, and `bark-pi unread` says before a prompt what waits. Of `bark-pi wake --ask` only a 3 counts: the user of pi has turned waking off, and
 bark says at once that nothing wakes the session, until something waits for its mail again. `bark-claude wake --ask` says 3 for
 a session in an editor, where its hook does not wait. In Rust, `wait_for_news` of
 `bark-client` waits, `says_that_it_runs` keeps bark from saying that nothing does, and `Switch` there keeps whether the user

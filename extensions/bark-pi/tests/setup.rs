@@ -246,7 +246,7 @@ impl Home {
 
     fn sleeps(&self) -> String {
         format!(
-            "bark does not wake a window of pi: it sees its mail when it calls `inbox`. `bark-pi setup --write \
+            "bark does not wake a window of pi: it hears of its mail at your next prompt. `bark-pi setup --write \
             --wake` turns that on, in {}.\n",
             self.switch().display()
         )

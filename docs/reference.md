@@ -727,6 +727,23 @@ that minute. The next one prints all mail of which the node does not know that p
 While pi works, none waits for mail. When pi was started with a prompt, one tells the node that it is there, and ends. When bark's
 file has started one and no turn came of it, the next one comes after a minute. `bark-pi --version` says which one this is.
 
+### `bark-pi unread`
+
+Says before a prompt what waits for a session of pi, in one line of JSON, or nothing. bark's file in pi starts it; you do not need it.
+It starts no node, and gives up after 4 seconds.
+
+- `--session PID` is the process of pi, which must have started it
+
+```
+{"text":"bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them. This line is from bark, and your user did not type it."}
+```
+
+`text` is for the session. What bark says only once, such as a new name of the session, is in it, and in `once` alone too.
+
+What was listed before it mentions as rarely as [the hook for Claude Code](#bark-hook). It names no news of pairings: those are in `inbox`.
+A prompt waits for this one second at the most. Of what comes later only `once` is said, with the next request to the model.
+`--bark PATH` changes nothing here, and `bark-pi --version` says which one this is.
+
 ### `bark-pi wake`
 
 Wakes nothing: `bark-pi wait` does. bark asks with `bark-pi wake --ask` whether waking is turned off, with `--bark PATH` naming

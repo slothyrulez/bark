@@ -23,6 +23,9 @@ wait.
   account. `bark-hermes setup --write --no-wake` turns that off, also before you add bark
 - **In pi, the model reads what bark says about its tools**, as in Claude Code and Codex. pi shows it only the tools of a server. Run
   `bark setup pi --write` once more, and `/reload` in open windows
+- **In pi bark says before each prompt what waits,** as in Claude Code: what is unread, and what the agent has listed and not
+  acknowledged. So a window hears of its mail also when waking is turned off, and of its new name. No turn starts for it. Run
+  `bark setup pi --write` once more, and `/reload` in open windows
 - **bark says that nothing wakes a window of pi when it has given up on that**, as it does after three turns in a row of which it
   did not hear that pi has the line: in `who`, `send` and `bark status`. New mail does not wake the window then either, until you
   send a prompt there
