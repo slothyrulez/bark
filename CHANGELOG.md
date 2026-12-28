@@ -10,6 +10,7 @@ wait.
 
 - `send`, `who` and `bark status` say that nothing wakes a session of Claude Code in an editor. Before, they said only that it runs
 - In such a session `who`, and once `send`, tells the agent that no message is announced to it, so that it does not end its turn to wait for an answer
+- **The node starts in a container whose session began outside of it.** Before, it could stop at once there
 
 ## 0.3.0 — 2026-12-28
 
