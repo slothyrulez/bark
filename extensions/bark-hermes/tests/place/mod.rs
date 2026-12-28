@@ -87,6 +87,8 @@ impl Home {
             .env_clear()
             .env("PATH", path)
             .env("HOME", self.root.path())
+            // For the stand-in: the Python of a Mac keeps what it compiles in the home, and `all` would find that.
+            .env("PYTHONDONTWRITEBYTECODE", "1")
             .current_dir(self.path("other"));
         command
     }
