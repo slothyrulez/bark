@@ -15,6 +15,9 @@ docs/private/
 *.snap.new
 *.pending-snap
 
+# Python
+__pycache__/
+
 # Env / secrets
 .env
 .env.local
