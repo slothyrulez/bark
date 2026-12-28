@@ -22,7 +22,8 @@ if (args[2] === "tools") {
   else if (has("broken")) process.exit(1);
   else if (has("garbage")) console.log("no JSON");
   else say({ version, instructions: "The rule.", tools: ["send", "inbox", "ack", "who", "rename"].map((name) =>
-    ({ name, description: "Does " + name, input: { type: "object", properties: {} } })) });
+    ({ name, description: "Does " + name, input: { type: "object", properties: {} },
+      ...(name === "inbox" && { if_unsure: "List again." }) })) });
 } else {
   if (has("dies")) process.exit(1);
   say({ version });
@@ -43,7 +44,8 @@ if (args[2] === "tools") {
     if (got.wait === false && has("late")) say({ mail: ++mails, line: "bark: too late" });
     if (got.tool === "who") say({ new: "a line of a later bark" });
     if (got.tool === "who") say({ answer: got.call, text: "you are " + id });
-    if (got.tool === "inbox") say({ answer: got.call, text: "x".repeat(got.input.size) });
+    if (got.tool === "inbox" && got.input.ends) process.exit(1);
+    if (got.tool === "inbox" && got.input.size) say({ answer: got.call, text: "x".repeat(got.input.size) });
     if (got.tool === "ack") say({ answer: got.call, text: "no such message", failed: true });
     if (got.tool === "rename") process.exit(1);
   }).on("close", () => {

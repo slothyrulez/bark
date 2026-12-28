@@ -41,6 +41,8 @@ const OTHER_BARK =
   "`bark setup opencode --write` in a terminal puts that right.";
 const NOT_CERTAIN = "bark has ended. It is not certain whether this was done.";
 const CANCELLED = "The call was cancelled. It is not certain whether this was done.";
+// After these, a tool may have a sentence of its own.
+const UNSURE = [NOT_CERTAIN, CANCELLED];
 const NOT_BEGUN = "The call was cancelled. Nothing was done.";
 const STAYS =
   "What bark ran for this session before does not end. Nothing was done. Try it again in a minute. " +
@@ -359,9 +361,14 @@ export default {
           if (version !== VERSION) throw new Error(OTHER_BARK);
           await ctx.tool.transform((editor) => {
             editor.namespace({ name: "bark", description: instructions });
-            for (const { name, description, input } of tools) {
+            for (const { name, description, input, if_unsure } of tools) {
               const options = { namespace: "bark", codemode: !DIRECT.includes(name) };
-              editor.add({ name, description, input, options, execute: (given, context) => call(name, given, context) });
+              const execute = (given, context) =>
+                call(name, given, context).catch((error) => {
+                  const isUnsure = if_unsure && UNSURE.includes(error.message);
+                  throw isUnsure ? new Error(`${error.message} ${if_unsure}`) : error;
+                });
+              editor.add({ name, description, input, options, execute });
             }
           });
           why = undefined;
