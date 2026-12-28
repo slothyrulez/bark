@@ -3403,6 +3403,37 @@ async fn no_mail_of_another_session_in_the_process_wakes_one() {
     }
 }
 
+/// Some agent programs never start their server with it: it says that later, as they call its tools.
+#[tokio::test]
+async fn a_session_that_has_said_its_conversation_later_keeps_its_hook() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut one, mut two) = (node.client().await, node.client().await);
+    assert_eq!(enter(&mut one, "/src/web", None).await.as_str(), "web");
+    let its = Request::Conversation("1".into());
+    one.ask(&its).await.unwrap();
+    let _hook = still_waits(&node, "1").await;
+    assert_eq!(resume(&mut two, "/src/web", "2").await.as_str(), "web-2");
+    send(&mut api, "web-2", "for the second", None).await;
+    assert_eq!(at_prompt_of(&node, "2").await, mail(&[("api", 1)]));
+}
+
+/// The new one is started with the same old id as the one before, which has not gone yet. Only the hook knows better.
+#[tokio::test]
+async fn a_server_that_is_started_again_hears_from_the_hook_which_conversation_it_has() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut old, mut new) = (node.client().await, node.client().await);
+    resume(&mut old, "/src/web", "old").await;
+    let _hook = still_waits(&node, "1").await;
+    let name = resume(&mut new, "/src/web", "old").await;
+    drop(old);
+    send(&mut api, name.as_str(), "for the new one", None).await;
+    assert_eq!(at_prompt_of(&node, "1").await, mail(&[("api", 1)]));
+}
+
 /// What does not wait says it too, such as the hook of Antigravity.
 #[tokio::test]
 async fn a_hook_that_names_its_conversation_changes_no_other_session_in_the_process() {
