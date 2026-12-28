@@ -35,7 +35,8 @@ pub struct Texts(pub &'static [&'static str]);
 
 impl Texts {
     /// The file for this bark. The path is in it as JSON, which JavaScript reads as the same text, and Python too once
-    /// it has put the halves of a character together: no path can end the text and go on as code. What a terminal does not show is written out, so that a plan shows what is written.
+    /// it has put the halves of a character together: no path can end the text and go on as code. What a terminal does
+    /// not show is written out, so that a plan shows what is written.
     pub fn render(&self, bark: &str) -> String {
         rendered(self.0[0], bark)
     }
