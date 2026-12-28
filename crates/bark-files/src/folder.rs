@@ -169,16 +169,22 @@ impl Folder {
         walk.end()
     }
 
+    /// Opens one of them. It may have become something else since, and whoever reads it has to check that.
+    pub fn read(&self, file: &Seen) -> Result<File, Refusal> {
+        let name = file.name.as_str();
+        match self.reach(name)? {
+            Thing::File(open, _) => Ok(open),
+            Thing::Folder(_) => Err(Refusal::new(Fault::Changed, name)),
+        }
+    }
+
     /// Reads one of them. It may have become something else since.
     pub fn hash(&self, file: &Seen) -> Result<[u8; 32], Refusal> {
-        let name = file.name.as_str();
-        let refused = |fault| Refusal::new(fault, name);
-        let Thing::File(open, _) = self.reach(name)? else {
-            return Err(refused(Fault::Changed));
-        };
+        let refused = |fault| Refusal::new(fault, file.name.as_str());
         let mut hasher = blake3::Hasher::new();
         // One byte more than there should be, and never on and on behind somebody who writes.
-        let read = hasher.update_reader(open.take(file.bytes.saturating_add(1)));
+        let most = file.bytes.saturating_add(1);
+        let read = hasher.update_reader(self.read(file)?.take(most));
         read.map_err(|error| refused(fault(&error)))?;
         match hasher.count() == file.bytes {
             true => Ok(*hasher.finalize().as_bytes()),
@@ -460,11 +466,16 @@ impl Walk<'_> {
 }
 
 /// Each part of a name, and the name up to it. None for the folder that is walked, whose name is empty.
-fn parts(name: &str) -> impl Iterator<Item = (&str, &str)> {
+pub(crate) fn parts(name: &str) -> impl Iterator<Item = (&str, &str)> {
     let ends = name.match_indices('/').map(|(end, _)| end);
     let so_far = ends.chain([name.len()]).map(|end| &name[..end]);
     let parts = name.split('/').zip(so_far);
     parts.filter(|(part, _)| !part.is_empty())
+}
+
+/// The folders that a name goes through.
+pub(crate) fn above(name: &str) -> impl Iterator<Item = &str> {
+    name.match_indices('/').map(|(end, _)| &name[..end])
 }
 
 fn joined(folder: &str, part: &str) -> String {

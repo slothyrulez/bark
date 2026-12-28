@@ -26,6 +26,14 @@ pub enum Fault {
     Unreadable(io::ErrorKind),
     #[error("it changed while bark read it")]
     Changed,
+    #[error("it is not the file that was offered: its size or what is in it is different")]
+    Different,
+    #[error("something else is in its place already")]
+    Taken,
+    #[error("there is no room for it now")]
+    NoRoom,
+    #[error("it cannot be written: {0}")]
+    Unwritable(io::ErrorKind),
     #[error("another file has the same name where large and small letters are the same")]
     Same,
     #[error("there is no file in it")]

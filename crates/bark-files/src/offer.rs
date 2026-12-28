@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use crate::folder::above;
 use crate::{Fault, FileName, Refusal};
 
 /// How much one message may take along.
@@ -72,11 +73,10 @@ pub(crate) struct Together {
 impl Together {
     pub(crate) fn add(&mut self, name: &FileName) -> Result<(), Fault> {
         let name = folded(name.as_str());
-        let above = || name.match_indices('/').map(|(end, _)| &name[..end]);
-        if self.folders.contains(&name) || above().any(|folder| self.files.contains(folder)) {
+        if self.folders.contains(&name) || above(&name).any(|folder| self.files.contains(folder)) {
             return Err(Fault::Same);
         }
-        for folder in above() {
+        for folder in above(&name) {
             if !self.folders.contains(folder) {
                 self.folders.insert(folder.to_owned());
             }

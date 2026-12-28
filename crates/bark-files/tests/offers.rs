@@ -80,6 +80,17 @@ fn two_names_that_differ_in_case_are_refused() {
     }
 }
 
+/// On a Mac these are one file as well: `é` as one character, and as `e` with a mark. Whoever writes the second
+/// must find the first there and stop.
+#[test]
+#[ignore = "only case is compared: this needs the tables of Unicode for a character that can be written in two ways"]
+fn two_names_that_differ_in_how_a_letter_is_written_are_refused() {
+    assert_eq!(
+        refused(&[("\u{e9}", 1), ("e\u{301}", 1)]).fault(),
+        Fault::Same
+    );
+}
+
 #[test]
 fn a_file_is_not_a_folder_as_well() {
     for (one, other) in [("a", "a/b"), ("a/b", "a"), ("A", "a/b/c"), ("x/y/z", "X/y")] {
@@ -95,7 +106,7 @@ fn no_error_says_a_name() {
     let refusal = refused(&[("secret\u{1b}", 1)]);
     assert_eq!(
         refusal.to_string(),
-        "a name holds no backslash and no character that cannot be seen"
+        "the name has a backslash or a character that cannot be seen, as some emoji have: rename it"
     );
     assert_eq!(format!("{refusal:?}"), "Refusal(Name(Character))");
 }

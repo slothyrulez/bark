@@ -9,9 +9,11 @@
 mod folder;
 mod name;
 mod offer;
+mod received;
 mod refusal;
 
 pub use folder::{Folder, Found, Links, Listed, Rules, Seen, Walked};
 pub use name::{FILE_NAME_MAX, FileName, FileNameError, PART_MAX};
 pub use offer::{Limits, check};
+pub use received::{Received, Taking};
 pub use refusal::{Fault, Refusal};
