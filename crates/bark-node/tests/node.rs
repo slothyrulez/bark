@@ -4133,7 +4133,14 @@ async fn the_mailbox_of_a_session_that_closed_before_the_update_can_be_taken_ove
     tokio::time::sleep((unknown + SOON).saturating_sub(started.elapsed())).await;
     let of_one_that_runs = new.ask(&takes("web-2")).await.unwrap();
     assert_eq!(of_one_that_runs, Reply::Renamed(Renamed::Taken));
-    let taken = new.ask(&takes("web")).await.unwrap();
+    // The node counts from its own start, which was a little later.
+    let taken = loop {
+        let taken = new.ask(&takes("web")).await.unwrap();
+        if !matches!(taken, Reply::Rejected(_)) || started.elapsed() > DEADLINE {
+            break taken;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     assert_eq!(taken, Reply::Renamed(Renamed::Done));
     assert_eq!(texts(&inbox(&mut new).await), ["web"]);
     assert_eq!(texts(&inbox(&mut open).await), ["web-2"]);
