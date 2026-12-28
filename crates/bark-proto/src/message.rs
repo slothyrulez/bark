@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BadSignature, ContentType, MachineKey, MessageId, Refusal, SessionName, Signature, SigningKey,
-    Text,
+    BadSignature, ContentType, MachineKey, MessageId, Refusal, SentFile, SessionName, Signature,
+    SigningKey, Text,
 };
 
 /// Starts everything that is signed, so a signature made for something else never fits a message.
@@ -74,6 +74,9 @@ pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_type: Option<ContentType>,
     pub text: Text,
+    /// The files that go with it. Left out if there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<SentFile>,
     pub signature: Signature,
     /// What it passes on, as it was written to its author.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,6 +144,7 @@ impl SigningKey {
             sent_at_ms,
             content_type,
             text,
+            files: Vec::new(),
             signature: [0; 64].into(),
             forward: None,
         };
@@ -150,6 +154,14 @@ impl SigningKey {
 }
 
 impl SigningKey {
+    /// A new message that files go with.
+    pub fn sign_with_files(&self, draft: Draft, files: Vec<SentFile>) -> Verified {
+        let mut message = self.sign(draft).into_message();
+        message.files = files;
+        message.signature = self.sign_bytes(&message.signed_bytes());
+        Verified(message)
+    }
+
     /// A new message that holds one that was written to its author, with that one's signature.
     pub fn forward(&self, draft: Draft, held: Message) -> Verified {
         let mut message = self.sign(draft).into_message();
@@ -207,7 +219,7 @@ impl Message {
 
     /// What the signature covers: the label, then every field with its length in front, so that
     /// nothing can move from one field to the next. A field that is absent is empty. The depth, the
-    /// word for a broadcast, what it passes on and that it is in no hurry are more fields at the end,
+    /// word for a broadcast, what it passes on, that it is in no hurry and its files are more fields at the end,
     /// only as far as they are needed: messages were signed before there were any.
     pub fn signed_bytes(&self) -> Vec<u8> {
         let held = self.forward.as_deref().map(|held| {
@@ -233,10 +245,12 @@ impl Message {
             sent_at_ms,
             content_type,
             text,
+            files,
             signature: _,
             forward,
         } = self;
         debug_assert_eq!(forward.is_some(), held.is_some());
+        let has_files = !files.is_empty();
         let mut bytes = LABEL.to_vec();
         let mut field = |value: &[u8]| {
             bytes.extend((value.len() as u64).to_be_bytes());
@@ -261,18 +275,28 @@ impl Message {
                 .as_bytes(),
         );
         field(text.as_str().as_bytes());
-        if *depth > 0 || broadcast.is_some() || forward.is_some() || *no_hurry {
+        if *depth > 0 || broadcast.is_some() || forward.is_some() || *no_hurry || has_files {
             field(&depth.to_be_bytes());
         }
-        if broadcast.is_some() || forward.is_some() || *no_hurry {
+        if broadcast.is_some() || forward.is_some() || *no_hurry || has_files {
             field(broadcast.map_or("", Broadcast::as_str).as_bytes());
         }
         // Its signature too, so that no hop can be swapped for another that its author signed.
-        if held.is_some() || *no_hurry {
+        if held.is_some() || *no_hurry || has_files {
             field(held.unwrap_or_default());
         }
-        if *no_hurry {
-            field(b"no hurry");
+        if *no_hurry || has_files {
+            field(if *no_hurry { b"no hurry" } else { b"" });
+        }
+        if has_files {
+            let mut all = Vec::new();
+            for SentFile { name, bytes, hash } in files {
+                all.extend((name.len() as u64).to_be_bytes());
+                all.extend(name.as_bytes());
+                all.extend(bytes.to_be_bytes());
+                all.extend(hash.as_bytes());
+            }
+            field(&all);
         }
         bytes
     }

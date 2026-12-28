@@ -4,6 +4,7 @@
 
 mod address;
 mod content_type;
+mod file;
 mod frame;
 mod keys;
 mod message;
@@ -15,6 +16,7 @@ mod text;
 
 pub use address::{Address, AddressError, SessionAddress, Wildcard};
 pub use content_type::{ContentType, ContentTypeError};
+pub use file::{FileHash, FileHashError, SentFile};
 pub use frame::{
     ALPN, EXPIRY_MAX, End, FRAME_MAX, Frame, FrameError, FrameReader, Presence, Refusal,
     SESSIONS_MAX,
@@ -54,6 +56,7 @@ macro_rules! travels_as_text {
 
 travels_as_text!(AgentName);
 travels_as_text!(ContentType);
+travels_as_text!(FileHash);
 travels_as_text!(MachineKey);
 travels_as_text!(MachineName);
 travels_as_text!(MessageId);
