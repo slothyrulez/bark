@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bark_proto::MessageId;
 use iroh::endpoint::{self, ConnectionError, RecvStream, SendStream};
@@ -6,7 +6,7 @@ use tokio::time::timeout;
 
 use crate::connection::{BROKEN, DONE, PIECE, close, why};
 use crate::keeper::Turn;
-use crate::{LinkError, LinkKey};
+use crate::{Delays, LinkError, LinkKey};
 
 /// What the connection for files speaks. It is one of its own beside the link, so that messages do not
 /// wait behind files.
@@ -25,7 +25,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 /// What may be on its way to the machine that fetches, and what the one that gives holds until it has
 /// arrived. The more, the faster over a long way.
-pub(crate) const FILES_ROOM: u32 = 2 * 1024 * 1024;
+pub(crate) const FILES_ROOM: u32 = 1024 * 1024;
 
 const WELCOME: u8 = b'!';
 const IS_PIECE: u8 = b'p';
@@ -69,6 +69,7 @@ impl No {
 pub struct Fetching {
     streams: Streams,
     turn: Turn,
+    delays: Delays,
 }
 
 /// Another machine fetches the files of a message. The connection ends when this is dropped.
@@ -81,7 +82,11 @@ pub struct Giving {
 
 impl Fetching {
     pub(crate) fn new(streams: Streams, turn: Turn) -> Self {
-        Self { streams, turn }
+        Self {
+            streams,
+            turn,
+            delays: Delays::new(Instant::now()),
+        }
     }
 
     /// Several questions may be on their way. They are answered in their order.
@@ -97,13 +102,17 @@ impl Fetching {
     /// nothing is made for those that have not come. After an error the connection is closed, also when
     /// this is dropped before it ends.
     pub async fn piece(&mut self, length: usize) -> Result<Result<Vec<u8>, No>, LinkError> {
+        let delays = &mut self.delays;
         let heard = self
             .streams
             .hear(async |hears| {
                 loop {
                     match hears.byte().await? {
-                        IS_PIECE => return Ok(Ok(hears.exactly(length).await?)),
-                        NOT_YET => {}
+                        IS_PIECE => {
+                            delays.end();
+                            return Ok(Ok(hears.exactly(length).await?));
+                        }
+                        NOT_YET => delays.asks(Instant::now())?,
                         NO => {
                             let why = hears.byte().await?;
                             let no = No::ALL.into_iter().find(|(byte, _)| *byte == why);
@@ -189,7 +198,8 @@ impl Giving {
         self.streams.say(&[&[IS_PIECE], piece]).await
     }
 
-    /// The next piece takes a while. To be said again and again, so that the other side goes on waiting.
+    /// The next piece takes a while. To be said every five seconds, so that the other side goes on waiting,
+    /// see [`Delays`].
     pub async fn not_yet(&mut self) -> Result<(), LinkError> {
         self.streams.say(&[&[NOT_YET]]).await
     }

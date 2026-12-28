@@ -154,7 +154,9 @@ async fn questions_and_pieces_arrive_in_their_order() {
         for expected in &runs {
             let run = giving.asked().await.unwrap().unwrap();
             assert_eq!(run, *expected);
-            giving.not_yet().await.unwrap();
+            if run.file == 0 {
+                giving.not_yet().await.unwrap();
+            }
             for piece in run.first..run.first + run.pieces {
                 let bytes = vec![piece as u8; size(run.file, piece)];
                 giving.give(&bytes).await.unwrap();
@@ -419,10 +421,13 @@ async fn two_that_both_want_much_take_turns() {
         other: second,
         links: _links,
     } = two;
+    let begun = Instant::now();
     tokio::select! {
         _ = soon(async { tokio::join!(one, other) }) => {}
         _ = async { tokio::join!(serve(first), serve(second)) } => panic!("they stay open"),
     }
+    let took = begun.elapsed();
+    assert!(took < Duration::from_secs(4), "no turn is lost: {took:?}");
 }
 
 /// The other side still has the old connection, and does not wait until it notices.
@@ -654,6 +659,17 @@ async fn an_answer_that_is_none_ends_it() {
             "nothing comes after it"
         );
     }
+}
+
+/// It costs more to read them than to send them.
+#[tokio::test]
+async fn one_that_says_not_yet_again_and_again_loses_the_connection() {
+    let mut hostile = Hostile::new().await;
+    let (mut fetching, _connection, mut its, _ask) = hostile.give().await;
+    its.write_all(&[b'w'; 1000]).await.unwrap();
+    let begun = Instant::now();
+    assert_eq!(soon(fetching.piece(1)).await, Err(LinkError::OtherProtocol));
+    assert!(begun.elapsed() < Duration::from_secs(1), "at once");
 }
 
 /// Whatever it sends, no more is read than was asked for.
