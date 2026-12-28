@@ -50,10 +50,16 @@ pub fn is_never_woken() -> bool {
     std::env::var_os(WAKES).is_some_and(|word| word == "false")
 }
 
+/// For a call of `inbox` of which nobody knows whether it was done. bark may have listed the mail, and it announces only what
+/// comes after that.
+const LIST_AGAIN: &str =
+    "Mail may wait for you that nothing announces any more, so call `inbox` again.";
+
 /// What the plugin offers to its agent program, as one line: bark's instructions and tools. No session is here yet, so
-/// nobody gets a mailbox for it.
+/// nobody gets a mailbox for it. `prefix` is what stands before the name of a tool where the agent program shows it to the model,
+/// if the plugin has to give it the whole name. A call takes the name without it.
 #[tokio::main(flavor = "current_thread")]
-pub async fn tools(bark: &Path) -> Result<String, Box<dyn Error>> {
+pub async fn tools(bark: &Path, prefix: Option<&str>) -> Result<String, Box<dyn Error>> {
     let mut command = Command::new(bark);
     // An empty one: this may run in a session of another agent program, which has one.
     command.env(CONVERSATION, "").env_remove(WINDOW);
@@ -71,7 +77,17 @@ pub async fn tools(bark: &Path) -> Result<String, Box<dyn Error>> {
         }
     };
     let tools = listed["tools"].as_array().ok_or("bark lists no tools")?;
-    let tool = |it: &Value| json!({"name": it["name"], "description": it["description"], "input": it["inputSchema"]});
+    let tool = |it: &Value| {
+        let mut tool = json!({"name": it["name"], "description": it["description"], "input": it["inputSchema"]});
+        let name = it["name"].as_str().unwrap_or_default();
+        if let Some(prefix) = prefix {
+            tool["full_name"] = format!("{prefix}{name}").into();
+        }
+        if name == "inbox" {
+            tool["if_unsure"] = LIST_AGAIN.into();
+        }
+        tool
+    };
     let tools: Vec<_> = tools.iter().map(tool).collect();
     server.ends().await;
     Ok(json!({"version": VERSION, "instructions": instructions, "tools": tools}).to_string())

@@ -131,7 +131,7 @@ fn main() -> ExitCode {
         }
         Command::Tools => named_or_beside(bark.as_deref())
             .map_err(Into::into)
-            .and_then(|bark| Ok(say((session::tools(bark.as_ref())? + "\n", 0)))),
+            .and_then(|bark| Ok(say((session::tools(bark.as_ref(), None)? + "\n", 0)))),
         Command::Session => named_or_beside(bark.as_deref())
             .map_err(Into::into)
             .and_then(|bark| session::session(bark.as_ref(), CLIENT))

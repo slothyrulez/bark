@@ -16,12 +16,12 @@ def later(times=12):
 
 
 class Tools(unittest.TestCase):
-    # The names are those that the tools of an MCP server `bark` have. So a user's rules for them in `approvals.tools` still hold.
+    # `bark-hermes` says what they are called in Hermes, and a call has the short name.
     def test_the_tools_of_bark_are_there_with_the_rule_about_messages(self):
         with Hermes().load().ready() as hermes:
-            self.assertEqual(list(hermes.tools), [f"mcp__bark__{it}" for it in ["send", "inbox", "ack", "who", "rename"]])
-            who = hermes.tools["mcp__bark__who"]
-            schema = {"name": "mcp__bark__who", "description": "Does who", "parameters": {"type": "object"}}
+            self.assertEqual(list(hermes.tools), [f"full_{it}" for it in ["send", "inbox", "ack", "who", "rename"]])
+            who = hermes.tools["full_who"]
+            schema = {"name": "full_who", "description": "Does who", "parameters": {"type": "object"}}
             self.assertEqual((who["toolset"], who["schema"]), ("bark", schema))
             self.assertEqual(hermes.sections, {"bark": "The rule."})
             self.assertEqual(hermes.started(), [])
@@ -251,10 +251,16 @@ class Calls(unittest.TestCase):
                     hermes.set("inbox", what)
                     said = json.loads(turn.call("inbox"))["error"]
                     self.assertIn(why, said)
-                    self.assertIn("call `inbox` again", said)
+                    self.assertTrue(said.endswith(" List again."), said)
                     hermes.unset("inbox")
             self.assertEqual(turn.call("inbox"), "empty")
-            self.assertNotIn("inbox", json.loads(turn.call("send"))["error"])
+            # Neither what is certain nor another tool.
+            self.assertNotIn("List again", json.loads(turn.call("rename"))["error"])
+            other = hermes.turn("b", cwd="gone")
+            hermes.folder("gone").rmdir()
+            said = json.loads(other.call("inbox"))["error"]
+            self.assertIn("Nothing was done", said)
+            self.assertNotIn("List again", said)
 
     # The folder decides about the mailbox, so no other one takes its place.
     def test_when_the_folder_of_the_conversation_is_missing_it_says_so(self):
@@ -534,7 +540,7 @@ class Faults(unittest.TestCase):
 
     def test_a_tool_that_hermes_refuses_costs_no_other(self):
         with Hermes() as hermes, self.assertLogs(level="WARNING"):
-            hermes.refuses = "mcp__bark__send"
+            hermes.refuses = "full_send"
             hermes.load()
             until("the others", lambda: len(hermes.tools) == 4)
 

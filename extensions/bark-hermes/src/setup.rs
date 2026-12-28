@@ -16,6 +16,7 @@ use bark_client::setup::{
 use bark_client::switch::{Agent, Switch, Waking};
 use bark_client::{NOT_INSTALLED, NOTHING_TO_DO, shown, state_fits, version_of};
 
+use crate::PREFIX;
 use crate::hermes::{self, Failed, Hermes, LINES, Server, Settings, folder, found};
 
 /// The plugin: its code, which names the bark that it starts, and what Hermes reads about it.
@@ -521,7 +522,7 @@ impl Plan {
             let then = match entry.has_rules() {
                 true => format!(
                     "say under `approvals.tools` there which of bark's tools Hermes shall ask about or deny, such as \
-                    `mcp__bark__send: ask`. That holds for the plugin too. Then {takes}{AGAIN}"
+                    `{PREFIX}send: ask`. That holds for the plugin too. Then {takes}{AGAIN}"
                 ),
                 false => format!("{takes}{AGAIN}"),
             };

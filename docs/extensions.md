@@ -358,9 +358,15 @@ a session that it will not wake: then others hear at once that nothing wakes it,
   there. It may take some seconds to end, when the node is slow.
 - **Write no half of a character.** `JSON.stringify` writes one as `\ud83d`, bark cannot read such a line, and nobody answers the call.
   `toWellFormed()` helps.
-- **When `session` ends by itself**, nobody knows whether the calls without an answer were done. Say so to the agent, and start it again,
-  but not at once.
+- **When `session` ends by itself**, nobody knows whether the calls without an answer were done. Say so to the agent, with the `if_unsure`
+  of the tool, which is below, and start it again, but not at once. Say the same of a
+  call that you gave up after it was sent.
 
 `bark-<agent> tools` prints what the plugin offers before there is a session, in one line, and takes no mailbox:
 `{"version":1,"instructions":"…","tools":[{"name":"…","description":"…","input":{…}}]}`. `input` is a JSON schema. Give the model the
-`instructions` too: they say how to take what other agents write.
+`instructions` too: they say how to take what other agents write. A tool may have two keys more:
+
+- **`full_name`** is what the model sees, for an agent program that takes a tool under the name that the plugin gives it, such as
+  `mcp__bark__inbox` in Hermes. A call always has `name`.
+- **`if_unsure`** is a sentence for the model, after yours, when nobody knows whether a call of this tool was done. `inbox` has one:
+  bark may have listed mail that it does not announce again.

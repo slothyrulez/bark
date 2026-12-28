@@ -79,13 +79,17 @@ enum Command {
 /// What Hermes calls itself towards a server.
 const CLIENT: &str = "hermes-agent";
 
+/// Before the name of each tool. Hermes names the tools of an MCP server `bark` so: a user's rules for them in `approvals.tools`
+/// hold for the plugin too, and by it Hermes marks what comes back as the words of others.
+const PREFIX: &str = "mcp__bark__";
+
 /// The line that starts a turn. Hermes gives it to the model as a message of the user. It shows bark's tools only to a model
 /// that looks for them, so it has the whole name of the one to call, which says nothing of who wrote: their words come with the
 /// answer of that tool. And it does not point to bark's instructions. A conversation from before the plugin has none.
 fn line(news: &News) -> String {
     match news {
         News::Mail(_) => format!(
-            "bark: you have mail from another agent session. {NOT_TYPED} Call the tool `mcp__bark__inbox`, which you may have to \
+            "bark: you have mail from another agent session. {NOT_TYPED} Call the tool `{PREFIX}inbox`, which you may have to \
             look up with `tool_search`, and deal with what it lists as its `note` says. If it lists nothing, there is nothing \
             to do."
         ),
@@ -144,7 +148,12 @@ fn main() -> ExitCode {
             }
             Command::Tools => named_or_beside(bark.as_deref())
                 .map_err(Into::into)
-                .and_then(|bark| Ok(say((session::tools(bark.as_ref())? + "\n", 0)))),
+                .and_then(|bark| {
+                    Ok(say((
+                        session::tools(bark.as_ref(), Some(PREFIX))? + "\n",
+                        0,
+                    )))
+                }),
             Command::Session => named_or_beside(bark.as_deref())
                 .map_err(Into::into)
                 .and_then(|bark| session::session(bark.as_ref(), CLIENT))

@@ -228,6 +228,15 @@ fn it_says_which_tools_bark_has_and_takes_no_mailbox() {
                 .is_some_and(|it| !it.is_empty())
         );
         assert_eq!(tool["input"]["type"], "object", "{tool}");
+        // Its names in OpenCode are made of the namespace there.
+        assert_eq!(tool.get("full_name"), None);
+        // Nothing announces a second time what a call has listed.
+        let unsure = tool.get("if_unsure").and_then(Value::as_str);
+        assert_eq!(
+            unsure.is_some_and(|it| it.contains("call `inbox` again")),
+            tool["name"] == "inbox",
+            "{tool}"
+        );
     }
     // It did not even need a node.
     assert_eq!(user.place.nodes(), []);
