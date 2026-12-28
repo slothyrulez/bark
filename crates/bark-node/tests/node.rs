@@ -727,7 +727,14 @@ async fn a_changed_message_is_refused(change: &str) {
     let node = start(&folders);
     let (mut api, _) = node.session("/src/api").await;
     let (mut web, _) = node.session("/src/web").await;
-    let notices = list(&mut api, 0).await.1.notices;
+    // It delivers what waited right after its start, but it may answer before that.
+    let end = std::time::Instant::now() + DEADLINE;
+    let notices = loop {
+        let notices = list(&mut api, 0).await.1.notices;
+        if !notices.is_empty() || std::time::Instant::now() >= end {
+            break notices;
+        }
+    };
     assert_eq!(notices.len(), 1);
     assert_eq!(
         (notices[0].id, notices[0].reason),
