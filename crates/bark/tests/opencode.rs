@@ -158,11 +158,17 @@ impl Session {
     /// The user sends a prompt. What bark says before it.
     #[track_caller]
     fn prompt(&mut self) -> Option<String> {
+        let line = self.answer_to_a_prompt();
+        line.get("text").map(|it| it.as_str().unwrap().into())
+    }
+
+    #[track_caller]
+    fn answer_to_a_prompt(&mut self) -> Value {
         self.calls += 1;
         self.write(&json!({"prompt": self.calls}));
         let line = self.line();
         assert_eq!(line["answer"], self.calls, "{line}");
-        line.get("text").map(|it| it.as_str().unwrap().into())
+        line
     }
 
     /// One that bark did not start.
@@ -480,6 +486,56 @@ fn before_a_prompt_the_session_hears_what_waits() {
         assert_eq!(session.prompt(), Some(format!("{listed} {not_typed}")));
         assert_eq!(session.prompt(), None);
     }
+}
+
+/// The node says it once. The plugin keeps `once` when it comes too late for a prompt, and nothing else.
+#[test]
+fn a_session_hears_its_new_name_before_a_prompt_and_apart_from_the_rest() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut old = user.window(A);
+    assert_eq!(old.name(), "web");
+    api.send("SECRET");
+    old.closes();
+    // Its server begins with another conversation, and only what waits for mail names the one that it goes on with.
+    let folder = tempfile::tempdir().unwrap();
+    let bark = folder.path().join("bark");
+    write_program(
+        &bark,
+        &format!("#!/bin/sh\nBARK_CONVERSATION={B} exec '{BARK}' \"$@\"\n"),
+    );
+    let program = place::extension("opencode");
+    let mut command = Command::new(&program);
+    let like = user.command("session");
+    command.arg("--bark").arg(&bark).arg("session");
+    command.current_dir(like.get_current_dir().unwrap());
+    for (name, value) in like.get_envs() {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    command
+        .env("BARK_CONVERSATION", A)
+        .env("BARK_WINDOW", "true");
+    let mut session = Session::of(command);
+    session.write(&json!({"version": 1}));
+    assert_eq!(session.line(), json!({"version": 1}));
+    assert_eq!(session.name(), "web-2");
+    session.waits(true);
+    session.mail();
+    assert_eq!(session.name(), "web");
+
+    let not_typed = "This line is from bark, and your user did not type it.";
+    let named =
+        "bark: you are web now. The conversation that you go on with had this mailbox before.";
+    let unread = "bark: 1 unread from session api. The tool `inbox` lists them.";
+    let said = session.answer_to_a_prompt();
+    assert_eq!(said["text"], format!("{named} {unread} {not_typed}"));
+    assert_eq!(said["once"], format!("{named} {not_typed}"));
+    let said = session.answer_to_a_prompt();
+    assert_eq!(said["text"], format!("{unread} {not_typed}"));
+    assert_eq!(said.get("once"), None);
 }
 
 /// To ask at a prompt is what a hook does, and the node notes that hooks run where one asks. Here they still wake nobody.
