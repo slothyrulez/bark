@@ -14,8 +14,10 @@ import os
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
+import types
 
 
 def _whole(text):
@@ -77,6 +79,15 @@ def register(ctx):
 
 def _thread(run, *its):
     threading.Thread(target=run, args=its, name="bark", daemon=True).start()
+
+
+def _processes():
+    """The last process of each conversation, by its id. It may run on for a while after its conversation has ended, also when
+    Hermes has loaded this file anew meanwhile: then it throws away all that was in the old copy. So they are not in here, and
+    another release of this file may find them. It uses of each only `ended` and `runs`."""
+    its = types.ModuleType("bark_processes")
+    its.lock, its.last = threading.Lock(), {}
+    return sys.modules.setdefault(its.__name__, its)
 
 
 def _program():
@@ -149,8 +160,7 @@ class Bark:
         # For all that is below, and for what is in a conversation. Nobody asks Hermes or waits for bark while holding it.
         self.lock = threading.Lock()
         self.conversations = {}
-        # The last process of each, by the same id. It may run on for a while after its conversation has ended.
-        self.children = {}
+        self.processes = _processes()
         # By the id of a session: its conversation, and the last turn of one whose conversation is not known yet.
         self.roots = {}
         self.unknown = {}
@@ -230,7 +240,8 @@ class Bark:
         its.child = Child()
         # Others hear at once when nothing will wake this one. That holds until it waits for the first time.
         its.write(version=VERSION, wakes=bool(is_seen and its.turn and its.turn.surface in WOKEN))
-        old, self.children[its.id] = self.children.get(its.id), its.child
+        with self.processes.lock:
+            old, self.processes.last[its.id] = self.processes.last.get(its.id), its.child
         _thread(self._runs, its, its.child, old, folder or None, _environment(**more))
 
     def _end(self, its):
@@ -276,9 +287,9 @@ class Bark:
                 self._gone(its, words)
         if child.runs:
             child.runs.wait()
-        with self.lock:
-            if self.children.get(its.id) is child:
-                del self.children[its.id]
+        with self.processes.lock:
+            if self.processes.last.get(its.id) is child:
+                del self.processes.last[its.id]
         child.ended.set()
 
     @staticmethod

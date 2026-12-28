@@ -90,8 +90,9 @@ bark setup hermes --write
 ```
 
 It writes a plugin of two files into `~/.hermes/plugins/bark`, and has Hermes turn it on in its settings.
-[`bark setup hermes`](reference.md#bark-hermes-setup) alone says what it would do and changes nothing. Start Hermes again afterwards, also
-its gateway if that runs. bark then also [wakes an idle session](#wake-hermes).
+[`bark setup hermes`](reference.md#bark-hermes-setup) alone says what it would do and changes nothing of bark's. It asks Hermes
+with Hermes's own commands, and those may first finish an update of Hermes. So does plain `bark setup`. Start Hermes again afterwards,
+also its gateway if that runs. bark then also [wakes an idle session](#wake-hermes).
 
 If you added bark with `hermes mcp add` before, as this page said, bark's setup has Hermes take that out. What you have said about bark's
 tools under `approvals.tools`, such as `mcp__bark__send: ask`, holds as before.
@@ -147,6 +148,8 @@ next turn has ended. To have bark in OpenCode and never be woken, run this first
 Once `bark setup hermes --write` has added bark, a message starts a turn in an idle session of Hermes, in `hermes chat --tui` and in an editor
 that runs Hermes. **Each one is a turn on the account that this session uses.** The window shows bark's line, and what you have typed stays.
 An editor may show only the answer. While Hermes works, nothing comes: one line tells of all the mail when the turn has ended.
+
+When Hermes loads its plugins anew, as after `hermes plugins install`, a session is closed for bark until its next turn. Its mail waits.
 
 **Plain `hermes chat` is not woken:** it would show neither the turn nor a question of Hermes whether a tool may run. There, tell the agent
 to read its inbox.

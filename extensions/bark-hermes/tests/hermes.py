@@ -118,8 +118,7 @@ class Hermes:
         return self
 
     def __exit__(self, *_):
-        for unload in self.unloads:
-            unload()
+        self.unload()
         until("the end of all processes", lambda: all(not _runs(it["pid"]) for it in self.lines() if "start" in it))
         shutil.rmtree(self.home)
 
@@ -135,6 +134,11 @@ class Hermes:
         spec.loader.exec_module(self.plugin)
         self.plugin.register(self)
         return self
+
+    def unload(self):
+        for unload in self.unloads:
+            unload()
+        self.hooks, self.tools, self.sections, self.unloads = {}, {}, {}, []
 
     def ready(self):
         until("the tools", lambda: len(self.tools) == 5)

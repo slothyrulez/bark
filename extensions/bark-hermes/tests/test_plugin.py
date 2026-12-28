@@ -1,4 +1,4 @@
-"""bark's part in Hermes. Run with `python3 -m unittest discover -s tests`."""
+"""bark's part in Hermes. `plugin.rs` runs these. By hand: `python3 -m unittest test_plugin` in this folder."""
 
 import json
 import os
@@ -398,6 +398,21 @@ class Ends(unittest.TestCase):
                 turn.begin()
             self.assertEqual(turn.call("who"), "you are a")
             self.assertEqual(hermes.started(), ["a", "a"])
+
+    # Hermes throws the old copy of the plugin away. A process of it may still wait for a slow node, and has the mailbox.
+    def test_a_plugin_that_is_loaded_anew_waits_for_the_processes_of_the_old_one(self):
+        with Hermes(CALL=20).load().ready() as hermes:
+            hermes.set("lingers", "0.3")
+            hermes.turn("a").call("who")
+            for _ in range(2):
+                hermes.unload()
+                hermes.load().ready()
+                hermes.open("a")
+                turn = hermes.turn("a", first=False).begin()
+            self.assertEqual(turn.call("who"), "you are a")
+            its = [(next(iter(it.keys() & {"start", "end"})), it["pid"]) for it in hermes.lines() if it.keys() & {"start", "end"}]
+            tools = {it["pid"] for it in hermes.lines() if it.get("start", [""] * 3)[2] == "tools"}
+            self.assertEqual([what for what, pid in its if pid not in tools], ["start", "end", "start"], its)
 
     def test_an_old_process_that_does_not_end_is_ended(self):
         with Hermes(CALL=20, ENDS=0.2).load().ready() as hermes:
