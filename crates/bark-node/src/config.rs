@@ -30,6 +30,14 @@ pub struct Config {
     /// How deep a chain of forwards may be, to send or to take.
     #[serde(deserialize_with = "forward_hops_max")]
     pub forward_hops_max: usize,
+    /// How much the files of one message may have in all.
+    #[serde(deserialize_with = "files_max_bytes")]
+    pub files_max_bytes: u64,
+    /// How much of the disk files leave free.
+    pub files_leave_free: u64,
+    /// How long received files stay after their message has ended. In the file as `message_ttl`.
+    #[serde(deserialize_with = "message_ttl")]
+    pub files_kept: Duration,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -53,6 +61,9 @@ impl Default for Config {
             message_max_bytes: TEXT_MAX,
             mailbox_max_messages: const { NonZeroU32::new(1000).unwrap() },
             forward_hops_max: 8,
+            files_max_bytes: 1 << 30,
+            files_leave_free: 2 << 30,
+            files_kept: Duration::from_secs(7 * 24 * 60 * 60),
         }
     }
 }
@@ -114,6 +125,13 @@ fn message_ttl<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D
         return Err(D::Error::custom("expected between 1s and 30d"));
     }
     Ok(time)
+}
+
+fn files_max_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    match u64::deserialize(deserializer)? {
+        0 => Err(D::Error::custom("expected at least 1")),
+        most => Ok(most),
+    }
 }
 
 fn duration(text: &str) -> Option<Duration> {

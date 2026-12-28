@@ -64,6 +64,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_hurry: bool,
     },
+    /// The same with files, for sessions on this machine. The reply comes when all of them were copied, which may take a
+    /// while. Who leaves before that has sent nothing. A node that does not know this refuses it.
+    SendFiles {
+        to: Vec<(SessionAddress, MessageId)>,
+        text: Text,
+        content_type: Option<ContentType>,
+        in_reply_to: Option<MessageId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_hurry: bool,
+        files: FromFolder,
+    },
     /// To every other session that is connected now, on this machine and on the paired ones. All of it is
     /// done, or nothing. Asked again with the same id, it sends nothing again, and tells about the same
     /// copies. The reply may take a second.
@@ -253,6 +264,43 @@ impl Request {
     }
 }
 
+/// Files of a session, in the folder that it works in. A path is as private as a text, so `Debug` hides it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FromFolder {
+    pub folder: OsString,
+    /// Which one that was when the session started: its disk, and its number there. `None` if nobody could tell.
+    pub is: Option<(u64, u64)>,
+    /// Of files and folders, from that folder on or from the root of the disk.
+    pub paths: Vec<String>,
+}
+
+impl fmt::Debug for FromFolder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FromFolder({} paths)", self.paths.len())
+    }
+}
+
+/// What was in a folder that was sent, and does not go with it. A name is as private as a text, so `Debug` hides it.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeftOut {
+    /// The first ones, as they can be shown.
+    pub names: Vec<String>,
+    pub more: usize,
+}
+
+impl fmt::Debug for LeftOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "LeftOut({} names and {} more)",
+            self.names.len(),
+            self.more
+        )
+    }
+}
+
 /// Why nothing wakes a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -337,6 +385,13 @@ pub enum Reply {
         /// session's MCP server may be older than the node.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         too_deep: bool,
+    },
+    /// The answer to `SendFiles`, with the same as in `Sent`.
+    SentFiles {
+        outcomes: Vec<Outcome>,
+        answered: Option<Acked>,
+        too_deep: bool,
+        left_out: LeftOut,
     },
     /// The answer to `ToAll`.
     ToAll {

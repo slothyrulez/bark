@@ -376,10 +376,12 @@ name = "bark-node"
 version = "0.3.0"
 dependencies = [
  "bark-client",
+ "bark-files",
  "bark-link",
  "bark-proto",
  "bark-store",
  "bark-testkit",
+ "blake3",
  "iroh",
  "jiff",
  "rustix 1.1.6",

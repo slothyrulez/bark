@@ -121,6 +121,16 @@ impl Folders {
         self.data.join("bark.db")
     }
 
+    /// For the files of messages that have arrived. Sessions may read what is in it, so nothing else is.
+    pub fn files(&self) -> PathBuf {
+        self.data.join("files")
+    }
+
+    /// For those that are not whole yet.
+    pub fn half_files(&self) -> PathBuf {
+        self.data.join("half")
+    }
+
     /// Of a node in the background.
     pub fn log(&self) -> PathBuf {
         self.data.join("node.log")
