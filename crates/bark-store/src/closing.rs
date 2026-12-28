@@ -10,7 +10,7 @@ use std::time::Duration;
 use bark_proto::{MachineKey, MessageId, SessionName};
 use turso::Connection;
 
-use crate::names::{free_name, leads_nowhere, may_have, name_of, renaming};
+use crate::names::{MOVED, free_name, leads_nowhere, may_have, name_of, renaming};
 use crate::outbox::NOTICES;
 use crate::store::whole;
 use crate::values::{first, parsed, unreadable};
@@ -24,7 +24,7 @@ impl Store {
     /// said once, also if the node started again since.
     pub async fn is_named_anew(&mut self, name: &SessionName) -> Result<bool, StoreError> {
         // Each prompt asks this, and mostly there is nothing to write.
-        let sql = "SELECT position FROM mailboxes WHERE name = ?1 AND unheard = 1";
+        let sql = "SELECT position FROM mailboxes WHERE name = ?1 AND unheard <> 0";
         let its = self.connection.query(sql, (name.to_string(),)).await?;
         let Some(position) = first(its).await? else {
             return Ok(false);
@@ -130,7 +130,8 @@ pub async fn open(step: &Connection, now: i64, position: i64) -> Result<(), Stor
     // What says where its name came from holds only for that name.
     let sql = format!(
         "INSERT INTO mailboxes (position, name, titled, unheard, {REST})
-        SELECT position, ?2, CASE WHEN name = ?2 THEN titled END, unheard OR name <> ?2, {REST}
+        SELECT position, ?2, CASE WHEN name = ?2 THEN titled END,
+            CASE WHEN name = ?2 THEN unheard ELSE {MOVED} END, {REST}
         FROM closed WHERE position = ?1"
     );
     step.execute(&sql, (position, name.to_string())).await?;
