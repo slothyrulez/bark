@@ -280,8 +280,13 @@ export default {
       // Then it waits for the next prompt: a session at work would make a request to its model only for that line.
       if (prompt.isGone || !its.unsaid.size) return;
       const lines = [...its.unsaid];
-      await ctx.session.synthetic({ sessionID: id, text: lines.join("\n"), description: "bark: mail", resume: false });
-      for (const line of lines) its.unsaid.delete(line);
+      // Before OpenCode has them: it may be slow, and another prompt may come meanwhile.
+      its.unsaid.clear();
+      try {
+        await ctx.session.synthetic({ sessionID: id, text: lines.join("\n"), description: "bark: mail", resume: false });
+      } catch {
+        for (const line of lines) its.unsaid.add(line);
+      }
     };
 
     // OpenCode sends the prompt when this ends, and never when it throws.

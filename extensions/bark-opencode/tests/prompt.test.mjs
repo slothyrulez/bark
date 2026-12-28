@@ -160,6 +160,25 @@ test("a line that OpenCode refused is said at the next prompt", within(async (op
   deepEqual(opencode.told, [TYPED, SAID, TYPED]);
 }, OPEN));
 
+test("a line that OpenCode is slow to take is not said again", within(async (opencode) => {
+  const web = await shown(opencode);
+  opencode.unread(LINE);
+  opencode.takes = never;
+  await web.prompts("ses_a", "go on");
+  opencode.takes = Promise.resolve();
+  opencode.noUnread();
+  await web.prompts("ses_a", "go on");
+  deepEqual(opencode.told, [SAID, TYPED, TYPED]);
+}, { ...OPEN, PROMPT: 150 }));
+
+test("two prompts at once do not both say a line that was kept", within(async (opencode) => {
+  const web = await isLate(opencode);
+  opencode.noUnread();
+  opencode.takes = pause(50);
+  await Promise.all([web.prompts("ses_a", "go on"), web.prompts("ses_a", "go on")]);
+  deepEqual(opencode.told.filter((it) => it.text).length, 1);
+}, { ...OPEN, PROMPT: 150 }));
+
 test("an OpenCode without the hook has all the rest", within(async (opencode) => {
   opencode.isOld = true;
   const web = await shown(opencode);
