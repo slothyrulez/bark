@@ -26,12 +26,13 @@
 #   scripts/mutants.sh [cargo-mutants args...]
 set -euo pipefail
 
-crates=(bark-proto bark-store bark-link)
+crates=(bark-proto bark-files bark-store bark-link)
 
 # The crates whose tests a mutant of this one runs: itself, and those with it in their Cargo.toml.
 tests_for() {
   case $1 in
-    bark-proto) echo bark-proto bark-client bark-store bark-link bark-node ;;
+    bark-proto) echo bark-proto bark-client bark-files bark-store bark-link bark-node ;;
+    bark-files) echo bark-files bark-node ;;
     bark-store) echo bark-store bark-node ;;
     bark-link) echo bark-link bark-node ;;
   esac
