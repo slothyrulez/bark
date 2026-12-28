@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use bark_client::setup::{
-    AGAIN, Blocker, Change, LONGEST, Lies, NOTHING, Script, Unread, beside, can_write_beside,
+    AGAIN, Blocker, Change, FileStep, LONGEST, Lies, NOTHING, Unread, beside, can_write_beside,
     checked, full, is_bark, key, keys, not_written, put,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
@@ -22,7 +22,7 @@ use rustix::fs::{Access, access};
 use serde_json::{Value, json};
 
 use crate::loads::{Loads, loads};
-use crate::script::{self, TEXTS};
+use crate::script::TEXTS;
 
 const REMOVE: [&str; 3] = ["mcp", "remove", "bark"];
 /// bark's file asks again whether it may wake when a turn ends, or when pi loads it.
@@ -77,11 +77,6 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
     }
 }
 
-/// What lies in the place of bark's file.
-fn lies(script: &Path) -> Result<Lies<Script>, Unread> {
-    Lies::at(script, script::LONGEST, |text| TEXTS.parse(text))
-}
-
 /// Whether bark may wake a window of the pi that keeps its settings where this program finds them.
 pub fn switch() -> Result<Switch, String> {
     Ok(Switch::of(PI, &folder()?))
@@ -130,7 +125,7 @@ pub fn state(bark: Option<&Path>) -> String {
         Loads::Off(_) => ", turned off in the settings",
         Loads::Not(_, how) => how,
     };
-    let file = match lies(&files.script) {
+    let file = match TEXTS.lies(&files.script) {
         Err(_) => "cannot be read".into(),
         Ok(Lies::Nothing) => format!("missing{passed}"),
         Ok(Lies::Foreign) => "another file has the name".into(),
@@ -140,7 +135,8 @@ pub fn state(bark: Option<&Path>) -> String {
             } else {
                 ", with an older text"
             };
-            format!("{}{older}{passed}", starts(&script.bark))
+            let stands = script.bark.as_deref().map_or("is there", starts);
+            format!("{stands}{older}{passed}")
         }
     };
     let server = match Server::read(&files.servers, STATE_READS) {
@@ -231,7 +227,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     }
 
     let file = shown::path(&files.script);
-    match lies(&files.script) {
+    match TEXTS.lies(&files.script) {
         Err(why) => left.push(format!("{why}, so bark cannot tell whether it is bark's")),
         Ok(Lies::Nothing) => {}
         Ok(Lies::Foreign) => said += &not_written(&files.script).stays(),
@@ -324,17 +320,9 @@ fn not_barks(servers: &Path, why: &str) -> Blocker {
 struct Plan {
     files: Files,
     bark: String,
-    script: ScriptStep,
+    script: FileStep,
     server: ServerStep,
     loads: Loads,
-}
-
-enum ScriptStep {
-    Keep,
-    Add,
-    /// With what is there now, and what was there.
-    Replace(&'static str, &'static str),
-    Blocked(Blocker),
 }
 
 enum ServerStep {
@@ -373,23 +361,7 @@ impl Plan {
                 ))),
             },
         };
-        let script = match lies(&files.script)? {
-            Lies::Nothing => ScriptStep::Add,
-            Lies::Foreign => ScriptStep::Blocked(not_written(&files.script)),
-            Lies::Own { its: script, .. } if script.is_now && script.bark == bark => {
-                ScriptStep::Keep
-            }
-            // What it leads to may be in a repository of its user, and a file in the place of the link would come
-            // apart from it.
-            Lies::Own { is_link: true, .. } => ScriptStep::Blocked(Blocker {
-                what: format!("{} is a link", shown::path(&files.script)),
-                then: format!("take it away{AGAIN}"),
-            }),
-            Lies::Own { its: script, .. } if script.bark == bark => {
-                ScriptStep::Replace("has an older text", "had an older text")
-            }
-            Lies::Own { .. } => ScriptStep::Replace("starts another bark", "started another bark"),
-        };
+        let script = FileStep::of(&files.script, TEXTS.lies(&files.script)?, &bark);
         let loads = loads(&files.script, LONGEST);
         Ok(Self {
             files,
@@ -414,7 +386,7 @@ impl Plan {
     fn is_in(&self) -> bool {
         matches!(
             (&self.server, &self.loads, &self.script),
-            (ServerStep::None, Loads::Yes, ScriptStep::Keep)
+            (ServerStep::None, Loads::Yes, FileStep::Keep)
         )
     }
 
@@ -427,7 +399,7 @@ impl Plan {
                 _ => None,
             },
             match &self.script {
-                ScriptStep::Blocked(blocker) => Some(blocker),
+                FileStep::Blocked(blocker) => Some(blocker),
                 _ => None,
             },
             // An entry that works must not go for a file that pi passes over.
@@ -439,7 +411,7 @@ impl Plan {
         if let Some(blocker) = blockers.into_iter().flatten().next() {
             return Err(blocker.refusal());
         }
-        if matches!(self.script, ScriptStep::Add | ScriptStep::Replace(..)) {
+        if matches!(self.script, FileStep::Add | FileStep::Replace(..)) {
             can_write_beside(&self.files.script).map_err(|blocker| blocker.refusal())?;
         }
         // pi writes that one in its place.
@@ -490,7 +462,7 @@ impl Plan {
         }
         let file = shown::path(&self.files.script);
         let (needs, mut plan) = match self.script {
-            ScriptStep::Keep => ("a change", format!("The file is there already, {file}.\n")),
+            FileStep::Keep => ("a change", format!("The file is there already, {file}.\n")),
             _ => (
                 "a file",
                 format!(
@@ -499,7 +471,7 @@ impl Plan {
                 ),
             ),
         };
-        if let ScriptStep::Replace(now, _) = self.script {
+        if let FileStep::Replace(now, _) = self.script {
             plan += &format!(
                 "It would take the place of the file of bark that is there now, which {now}.\n"
             );
@@ -560,11 +532,11 @@ impl Plan {
             false => "bark is in pi now. A window that is open now gets it with `/reload`.\n",
         }
         .to_owned();
-        if !matches!(self.script, ScriptStep::Keep) {
+        if !matches!(self.script, FileStep::Keep) {
             put(&self.files.script, &TEXTS.render(&self.bark), 0o600)
                 .map_err(|why| format!("{why}{NOTHING}"))?;
         }
-        if let ScriptStep::Replace(_, was) = self.script {
+        if let FileStep::Replace(_, was) = self.script {
             said += &format!("It took the place of a file of bark that {was}.\n");
         }
         if let ServerStep::Goes(other) = self.server {
@@ -614,10 +586,10 @@ impl Plan {
     /// Why bark's file, which was seen or written, does not do its work now.
     fn is_not_in(&self) -> Option<String> {
         let file = shown::path(&self.files.script);
-        match lies(&self.files.script) {
+        match TEXTS.lies(&self.files.script) {
             Err(why) => return Some(why.to_string()),
             Ok(Lies::Nothing) => return Some(format!("{file} is not there any more")),
-            Ok(Lies::Own { its: script, .. }) if script.is_now && script.bark == self.bark => {}
+            Ok(Lies::Own { its, .. }) if its.is_now && !its.starts_another(&self.bark) => {}
             Ok(_) => return Some(format!("{file} is not as bark wrote it any more")),
         }
         match loads(&self.files.script, LONGEST) {

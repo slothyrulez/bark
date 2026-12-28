@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use bark_client::plugin::{Plugin, PluginFile, PluginPlan};
 use bark_client::setup::{
-    AGAIN, Blocker, Change, LONGEST, Lies, NOTHING, Texts, Unread, beside, can_write_beside,
-    checked, named_or_beside, not_written, put, shared_with_mail,
+    AGAIN, Blocker, Change, LONGEST, Lies, NOTHING, Texts, beside, checked, named_or_beside,
+    not_written, shared_with_mail,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{NOT_INSTALLED, NOTHING_TO_DO, Unanswered, ask, same_program, shown, state_fits};
@@ -17,10 +18,18 @@ use bark_client::{NOT_INSTALLED, NOTHING_TO_DO, Unanswered, ask, same_program, s
 use crate::hermes::{self, Failed, Hermes, LINES, Server, Settings, folder, found};
 
 /// The plugin: its code, which names the bark that it starts, and what Hermes reads about it.
-const CODE: Texts = Texts(&[include_str!("plugin/__init__.py")]);
-const ABOUT: Texts = Texts(&[include_str!("plugin/plugin.yaml")]);
-/// Longer than any of these with any path is: then it is not bark's.
-const LONGEST_FILE: u64 = 256 * 1024;
+static PLUGIN: [PluginFile; 2] = [
+    PluginFile {
+        name: "__init__.py",
+        does: "gives each session the tools of bark, and starts a turn when mail comes",
+        texts: Texts(&[include_str!("plugin/__init__.py")]),
+    },
+    PluginFile {
+        name: "plugin.yaml",
+        does: "tells Hermes what that is",
+        texts: Texts(&[include_str!("plugin/plugin.yaml")]),
+    },
+];
 
 /// How long `hermes` may take to say its version, and how much is kept of what it says. A change of this that takes
 /// `state` over its time does not build.
@@ -77,8 +86,7 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
 pub fn files(bark: Option<&Path>) -> Result<(String, u8), String> {
     let files = Files::locate()?;
     let bark = named_or_beside(bark)?;
-    let whole = |part| format!("{}:\n\n{}", shown::path(&files.of(part)), text(part, &bark));
-    Ok((PARTS.map(whole).join("\n"), 0))
+    Ok((files.plugin.whole(&bark), 0))
 }
 
 /// Whether bark may wake a session of the Hermes that its user has now.
@@ -114,7 +122,7 @@ pub fn state(bark: Option<&Path>) -> String {
         Some(asks) if same_program(named, asks) => "starts this bark, by another path",
         _ => "starts another bark than this one",
     };
-    let part = |part: Part| match files.lies(part) {
+    let part = |file: &PluginFile| match files.plugin.lies(file) {
         Err(_) => "cannot be read".into(),
         Ok(Lies::Nothing) => "missing".into(),
         Ok(Lies::Foreign) => "another file has the name".into(),
@@ -128,10 +136,11 @@ pub fn state(bark: Option<&Path>) -> String {
             format!("{stands}{older}")
         }
     };
+    let [code, about] = &PLUGIN;
     format!(
         "agent: {agent}\nFile of the plugin: {}\nFile about the plugin: {}\nSettings: not looked at\nWaking: {}\n",
-        part(Part::Code),
-        part(Part::About),
+        part(code),
+        part(about),
         files.switch.stands().word()
     )
 }
@@ -153,36 +162,11 @@ fn agent() -> String {
     }
 }
 
-/// One of the two files of the plugin.
-#[derive(Clone, Copy, PartialEq)]
-enum Part {
-    About,
-    Code,
-}
-
-impl Part {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Code => "__init__.py",
-            Self::About => "plugin.yaml",
-        }
-    }
-}
-
-/// In the order in which they are written.
-const PARTS: [Part; 2] = [Part::Code, Part::About];
-
-/// How a file of the plugin stands.
-struct Its {
-    /// The bark that it starts, if it is the one that starts one.
-    bark: Option<String>,
-    /// It has the text of now.
-    is_now: bool,
-}
-
 /// What of Hermes's folder bark reads and writes itself.
 struct Files {
     folder: PathBuf,
+    /// Its folder is bark's too.
+    plugin: Plugin,
     /// bark's own, whether it wakes.
     switch: Switch,
 }
@@ -191,16 +175,15 @@ impl Files {
     fn locate() -> Result<Self, String> {
         let folder = folder()?;
         let switch = Switch::of(HERMES, &folder);
-        Ok(Self { folder, switch })
-    }
-
-    /// The folder of the plugin, which is bark's.
-    fn plugin(&self) -> PathBuf {
-        self.folder.join("plugins/bark")
-    }
-
-    fn of(&self, part: Part) -> PathBuf {
-        self.plugin().join(part.name())
+        let plugin = Plugin {
+            folder: folder.join("plugins/bark"),
+            files: &PLUGIN,
+        };
+        Ok(Self {
+            folder,
+            plugin,
+            switch,
+        })
     }
 
     /// The file with the settings, for a sentence.
@@ -208,27 +191,12 @@ impl Files {
         shown::path(&hermes::settings(&self.folder))
     }
 
-    /// What lies in the place of a file of the plugin.
-    fn lies(&self, part: Part) -> Result<Lies<Its>, Unread> {
-        Lies::at(&self.of(part), LONGEST_FILE, |text| match part {
-            Part::Code => CODE.parse(text).map(|its| Its {
-                bark: Some(its.bark),
-                is_now: its.is_now,
-            }),
-            Part::About => {
-                let is_now = ABOUT.is_now(text)?;
-                let bark = None;
-                Some(Its { bark, is_now })
-            }
-        })
-    }
-
     /// What else is in that folder, but for what Python keeps of bark's own file. Hermes takes a plugin out with all of its folder.
     fn has_more(&self) -> bool {
-        let Ok(all) = fs::read_dir(self.plugin()) else {
+        let Ok(all) = fs::read_dir(&self.plugin.folder) else {
             return false;
         };
-        let own = |name: &str| PARTS.iter().any(|part| part.name() == name);
+        let own = |name: &str| PLUGIN.iter().any(|file| file.name == name);
         all.flatten().any(|it| {
             let name = it.file_name();
             let is_plain = it.file_type().is_ok_and(|kind| kind.is_dir());
@@ -247,14 +215,6 @@ fn is_of_python(folder: &Path) -> bool {
     fs::read_dir(folder).is_ok_and(|mut all| {
         all.all(|it| it.is_ok_and(|it| it.file_name().to_str().is_some_and(is_kept)))
     })
-}
-
-/// What bark writes there.
-fn text(part: Part, bark: &str) -> String {
-    match part {
-        Part::Code => CODE.render(bark),
-        Part::About => ABOUT.render(bark),
-    }
 }
 
 /// About a server `bark` that starts no bark.
@@ -314,9 +274,9 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     // The files, of which bark knows its own. What else is under the name of the plugin is somebody's.
     let mut own = Vec::new();
     let mut is_foreign = false;
-    for part in PARTS {
-        let path = files.of(part);
-        match files.lies(part) {
+    for file in &PLUGIN {
+        let path = files.plugin.path(file);
+        match files.plugin.lies(file) {
             Err(why) => {
                 is_foreign = true;
                 left.push(format!("{why}, so bark cannot tell whether it is bark's"));
@@ -330,7 +290,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         }
     }
     let is_shared = files.has_more();
-    let is_link = files.plugin().is_symlink() || own.iter().any(|(_, is_link)| *is_link);
+    let is_link = files.plugin.folder.is_symlink() || own.iter().any(|(_, is_link)| *is_link);
     let mut is_still_named = asked.as_ref().is_some_and(|(_, it)| it.is_enabled);
     let has_name = |settings: &Settings| {
         settings.is_enabled || settings.is_disabled || settings.takes_lines.is_some()
@@ -375,11 +335,11 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     if is_out {
         out.push("The plugin is out");
         // They stay where something else is in them.
-        let kept = files.plugin().join("__pycache__");
+        let kept = files.plugin.folder.join("__pycache__");
         if !kept.is_symlink() && is_of_python(&kept) {
             let _ = fs::remove_dir_all(kept);
         }
-        let _ = fs::remove_dir(files.plugin());
+        let _ = fs::remove_dir(&files.plugin.folder);
     }
 
     let is_barks = |settings: &Settings| matches!(settings.server, Some(Server::Barks(_)));
@@ -470,35 +430,6 @@ fn names_bark(folder: &Path) -> bool {
     text.windows(4).any(|it| it == b"bark")
 }
 
-enum FileStep {
-    Keep,
-    Add,
-    /// With what is there now, and what was there.
-    Replace(&'static str, &'static str),
-    Blocked(Blocker),
-}
-
-impl FileStep {
-    fn of(files: &Files, part: Part, bark: &str) -> Result<Self, Unread> {
-        let file = files.of(part);
-        let is_other = |its: &Its| its.bark.as_deref().is_some_and(|its| its != bark);
-        Ok(match files.lies(part)? {
-            Lies::Nothing => Self::Add,
-            Lies::Foreign => Self::Blocked(not_written(&file)),
-            Lies::Own { its, .. } if its.is_now && !is_other(&its) => Self::Keep,
-            // A file in the place of the link would come apart from what it leads to.
-            Lies::Own { is_link: true, .. } => Self::Blocked(Blocker {
-                what: format!("{} is a link", shown::path(&file)),
-                then: format!("take it away{AGAIN}"),
-            }),
-            Lies::Own { its, .. } if is_other(&its) => {
-                Self::Replace("starts another bark", "started another bark")
-            }
-            Lies::Own { .. } => Self::Replace("has an older text", "had an older text"),
-        })
-    }
-}
-
 /// What Hermes is to change in its settings.
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
@@ -525,7 +456,7 @@ struct Plan {
     version: String,
     settings: Settings,
     bark: String,
-    plugin: Vec<(Part, FileStep)>,
+    plugin: PluginPlan,
 }
 
 impl Plan {
@@ -536,11 +467,8 @@ impl Plan {
         let read = |why: Failed| why.and(NOTHING);
         let version = hermes.version().map_err(read)?;
         let settings = hermes.settings().map_err(read)?;
-        let mut plugin = Vec::new();
-        for part in PARTS {
-            let step = FileStep::of(&files, part, &bark);
-            plugin.push((part, step.map_err(|why| format!("{why}{NOTHING}"))?));
-        }
+        let plugin = files.plugin.plan(&bark);
+        let plugin = plugin.map_err(|why| format!("{why}{NOTHING}"))?;
         Ok(Self {
             files,
             hermes,
@@ -590,14 +518,9 @@ impl Plan {
         !self.files.switch.stays_off() && !self.takes_no_lines()
     }
 
-    fn has_plugin(&self) -> bool {
-        let mut steps = self.plugin.iter();
-        steps.all(|(_, step)| matches!(step, FileStep::Keep))
-    }
-
     /// Each session gets bark's tools from the plugin, and from nothing else.
     fn is_in(&self) -> bool {
-        self.has_plugin() && self.settings.is_enabled && self.settings.server.is_none()
+        self.plugin.is_there() && self.settings.is_enabled && self.settings.server.is_none()
     }
 
     /// Nothing is to do, also because its user turned it off. Then nothing is woken either, and they may want nothing of bark now.
@@ -654,17 +577,7 @@ impl Plan {
             );
             return Err(Blocker { what, then }.refusal());
         }
-        for (part, step) in &self.plugin {
-            match step {
-                FileStep::Keep => {}
-                FileStep::Blocked(blocker) => return Err(blocker.refusal()),
-                FileStep::Add | FileStep::Replace(..) => {
-                    let can = can_write_beside(&self.files.of(*part));
-                    can.map_err(|blocker| blocker.refusal())?;
-                }
-            }
-        }
-        Ok(())
+        self.plugin.can_be_done()
     }
 
     /// Whether bark wakes a session, and what is missing if it would.
@@ -710,7 +623,7 @@ impl Plan {
             true => "bark is in Hermes, but Hermes takes no line from it, so no session is woken. Nothing has changed yet.\n"
                 .into(),
             false => {
-                let needs = match self.has_plugin() {
+                let needs = match self.plugin.is_there() {
                     true => "a change",
                     false => "a plugin",
                 };
@@ -779,28 +692,14 @@ impl Plan {
     /// What the files do, and what becomes of those that are there. Not the files themselves: they are longer than what
     /// `bark setup` takes from a part.
     fn shows_plugin(&self) -> String {
-        let folder = shown::path(&self.files.plugin());
-        if self.has_plugin() {
+        let folder = shown::path(&self.files.plugin.folder);
+        if self.plugin.is_there() {
             return format!("The files of the plugin are there already, in {folder}.\n");
         }
-        let mut plan = format!("It is two files in {folder}:\n\n");
-        for (part, step) in &self.plugin {
-            plan += match part {
-                Part::Code => {
-                    "- `__init__.py` gives each session the tools of bark, and starts a turn when mail comes"
-                }
-                Part::About => "- `plugin.yaml` tells Hermes what that is",
-            };
-            plan += &match step {
-                FileStep::Keep => ". It is there already".into(),
-                FileStep::Replace(now, _) => format!(
-                    ". It would take the place of the one of bark that is there now, which {now}"
-                ),
-                _ => String::new(),
-            };
-            plan.push('\n');
-        }
-        plan + "\n`bark-hermes setup --files` shows them whole.\n"
+        format!(
+            "It is two files in {folder}:\n\n{}\n`bark-hermes setup --files` shows them whole.\n",
+            self.plugin.shown()
+        )
     }
 
     /// Looks whether Hermes did that: its commands also end well when they did nothing.
@@ -847,25 +746,15 @@ impl Plan {
             true => "bark is already in Hermes.\n".to_owned(),
             false => format!("bark is in Hermes now. {ONCE_STARTED}"),
         };
-        let mut has_changed = false;
         let failed = |why: Failed, has_changed: bool| match has_changed {
             false => why.and(NOTHING),
             true => {
                 why.and(". Only a part of bark is in Hermes: run `bark setup hermes --write` again")
             }
         };
-        for (part, step) in &self.plugin {
-            if matches!(step, FileStep::Keep) {
-                continue;
-            }
-            let file = self.files.of(*part);
-            put(&file, &text(*part, &self.bark), 0o600)
-                .map_err(|why| failed(why.into(), has_changed))?;
-            has_changed = true;
-            if let FileStep::Replace(_, was) = step {
-                said += &format!("It took the place of a file of bark that {was}.\n");
-            }
-        }
+        let put = self.plugin.carry_out();
+        said += &put.map_err(|stopped| failed(stopped.why.into(), stopped.has_changed))?;
+        let mut has_changed = !self.plugin.is_there();
         let waits = self.still_waits("had");
         for (number, step) in steps.iter().enumerate() {
             // Until the plugin is in, a session has its bark from the server.

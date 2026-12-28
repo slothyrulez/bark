@@ -11,9 +11,10 @@ use std::process::Command;
 use std::slice;
 use std::time::Duration;
 
+use bark_client::plugin::{Plugin, PluginFile, PluginPlan};
 use bark_client::setup::{
     AGAIN, Blocker, Change, LONGEST, Lies, NOTHING, Texts, Unread, beside, can_write_beside,
-    change, checked, full, named_or_beside, not_written, put, shared_with_mail,
+    change, checked, full, named_or_beside, not_written, shared_with_mail,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{
@@ -24,11 +25,20 @@ use rustix::fs::{Access, access};
 
 use crate::settings::{FILES, Server, Settings, WINDOW, folder as folder_of};
 
-/// The plugin: a file for OpenCode's service, which names the bark that it starts, and one for each window.
-const SERVICE: Texts = Texts(&[include_str!("server.js")]);
-const WINDOWS: Texts = Texts(&[include_str!("tui.js")]);
-/// Longer than any of these with any path is: then it is not bark's.
-const LONGEST_FILE: u64 = 256 * 1024;
+/// The plugin: a file for OpenCode's service, which names the bark that it starts, and one for each window. Without the second,
+/// OpenCode has the tools of bark all the same.
+static PLUGIN: [PluginFile; 2] = [
+    PluginFile {
+        name: "server.js",
+        does: "gives each session the tools of bark, and starts a turn when mail comes",
+        texts: Texts(&[include_str!("server.js")]),
+    },
+    PluginFile {
+        name: "tui.js",
+        does: "tells the other one which session a window shows",
+        texts: Texts(&[include_str!("tui.js")]),
+    },
+];
 /// Under which names `plugins` in the settings turns them off.
 const ID: &str = "bark";
 const WINDOW_ID: &str = "bark-window";
@@ -87,8 +97,7 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
 pub fn files(bark: Option<&Path>) -> Result<(String, u8), String> {
     let files = Files::locate()?;
     let bark = named_or_beside(bark)?;
-    let whole = |part| format!("{}:\n\n{}", shown::path(&files.of(part)), text(part, &bark));
-    Ok((PARTS.map(whole).join("\n"), 0))
+    Ok((files.plugin.whole(&bark), 0))
 }
 
 /// Whether bark may wake a session of the OpenCode that keeps its settings where this program finds them.
@@ -150,7 +159,7 @@ pub fn state(bark: Option<&Path>) -> String {
             Some(None) => ", and the settings may turn it off",
         }
     };
-    let part = |part: Part, passed: &str| match files.lies(part) {
+    let part = |file: &PluginFile, passed: &str| match files.plugin.lies(file) {
         Err(_) => "cannot be read".into(),
         Ok(Lies::Nothing) => format!("missing{passed}"),
         Ok(Lies::Foreign) => "another file has the name".into(),
@@ -164,8 +173,9 @@ pub fn state(bark: Option<&Path>) -> String {
             format!("{stands}{older}{passed}")
         }
     };
-    let service = part(Part::Service, passed(&settings, ID));
-    let window = part(Part::Window, passed(&read(&[WINDOW]), WINDOW_ID));
+    let [service, window] = &PLUGIN;
+    let service = part(service, passed(&settings, ID));
+    let window = part(window, passed(&read(&[WINDOW]), WINDOW_ID));
     let mut servers = Vec::new();
     for file in &settings {
         match file {
@@ -282,10 +292,11 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     }
 
     let mut plugin = false;
-    for part in PARTS {
-        let path = files.of(part);
+    for file in &PLUGIN {
+        let path = files.plugin.path(file);
+        let lies = files.plugin.lies(file);
         let file = shown::path(&path);
-        match files.lies(part) {
+        match lies {
             Err(why) => left.push(format!("{why}, so bark cannot tell whether it is bark's")),
             Ok(Lies::Nothing) => {}
             Ok(Lies::Foreign) => said += &not_written(&path).stays(),
@@ -306,7 +317,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     if plugin {
         out.push("The plugin is out");
         // bark made it. It stays where something else is in it.
-        let _ = fs::remove_dir(files.plugin());
+        let _ = fs::remove_dir(&files.plugin.folder);
     }
 
     let mut server = false;
@@ -389,27 +400,11 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     Ok((none, code))
 }
 
-/// One of the two files of the plugin.
-#[derive(Clone, Copy, PartialEq)]
-enum Part {
-    Service,
-    Window,
-}
-
-/// In the order in which they are written: without the second, OpenCode has the tools of bark all the same.
-const PARTS: [Part; 2] = [Part::Service, Part::Window];
-
-/// How a file of the plugin stands.
-struct Its {
-    /// The bark that it starts, if it is the one that starts one.
-    bark: Option<String>,
-    /// It has the text of now.
-    is_now: bool,
-}
-
 /// What matters here of what OpenCode's folder holds.
 struct Files {
     folder: PathBuf,
+    /// Its folder is bark's too.
+    plugin: Plugin,
     /// bark's own, whether it wakes.
     switch: Switch,
 }
@@ -418,42 +413,15 @@ impl Files {
     fn locate() -> Result<Self, String> {
         let folder = folder()?;
         let switch = Switch::of(OPENCODE, &folder);
-        Ok(Self { folder, switch })
-    }
-
-    /// The folder of the plugin, which is bark's.
-    fn plugin(&self) -> PathBuf {
-        self.folder.join("plugins/bark")
-    }
-
-    fn of(&self, part: Part) -> PathBuf {
-        self.plugin().join(match part {
-            Part::Service => "server.js",
-            Part::Window => "tui.js",
+        let plugin = Plugin {
+            folder: folder.join("plugins/bark"),
+            files: &PLUGIN,
+        };
+        Ok(Self {
+            folder,
+            plugin,
+            switch,
         })
-    }
-
-    /// What lies in the place of a file of the plugin.
-    fn lies(&self, part: Part) -> Result<Lies<Its>, Unread> {
-        Lies::at(&self.of(part), LONGEST_FILE, |text| match part {
-            Part::Service => SERVICE.parse(text).map(|its| Its {
-                bark: Some(its.bark),
-                is_now: its.is_now,
-            }),
-            Part::Window => {
-                let is_now = WINDOWS.is_now(text)?;
-                let bark = None;
-                Some(Its { bark, is_now })
-            }
-        })
-    }
-}
-
-/// What bark writes there.
-fn text(part: Part, bark: &str) -> String {
-    match part {
-        Part::Service => SERVICE.render(bark),
-        Part::Window => WINDOWS.render(bark),
     }
 }
 
@@ -622,18 +590,10 @@ impl Drop for Kept {
 struct Plan {
     files: Files,
     bark: String,
-    plugin: Vec<(Part, FileStep)>,
+    plugin: PluginPlan,
     servers: ServerStep,
     /// What its user turned off there, in a sentence.
     off: Option<String>,
-}
-
-enum FileStep {
-    Keep,
-    Add,
-    /// With what is there now, and what was there.
-    Replace(&'static str, &'static str),
-    Blocked(Blocker),
 }
 
 enum ServerStep {
@@ -653,10 +613,7 @@ impl Plan {
         let window = Settings::read(&files.folder.join(WINDOW), LONGEST)?;
         let off = turned_off(&settings, window.as_ref());
         let servers = ServerStep::of(&settings, &bark);
-        let mut plugin = Vec::new();
-        for part in PARTS {
-            plugin.push((part, FileStep::of(&files, part, &bark)?));
-        }
+        let plugin = files.plugin.plan(&bark)?;
         Ok(Self {
             files,
             bark,
@@ -676,14 +633,9 @@ impl Plan {
         self.off.is_some()
     }
 
-    fn has_plugin(&self) -> bool {
-        let mut steps = self.plugin.iter();
-        steps.all(|(_, step)| matches!(step, FileStep::Keep))
-    }
-
     /// Each session gets bark's tools from the plugin, and from nothing else.
     fn is_in(&self) -> bool {
-        self.has_plugin() && matches!(&self.servers, ServerStep::Go(cuts) if cuts.is_empty())
+        self.plugin.is_there() && matches!(&self.servers, ServerStep::Go(cuts) if cuts.is_empty())
     }
 
     /// Whether anything is in the way, as far as that is seen without writing: of more than one thing the first. It is
@@ -701,17 +653,7 @@ impl Plan {
                 }
             }
         }
-        for (part, step) in &self.plugin {
-            match step {
-                FileStep::Keep => {}
-                FileStep::Blocked(blocker) => return Err(blocker.refusal()),
-                FileStep::Add | FileStep::Replace(..) => {
-                    let can = can_write_beside(&self.files.of(*part));
-                    can.as_ref().map_err(refuses)?;
-                }
-            }
-        }
-        Ok(())
+        self.plugin.can_be_done()
     }
 
     /// When nothing is to do.
@@ -734,12 +676,12 @@ impl Plan {
             let plan = "bark is in OpenCode, and nobody has said yet whether it may wake a session. Nothing has changed yet.";
             return Ok((format!("{plan}\n\n{}", self.will_wake()), 0));
         }
-        let (needs, mut plan) = match self.has_plugin() {
+        let (needs, mut plan) = match self.plugin.is_there() {
             true => (
                 "a change",
                 format!(
                     "The plugin is there already, in {}.\n",
-                    shown::path(&self.files.plugin())
+                    shown::path(&self.files.plugin.folder)
                 ),
             ),
             false => ("a plugin", self.shows_plugin()),
@@ -771,25 +713,11 @@ impl Plan {
     /// What the files do, and what becomes of those that are there. Not the files themselves: they are longer than what
     /// `bark setup` takes from a part.
     fn shows_plugin(&self) -> String {
-        let folder = shown::path(&self.files.plugin());
-        let mut plan = format!("It is two files in {folder}, which OpenCode loads by itself:\n\n");
-        for (part, step) in &self.plugin {
-            plan += match part {
-                Part::Service => {
-                    "- `server.js` gives each session the tools of bark, and starts a turn when mail comes"
-                }
-                Part::Window => "- `tui.js` tells the other one which session a window shows",
-            };
-            plan += &match step {
-                FileStep::Keep => ". It is there already".into(),
-                FileStep::Replace(now, _) => format!(
-                    ". It would take the place of the one of bark that is there now, which {now}"
-                ),
-                _ => String::new(),
-            };
-            plan.push('\n');
-        }
-        plan + "\n`bark-opencode setup --files` shows them whole.\n"
+        let folder = shown::path(&self.files.plugin.folder);
+        format!(
+            "It is two files in {folder}, which OpenCode loads by itself:\n\n{}\n`bark-opencode setup --files` shows them whole.\n",
+            self.plugin.shown()
+        )
     }
 
     fn will_wake(&self) -> String {
@@ -830,24 +758,15 @@ impl Plan {
             }
         }
         .to_owned();
-        let mut has_changed = false;
-        for (part, step) in &self.plugin {
-            if matches!(step, FileStep::Keep) {
-                continue;
+        said += &self.plugin.carry_out().map_err(|stopped| {
+            let why = stopped.why;
+            match stopped.has_changed {
+                false => format!("{why}{NOTHING}"),
+                true => format!(
+                    "{why}. Only a part of the plugin is in: run `bark setup opencode --write` again"
+                ),
             }
-            put(&self.files.of(*part), &text(*part, &self.bark), 0o600).map_err(|why| {
-                match has_changed {
-                    false => format!("{why}{NOTHING}"),
-                    true => format!(
-                        "{why}. Only a part of the plugin is in: run `bark setup opencode --write` again"
-                    ),
-                }
-            })?;
-            has_changed = true;
-            if let FileStep::Replace(_, was) = step {
-                said += &format!("It took the place of a file of bark that {was}.\n");
-            }
-        }
+        })?;
         if let ServerStep::Go(cuts) = &self.servers {
             let waits = still_waits(cuts, "had");
             for (cut, other) in cuts {
@@ -904,27 +823,6 @@ fn still_waits<T>(cuts: &[T], have: &str) -> Option<String> {
             names.join(" and in ")
         )
     })
-}
-
-impl FileStep {
-    fn of(files: &Files, part: Part, bark: &str) -> Result<Self, Unread> {
-        let file = files.of(part);
-        let is_other = |its: &Its| its.bark.as_deref().is_some_and(|its| its != bark);
-        Ok(match files.lies(part)? {
-            Lies::Nothing => Self::Add,
-            Lies::Foreign => Self::Blocked(not_written(&file)),
-            Lies::Own { its, .. } if its.is_now && !is_other(&its) => Self::Keep,
-            // As with the settings: a file in the place of the link would come apart from what it leads to.
-            Lies::Own { is_link: true, .. } => Self::Blocked(Blocker {
-                what: format!("{} is a link", shown::path(&file)),
-                then: format!("take it away{AGAIN}"),
-            }),
-            Lies::Own { its, .. } if is_other(&its) => {
-                Self::Replace("starts another bark", "started another bark")
-            }
-            Lies::Own { .. } => Self::Replace("has an older text", "had an older text"),
-        })
-    }
 }
 
 impl ServerStep {

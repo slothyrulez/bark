@@ -7,6 +7,3 @@ pub const TEXTS: Texts = Texts(&[
     include_str!("bark-2.js"),
     include_str!("bark-1.js"),
 ]);
-
-/// Longer than any of these with any path is: then it is not bark's.
-pub const LONGEST: u64 = 64 * 1024;

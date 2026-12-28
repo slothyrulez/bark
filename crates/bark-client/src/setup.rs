@@ -58,12 +58,22 @@ pub fn full(name: &str, path: impl Into<PathBuf>) -> Result<PathBuf, String> {
 /// What stands in a text for the path of bark.
 const PATH: &str = "\"/the/path/of/bark\"";
 
+/// Longer than any file of bark's own with any path is: then it is not bark's.
+const LONGEST_OWN: u64 = 256 * 1024;
+
 /// A file that a bark wrote.
 pub struct Script {
-    /// The bark that it starts.
-    pub bark: String,
+    /// The bark that it starts, if it is one that starts a bark.
+    pub bark: Option<String>,
     /// It has the text of now.
     pub is_now: bool,
+}
+
+impl Script {
+    /// By the text of the path. One that starts none is right for every bark.
+    pub fn starts_another(&self, bark: &str) -> bool {
+        self.bark.as_deref().is_some_and(|its| its != bark)
+    }
 }
 
 /// Each text that a bark has written into one file, the one of now first. When it changes, the old one goes to the end
@@ -83,21 +93,38 @@ impl Texts {
     pub fn parse(&self, file: &[u8]) -> Option<Script> {
         let file = std::str::from_utf8(file).ok()?;
         self.0.iter().enumerate().find_map(|(number, text)| {
-            let (before, after) = text.split_once(PATH)?;
+            let is_now = number == 0;
+            let Some((before, after)) = text.split_once(PATH) else {
+                let bark = None;
+                return (*text == file).then_some(Script { bark, is_now });
+            };
             let path = file.strip_prefix(before)?.strip_suffix(after)?;
             let bark: String = serde_json::from_str(path).ok()?;
             let is_barks = Path::new(&bark).is_absolute() && is_bark(&bark);
             (is_barks && rendered(text, &bark) == file).then_some(Script {
-                bark,
-                is_now: number == 0,
+                bark: Some(bark),
+                is_now,
             })
         })
     }
 
-    /// For a file that names no bark: whether it has the text of now, or an older one.
-    pub fn is_now(&self, file: &[u8]) -> Option<bool> {
-        let number = self.0.iter().position(|text| text.as_bytes() == file)?;
-        Some(number == 0)
+    /// What lies in the place of this file.
+    pub fn lies(&self, file: &Path) -> Result<Lies, Unread> {
+        let is_link = file.is_symlink();
+        let text = match read_file(file, LONGEST_OWN) {
+            Ok(None) => return Ok(Lies::Nothing),
+            Ok(Some(text)) => text,
+            Err(NotRead::NotAFile | NotRead::TooLong) => return Ok(Lies::Foreign),
+            // Of a file that is not there it says so in another way. So this is a link to nothing.
+            Err(NotRead::Failed(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Lies::Foreign);
+            }
+            Err(NotRead::Failed(error)) => {
+                return Err(format!("{} cannot be read: {error}", shown::path(file)).into());
+            }
+        };
+        let its = self.parse(&text);
+        Ok(its.map_or(Lies::Foreign, |its| Lies::Own { its, is_link }))
     }
 }
 
@@ -107,10 +134,10 @@ fn rendered(text: &str, bark: &str) -> String {
 }
 
 /// What lies in the place of a file of bark's.
-pub enum Lies<T> {
+pub enum Lies {
     Nothing,
     Own {
-        its: T,
+        its: Script,
         /// It is behind a link.
         is_link: bool,
     },
@@ -118,27 +145,33 @@ pub enum Lies<T> {
     Foreign,
 }
 
-impl<T> Lies<T> {
-    /// `longest` is more than any of bark's own ever has.
-    pub fn at(
-        file: &Path,
-        longest: u64,
-        parse: impl FnOnce(&[u8]) -> Option<T>,
-    ) -> Result<Self, Unread> {
-        let is_link = file.is_symlink();
-        let text = match read_file(file, longest) {
-            Ok(None) => return Ok(Self::Nothing),
-            Ok(Some(text)) => text,
-            Err(NotRead::NotAFile | NotRead::TooLong) => return Ok(Self::Foreign),
-            // Of a file that is not there it says so in another way. So this is a link to nothing.
-            Err(NotRead::Failed(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self::Foreign);
+/// What a setup does about a file of bark's.
+pub enum FileStep {
+    Keep,
+    Add,
+    /// With what is there now, and what was there.
+    Replace(&'static str, &'static str),
+    Blocked(Blocker),
+}
+
+impl FileStep {
+    /// `lies` is what is in its place now.
+    pub fn of(file: &Path, lies: Lies, bark: &str) -> Self {
+        match lies {
+            Lies::Nothing => Self::Add,
+            Lies::Foreign => Self::Blocked(not_written(file)),
+            Lies::Own { its, .. } if its.is_now && !its.starts_another(bark) => Self::Keep,
+            // What it leads to may be in a repository of its user, and a file in the place of the link would come
+            // apart from it.
+            Lies::Own { is_link: true, .. } => Self::Blocked(Blocker {
+                what: format!("{} is a link", shown::path(file)),
+                then: format!("take it away{AGAIN}"),
+            }),
+            Lies::Own { its, .. } if its.starts_another(bark) => {
+                Self::Replace("starts another bark", "started another bark")
             }
-            Err(NotRead::Failed(error)) => {
-                return Err(format!("{} cannot be read: {error}", shown::path(file)).into());
-            }
-        };
-        Ok(parse(&text).map_or(Self::Foreign, |its| Self::Own { its, is_link }))
+            Lies::Own { .. } => Self::Replace("has an older text", "had an older text"),
+        }
     }
 }
 
