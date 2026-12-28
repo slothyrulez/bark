@@ -491,6 +491,8 @@ fn in_pi_it_is_so_when_waking_was_given_up() {
     // As where its user turned that off, the session itself is not told: it reads this in a turn, and then it is not so.
     let who = window.web.works("who", json!({}));
     assert!(!who.contains("Nothing wakes you"), "{who}");
+    let test = bark(&place, &["test", "web"]);
+    assert!(test.contains("or gave up after three tries"), "{test}");
     // The next node hears it too.
     drop(node);
     let _node = Timed::start(&place);

@@ -837,8 +837,8 @@ impl Node {
                         "nothing wakes {name}: no hook of bark has reported in that session. What to do: {NOTHING_WAKES}"
                     ),
                     Unwoken::Extension => format!(
-                        "nothing wakes {name}: the extension for its agent program does not, its user turned \
-                    that off, or it is Claude Code outside of a terminal"
+                        "nothing wakes {name}: the extension for its agent program does not, or gave up after three \
+                    tries of which it heard nothing. Or its user turned that off, or it is Claude Code outside of a terminal"
                     ),
                 }
             }
