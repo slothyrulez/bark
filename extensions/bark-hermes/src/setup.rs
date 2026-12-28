@@ -291,6 +291,10 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     let mut has_changed = false;
     // What Hermes said of what failed, which comes last.
     let mut words = String::new();
+    let stays = |why: Failed, left: &mut Vec<String>, words: &mut String| {
+        left.push(why.what);
+        *words += &why.said;
+    };
 
     // What is to say of a no to waking, only where there is something else to say.
     let mut no = String::new();
@@ -312,12 +316,12 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     let asked = hermes.as_ref().and_then(|hermes| match hermes.settings() {
         Ok(settings) => Some((hermes, settings)),
         Err(why) => {
-            left.push(format!(
+            let what = format!(
                 "{}, so bark cannot tell whether {} has a server `bark`",
                 why.what,
                 files.settings()
-            ));
-            words += &why.said;
+            );
+            stays(Failed { what, ..why }, &mut left, &mut words);
             None
         }
     });
@@ -364,8 +368,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
                 .map(|now| is_still_named = now.is_enabled),
         };
         if let Err(why) = taken {
-            left.push(why.what);
-            words += &why.said;
+            stays(why, &mut left, &mut words);
         }
     }
     // Whether nothing of it stays.
@@ -415,10 +418,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
                 }
             };
             match takes_out() {
-                Err(why) => {
-                    left.push(why.what);
-                    words += &why.said;
-                }
+                Err(why) => stays(why, &mut left, &mut words),
                 Ok(()) => {
                     out.push("The server is out");
                     // Somebody set that, and it is gone with the entry.
