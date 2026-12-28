@@ -704,6 +704,7 @@ fn the_next_process_of_a_session_has_its_mailbox_while_the_node_hangs() {
         "the last one has ended",
         "the plugin has closed the last one, which still ends",
         "OpenCode was started again, and the last one still ends",
+        "the last one was killed, and its server still ends",
     ] {
         let is_new_opencode = how.starts_with("OpenCode");
         let user = User::new();
@@ -716,12 +717,13 @@ fn the_next_process_of_a_session_has_its_mailbox_while_the_node_hangs() {
         api.send("SECRET");
         let node = user.place.the_node();
         kill_process(node, Signal::STOP).unwrap();
+        let was_killed = how.contains("killed");
         // The second one waits in bark's server until the first one is done. By then the mailbox may be that of the next one.
         for call in [100, 101] {
             last.write(&json!({"call": call, "tool": "inbox", "input": {}}));
         }
         std::thread::sleep(Duration::from_millis(300));
-        if is_new_opencode {
+        if is_new_opencode || was_killed {
             last.child.kill().unwrap();
         }
         drop(last.input.take());
@@ -740,6 +742,10 @@ fn the_next_process_of_a_session_has_its_mailbox_while_the_node_hangs() {
         assert!(inbox.contains("SECRET"), "{how}: {inbox}");
         // Nor has the last one got another mailbox before its end.
         ended(&mut last.child);
+        if was_killed {
+            // Nobody hears of the end of its server. It takes five seconds at most.
+            std::thread::sleep(Duration::from_secs(6));
+        }
         let (who, _) = next.call("who", &json!({}));
         assert!(!who.contains("web-2"), "{how}: {who}");
     }

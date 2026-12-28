@@ -16,7 +16,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).parent.parent / "src" / "plugin" / "__init__.py"
 # Short is only what a test waits for. What ends something is long, as a slow computer needs its time: a test that is about such an end
 # makes it short itself, once all before it has happened.
-TIMES = {"VERSION": 1, "LOOK": 0.01, "KEPT": 60, "PAUSE": 0.3, "LIST": 2, "CALL": 20}
+TIMES = {"VERSION": 1, "LOOK": 0.01, "KEPT": 60, "PAUSE": 0.3, "LIST": 2, "CALL": 20, "ENDS": 5}
 
 # It writes down how it was started and each line that it got. Files beside its log say what it does. A copy of it also stands
 # in for bark when the plugin is tried in the real Hermes.

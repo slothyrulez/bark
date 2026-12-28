@@ -51,7 +51,7 @@ if (args[2] === "tools") {
   }).on("close", () => {
     clearInterval(timer);
     const ends = () => (has("stays") ? setTimeout(ends, 5) : log({ end: true }));
-    ends();
+    setTimeout(ends, has("lingers") ? 300 : 0);
   });
 }
 `;
@@ -71,7 +71,7 @@ export const until = async (what, ok) => {
 // OpenCode may be started from a session of another agent, which has it.
 process.env.BARK_WINDOW = "true";
 
-const TIMES = { LOOK: 15, GONE: 200, KEPT: 400, PAUSE: 300, LIST: 400, SAY: 60 };
+const TIMES = { LOOK: 15, GONE: 200, KEPT: 400, PAUSE: 300, LIST: 400, LEFT: 5_000, SAY: 60 };
 
 const KINDS = {
   wait: (it) => it.wait === true,

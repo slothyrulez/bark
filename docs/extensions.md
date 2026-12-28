@@ -358,10 +358,15 @@ server is there for that one session alone. Set it for no other server.
   no turn, as when no window shows the session any more. Else the count would begin anew with nobody there, and never end. The plugin
   for OpenCode cannot tell who began a turn, so it says it of each one that begins while it waits.
 - **`{"wait":true}` straight after a line, without a word about that,** counts as a `failed`.
-- **To start the same session again, close the input of its last process. You need not wait for its end,** also when the agent program
-  has loaded your plugin anew meanwhile. It may take some seconds to end when the node is slow, and the new one has the mailbox at once,
-  with the mail in it. If the last one is asked something after that, it says that another session has its mailbox now.
-  When two agent programs that run have the same session, each keeps a mailbox of its own.
+- **To start the same session again, close the input of its last process, and wait for its end, but for 12 seconds at most.** It takes up to
+  10 when the node is slow. If it hangs, start the new one all the same: that has the mailbox then, with the mail in it. Also wait when the
+  agent program has loaded your plugin anew meanwhile. Without the wait the new one gets another mailbox if the node is older than your
+  plugin, or runs outside of the container that the agent program is in.
+- **When two agent programs that run have the same session,** the second one gets a mailbox of its own, and a new one with each process that
+  it starts for the session.
+- **Start bark and `session` themselves, not through a daemon,** such as `docker exec` or `flatpak-spawn --host`: bark takes what started
+  its server for the session, and a daemon never ends. The mailbox stays in use then until the computer starts again. Where the agent program is the
+  first process of a container (its id is 1), each server that it starts counts as a session of its own.
 - **Start them one after the other.** Of two that your plugin has started, the one that was started later has the mailbox. If you start them in
   threads, one may start only after you gave it up and started the next one. Then close its input without a line: `session` asks for a mailbox
   only after your first line.

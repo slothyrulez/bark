@@ -824,8 +824,8 @@ Is one session of OpenCode for bark: it has the mailbox, passes on the calls of 
 starts one for each session, with `--bark PATH` naming the bark that it starts, and speaks with it in [lines](extensions.md); you do not
 need it. It ends when its input closes. `bark-opencode --version` says which one this is.
 
-When a session gets another one, for example after OpenCode has loaded the plugin again, that one has the mailbox at once, also while the
-last one still ends. A call to one that hangs waits until somebody cancels it.
+When a session gets another one, for example after OpenCode has loaded the plugin again, that one starts when the last one has ended, or
+after 12 seconds if that hangs. It has the same mailbox then. A call to one that hangs waits until somebody cancels it.
 
 ### `bark-opencode wait`
 
@@ -945,9 +945,10 @@ Is one session of Hermes for bark: it has the mailbox, passes on the calls of th
 starts one for each session, with `--bark PATH` naming the bark that it starts, and speaks with it in [lines](extensions.md); you do not
 need it. It ends when its input closes. `bark-hermes --version` says which one this is.
 
-When a session gets another one, for example after Hermes has loaded the plugin again, that one has the mailbox at once, also while the last
-one still ends. A call takes two minutes at most, and less if you stop it. If bark has not got it by then, it is taken back, and the answer
-says that nothing was done. If bark has got it, bark is told to cancel it, and the answer says that it is not certain whether it was done.
+When a session gets another one, for example after Hermes has loaded the plugin again, that one starts when the last one has ended, or after
+12 seconds if that hangs. It has the same mailbox then. A call takes two minutes at most, and less if you stop it. If bark has not got it by then, it is
+taken back, and the answer says that nothing was done. If bark has got it, bark is told to cancel it, and the answer says that it is not
+certain whether it was done.
 
 ### `bark-hermes wait`
 

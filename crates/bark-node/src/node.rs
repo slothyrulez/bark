@@ -725,7 +725,7 @@ impl Node {
     /// 2. It had no mailbox `before`. The last one names its mailbox when it comes back, so the two cannot take it in turns.
     /// 3. Folder and conversation lead to that mailbox, and the last one is still with that conversation.
     /// 4. The last one has ended, or what started it has. Or one program started both, and this one not before the last one. So
-    ///    two agent programs that run the same conversation keep a mailbox each.
+    ///    another agent program that runs the same conversation does not take the mailbox of the first one.
     async fn takes_from_the_last_one(
         &self,
         folder: &Path,
