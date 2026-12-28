@@ -106,6 +106,16 @@ impl Session {
         self.lines.recv_timeout(SOON).expect("it says nothing")
     }
 
+    /// Until bark has heard it.
+    #[track_caller]
+    fn cancels(&mut self, call: u64) {
+        self.write(&json!({"cancel": call}));
+        let params = json!({"requestId": call});
+        let method = "notifications/cancelled";
+        let cancel = json!({"jsonrpc": "2.0", "method": method, "params": params});
+        self.until("bark", &cancel.to_string(), 1);
+    }
+
     /// How often this program wrote this line down.
     fn count(&self, program: &str, line: &str) -> usize {
         let log = fs::read_to_string(self.folder.path().join(format!("{program}.log")));
@@ -188,11 +198,7 @@ fn nobody_waits_any_more_when_the_session_may_not_be_woken() {
 fn bark_hears_that_a_call_is_cancelled() {
     let mut session = Session::new(false);
     session.write(&json!({"call": 7, "tool": "send", "input": {}}));
-    session.write(&json!({"cancel": 7}));
-    let params = json!({"requestId": 7});
-    let method = "notifications/cancelled";
-    let cancel = json!({"jsonrpc": "2.0", "method": method, "params": params});
-    session.until("bark", &cancel.to_string(), 1);
+    session.cancels(7);
 }
 
 /// The node takes the word for a session only from a program below it, so one is started to ask, and it may fail in any way. The
@@ -200,15 +206,15 @@ fn bark_hears_that_a_call_is_cancelled() {
 #[test]
 fn a_prompt_gets_an_answer_whatever_becomes_of_the_program_that_asks() {
     let mut session = Session::new(false);
-    let nothing = |prompt: u64| json!({"prompt": prompt});
-    let said = |prompt: u64| json!({"prompt": prompt, "line": "bark: 1 unread"});
+    let nothing = |prompt: u64| json!({"answer": prompt});
+    let said = |prompt: u64| json!({"answer": prompt, "text": "bark: 1 unread"});
     for (prompt, (does, answer)) in (1..).zip([
         ("echo 'bark: 1 unread'", said as fn(u64) -> Value),
         ("", nothing),
         ("echo; echo", nothing),
         ("echo 'bark: 1 unread'; exit 1", nothing),
         (r"printf '\377\n'", nothing),
-        ("exec sleep 60", nothing),
+        ("exec sleep 10", nothing),
         ("echo 'bark: 1 unread'", said),
     ]) {
         fs::write(session.folder.path().join("waits.unread"), does).unwrap();
@@ -225,13 +231,9 @@ fn a_prompt_gets_an_answer_whatever_becomes_of_the_program_that_asks() {
 #[test]
 fn a_call_goes_on_while_a_prompt_waits_for_its_answer() {
     let mut session = Session::new(false);
-    fs::write(session.folder.path().join("waits.unread"), "exec sleep 60").unwrap();
+    fs::write(session.folder.path().join("waits.unread"), "exec sleep 10").unwrap();
     session.write(&json!({"prompt": 1}));
     session.until("waits", "asks", 1);
-    session.write(&json!({"cancel": 7}));
-    let params = json!({"requestId": 7});
-    let method = "notifications/cancelled";
-    let cancel = json!({"jsonrpc": "2.0", "method": method, "params": params});
-    session.until("bark", &cancel.to_string(), 1);
+    session.cancels(7);
     assert_eq!(session.lines.try_recv().ok(), None);
 }

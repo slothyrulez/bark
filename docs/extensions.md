@@ -331,7 +331,7 @@ a session that it will not wake: then others hear at once that nothing wakes it,
 | `{"cancel":7}` | The session does not want that any more. No answer comes then, or one that is too late |
 | `{"wait":true}` | The session is idle and may be woken. `false`: not now, for whatever reason |
 | `{"wait":false,"turn":true}` | A turn has begun that bark did not start |
-| `{"prompt":7}` | The user has sent a prompt: what is there to say before it? The numbers are the plugin's, each once |
+| `{"prompt":7}` | The user has sent a prompt: what is there to say before it? The numbers are those of the calls |
 | `{"told":3}` | The session has line 3. Only then the mail counts as told |
 | `{"told":3,"failed":true}` | The session could not be given that line |
 
@@ -339,7 +339,7 @@ a session that it will not wake: then others hear at once that nothing wakes it,
 |---|---|
 | `{"answer":7,"text":"…"}` | What the tool said, with `"failed":true` if bark refused. Pass it on unchanged: `inbox` says in it who wrote the texts |
 | `{"mail":3,"line":"…"}` | There is mail: start a turn with this line. Nothing waits then until the next `{"wait":true}` |
-| `{"prompt":7,"line":"…"}` | What the session is to hear before that prompt, without a turn of its own. No `line` when there is nothing to say. This always comes, after 5 seconds at the latest |
+| `{"answer":7,"text":"…"}` | To a `prompt`: what the session is to hear before that, without a turn of its own. No `text` when there is nothing to say. This comes after 5 seconds at the latest |
 | `{"off":true}` | Its user has turned waking off. Nothing waits until the next `{"wait":true}` after a `false` |
 
 - **Mail that crosses with `{"wait":false}` needs no answer.** The next wait gets it again.

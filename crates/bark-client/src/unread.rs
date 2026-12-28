@@ -8,28 +8,32 @@ use std::time::Duration;
 
 use tokio::time::timeout;
 
-use crate::{Client, ClientError, Folders, Reply, Request, unexpected};
+use crate::{Client, ClientError, Folders, Reply, Request, Unread, unexpected};
 
 /// For the node. What waits is there at the next prompt too.
 pub(crate) const ANSWERS: Duration = Duration::from_secs(4);
 
 /// Prints one line, or nothing when nothing waits. `session` is the process of the session, which must have started this one.
+/// `line` has to say all that the node says only once: that a session `went_on` or `went_to` another mailbox.
 #[tokio::main(flavor = "current_thread")]
-pub async fn says_unread(session: i32) -> Result<ExitCode, Box<dyn Error>> {
+pub async fn says_unread(
+    session: i32,
+    line: fn(&Unread) -> Option<String>,
+) -> Result<ExitCode, Box<dyn Error>> {
     let folders = Folders::locate(|name| std::env::var_os(name))?;
     let asked = async {
         let mut node = Client::connect(&folders).await?;
         node.ask(&Request::Unread { session }).await
     };
-    let line = match timeout(ANSWERS, asked).await {
-        Ok(Ok(Reply::Unread(unread))) => unread.as_typed(),
+    let said = match timeout(ANSWERS, asked).await {
+        Ok(Ok(Reply::Unread(unread))) => line(&unread),
         // The computer is busy, or the node starts again.
         Err(_) | Ok(Err(ClientError::NotRunning)) => None,
         Ok(Ok(other)) => return Err(unexpected(other).into()),
         Ok(Err(error)) => return Err(error.into()),
     };
-    if let Some(line) = line {
-        writeln!(io::stdout(), "{line}")?;
+    if let Some(said) = said {
+        writeln!(io::stdout(), "{said}")?;
     }
     Ok(ExitCode::SUCCESS)
 }

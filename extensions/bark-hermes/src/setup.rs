@@ -52,6 +52,7 @@ const HERMES: Agent = Agent {
     name: "Hermes",
     word: "hermes",
     session: "session of Hermes",
+    hears_at_prompts: false,
 };
 
 /// What it says when it is done and how it ends then, or why it is not done.

@@ -45,8 +45,8 @@ if (args[2] === "tools") {
     if (got.wait === false && has("late")) say({ mail: ++mails, line: "bark: too late" });
     if (got.prompt && has("dumb")) process.exit(1);
     if (got.prompt && !has("mute")) {
-      const line = has("odd") ? { text: 7 } : has("unread") ? readFileSync(LOG + ".unread", "utf8") : undefined;
-      setTimeout(() => say({ prompt: got.prompt, line }), has("slow") ? 300 : 0);
+      const text = has("odd") ? { text: 7 } : has("unread") ? readFileSync(LOG + ".unread", "utf8") : undefined;
+      setTimeout(() => say({ answer: got.prompt, text }), has("slow") ? 300 : 0);
     }
     if (got.tool === "who") say({ new: "a line of a later bark" });
     if (got.tool === "who") say({ answer: got.call, text: "you are " + id });
@@ -85,6 +85,19 @@ const KINDS = {
   taken: (it) => it.told && !it.failed,
   refused: (it) => it.told && it.failed,
   prompt: (it) => it.prompt,
+};
+
+/** Windows and sessions stay as long as the test. */
+export const OPEN = { GONE: 60_000, KEPT: 60_000 };
+
+/** `ses_a` in a window, with its process. */
+export const shown = async (opencode, more) => {
+  opencode.session("ses_a", "web", more);
+  const web = await opencode.serve();
+  await web.ready();
+  await web.shows("w1", "ses_a", ["ses_a"]);
+  await until("started", () => opencode.started().length);
+  return web;
 };
 
 let number = 0;

@@ -1,25 +1,14 @@
 // What bark says before a prompt of the user in OpenCode, and that it never keeps one back. Run with `node --test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pause, until, within } from "./opencode.mjs";
+import { OPEN, shown, until, within } from "./opencode.mjs";
 
 const { deepEqual, equal, ok } = assert;
-const later = () => pause(120);
 
 const LINE = "bark: 1 unread";
 const TYPED = { sessionID: "ses_a", typed: "go on" };
 // Without `resume: false` OpenCode would start a turn with it.
 const SAID = { sessionID: "ses_a", text: LINE, description: "bark: mail", resume: false };
-const OPEN = { GONE: 60_000, KEPT: 60_000 };
-
-const shown = async (opencode) => {
-  opencode.session("ses_a");
-  const web = await opencode.serve();
-  await web.ready();
-  await web.shows("w1", "ses_a", ["ses_a"]);
-  await until("waits", () => opencode.got("wait").length);
-  return web;
-};
 
 test("what bark has to say stands before the prompt, and starts no turn", within(async (opencode) => {
   const web = await shown(opencode);
@@ -101,12 +90,13 @@ for (const [what, goesWrong] of Object.entries(WRONG)) {
   test(`the prompt goes when ${what}`, within(async (opencode) => {
     const web = await shown(opencode);
     opencode.unread(LINE);
+    // Before that `look` asks for the session too.
+    await until("waits", () => opencode.got("wait").length);
     goesWrong(opencode);
     const begun = Date.now();
     await web.prompts("ses_a", "go on");
     ok(Date.now() - begun < 3_000);
     deepEqual(opencode.told.filter((it) => it.typed), [TYPED]);
-    opencode.finds = () => {};
   }, { ...OPEN, PROMPT: 150 }));
 }
 
@@ -127,5 +117,4 @@ test("an OpenCode without the hook has all the rest", within(async (opencode) =>
   deepEqual(await web.call("who", "ses_a"), { content: "you are ses_a" });
   opencode.mail("bark: 1 new");
   await until("woken", () => opencode.told.length);
-  await later();
 }, OPEN));

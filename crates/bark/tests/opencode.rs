@@ -161,8 +161,8 @@ impl Session {
         self.calls += 1;
         self.write(&json!({"prompt": self.calls}));
         let line = self.line();
-        assert_eq!(line["prompt"], self.calls, "{line}");
-        line.get("line").map(|it| it.as_str().unwrap().into())
+        assert_eq!(line["answer"], self.calls, "{line}");
+        line.get("text").map(|it| it.as_str().unwrap().into())
     }
 
     /// One that bark did not start.

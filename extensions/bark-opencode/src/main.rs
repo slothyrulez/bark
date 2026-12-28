@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use bark_client::session;
 use bark_client::setup::{Change, named_or_beside};
-use bark_client::{EXTENSION, News, WAKE_OFF, Waits, says_unread, waits};
+use bark_client::{EXTENSION, News, Unread, WAKE_OFF, Waits, says_unread, waits};
 use clap::{Parser, Subcommand};
 
 /// The part of bark that belongs to OpenCode.
@@ -147,7 +147,7 @@ fn main() -> ExitCode {
             conversation,
             gave_up,
         } => wait(bark.as_deref(), session, conversation, gave_up),
-        Command::Unread { session } => says_unread(session),
+        Command::Unread { session } => says_unread(session, Unread::as_typed),
         Command::Wake { .. } if session::is_never_woken() => Ok(WAKE_OFF.into()),
         Command::Wake { ask: _ } => setup::switch().map_err(Into::into).and_then(|switch| {
             switch.wakes_elsewhere(

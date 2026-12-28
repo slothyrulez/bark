@@ -159,9 +159,9 @@ pub async fn session_with(
                 }
             }
             Some(Ok((prompt, line))) = prompts.join_next() => {
-                let mut answer = json!({"prompt": prompt});
+                let mut answer = json!({"answer": prompt});
                 if let Some(line) = line {
-                    answer["line"] = line.into();
+                    answer["text"] = line.into();
                 }
                 say(&answer)?;
             }

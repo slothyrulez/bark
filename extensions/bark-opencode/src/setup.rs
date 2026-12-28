@@ -62,6 +62,7 @@ const OPENCODE: Agent = Agent {
     name: "OpenCode",
     word: "opencode",
     session: "session of OpenCode",
+    hears_at_prompts: true,
 };
 
 /// What it says when it is done and how it ends then, or why it is not done.

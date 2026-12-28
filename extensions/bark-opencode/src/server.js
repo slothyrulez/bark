@@ -124,8 +124,6 @@ export default {
     const fail = (its, words) => {
       for (const { failed } of its.calls.values()) failed(new Error(words));
       its.calls.clear();
-      for (const done of its.prompts.values()) done();
-      its.prompts.clear();
     };
 
     const end = (its) => {
@@ -169,10 +167,6 @@ export default {
     const reads = (its, said) => {
       if (said?.mail && isText(said.line)) return void tell(its, said.mail, said.line);
       if (said?.off) return void (its.isOff = true);
-      if (said?.prompt) {
-        its.prompts.get(said.prompt)?.(said.line);
-        return void its.prompts.delete(said.prompt);
-      }
       const call = its.calls.get(said?.answer);
       its.calls.delete(said?.answer);
       if (said?.failed) call?.failed(new Error(said.text));
@@ -218,7 +212,7 @@ export default {
       const now = await ctx.session.get({ sessionID: id });
       // Another call may have been faster.
       if (!sessions.has(id)) {
-        sessions.set(id, { id, calls: new Map(), prompts: new Map(), last: 0, isBusy: isBusy(now), used: Date.now(), told: 0 });
+        sessions.set(id, { id, calls: new Map(), last: 0, isBusy: isBusy(now), used: Date.now(), told: 0 });
       }
       return sessions.get(id);
     };
@@ -277,12 +271,12 @@ export default {
     const saysUnread = async (id) => {
       const its = sessions.get(id);
       if (!its?.child || !(await mayRead(its).catch(() => true)) || !its.child) return;
-      const line = await new Promise((done) => {
+      const { content } = await new Promise((done, failed) => {
         const number = ++its.last;
-        its.prompts.set(number, done);
+        its.calls.set(number, { done, failed });
         write(its, { prompt: number });
       });
-      if (isText(line)) await ctx.session.synthetic({ sessionID: id, text: line, description: "bark: mail", resume: false });
+      if (isText(content)) await ctx.session.synthetic({ sessionID: id, text: content, description: "bark: mail", resume: false });
     };
 
     // OpenCode sends the prompt when this ends, and never when it throws. A line that comes later is still given to the session:
