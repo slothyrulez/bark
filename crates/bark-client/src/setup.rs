@@ -367,10 +367,18 @@ impl Before {
         tries(copy)
     }
 
-    /// The change is done.
+    /// The change is done. The copy gets its name now, but never in the place of a file that has it by then: that one is
+    /// older.
     pub fn stays(mut self) {
-        if let Some(new) = self.new.take() {
-            // If that fails, all of it still lies there, under a name that begins with the right one.
+        let Some(new) = self.new.take() else {
+            return;
+        };
+        // A second name for the same file never goes over anything. Some file systems have none, and a link to nothing may
+        // be in the way.
+        if fs::hard_link(&new, &self.copy).is_ok() || self.copy.exists() {
+            let _ = fs::remove_file(new);
+        } else {
+            // If that fails too, all of it still lies there, under a name that begins with the right one.
             let _ = fs::rename(new, &self.copy);
         }
     }

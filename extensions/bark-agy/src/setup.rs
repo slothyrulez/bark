@@ -79,7 +79,7 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
             None => beside(&own)?,
         };
         let handler = Handler::here(&own)?;
-        let plan = Plan::of(&files, &bark, &handler).map_err(|why| format!("{why}{NOTHING}"))?;
+        let plan = Plan::of(&files, &bark, &handler).map_err(Unread::refusal)?;
         Ok(match change {
             Change::Write => plan.carry_out().map(|said| (said, 0)),
             // Antigravity itself adds the server, so that needs an `agy`. Only when it shows: asked to change
@@ -140,7 +140,7 @@ pub fn state(bark: Option<&Path>) -> String {
             }
         }
     };
-    let hook = match read(&files.hooks, STATE_READS).map(|all| Hook::of(&all)) {
+    let hook = match hooks(&files.hooks, STATE_READS).map(|all| Hook::of(&all)) {
         Err(why) if why.too_long => too_long.to_owned(),
         Err(_) => "not understood".to_owned(),
         Ok(Hook::Missing) => "missing".to_owned(),
@@ -181,7 +181,6 @@ fn agent() -> String {
 }
 
 fn remove(files: &Files) -> Result<(String, u8), String> {
-    let nothing = |why| format!("{why}{NOTHING}");
     let has_agy = found().is_some();
     // Both are read before anything changes.
     let server = Server::read(&files.servers, None, LONGEST);
@@ -192,9 +191,9 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     };
     let server = match server {
         Err(_) if too_long.is_some() => Server::Missing,
-        server => server.map_err(nothing)?,
+        server => server.map_err(Unread::refusal)?,
     };
-    let hook = Hook::of(&read(&files.hooks, LONGEST).map_err(nothing)?);
+    let hook = Hook::of(&hooks(&files.hooks, LONGEST).map_err(Unread::refusal)?);
     // Only what is bark's goes. What somebody else has under its name stays, and it is said.
     let mut stays = String::new();
     // What a bark has more than bark writes. Somebody set that, and it goes with the entry. The keys, never what
@@ -305,11 +304,11 @@ fn by_hand(servers: &Path, why: &str, has_agy: bool) -> String {
 /// What to say of `--remove` when it stops after `agy`, from what is in the two files now. `had` is what is to
 /// say about the server that was there: the next run may not find it any more.
 fn removed(files: &Files, ran: &Ran, had: Option<&str>) -> String {
-    let hooks = shown::path(&files.hooks);
+    let named = shown::path(&files.hooks);
     let had = had.map(|had| format!(". {had}")).unwrap_or_default();
-    let hook = read(&files.hooks, LONGEST).map(|all| Hook::of(&all));
+    let hook = hooks(&files.hooks, LONGEST).map(|all| Hook::of(&all));
     let is_in = |lead: &str| match hook {
-        Ok(Hook::Own { .. }) => format!("{lead} in {hooks}"),
+        Ok(Hook::Own { .. }) => format!("{lead} in {named}"),
         _ => String::new(),
     };
     let stays = match &hook {
@@ -550,9 +549,9 @@ impl HookStep {
     }
 
     /// The error is what it could not read.
-    fn of(hooks: &Path, handler: &Handler) -> Result<Self, Unread> {
-        Ok(match Hook::of(&read(hooks, LONGEST)?) {
-            Hook::Foreign(why) => Self::Blocked(not_written(hooks, why)),
+    fn of(file: &Path, handler: &Handler) -> Result<Self, Unread> {
+        Ok(match Hook::of(&hooks(file, LONGEST)?) {
+            Hook::Foreign(why) => Self::Blocked(not_written(file, why)),
             Hook::Missing => Self::Write {
                 replaces: None,
                 off: false,
@@ -886,7 +885,13 @@ enum Server {
 impl Server {
     /// `bark` is the one that shall be there. The error is what is the matter with the file.
     fn read(file: &Path, bark: Option<&str>, most: u64) -> Result<Self, Unread> {
-        let server = Self::of(&read(file, most)?, bark);
+        let text = read(file, most)?.unwrap_or_default();
+        // `agy mcp` 1.6.4 takes an empty one for one without servers, and writes into it.
+        let all = match is_empty(&text) {
+            true => Object::new(),
+            false => understood(file, &text)?,
+        };
+        let server = Self::of(&all, bark);
         server.ok_or_else(|| {
             let file = shown::path(file);
             format!("{file} has an `mcpServers` that is not an object").into()
@@ -1159,12 +1164,31 @@ struct Unread {
     why: String,
     /// Then nobody looked at what is in it.
     too_long: bool,
+    /// What helps, where that is known.
+    then: Option<&'static str>,
+}
+
+impl Unread {
+    /// Before the first change.
+    fn refusal(self) -> String {
+        match self.then {
+            Some(then) => Blocker {
+                what: self.why,
+                then: then.into(),
+            }
+            .refusal(),
+            None => self.why + NOTHING,
+        }
+    }
 }
 
 impl From<String> for Unread {
     fn from(why: String) -> Self {
-        let too_long = false;
-        Self { why, too_long }
+        Self {
+            why,
+            too_long: false,
+            then: None,
+        }
     }
 }
 
@@ -1180,36 +1204,49 @@ impl fmt::Display for Unread {
     }
 }
 
-/// What a file of Antigravity holds, if it is at most so long. One that is not there holds nothing, and neither
-/// does an empty one: Antigravity takes it so.
-fn read(file: &Path, most: u64) -> Result<Object, Unread> {
+/// The text of a file of Antigravity, if it is at most so long, or `None` where there is no file.
+fn read(file: &Path, most: u64) -> Result<Option<Vec<u8>>, Unread> {
     let named = shown::path(file);
-    let text = match read_file(file, most) {
-        Ok(text) => text.unwrap_or_default(),
-        Err(NotRead::TooLong) => {
-            return Err(Unread {
-                why: format!("{named} is too long for a file of Antigravity"),
-                too_long: true,
-            });
-        }
-        Err(NotRead::NotAFile) => return Err(format!("{named} is not a file").into()),
+    read_file(file, most).map_err(|error| match error {
+        NotRead::TooLong => Unread {
+            why: format!("{named} is too long for a file of Antigravity"),
+            too_long: true,
+            then: None,
+        },
+        NotRead::NotAFile => format!("{named} is not a file").into(),
         // Of a file that is not there it says so in another way. So this is a link.
-        Err(NotRead::Failed(error)) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(format!("{named} is a link to nothing").into());
+        NotRead::Failed(error) if error.kind() == io::ErrorKind::NotFound => {
+            format!("{named} is a link to nothing").into()
         }
-        Err(NotRead::Failed(error)) => {
-            return Err(format!("{named} cannot be read: {error}").into());
-        }
-    };
-    understood(file, &text)
+        NotRead::Failed(error) => format!("{named} cannot be read: {error}").into(),
+    })
 }
 
-/// The same for what the file was read to hold.
+fn is_empty(text: &[u8]) -> bool {
+    text.iter().all(u8::is_ascii_whitespace)
+}
+
+/// What the file of the hooks holds. One that is not there holds nothing.
+fn hooks(file: &Path, most: u64) -> Result<Object, Unread> {
+    hooks_in(file, read(file, most)?.as_deref())
+}
+
+/// The same for what it was read to hold. Antigravity was never seen to write an empty one, so somebody may be in the
+/// middle of saving theirs.
+fn hooks_in(file: &Path, text: Option<&[u8]>) -> Result<Object, Unread> {
+    match text {
+        None => Ok(Object::new()),
+        Some(text) if is_empty(text) => Err(Unread {
+            why: format!("{} is empty", shown::path(file)),
+            too_long: false,
+            then: Some("write `{}` into it or delete it, and then run this again"),
+        }),
+        Some(text) => understood(file, text),
+    }
+}
+
 fn understood(file: &Path, text: &[u8]) -> Result<Object, Unread> {
     let named = shown::path(file);
-    if text.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Object::new());
-    }
     // Only the place: what serde says about a wrong value repeats that value.
     serde_json::from_slice(text).map_err(|error| {
         let line = error.line();
@@ -1224,7 +1261,7 @@ fn rewrite(file: &Path, handler: Option<&Handler>, again: &str) -> Result<(), Bl
     let place = place(file);
     let mut refused = None;
     let kept = change(&place, LONGEST, |was| {
-        let all = understood(file, was.unwrap_or_default()).map_err(|why| why.why)?;
+        let all = hooks_in(file, was)?;
         let all = rewritten(all, file, handler).map_err(|blocker| {
             let what = blocker.what.clone();
             refused = Some(blocker);
@@ -1285,7 +1322,7 @@ fn rewritten(
 /// added the server by the time the hook is written, so this is asked before.
 fn can_rewrite(file: &Path, handler: Option<&Handler>) -> Result<(), Blocker> {
     // Read and judged a moment ago. If that has changed, it is not to be written either.
-    let all = read(file, LONGEST).map_err(|why| Blocker {
+    let all = hooks(file, LONGEST).map_err(|why| Blocker {
         what: why.into(),
         then: "run this again".into(),
     })?;
