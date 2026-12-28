@@ -6,6 +6,7 @@ mod server;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
 
 use bark_testkit::network::own_address;
@@ -88,20 +89,23 @@ fn invite(place: &Place, label: &str) -> Invite {
     Invite { code, child, says }
 }
 
+/// What is in each file there. The folders are for files of messages.
+fn files(folder: &Path) -> impl Iterator<Item = Vec<u8>> {
+    let all = fs::read_dir(folder).unwrap().map(|it| it.unwrap().path());
+    all.filter(|it| !it.is_dir())
+        .map(|it| fs::read(it).unwrap())
+}
+
 /// All that it wrote, except what the program itself stores under a key.
 fn holds(place: &Place, what: &str) -> bool {
     let folders = [&place.folders.config, &place.folders.data];
-    let files = folders.iter().flat_map(|it| fs::read_dir(it).unwrap());
-    let mut files = files.map(|file| fs::read(file.unwrap().path()).unwrap());
+    let mut files = folders.into_iter().flat_map(|it| files(it));
     files.any(|bytes| bytes.windows(what.len()).any(|it| it == what.as_bytes()))
 }
 
 /// Neither what the commands say nor any file beside the keys, such as the log, holds a key.
 fn keys_stay_apart(place: &Place) {
-    let mut told: Vec<Vec<u8>> = fs::read_dir(&place.folders.data)
-        .unwrap()
-        .map(|file| fs::read(file.unwrap().path()).unwrap())
-        .collect();
+    let mut told: Vec<_> = files(&place.folders.data).collect();
     assert!(told.len() >= 2, "the database is there");
     told.extend([["status"], ["peers"], ["log"]].map(|args| works(place, &args).into_bytes()));
     for name in ["store.key", "signing.key", "link.key"] {

@@ -361,13 +361,19 @@ async fn repair(received: &Received, own: &MachineKey, store: &Store) -> Result<
         tell(Err(why));
         Vec::new()
     });
+    let arrived = received.arrived().unwrap_or_else(|why| {
+        tell(Err(why));
+        Vec::new()
+    });
     for half in halves.iter().filter(|half| half.from == *own) {
         let id = &half.id;
         tell(match store.kept(own, own, *id).await? {
             Kept::No => dropped(received, own, id),
             Kept::Ended => received.settled(own, id),
+            // They were whole when they were put there.
+            Kept::Waits(_) if arrived.contains(id) => received.settled(own, id),
             Kept::Waits(files) => {
-                // They are there, unless the power was lost. Whatever comes of it, the message is there.
+                // The power was lost before the disk had that. Whatever comes of it, the message is there.
                 tell(put_back(received, own, id, &files));
                 received.settled(own, id)
             }
