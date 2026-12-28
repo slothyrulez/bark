@@ -1198,8 +1198,17 @@ fn a_folder_that_no_rule_can_name_gets_none_and_it_says_why() {
     for (name, what) in [
         ("a?b", "a `?` in it"),
         (r"a\b", r"a `\` in it"),
-        ("a /b", "a name in it that ends with a dot or a space"),
-        ("a.", "a name in it that ends with a dot or a space"),
+        ("a /b", "a name in it that ends with a dot or white space"),
+        ("a.", "a name in it that ends with a dot or white space"),
+        ("a\t/b", "a name in it that ends with a dot or white space"),
+        (
+            "a\u{a0}/b",
+            "a name in it that ends with a dot or white space",
+        ),
+        (
+            "a\u{feff}/b",
+            "a name in it that ends with a dot or white space",
+        ),
         ("a~1", "a `~` before a digit in it"),
     ] {
         let user = User::new();

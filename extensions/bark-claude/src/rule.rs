@@ -18,12 +18,14 @@ pub static FORM: Form = Form {
 fn cannot(path: &str) -> Option<&'static str> {
     let is_short =
         |(at, _): (usize, &str)| path[at + 1..].starts_with(|next: char| next.is_ascii_digit());
+    // What JavaScript takes for white space.
+    let ends_oddly = |last: char| last == '.' || last == '\u{feff}' || last.is_whitespace();
     if path.contains('?') {
         Some("a `?` in it")
     } else if path.contains('\\') {
         Some("a `\\` in it")
-    } else if path.split('/').any(|name| name.ends_with(['.', ' '])) {
-        Some("a name in it that ends with a dot or a space")
+    } else if path.split('/').any(|name| name.ends_with(ends_oddly)) {
+        Some("a name in it that ends with a dot or white space")
     } else if path.match_indices('~').any(is_short) {
         Some("a `~` before a digit in it")
     } else {
