@@ -25,7 +25,7 @@ enum Event {
         id: u32,
         is_in: bool,
     },
-    /// The other side asks over `id` for the first time.
+    /// The other side asks over `id`.
     Asked {
         id: u32,
     },
@@ -190,7 +190,10 @@ impl World {
                     let old = side.held.replace(new);
                     self.close(own, old);
                     self.at(self.now + self.files, own, Event::Whole { id });
-                    self.tell(other, Event::Asked { id });
+                    for part in 0..10 {
+                        let at = self.now + self.files * part / 10 + 1 + self.roll(self.slowest);
+                        self.at(at, other, Event::Asked { id });
+                    }
                 } else {
                     self.close(own, Some(new));
                 }
@@ -313,6 +316,9 @@ fn one_transfer_runs_at_a_time_and_nothing_disturbs_it() {
         world.run_to_the_end(15 * MINUTE);
         assert!(!world.were_two, "{seed}: both fetched at once");
         assert_eq!(world.broken, 0, "{seed}");
+        // One for each that it fetches, one for each that it gives, and some that cross.
+        let dials = world.sides.each_ref().map(|it| it.dials);
+        assert!(dials.iter().all(|it| *it < 20), "{seed}: {dials:?}");
     }
 }
 

@@ -466,7 +466,7 @@ impl Turn {
     }
 }
 
-/// A dial for files that is under way. It has failed if this is dropped.
+/// A dial for files that is under way. It is given up if this is dropped.
 #[derive(Debug)]
 struct Dial(Turn);
 
@@ -493,7 +493,7 @@ impl Dial {
     /// `None` if a dial of the other machine that crossed it stays. Then the connection is closed, by
     /// dropping it.
     fn ended(self, dialled: Result<Streams, LinkError>) -> Result<Option<Fetching>, LinkError> {
-        let streams = dialled.inspect_err(|why| self.fail(why))?;
+        let streams = dialled.inspect_err(|why| self.ends(Some(why)))?;
         let Turn {
             lines,
             peer,
@@ -508,10 +508,15 @@ impl Dial {
         Ok(turn.map(|turn| Fetching::new(streams, turn)))
     }
 
-    fn fail(&self, why: &LinkError) {
+    /// `why` it failed. `None` if nobody waits for it any more.
+    fn ends(&self, why: Option<&LinkError>) {
         self.0.tell(|files| {
-            if files.dial.take_if(|dial| *dial == self.0.number).is_some() {
-                files.turns.failed(Instant::now(), why, chance());
+            if files.dial.take_if(|dial| *dial == self.0.number).is_none() {
+                return;
+            }
+            match why {
+                Some(why) => files.turns.failed(Instant::now(), why, chance()),
+                None => files.turns.gives_up(Instant::now()),
             }
         });
     }
@@ -519,7 +524,7 @@ impl Dial {
 
 impl Drop for Dial {
     fn drop(&mut self) {
-        self.fail(&LinkError::Lost);
+        self.ends(None);
     }
 }
 

@@ -23,8 +23,7 @@ pub struct Turns {
     is_dialling: bool,
     /// The other machine's dial was let in while this one dialled.
     has_crossed: bool,
-    /// This machine may dial once while the other fetches.
-    may_knock: bool,
+    knock: Knock,
     /// The other machine was sent away and has not come since.
     owes_turn: bool,
     /// Until then the turn is the other machine's.
@@ -40,6 +39,14 @@ enum Fetches {
     Other,
 }
 
+/// The one dial of this machine while the other fetches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Knock {
+    TooSoon,
+    Due,
+    Heard,
+}
+
 impl Turns {
     /// Between machine `own`, which is this one, and `peer`.
     pub fn new(own: LinkKey, peer: LinkKey, now: Instant) -> Self {
@@ -52,7 +59,7 @@ impl Turns {
             runs: None,
             is_dialling: false,
             has_crossed: false,
-            may_knock: false,
+            knock: Knock::TooSoon,
             owes_turn: false,
             theirs_until: None,
             dial_at: now,
@@ -64,7 +71,7 @@ impl Turns {
     pub fn dial_at(&self) -> Option<Instant> {
         let may_dial = match self.runs {
             None => true,
-            Some(Fetches::Other) => self.may_knock,
+            Some(Fetches::Other) => self.knock == Knock::Due,
             Some(Fetches::This) => false,
         };
         let at = self
@@ -73,7 +80,7 @@ impl Turns {
         (may_dial && !self.is_dialling).then_some(at)
     }
 
-    /// It dials now. `dialled` or `failed` ends that.
+    /// It dials now. `dialled`, `failed` or `gives_up` ends that.
     pub fn dials(&mut self) {
         self.is_dialling = true;
         self.has_crossed = false;
@@ -94,11 +101,17 @@ impl Turns {
         self.is_dialling = false;
         if *why == LinkError::Busy && self.runs.is_some() {
             // The other one knows now, so nothing but the end of the transfer is to wait for.
-            self.may_knock = false;
+            self.knock = Knock::Heard;
             self.dial_at = now;
             return;
         }
         self.wait(now, why, chance);
+        self.gives_up(now);
+    }
+
+    /// Nobody waits for this dial any more. That says nothing about the line, so it is no failure.
+    pub fn gives_up(&mut self, now: Instant) {
+        self.is_dialling = false;
         if self.runs.is_none() {
             self.leave_turn(now);
         }
@@ -119,10 +132,12 @@ impl Turns {
         may_fetch
     }
 
-    /// The other machine asks for the first time over the connection that was let in. So it is not
-    /// waiting for an answer any more, and a dial of this one crosses nothing.
+    /// The other machine asks for something over the connection that was let in. So it is not waiting
+    /// for an answer any more, and a dial of this one crosses nothing.
     pub fn asked(&mut self) {
-        self.may_knock = true;
+        if self.knock == Knock::TooSoon {
+            self.knock = Knock::Due;
+        }
     }
 
     /// The transfer that ran is over. `why` if it broke.
@@ -146,7 +161,7 @@ impl Turns {
 
     fn begin(&mut self, fetches: Fetches) {
         self.runs = Some(fetches);
-        self.may_knock = false;
+        self.knock = Knock::TooSoon;
     }
 
     fn leave_turn(&mut self, now: Instant) {

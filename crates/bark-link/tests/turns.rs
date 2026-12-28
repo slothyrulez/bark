@@ -125,7 +125,8 @@ fn one_that_gives_knocks_once_and_waits_for_the_end() {
         side.give();
         assert_eq!(side.fail(&LinkError::Busy, 1.0), None);
         side.later(LONGEST);
-        assert_eq!(side.wait(), None);
+        side.turns.asked();
+        assert_eq!(side.wait(), None, "also when the other asks again");
         assert_eq!(side.end(None), Some(Duration::ZERO));
         side.fetch();
         side.end(None);
@@ -203,6 +204,21 @@ fn a_crossed_dial_that_fails_leaves_the_turn_to_the_other() {
     assert!(!small.arrives());
     small.turns.failed(small.now, &LinkError::Silent, 1.0);
     assert_eq!(small.wait(), Some(TURN));
+}
+
+#[test]
+fn a_dial_that_is_given_up_makes_nobody_wait() {
+    for mut side in Side::both() {
+        side.dial();
+        side.turns.gives_up(side.now);
+        assert_eq!(side.wait(), Some(Duration::ZERO));
+        assert_eq!(side.fail(&LinkError::Lost, 1.0), Some(SECOND), "no failure");
+    }
+    let mut small = Side::new(true);
+    small.dial();
+    assert!(!small.arrives());
+    small.turns.gives_up(small.now);
+    assert_eq!(small.wait(), Some(TURN), "the turn is still owed");
 }
 
 /// It may fetch from itself or keep a turn for this side, so it is asked again soon, for ever.

@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bark_link::{
     Connection, Event, Fetching, Giving, Keeper, LinkError, LinkSecret, No, PIECE_MAX, Run,
@@ -340,6 +340,25 @@ async fn a_machine_that_restarted_fetches_again() {
     assert_eq!(soon(again.asked()).await, Ok(Some(run(0, 0, 0))));
 }
 
+/// It says nothing about the line, so the next one does not wait longer for it.
+#[tokio::test]
+async fn a_dial_that_is_given_up_is_no_failure() {
+    let hostile = Hostile::new().await;
+    let peer = hostile.endpoint.id().to_string().parse().unwrap();
+    for _ in 0..6 {
+        let begun = Instant::now();
+        let fetch = hostile.keeper.fetch(peer, MessageId::random());
+        tokio::select! {
+            _ = fetch => panic!("nobody lets it in"),
+            dialled = soon(hostile.endpoint.accept()) => drop(dialled.unwrap()),
+        }
+        assert!(
+            begun.elapsed() < Duration::from_millis(400),
+            "it dials at once"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_fetch_that_nobody_waits_for_any_more_holds_nothing_up() {
     let mut two = Two::new().await;
@@ -492,6 +511,26 @@ async fn questions_without_an_end_take_up_nothing() {
     let _ = timeout(Duration::from_secs(2), asking).await;
     assert!(asked < 50_000, "{asked}");
     assert_eq!(soon(giving.asked()).await, Ok(Some(run(0, 0, 0))));
+}
+
+/// While it gives, it dials once to say that it wants something too, however often it is asked.
+#[tokio::test]
+async fn it_knocks_once_for_each_transfer() {
+    let mut hostile = Hostile::new().await;
+    let (_connection, mut ask, _answer, mut giving) = hostile.fetch().await;
+    let peer = hostile.endpoint.id().to_string().parse().unwrap();
+    let _fetch = tokio::spawn(hostile.keeper.fetch(peer, MessageId::random()));
+    let mut knocks = 0;
+    for _ in 0..20 {
+        ask.write_all(&[0; 12]).await.unwrap();
+        soon(giving.asked()).await.unwrap();
+        while let Ok(knock) = timeout(Duration::from_millis(50), hostile.endpoint.accept()).await {
+            let knock = soon(knock.unwrap().into_future()).await.unwrap();
+            knock.close(4_u32.into(), b"");
+            knocks += 1;
+        }
+    }
+    assert_eq!(knocks, 1);
 }
 
 #[tokio::test]
