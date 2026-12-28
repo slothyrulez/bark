@@ -19,6 +19,8 @@ wait.
 - When a wake did not work for now, and the next one not at all, `who` said at once that a message wakes the session. Now bark first
   asks the extension again whether it does. If it says no, bark asks once more a minute later: the agent program may be away for a
   moment, as during an update
+- `bark restart` says to wait first when the old node does not stop in 10 seconds: it may still be writing to a slow disk. Before,
+  the first thing it named was `kill -KILL`
 
 ## 0.3.0 — 2026-12-28
 
