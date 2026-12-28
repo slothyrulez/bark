@@ -1,7 +1,7 @@
 # Extensions
 
 bark passes messages. What it has to know about one agent program, such as Claude Code or Codex, is in a program of its own: an
-extension. `bark-claude`, `bark-codex`, `bark-agy` and `bark-pi` come with bark. This page says what bark expects of one, for whoever
+extension. `bark-claude`, `bark-codex`, `bark-agy`, `bark-pi`, `bark-opencode` and `bark-hermes` come with bark. This page says what bark expects of one, for whoever
 writes another.
 
 ## Where it lies and what it is called
@@ -306,3 +306,56 @@ breaks and codes for the terminal written out, and `path` does that for a path, 
 the extension made itself and shows, such as hooks with the path of bark in them: `serde_json` writes out only a part of what
 a terminal does not show. An error of a parser is not such a text to show: it repeats the value
 that it found, so say the file and the place.
+
+## An agent program with many sessions in one process
+
+Some agent programs have one process for all their sessions, and start each server once for all of them or for each folder. There a
+plugin of bark's in that process can start a program for each session, which stands for the session: `bark-<agent> session`. It starts
+`bark mcp` below itself, so the session has a mailbox of its own, and it waits for mail. `bark-opencode` and `bark-hermes` do it so. In
+bark's repository all of this is in `bark_client`: `session::session`, `session::tools` and `waits`.
+
+The plugin starts it in the folder of the session, with the two variables above, and with pipes for its input and output. When the plugin
+closes the input, or is gone, all of it ends. Each side writes one JSON object in each line, and passes over keys and lines that it does not know.
+
+**The first line of both is `{"version":1}`.** Who reads another version there does nothing and ends. The plugin may add `"wakes":false` for
+a session that it will not wake: then others hear at once that nothing wakes it, until the first `{"wait":true}`. bark's server has it in `BARK_WAKES`.
+
+| The plugin writes | What it means |
+|---|---|
+| `{"call":7,"tool":"inbox","input":{}}` | The session calls this tool of bark. The numbers are the plugin's, each once |
+| `{"cancel":7}` | The session does not want that any more. No answer comes then, or one that is too late |
+| `{"wait":true}` | The session is idle and may be woken. `false`: not now, for whatever reason |
+| `{"wait":false,"turn":true}` | A turn has begun that bark did not start |
+| `{"told":3}` | The session has line 3. Only then the mail counts as told |
+| `{"told":3,"failed":true}` | The session could not be given that line |
+
+| `session` writes | What it means |
+|---|---|
+| `{"answer":7,"text":"…"}` | What the tool said, with `"failed":true` if bark refused. Pass it on unchanged: `inbox` says in it who wrote the texts |
+| `{"mail":3,"line":"…"}` | There is mail: start a turn with this line. Nothing waits then until the next `{"wait":true}` |
+| `{"off":true}` | Its user has turned waking off. Nothing waits until the next `{"wait":true}` after a `false` |
+
+- **Mail that crosses with `{"wait":false}` needs no answer.** The next wait gets it again.
+- **Say `told` before the next `{"wait":true}`,** also when the turn was over sooner. After that it counts for nothing, and the same mail
+  comes again.
+- **After a `failed` the same mail comes again only after a minute, and after the third no more:** each time may have been a turn that
+  somebody pays for. Then nothing wakes the session, and others hear so, until `"turn":true` says that it has a turn that bark did
+  not start. No mail is lost by that, and none counts as told.
+- **`session` starts `bark-<agent> wait`** for that, with `--session PID`, `--conversation ID` and `--gave-up`: `bark_client::waits` does
+  all of it.
+- **Say `{"wait":false,"turn":true}` at the begin of each turn that bark did not start,** also when nothing waits, as in the minute
+  after a `failed`: the count begins anew with it. Leave `turn` out for a turn that came from a line, or may have, and when there is
+  no turn, as when no window shows the session any more. Else the count would begin anew with nobody there, and never end. The plugin
+  for OpenCode cannot tell who began a turn, so it says it of each one that begins while it waits.
+- **`{"wait":true}` straight after a line, without a word about that,** counts as a `failed`.
+- **Start the same session again only when its last process has ended,** also when the agent program has loaded your plugin anew
+  meanwhile: the new copy has to know that. With both alive the second one gets another mailbox, and mail that comes there stays
+  there. It may take some seconds to end, when the node is slow.
+- **Write no half of a character.** `JSON.stringify` writes one as `\ud83d`, bark cannot read such a line, and nobody answers the call.
+  `toWellFormed()` helps.
+- **When `session` ends by itself**, nobody knows whether the calls without an answer were done. Say so to the agent, and start it again,
+  but not at once.
+
+`bark-<agent> tools` prints what the plugin offers before there is a session, in one line, and takes no mailbox:
+`{"version":1,"instructions":"…","tools":[{"name":"…","description":"…","input":{…}}]}`. `input` is a JSON schema. Give the model the
+`instructions` too: they say how to take what other agents write.

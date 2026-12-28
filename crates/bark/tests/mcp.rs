@@ -3117,7 +3117,7 @@ fn agent_at(stub: &Stub) -> (Line, Option<String>, String) {
 }
 
 /// Each agent program names itself in the handshake of MCP. These names were measured, with Claude Code
-/// 2.1.358, Codex 0.180.0, Antigravity and pi 1.11.0. The node hears bark's own word for the program, and nothing
+/// 2.1.358, Codex 0.180.0, Antigravity, pi 1.11.0, OpenCode 2.6.7 and Hermes 1.0.8. The node hears bark's own word for the program, and nothing
 /// for a name that is not exactly one of them.
 #[test]
 fn a_session_says_which_agent_program_it_is_in_the_word_of_bark() {
@@ -3126,6 +3126,10 @@ fn a_session_says_which_agent_program_it_is_in_the_word_of_bark() {
         ("codex-mcp-client", Some("codex")),
         ("antigravity-client", Some("agy")),
         ("pi", Some("pi")),
+        ("opencode", Some("opencode")),
+        ("hermes-agent", Some("hermes")),
+        ("hermes", None),
+        ("OpenCode", None),
         ("Pi", None),
         ("pi ", None),
         ("zebra-client", None),

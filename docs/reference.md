@@ -149,9 +149,9 @@ server, in Antigravity one server and one hook, in pi one file. It changes nothi
   it is, and leaves a program alone that only has such a name. A name that no part has gets the list of the programs with
   such a name that lie next to bark
 
-Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity, pi. bark asks
+Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity, pi, OpenCode, Hermes. bark asks
 each part what it would do, and gives it ten seconds and 16 KiB for the answer. Where bark is in already, that is one line,
-and one more for Codex and for pi: whether bark wakes their sessions. For each other one it shows the plan of its part, under the name of
+and one more for Codex, pi, OpenCode and Hermes: whether bark wakes their sessions. For each other one it shows the plan of its part, under the name of
 the agent program if there is more than one. An agent program that is not on this computer is not spoken of, unless none is:
 then setup says which ones it knows, and ends with 1.
 
@@ -198,6 +198,9 @@ bark wakes an idle Codex session when mail comes for it. Each time is a turn on 
   Once bark was in, the line stays away, also after a plan or a `--write` that failed: an older bark may still be there. It
   comes back in two cases: `bark setup --remove` found neither bark nor the agent program, and you install that program again,
   or you took bark out and a later `--write` failed. Nothing else reads the file, and without it only that line is missing
+- **A setup that is killed while it writes** may leave a file next to the one that it changes, with a number at its end:
+  `settings.json.bark-new.4711`, which you can delete, or `settings.json.before-bark.4711`. That second one is the copy from before
+  bark: keep it if there is none without a number
 
 Claude Code keeps the server, so setup needs `claude` on the `PATH` where the server has to change, and only there. If you
 reach Claude Code in a way that setup does not see, and the server is there, `bark setup --write` still renews the hooks. It
@@ -447,6 +450,7 @@ anything changes:
   too, but for an `mcp_config.json` that is too long: then it takes the hook out, says that a server of bark may still be
   there and how you look and take it out, and ends with 1
 - one of the two files that is a link to nothing. That stops `--remove` too
+- a `hooks.json` that is empty: you may just be saving yours. Write `{}` into it or delete it. That stops `--remove` too
 - a `hooks.json` that would be longer than that when it is written. It writes the file with a line for each part, which
   makes it longer than the same on one line. That stops `--remove` too
 - a folder that you cannot write into, or that is a link to nothing, where one of the two files is to change. Both are
@@ -704,9 +708,11 @@ When there is mail it prints one line: from which sessions, and nothing of a mes
 line, which bark's file says by writing `taken` to its input. Before that it ends when the input closes, so also when pi is killed.
 After it, it waits up to a minute for the node to say that it knows, and no longer than pi runs.
 
-It ends with 0 when the node knows that pi has the line. With 1 it does not: nobody was told, or the word was lost, and the next one
-prints the same mail again. After three such words in a row bark's file starts no more of them, until the user sends a prompt, or
-after `/new` or `/reload`.
+It ends with 0 when the node knows that pi has the line. With 1 there was no mail before it was ended, or no word from the node within
+that minute. The next one prints all mail of which the node does not know that pi has it.
+
+- `--gave-up` is for after three lines in a row without that word. It waits for no mail, and tells the node that nothing wakes the window any
+  more, for as long as that is idle. A prompt of the user begins anew, and so does `/new` or `/reload`
 
 While pi works, none waits for mail. When pi was started with a prompt, one tells the node that it is there, and ends. When bark's
 file has started one and no turn came of it, the next one comes after a minute. `bark-pi --version` says which one this is.
@@ -716,6 +722,253 @@ file has started one and no turn came of it, the next one comes after a minute. 
 Wakes nothing: `bark-pi wait` does. bark asks with `bark-pi wake --ask` whether waking is turned off, with `--bark PATH` naming
 itself; you do not need it. It ends with 3 when waking is off, and with 1 otherwise. `bark-pi --version` says which one this is.
 
+### `bark-opencode setup`
+
+The part for OpenCode is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup opencode`
+starts it alone, with `--write` or `--remove`. It shows what bark needs in OpenCode: a plugin of two files, `server.js` and `tui.js`, in
+`plugins/bark` in OpenCode's folder. OpenCode loads them by itself, in every project, also into a window that is open. It changes
+nothing without an option.
+
+- `bark-opencode setup --write` writes the files. bark then also wakes an idle session that a window shows, each time with a turn on
+  your account, unless you have turned that off
+- `bark-opencode setup --write --no-wake` turns waking off, for every session of the OpenCode that is kept there. It does nothing
+  else, and needs neither OpenCode nor bark. It stays off when setup runs again, also after a `--remove`
+- `bark-opencode setup --write --wake` turns it on again
+- `bark-opencode setup --remove` takes the files out again, and a server `bark` in OpenCode's settings, if that is one of a bark
+- `bark-opencode setup --files` shows the two files whole, as `--write` writes them, and changes nothing
+- `--bark PATH` names the bark that OpenCode shall start, with its full path, if it is not the one next to `bark-opencode`.
+  `--remove` needs no bark
+
+```
+$ bark-opencode setup
+bark needs a plugin in OpenCode. Nothing has changed yet.
+
+It is two files in /home/you/.config/opencode/plugins/bark, which OpenCode loads by itself:
+
+- `server.js` gives each session the tools of bark, and starts a turn when mail comes
+- `tui.js` tells the other one which session a window shows
+
+`bark-opencode setup --files` shows them whole.
+
+bark will then wake an idle session of OpenCode when mail comes for it. Each time is a turn on your account. `bark-opencode setup --write --no-wake` turns that off, now or later, in /home/you/.config/opencode/bark.toml.
+```
+
+**A server `bark` in the settings goes when the plugin comes.** Earlier versions of these pages told you to add one. With it, OpenCode
+starts a second bark for each folder. OpenCode has no command that takes a server out, so bark does that itself, in `opencode.json` and
+`opencode.jsonc`: it cuts out that one entry, leaves every other sign as it is, and keeps the file from before beside it, as
+`opencode.json.before-bark`. A copy that is there already stays, and the new one gets a number. The plan names the file and the copy.
+`--write` writes the plugin first, so there is no moment without bark. `--remove` does not bring the entry back. All sessions in a folder
+had one mailbox with that server, and none of them gets it with the plugin. If mail still waits in one, the plan names it, so that you can
+have it read first. It asks the node for that, if one runs.
+
+It does so with an entry of any bark: its program has the name `bark`, whichever path it has, and `mcp` is its only argument. If that
+is another bark than the one for the plugin, the plan says so. In these cases it changes nothing, says why and ends with 1:
+
+- The file has comments, or a comma after the last value, or names `bark` twice in one place, or is a link. Then take the entry out
+  yourself. Without such an entry these are no fault
+- The server `bark` is not bark's: its program has another name, or gets something else than `mcp`. Give it another name there.
+  `--remove` leaves it alone, names it and ends with 0
+- It is a bark's, but has something that would be lost, such as `environment`. `bark setup opencode --remove` takes such an entry out,
+  and names what it had
+- `opencode.json`, `opencode.jsonc` or `cli.json` is not what OpenCode keeps there: not JSON, no file but a folder or a pipe, or longer
+  than 64 MiB
+- There is a `server.js` or `tui.js` that bark did not write. bark knows its own by the whole text, so one that you have changed is
+  yours, and `--remove` leaves it alone too. Files of bark for a bark in another place are replaced, and setup says so
+- One of the two is a link, and what it leads to would have to change. `--remove` takes the link away and leaves the other file
+- OpenCode is older than 2.0. It does not load such a plugin, and there the server is what works. Also when `opencode --version` names no
+  version: then setup shows the first line that it printed, or says that it does not answer or does not start
+
+If you turned bark off in OpenCode, it stays off: setup says so and ends with 3. That is a server `bark` with `disabled`, or with `enabled`
+in the form from before 2.0. Or it is `plugins` in the settings, when the last entry there that fits is `-bark`, also as `-*`. In `cli.json`
+the name of bark's part is `bark-window`.
+
+Whether bark wakes a session is in `bark.toml` in OpenCode's folder. OpenCode does not read that file. The rules are those for
+[Codex](#bark-codex-setup): bark wakes only with a plain file, not a link, in which `wake` is the only key and is `true`, and without
+the file it wakes nobody. `--write` alone writes it only where there is none. Waking comes last: when it cannot be turned on, setup
+says that bark is in OpenCode, and ends with 1. `--remove` turns waking off first, and leaves a file that says no, for when bark comes
+back.
+
+It goes to the folder that `OPENCODE_CONFIG_DIR` names, or to `opencode` in the one that `XDG_CONFIG_HOME` names, or to
+`~/.config/opencode`. It does not look into the settings of a project.
+
+Without an `opencode`, `setup` ends with 4, unless all is there. `--write` then ends with 1. `--remove` takes everything out all the
+same. The numbers mean the same as for [`bark-codex setup`](#bark-codex-setup). It takes the first `opencode` in a part of the `PATH`
+that is a full path, never one that lies in the folder where you stand, and asks it only for its version. `bark-opencode --version`
+says which one this is.
+
+### `bark-opencode state`
+
+Says which OpenCode is installed, how bark's two files stand in it, whether the settings turn them off or have a server `bark`
+besides, and whether waking is turned on. `bark report` asks for it, with `--bark PATH` naming itself; you do not need it. Without OpenCode it says `agent: not found` and nothing
+more. It does not look at a file of the settings that is longer than 4 MiB, and says so. `bark-opencode --version` says which one this
+is.
+
+```
+$ bark-opencode state
+agent: 2.6.7
+File for the service: starts this bark
+File for the windows: is there
+Server in the settings: none
+Waking: on
+```
+
+### `bark-opencode tools`
+
+Prints which tools bark has, with its instructions, as one line of JSON. bark's plugin in OpenCode asks for it, with `--bark PATH`; you do
+not need it. It takes no mailbox. `bark-opencode --version` says which one this is.
+
+### `bark-opencode session`
+
+Is one session of OpenCode for bark: it has the mailbox, passes on the calls of the tools, and waits for mail. bark's plugin in OpenCode
+starts one for each session, with `--bark PATH` naming the bark that it starts, and speaks with it in [lines](extensions.md); you do not
+need it. It ends when its input closes. `bark-opencode --version` says which one this is.
+
+A session gets another one only when its last one has ended, for example after OpenCode has loaded the plugin again. A call waits up to 20
+seconds for that, and then says that nothing was done. That limit is only for one that is to end: a call to one that hangs otherwise waits
+until somebody cancels it.
+
+### `bark-opencode wait`
+
+Waits for mail for one idle session of OpenCode. `bark-opencode session` starts it; you do not need it. It ends with 3 when waking is
+turned off.
+
+- `--session PID` is the process of `bark-opencode session`, which must have started it
+- `--conversation ID` is the id of the session in OpenCode
+- `--gave-up` is for after three lines in a row of which nobody knows whether the session has them. It waits for no mail, and tells the
+  node that nothing wakes the session any more, until that has had a turn that bark did not start
+- `--bark PATH` names the bark that it starts as the node, if none runs
+
+When there is mail it prints one line, and the mail counts as told once it reads `taken`, as with [`bark-pi wait`](#bark-pi-wait).
+`bark-opencode --version` says which one this is.
+
+### `bark-opencode wake`
+
+Wakes nothing: bark's plugin in OpenCode does. bark asks with `bark-opencode wake --ask` whether waking is turned off, with
+`--bark PATH` naming itself; you do not need it. It ends with 3 when waking is off, or in a session that no window shows, and with 1
+otherwise. `bark-opencode --version` says which one this is.
+
+### `bark-hermes setup`
+
+The part for Hermes is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup hermes` starts it alone,
+with `--write` or `--remove`. It shows what bark needs in Hermes: a plugin of two files, `__init__.py` and `plugin.yaml`, in `plugins/bark` in
+Hermes's folder, and what its settings have to say for that. It changes nothing without an option.
+
+- `bark-hermes setup --write` writes the files, and has Hermes change its settings. bark then also wakes an idle session in
+  `hermes chat --tui` or in an editor, each time with a turn on your account, unless you have turned that off
+- `bark-hermes setup --write --no-wake` turns waking off, for every session of the Hermes that is kept there. It does nothing else, and
+  needs neither Hermes nor bark. It stays off when setup runs again, also after a `--remove`
+- `bark-hermes setup --write --wake` turns it on again
+- `bark-hermes setup --remove` takes the files out again, and a server `bark` in Hermes's settings, if that is one of a bark
+- `bark-hermes setup --files` shows the two files whole, as `--write` writes them, and changes nothing
+- `--bark PATH` names the bark that Hermes shall start, with its full path, if it is not the one next to `bark-hermes`.
+  `--remove` needs no bark
+
+```
+$ bark-hermes setup
+bark needs a plugin in Hermes. Nothing has changed yet.
+
+It is two files in /home/you/.hermes/plugins/bark:
+
+- `__init__.py` gives each session the tools of bark, and starts a turn when mail comes
+- `plugin.yaml` tells Hermes what that is
+
+`bark-hermes setup --files` shows them whole.
+
+Hermes then changes its settings with commands of its own, in /home/you/.hermes/config.yaml:
+
+- `hermes config set plugins.entries.bark.allow_gateway_injection true` lets bark's plugin give Hermes a line, which starts a turn
+- `hermes plugins enable bark` has Hermes load the plugin
+
+bark will then wake an idle session of Hermes when mail comes for it. Each time is a turn on your account. `bark-hermes setup --write --no-wake` turns that off, now or later, in /home/you/.hermes/bark.toml.
+```
+
+**bark itself never writes the settings of Hermes.** Hermes's own commands do, and they keep your comments and all else. Afterwards setup
+looks whether Hermes did what it was asked. **Each of these commands, also those that only look, may first finish an update of Hermes** that is
+under way, over the network. So may setup without an option.
+If that takes longer than bark waits for a plan, ask `bark setup hermes` alone: it has no such limit.
+
+**A server `bark` in the settings goes when the plugin comes.** Earlier versions of these pages told you to add one. With it, each session
+would see two barks. Setup asks Hermes to take it out with `hermes mcp remove bark`, after the plugin is in. What `approvals.tools` says about
+bark's tools holds for the plugin too: they have the same names. All sessions had one mailbox with that server, and none of them gets it
+with the plugin. If mail still waits there, the plan names the mailbox, so that you can have it read first. After `--write` a Hermes that
+still runs may read it until you start it again. Setup asks the node what waits, if one runs. In these cases it changes nothing, says why and ends with 1:
+
+- The server `bark` is not bark's: its program has another name than `bark`, or gets something else than `mcp`. Give it another name there.
+  `--remove` leaves it alone, names it and ends with 0
+- It is a bark's, but has something that would be lost, such as `env`, `trust` or `tools`. Say under `approvals.tools` what you want asked or
+  denied. Then `bark setup hermes --remove` takes the entry out, and names what it had
+- Hermes cannot read its settings, or keeps them in another place than `config.yaml` in its folder
+- There is an `__init__.py` or `plugin.yaml` that bark did not write. bark knows its own by the whole text, so one that you have changed is
+  yours, and `--remove` leaves it alone too. Files of bark for a bark in another place are replaced, and setup says so
+- One of the two is a link, and what it leads to would have to change. `--remove` takes the link away and leaves the other file
+- Hermes is older than 1.0
+
+If you turned bark off in Hermes, it stays off: setup says so and ends with 3. That is `bark` among `plugins.disabled`, or a server `bark` with
+`enabled: false`. If you have set `plugins.entries.bark.allow_gateway_injection` to `false`, bark wakes nobody, and only `--wake` changes that.
+
+Whether bark wakes a session is in `bark.toml` in Hermes's folder. Hermes does not read that file. The rules are those for
+[Codex](#bark-codex-setup): bark wakes only with a plain file, not a link, in which `wake` is the only key and is `true`, and without
+the file it wakes nobody. `--write` alone writes it only where there is none. Waking comes last: when it cannot be turned on, setup
+says that bark is in Hermes, and ends with 1. `--remove` turns waking off first, and leaves a file that says no, for when bark comes back.
+
+It goes to the folder that `HERMES_HOME` names, or to `~/.hermes`. If you have chosen a profile with `hermes profile use`, it goes to the
+folder of that one. Each profile has its own plugin and its own switch. A profile that you name only for one command, as with
+`hermes -p work`, is not the chosen one: name its folder with `HERMES_HOME=~/.hermes/profiles/work bark setup hermes --write`.
+
+Without a `hermes`, `setup` ends with 4, and with `--write` it ends with 1. `--remove` takes out the files all the same, and says if the
+settings still name bark. The numbers mean the same as for [`bark-codex setup`](#bark-codex-setup). It takes the first `hermes` in a part
+of the `PATH` that is a full path, never one that lies in the folder where you stand. `bark-hermes --version` says which one this is.
+
+### `bark-hermes state`
+
+Says which Hermes is installed, how bark's two files stand in it, and whether waking is turned on. `bark report` asks for it, with
+`--bark PATH` naming itself; you do not need it. It does not look into the settings of Hermes: that could start an update. Without Hermes it says
+`agent: not found` and nothing more. `bark-hermes --version` says which one this is.
+
+```
+$ bark-hermes state
+agent: 1.1.2
+File of the plugin: starts this bark
+File about the plugin: is there
+Settings: not looked at
+Waking: on
+```
+
+### `bark-hermes tools`
+
+Prints which tools bark has, with its instructions, as one line of JSON. bark's plugin in Hermes asks for it, with `--bark PATH`; you do
+not need it. It takes no mailbox. `bark-hermes --version` says which one this is.
+
+### `bark-hermes session`
+
+Is one session of Hermes for bark: it has the mailbox, passes on the calls of the tools, and waits for mail. bark's plugin in Hermes
+starts one for each session, with `--bark PATH` naming the bark that it starts, and speaks with it in [lines](extensions.md); you do not
+need it. It ends when its input closes. `bark-hermes --version` says which one this is.
+
+A session gets another one only when its last one has ended, for example after Hermes has loaded the plugin again. If that takes longer than
+30 seconds, the plugin ends the last one. A call takes two minutes at most, and less if you stop it. If bark has not got it by then, it is
+taken back, and the answer says that nothing was done. If bark has got it, bark is told to cancel it, and the answer says that it is not
+certain whether it was done.
+
+### `bark-hermes wait`
+
+Waits for mail for one idle session of Hermes. `bark-hermes session` starts it; you do not need it. It ends with 3 when waking is turned
+off.
+
+- `--session PID` is the process of `bark-hermes session`, which must have started it
+- `--conversation ID` is the id of the session in Hermes
+- `--gave-up` is for after three lines in a row of which nobody knows whether the session has them. It waits for no mail, and tells the
+  node that nothing wakes the session any more, until that has had a turn that bark did not start
+- `--bark PATH` names the bark that it starts as the node, if none runs
+
+When there is mail it prints one line, and the mail counts as told once it reads `taken`, as with [`bark-pi wait`](#bark-pi-wait).
+`bark-hermes --version` says which one this is.
+
+### `bark-hermes wake`
+
+Wakes nothing: bark's plugin in Hermes does. bark asks with `bark-hermes wake --ask` whether waking is turned off, with `--bark PATH`
+naming itself; you do not need it. It ends with 3 when waking is off, or in a session that is never woken, and with 1 otherwise.
+`bark-hermes --version` says which one this is.
 
 ## Tools
 

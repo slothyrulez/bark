@@ -4844,6 +4844,44 @@ async fn one_that_only_says_that_it_runs_is_told_nothing() {
     assert!(matches!(said, Reply::Failed(_)), "{said:?}");
 }
 
+fn gives_up(mut one: Client, session: i32) -> Claim {
+    tokio::spawn(async move { one.ask(&Request::GaveUp { session }).await.unwrap() })
+}
+
+/// What waited like a hook says so of the session that started it, and is told of no mail.
+#[tokio::test]
+async fn one_that_gave_up_says_so_until_another_one_waits() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let itself = std::process::id().cast_signed();
+    // This one runs, but has not started who says so.
+    let said = in_time(gives_up(node.client().await, itself)).await;
+    let why = "the session that it names did not start it";
+    assert_eq!(said.unwrap(), Reply::Failed(why.into()));
+    let _web = node.session("/src/web").await;
+    send(&mut api, "web", "1", None).await;
+    let gave_up = gives_up(node.client().await, session());
+    let until = Instant::now() + DEADLINE;
+    while unwoken(&node).await != [("web".to_owned(), Unwoken::Extension)] {
+        assert!(Instant::now() < until, "nobody hears it");
+    }
+    assert!(!gave_up.is_finished());
+    let (_hook, heard) = holds(&node).await;
+    assert_eq!(heard, mail(&[("api", 1)]));
+    assert_eq!(in_time(gave_up).await.unwrap(), Reply::Noted);
+    assert_eq!(unwoken(&node).await, []);
+}
+
+#[tokio::test]
+async fn one_that_gave_up_before_its_session_has_a_mailbox_hears_so() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let gave_up = Request::GaveUp { session: session() };
+    let said = in_time(node.client().await.ask(&gave_up)).await.unwrap();
+    assert!(matches!(said, Reply::Failed(_)), "{said:?}");
+}
+
 /// It is the word of a server that is there. An older one says nothing, and then the node does not guess.
 #[tokio::test]
 async fn it_holds_as_long_as_the_server_and_its_session_are_there() {

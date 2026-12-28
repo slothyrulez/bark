@@ -129,13 +129,18 @@ impl Tries {
     }
 
     pub fn next(&self, now: Instant) -> Try {
+        self.next_after(now, NOT_YET)
+    }
+
+    /// The same with another time than [`NOT_YET`] between two of them.
+    pub fn next_after(&self, now: Instant, pause: Duration) -> Try {
         let is_owed = match self.mail {
             Mail::Nothing => false,
             Mail::Untold if self.unanswered >= TRIES => return Try::Enough,
             Mail::Untold => true,
             Mail::Told => self.waits_for_a_call() && self.has_called && self.would,
         };
-        match self.last.map(|last| last + NOT_YET) {
+        match self.last.map(|last| last + pause) {
             _ if !is_owed => Try::Nothing,
             Some(at) if at > now => Try::At(at),
             _ => Try::Now,

@@ -1,4 +1,5 @@
-// bark's part in pi: it gives each session bark's server, and tells the server which session it is for. In a window
+// bark's part in pi: it gives each session bark's server, and tells the server which session it is for. It shows the model
+// what the server says about its tools, which pi itself does not. In a window
 // that is idle it also waits for mail, and starts a turn when some comes. `bark-pi setup --write --no-wake` turns
 // that off. `bark setup pi --write` wrote this file, and `bark setup pi --remove` takes it out again. bark knows its
 // file by the whole text, so it leaves one alone that somebody changed.
@@ -20,7 +21,7 @@ const LOOK = 1_000;
 // Before it waits again when no turn came of the last time, so that nothing that is wrong becomes a loop.
 const PAUSE = 60_000;
 // So many lines in a row of which bark has not said that it knows pi has them. The same mail comes with each, and each
-// is a turn that somebody pays for.
+// is a turn that somebody pays for. Then `bark-pi wait` only says to bark that nothing wakes this window any more.
 const MOST = 3;
 // An Enter, as terminals send it, also with Alt or from the number pad.
 const ENTER = /^(\x1b?\r|\n|\x1bOM|\x1b\[(13|57414)[;:\d]*u|\x1b\[27;\d+;13~)$/;
@@ -78,13 +79,14 @@ export default function (pi) {
 
   const wait = () => {
     end();
-    if (ctx?.mode !== "tui" || unsure >= MOST) return;
+    if (ctx?.mode !== "tui") return;
     try {
       // Next to bark, or next to the real file when bark is a link.
       const beside = (bark) => join(dirname(bark), "bark-pi");
       const program = existsSync(beside(BARK)) ? beside(BARK) : beside(realpathSync(BARK));
       const args = ["--bark", BARK, "wait", "--session", String(process.pid)];
       if (id) args.push("--conversation", id);
+      if (unsure >= MOST) args.push("--gave-up");
       const own = spawn(program, args, { stdio: ["pipe", "pipe", "ignore"] });
       waiter = own;
       ran = true;
@@ -94,11 +96,11 @@ export default function (pi) {
       });
       const ended = (code) => {
         // Only when bark knows it. The window may be in a turn by then.
-        const wasUnsure = unsure > 0;
+        const was = unsure;
         if (code === 0) unsure = 0;
         if (own !== waiter) {
-          // A slow node says so late, when bark pauses already or has given up.
-          if (code === 0 && wasUnsure && !waiter && isIdle()) wait();
+          // A slow node says so late, when bark pauses already, or tells it that it gave up.
+          if (code === 0 && (was >= MOST || (was && !waiter)) && isIdle()) wait();
           return;
         }
         if (code === OFF) end();
@@ -122,6 +124,23 @@ export default function (pi) {
     }
   };
 
+  // What bark's server says about its tools. Nothing where the model does not have them.
+  const instructions = () => {
+    try {
+      const active = pi.getActiveTools();
+      const its = pi.getAllTools().find((it) => it.namespace?.name === "mcp__bark" && active.includes(it.name));
+      return its?.namespace.instructions;
+    } catch {
+      // The tools explain themselves well enough.
+    }
+  };
+
+  // A section of the prompt has one text, however often this runs, and goes when nobody gives it any more. pi reads it
+  // when it writes the prompt. Now would be too early: before the first turn, pi waits for bark's server after this.
+  pi.on("before_agent_start", (event) => {
+    const { sections } = event.systemPromptOptions;
+    Object.defineProperty(sections, "bark", { configurable: true, enumerable: true, get: instructions });
+  });
   pi.on("session_start", (_event, now) => {
     ctx = now;
     unsure = 0;
@@ -146,7 +165,10 @@ export default function (pi) {
   pi.on("input", (event, now) => {
     if (now.isIdle()) typed = Date.now();
     // Somebody is there, so bark begins anew. An extension that sends a prompt is nobody.
-    if (event.source === "interactive") unsure = 0;
+    if (event.source !== "interactive") return;
+    // Maybe no turn comes of it, such as when the model has no key.
+    if (unsure >= MOST && now.isIdle()) later();
+    unsure = 0;
   });
   // While it works nobody waits: what comes then is told when the turn has ended.
   pi.on("agent_start", () => {
@@ -156,7 +178,7 @@ export default function (pi) {
     end();
   });
   // If bark does not know yet that pi had the line, it would say the same again.
-  pi.on("agent_settled", () => (unsure ? later() : wait()));
+  pi.on("agent_settled", () => (unsure && unsure < MOST ? later() : wait()));
   pi.on("session_shutdown", () => {
     ctx = undefined;
     unlook?.();

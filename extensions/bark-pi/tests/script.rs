@@ -14,9 +14,12 @@ const PI: &str = r#"
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import load from "./bark.mjs";
 const does = {}, registered = [], sent = [];
+let tools = [], active = [];
 let idle = true, breaks = false;
 load({
   on: (event, it) => { if (does[event]) throw new Error(event); does[event] = it; },
+  getAllTools: () => tools,
+  getActiveTools: () => active,
   registerMcpServer: (name, server) => registered.push([name, server]),
   sendMessage: (message, options) => {
     if (breaks) throw new Error("breaks");
@@ -484,6 +487,41 @@ is("session_shutdown", ctx);
     Pi::with(deaf).runs(does, "");
 }
 
+/// pi shows the model a server's tools, but not what the server says about them.
+#[test]
+fn the_prompt_has_what_the_server_says_about_its_tools() {
+    if !has_node() {
+        return;
+    }
+    let does = r#"
+const begins = () => {
+  const systemPromptOptions = { sections: { other: "stays" } };
+  same(does.before_agent_start({ systemPromptOptions }, session("an-id", "tui")) ?? "nothing", "nothing");
+  return systemPromptOptions;
+};
+// As pi reads it, which is after the last extension had its say.
+const written = (its) => ({ ...its.sections });
+const of = (server, instructions) => ({ name: `mcp__${server}__inbox`, namespace: { name: `mcp__${server}`, instructions } });
+// The server is there only after bark's file was asked, as before the first turn.
+const its = begins();
+same(written(its), { other: "stays" });
+tools = [{ name: "read" }, of("docs", "Of docs."), of("bark", "The rule.")];
+active = ["read", "mcp__docs__inbox"];
+same(written(its), { other: "stays" });
+active.push("mcp__bark__inbox");
+same(written(its), { other: "stays", bark: "The rule." });
+// Again, or from a second copy of the file: still one.
+does.before_agent_start({ systemPromptOptions: its });
+same(written(its), { other: "stays", bark: "The rule." });
+tools = [of("bark")];
+same(written(begins()), { other: "stays" });
+// Whatever is wrong with pi, the turn goes on.
+tools = undefined;
+same(written(begins()), { other: "stays" });
+"#;
+    Pi::new().runs(does, "");
+}
+
 /// Such as a node that ends each time just then. bark then says the same line again, and each is a turn on somebody's
 /// account.
 #[test]
@@ -492,6 +530,7 @@ fn a_word_that_is_lost_each_time_costs_three_turns_and_no_more() {
         return;
     }
     let loses = r#"#!/bin/sh
+case "$*" in *--gave-up*) echo "gave up" >> "$LOG"; while read -r word; do :; done; exit 1 ;; esac
 echo start >> "$LOG"
 echo 'bark: a line'
 while read -r word; do :; done
@@ -514,12 +553,28 @@ const costs = async () => {
   idle = true;
   await is("agent_settled", ctx);
 };
-const is_over = async (source) => {
-  await pause(1_000);
-  if (source) await does.input({ type: "input", source }, ctx);
+// From then on it only says so, whenever the window is idle.
+const gave_up = () => log().filter((it) => it === "gave up").length;
+// With no pause before that: until then, others hear that a message wakes it.
+const set = globalThis.setTimeout;
+const turn_without_pause = async () => {
+  const pauses = [];
+  globalThis.setTimeout = (does, time, ...more) => { pauses.push(time); return set(does, time, ...more); };
   await turn(ctx);
+  globalThis.setTimeout = set;
+  same(pauses, []);
+};
+const is_over = async () => {
+  await until("the word", () => gave_up() === 1);
   await pause(1_000);
-  same([sent.length, log().length], [turns, 2 * turns]);
+  await turn_without_pause();
+  await until("the word again", () => gave_up() === 2);
+  await pause(1_000);
+  // An extension that sends a prompt is nobody.
+  does.input({ type: "input", source: "extension" }, ctx);
+  await turn_without_pause();
+  await until("the word once more", () => gave_up() === 3);
+  same([sent.length, gave_up()], [turns, 3]);
 };
 is("session_start", ctx);
 await costs();
@@ -533,22 +588,29 @@ await costs();
 await costs();
 await costs();
 await is_over();
-// Nor does a prompt of another extension change that.
-await is_over("extension");
-// But with one of the user somebody is there.
-await does.input({ type: "input", source: "interactive" }, ctx);
-await turn(ctx);
+// A prompt of the user begins anew: somebody is there. It costs three more turns and no more.
+does.input({ type: "input", source: "interactive" }, ctx);
+idle = false;
+await is("agent_start", ctx);
+idle = true;
 begun = 0;
+is("agent_settled", ctx);
 await costs();
 await costs();
 await costs();
-await is_over();
-// Another session begins anew.
+await until("the word after that", () => gave_up() === 4);
+await pause(1_000);
+same(sent.length, turns);
+// Also when no turn comes of it. Then it waits after a pause.
+does.input({ type: "input", source: "interactive" }, ctx);
+begun = Date.now();
+await costs();
+// And another session.
 is("session_shutdown", ctx);
 is("session_start", ctx);
-begun = 0;
-await costs();
+await until("a turn", () => sent.length === turns + 1);
 is("session_shutdown", ctx);
+same(gave_up(), 4);
 "#;
     Pi::with(loses).runs(does, "");
 }
@@ -560,6 +622,7 @@ fn a_word_that_bark_hears_late_ends_the_giving_up() {
         return;
     }
     let late = r#"#!/bin/sh
+case "$*" in *--gave-up*) while read -r word; do :; done; exit 1 ;; esac
 echo start >> "$LOG"
 echo 'bark: a line'
 while read -r word; do :; done
@@ -604,6 +667,20 @@ same(count("start"), 7);
 is("session_shutdown", ctx);
 "#;
     Pi::with(late).runs(does, "");
+}
+
+/// A word that comes after the pause would set back the count of the next line too, and that one could come again at once.
+#[test]
+fn nobody_waits_for_the_word_longer_than_the_pause() {
+    let number = |text: &str, before: &str, after: &str| {
+        let (_, rest) = text.split_once(before).expect(before);
+        let (number, _) = rest.split_once(after).expect(after);
+        number.replace('_', "").parse::<u64>().unwrap()
+    };
+    let pause = number(include_str!("../src/bark.js"), "const PAUSE = ", ";");
+    let hears = include_str!("../../../crates/bark-client/src/waiter.rs");
+    let hears = number(hears, "const HEARS: Duration = Duration::from_secs(", ")");
+    assert!(hears * 1_000 <= pause, "{hears} s, {pause} ms");
 }
 
 /// Then it was no turn, and nobody pays for it.

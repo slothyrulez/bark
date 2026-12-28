@@ -144,6 +144,12 @@ pub enum Request {
     Runs {
         session: i32,
     },
+    /// From what waits like a hook: it has woken this session several times and could not make sure that any of it was
+    /// told, so it does not any more. It waits, and holds as long as that, as `NothingWakes` for `Extension`, with the
+    /// same answers. A node that does not know this refuses it.
+    GaveUp {
+        session: i32,
+    },
     /// From a hook too: what Claude Code calls the session, if somebody gave it that name. The mailbox
     /// gets it, unless its own was chosen.
     Titled {

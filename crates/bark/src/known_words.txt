@@ -1,5 +1,6 @@
 a
 aarch
+about
 absolute
 accept
 acknowledged
@@ -172,6 +173,7 @@ has
 have
 held
 here
+hermes
 history
 holds
 hook
@@ -290,6 +292,7 @@ one
 ones
 only
 open
+opencode
 operation
 option
 or
@@ -319,6 +322,7 @@ pi
 pipe
 place
 plain
+plugin
 port
 position
 pragma
@@ -464,6 +468,7 @@ variable
 version
 virtual
 wait
+waiter
 waiting
 waits
 wakes
@@ -478,6 +483,7 @@ while
 who
 whole
 will
+windows
 with
 without
 woken

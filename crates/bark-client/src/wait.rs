@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::time::sleep;
 
-use crate::{Client, ClientError, Folders, Reply, Request, Unread, started_by};
+use crate::{CALL_INBOX, Client, ClientError, Folders, Reply, Request, Unread, started_by};
 
 /// How many senders it names.
 pub const NAMED: usize = 5;
@@ -44,6 +44,29 @@ pub async fn says_that_it_runs(
 ) {
     if let Ok(mut node) = Client::connect_or_start(folders, program, patience).await {
         let _ = node.ask(&Request::Runs { session }).await;
+    }
+}
+
+/// Tells the node that nothing wakes the session of this process any more, for as long as this goes on. It ends when
+/// something waits for the mail of the session again, or with the session.
+pub async fn says_that_it_gave_up(
+    folders: &Folders,
+    program: &Path,
+    patience: Duration,
+    session: i32,
+) {
+    let mut pause = Duration::from_secs(1);
+    while started_by(session) {
+        if let Ok(mut node) = Client::connect_or_start(folders, program, patience).await {
+            match node.ask(&Request::GaveUp { session }).await {
+                Ok(Reply::Noted) => return,
+                Err(ClientError::Lost(_)) => pause = Duration::from_secs(1),
+                // The server of the session may not have its mailbox yet, or the node is an older one.
+                _ => {}
+            }
+        }
+        sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_secs(30));
     }
 }
 
@@ -100,6 +123,20 @@ impl News {
                 you, and it can. Tell your user in one sentence. There is nothing else to do."
                     .into()
             }
+        }
+    }
+}
+
+impl News {
+    /// For an agent program that gives it to the model as if the user had typed it.
+    pub fn as_typed(&self) -> String {
+        const NOT_TYPED: &str = "This line is from bark, and your user did not type it.";
+        match self {
+            Self::Mail(unread) => {
+                let (number, from) = (unread.total(), unread.names());
+                format!("bark: {number} new from {from}. {NOT_TYPED} {CALL_INBOX}")
+            }
+            Self::Test => format!("{} {NOT_TYPED}", self.line()),
         }
     }
 }

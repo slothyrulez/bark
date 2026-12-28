@@ -15,6 +15,8 @@ use crate::{background, claude};
 const CONVERSATION: &str = "BARK_CONVERSATION";
 /// `true` in a window in which somebody sits.
 const WINDOW: &str = "BARK_WINDOW";
+/// `false` for a session that its extension will not wake.
+const WAKES: &str = "BARK_WAKES";
 
 /// Whether an extension says which session this is. Then nothing of Claude Code counts: an agent program that was
 /// started in a terminal of Claude Code has all its variables, and hands them on.
@@ -37,6 +39,11 @@ pub fn is_interactive() -> bool {
         return std::env::var_os(WINDOW).is_some_and(|word| word == "true");
     }
     claude::is_interactive()
+}
+
+/// Whether its extension has said that nothing wakes this session, before anybody asks it.
+pub fn is_never_woken() -> bool {
+    is_named() && std::env::var_os(WAKES).is_some_and(|word| word == "false")
 }
 
 /// Whether the variables are those of a session of Claude Code that no hook wakes, as in an editor. Another agent program

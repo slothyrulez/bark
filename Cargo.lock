@@ -331,6 +331,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bark-hermes"
+version = "0.3.0"
+dependencies = [
+ "bark-client",
+ "bark-testkit",
+ "clap",
+ "rustix 1.1.6",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bark-link"
 version = "0.3.0"
 dependencies = [
@@ -371,6 +383,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bark-opencode"
+version = "0.3.0"
+dependencies = [
+ "bark-client",
+ "bark-testkit",
+ "clap",
+ "rustix 1.1.6",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bark-pi"
 version = "0.3.0"
 dependencies = [
@@ -380,7 +404,6 @@ dependencies = [
  "rustix 1.1.6",
  "serde_json",
  "tempfile",
- "tokio",
 ]
 
 [[package]]

@@ -69,7 +69,7 @@ everywhere for a session that you go on with after another one has taken over it
   first ends, until its agent takes the name with `rename` or you resume the conversation again.
 - Some agent programs never say which conversation it is. There the next session of the same program in that folder gets the
   mailbox and its mail, unless its name was chosen. A chosen name that looks like one of bark's own, such as `web-9` in the
-  folder `web`, does not count as chosen. All programs that bark does not know, such as Hermes and OpenCode, count as one: the
+  folder `web`, does not count as chosen. All programs that bark does not know count as one: the
   next session gets the mailbox also if it is of another such program.
 
 **An answer goes to the mailbox that asked**, whatever its name is by then, for 30 days after the question ended. After the

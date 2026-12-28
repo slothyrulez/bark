@@ -14,7 +14,10 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-pi");
 /// The text that it writes, but for the path of bark.
 const SCRIPT: &str = include_str!("../src/bark.js");
 /// What an older bark wrote.
-const OLDER: [&str; 1] = [include_str!("../src/bark-1.js")];
+const OLDER: [&str; 2] = [
+    include_str!("../src/bark-1.js"),
+    include_str!("../src/bark-2.js"),
+];
 
 /// `pi mcp remove`, as pi 1.11.0 does it: it takes the entry out of `mcp.json` in pi's folder, keeps the rest in its
 /// order, and writes through a link. It refuses a file that is not JSON, and an entry that is not there. It notes

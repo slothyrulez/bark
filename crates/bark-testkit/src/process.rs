@@ -6,6 +6,8 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, waitid};
+
 use crate::wait::{INTERVAL, LONG};
 
 /// How long a test waits for a process: for its end, for a line or for an answer. A process has pauses
@@ -72,6 +74,39 @@ pub fn run(command: &mut Command) -> Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     output(command.spawn().unwrap())
+}
+
+/// [`run`], but the program is stopped as soon as this is so, `meanwhile` is done, and it goes on. It is asked once more
+/// when the program stands still, which takes a moment. `false` if it was not so any more, or never: then `meanwhile` was
+/// not done, and a test tries again.
+#[track_caller]
+pub fn run_stopped_when(
+    command: &mut Command,
+    is_so: impl Fn() -> bool,
+    meanwhile: impl FnOnce(),
+) -> (Output, bool) {
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let pid = Pid::from_child(&child);
+    let since = Instant::now();
+    let mut done = false;
+    while since.elapsed() < LONG && child.try_wait().unwrap().is_none() {
+        if !is_so() {
+            continue;
+        }
+        kill_process(pid, Signal::STOP).unwrap();
+        // It may have ended instead, and its end is for `output`.
+        let options = WaitIdOptions::STOPPED | WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+        let stands = waitid(WaitId::Pid(pid), options).unwrap();
+        if stands.is_some_and(|it| it.stopped()) && is_so() {
+            meanwhile();
+            done = true;
+        }
+        kill_process(pid, Signal::CONT).unwrap();
+        break;
+    }
+    (output(child), done)
 }
 
 /// [`Child::wait_with_output`], but not for ever.
