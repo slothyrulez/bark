@@ -258,12 +258,13 @@ fn the_questions_of_state_fit_when_their_limits_and_the_slack_of_each_do() {
 fn the_answer_comes_at_the_latest_so_long_after_the_patience() {
     let folder = tempfile::tempdir().unwrap();
     let note = folder.path().join("child");
-    let started = Instant::now();
-    let answer = ask(&mut with_a_child_elsewhere(&note), PATIENCE, MOST);
-    let took = started.elapsed();
+    let answer = ask(&mut with_a_child_elsewhere(&note), SOON, MOST);
+    // The program ends right after its note, however late it started. So nothing but the slack may follow.
+    let written = fs::metadata(&note).unwrap().modified().unwrap();
+    let took = written.elapsed().unwrap();
     let _ = rustix::process::kill_process(noted(&note), rustix::process::Signal::KILL);
     assert_eq!(answer.unwrap().said, "2.1.7\n");
-    assert!(took <= PATIENCE + ASK_SLACK, "{took:?}");
+    assert!(took <= ASK_SLACK, "{took:?}");
 
     // And one that hangs, and is ended.
     let started = Instant::now();
