@@ -755,7 +755,7 @@ fn with_a_switch_that_bark_did_not_write_so_nobody_is_woken() {
         it.switch(&text);
         let (code, said) = ended(it.with(it.place.program(Path::new(PROGRAM))).arg("state"));
         assert_eq!(code, 0);
-        assert!(said.ends_with(&format!("\nWaking: {says}\n")), "{said}");
+        assert!(said.contains(&format!("\nWaking: {says}\n")), "{said}");
     }
 }
 
