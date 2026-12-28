@@ -26,6 +26,7 @@ while read -r line; do echo "$line" >> "$0.log"; done
 /// There is mail, unless the file `none` says something else. It gets the word that the session has the line, and the node never
 /// hears so.
 const WAITS: &str = r#"#!/bin/sh
+case "$*" in *" unread "*) echo asks >> "$0.log"; . "$0.unread"; exit ;; esac
 case "$*" in *--gave-up*) echo 'gave up' >> "$0.log"; read -r word; exit 1 ;; esac
 echo start >> "$0.log"
 [ -e "$0.none" ] || echo 'bark: a line'
@@ -192,4 +193,45 @@ fn bark_hears_that_a_call_is_cancelled() {
     let method = "notifications/cancelled";
     let cancel = json!({"jsonrpc": "2.0", "method": method, "params": params});
     session.until("bark", &cancel.to_string(), 1);
+}
+
+/// The node takes the word for a session only from a program below it, so one is started to ask, and it may fail in any way. The
+/// plugin holds the prompt of its user back meanwhile, so it always gets an answer.
+#[test]
+fn a_prompt_gets_an_answer_whatever_becomes_of_the_program_that_asks() {
+    let mut session = Session::new(false);
+    let nothing = |prompt: u64| json!({"prompt": prompt});
+    let said = |prompt: u64| json!({"prompt": prompt, "line": "bark: 1 unread"});
+    for (prompt, (does, answer)) in (1..).zip([
+        ("echo 'bark: 1 unread'", said as fn(u64) -> Value),
+        ("", nothing),
+        ("echo; echo", nothing),
+        ("echo 'bark: 1 unread'; exit 1", nothing),
+        (r"printf '\377\n'", nothing),
+        ("exec sleep 60", nothing),
+        ("echo 'bark: 1 unread'", said),
+    ]) {
+        fs::write(session.folder.path().join("waits.unread"), does).unwrap();
+        session.write(&json!({"prompt": prompt}));
+        assert_eq!(session.line(), answer(prompt), "{does}");
+        session.until("waits", "asks", prompt.try_into().unwrap());
+    }
+    fs::remove_file(session.folder.path().join("waits")).unwrap();
+    session.write(&json!({"prompt": 8}));
+    assert_eq!(session.line(), nothing(8));
+}
+
+/// One that hangs holds nothing else back.
+#[test]
+fn a_call_goes_on_while_a_prompt_waits_for_its_answer() {
+    let mut session = Session::new(false);
+    fs::write(session.folder.path().join("waits.unread"), "exec sleep 60").unwrap();
+    session.write(&json!({"prompt": 1}));
+    session.until("waits", "asks", 1);
+    session.write(&json!({"cancel": 7}));
+    let params = json!({"requestId": 7});
+    let method = "notifications/cancelled";
+    let cancel = json!({"jsonrpc": "2.0", "method": method, "params": params});
+    session.until("bark", &cancel.to_string(), 1);
+    assert_eq!(session.lines.try_recv().ok(), None);
 }

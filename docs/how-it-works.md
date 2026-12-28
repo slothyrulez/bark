@@ -55,8 +55,8 @@ when its name is taken gets the next free one, such as `web-2`. One that is not 
 The 30 days begin when the session was there last. A message or an answer that opens the mailbox does not make them longer,
 and ends with it if nobody comes back in time.
 
-**The agent hears its new name once**, when its mailbox has another one than it knew: at the next prompt in Claude Code and
-Antigravity, and in the answer to its next call in Codex. In pi and in all others, only `who` shows it. So it is
+**The agent hears its new name once**, when its mailbox has another one than it knew: at the next prompt in Claude Code,
+Antigravity and OpenCode, and in the answer to its next call in Codex. In pi and in all others, only `who` shows it. So it is
 everywhere for a session that you go on with after another one has taken over its mailbox: it gets a new one, and is not told.
 
 - After `/clear`, or a new conversation in the same window, it is still the same session. Whoever goes on with any of its

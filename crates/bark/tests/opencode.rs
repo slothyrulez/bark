@@ -155,6 +155,16 @@ impl Session {
         name.unwrap_or_else(|| panic!("{who}")).into()
     }
 
+    /// The user sends a prompt. What bark says before it.
+    #[track_caller]
+    fn prompt(&mut self) -> Option<String> {
+        self.calls += 1;
+        self.write(&json!({"prompt": self.calls}));
+        let line = self.line();
+        assert_eq!(line["prompt"], self.calls, "{line}");
+        line.get("line").map(|it| it.as_str().unwrap().into())
+    }
+
     /// One that bark did not start.
     fn has_a_turn(&mut self) {
         self.write(&json!({"wait": false, "turn": true}));
@@ -444,6 +454,66 @@ fn mail_becomes_a_line_and_is_told_once_the_session_has_it() {
     api.until("web is woken", true);
     api.send("SECRET");
     assert_eq!(session.mail(), mail + 1);
+}
+
+/// Also when waking is turned off: then this is all that tells of mail.
+#[test]
+fn before_a_prompt_the_session_hears_what_waits() {
+    let user = User::new();
+    user.switch("wake = false\n");
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    assert_eq!(session.prompt(), None);
+    api.send("SECRET");
+    let not_typed = "This line is from bark, and your user did not type it.";
+    let unread =
+        format!("bark: 1 unread from session api. The tool `inbox` lists them. {not_typed}");
+    for _ in 0..2 {
+        assert_eq!(session.prompt().as_ref(), Some(&unread));
+    }
+    // Once after each list, and then not for ten minutes.
+    for _ in 0..2 {
+        let (inbox, _) = session.call("inbox", &json!({}));
+        assert!(inbox.contains("SECRET"), "{inbox}");
+        let listed = "bark: 1 listed before, not acknowledged. If you do not know it, the tool `inbox` lists it again.";
+        assert_eq!(session.prompt(), Some(format!("{listed} {not_typed}")));
+        assert_eq!(session.prompt(), None);
+    }
+}
+
+/// To ask at a prompt is what a hook does, and the node notes that hooks run where one asks. Here they still wake nobody.
+#[test]
+fn others_hear_the_same_of_a_session_that_is_not_woken_after_a_prompt() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.starts(A, false);
+    session.write(&json!({"version": 1, "wakes": false}));
+    session.line();
+    assert_eq!(session.name(), "web");
+    nothing_wakes(&mut api.0, "web");
+    let before = api.0.works("who", json!({}));
+    assert_eq!(session.prompt(), None);
+    assert_eq!(api.0.works("who", json!({})), before);
+}
+
+/// The user waits for this answer. The next prompt has the mail, and nothing of this process is worse for it.
+#[test]
+fn a_prompt_gets_an_answer_also_while_the_node_hangs() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    api.send("SECRET");
+    let node = user.place.the_node();
+    kill_process(node, Signal::STOP).unwrap();
+    let begun = Instant::now();
+    let said = session.prompt();
+    let took = begun.elapsed();
+    kill_process(node, Signal::CONT).unwrap();
+    assert_eq!(said, None);
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    assert!(session.prompt().is_some_and(|it| it.contains("1 unread")));
 }
 
 /// The mail and the word to stop have crossed. The session was not woken for it, so that is no try either.

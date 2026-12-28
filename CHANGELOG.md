@@ -14,6 +14,8 @@ wait.
   any more what still waits in the shared mailbox. That one stays in `who` until OpenCode's service has ended
 - **bark wakes an idle session of OpenCode** that a window shows, when mail comes for it. Each time is a turn on your account.
   `bark-opencode setup --write --no-wake` turns that off, also before you add bark.
+- **In OpenCode bark says before each prompt what waits,** as in Claude Code: what is unread, and what the agent has listed and not
+  acknowledged. So a session hears of its mail also when waking is turned off, and of a message that wakes nobody. No turn starts for it
 - **`bark setup` puts bark into Hermes,** as a plugin of two files. Each session has a mailbox of its own now, and gets it back when you go
   on with it. Before, all sessions shared one. Setup has Hermes take out the server that these pages told you to add. **If you added it,
   have Hermes read its bark inbox before you run setup:** nobody sees any more what still waits in the shared mailbox

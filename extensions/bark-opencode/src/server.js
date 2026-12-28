@@ -23,6 +23,8 @@ const PAUSE = 60_000;
 const LIST = 10_000;
 // How long a call waits for the last process of its session. That takes up to 15 seconds to end, unless it hangs.
 const LEFT = 20_000;
+// How long a prompt of the user waits for what bark has to say before it.
+const PROMPT = 1_000;
 
 // Offered to the model by themselves. It finds the others with OpenCode's `execute`.
 const DIRECT = ["send", "inbox", "ack"];
@@ -122,6 +124,8 @@ export default {
     const fail = (its, words) => {
       for (const { failed } of its.calls.values()) failed(new Error(words));
       its.calls.clear();
+      for (const done of its.prompts.values()) done();
+      its.prompts.clear();
     };
 
     const end = (its) => {
@@ -165,6 +169,10 @@ export default {
     const reads = (its, said) => {
       if (said?.mail && isText(said.line)) return void tell(its, said.mail, said.line);
       if (said?.off) return void (its.isOff = true);
+      if (said?.prompt) {
+        its.prompts.get(said.prompt)?.(said.line);
+        return void its.prompts.delete(said.prompt);
+      }
       const call = its.calls.get(said?.answer);
       its.calls.delete(said?.answer);
       if (said?.failed) call?.failed(new Error(said.text));
@@ -210,7 +218,7 @@ export default {
       const now = await ctx.session.get({ sessionID: id });
       // Another call may have been faster.
       if (!sessions.has(id)) {
-        sessions.set(id, { id, calls: new Map(), last: 0, isBusy: isBusy(now), used: Date.now(), told: 0 });
+        sessions.set(id, { id, calls: new Map(), prompts: new Map(), last: 0, isBusy: isBusy(now), used: Date.now(), told: 0 });
       }
       return sessions.get(id);
     };
@@ -263,6 +271,23 @@ export default {
       const rule = data.permissions.findLast((it) => it.resource === "*" && matches(it.action, "bark_inbox"));
       return rule?.effect !== "deny";
     };
+
+    // What bark has to say stands before the prompt, and starts no turn. A subagent hears nothing: only sessions that the user started
+    // are here. Without a process the session has no mailbox, and none is started for this.
+    const saysUnread = async (id) => {
+      const its = sessions.get(id);
+      if (!its?.child || !(await mayRead(its).catch(() => true)) || !its.child) return;
+      const line = await new Promise((done) => {
+        const number = ++its.last;
+        its.prompts.set(number, done);
+        write(its, { prompt: number });
+      });
+      if (isText(line)) await ctx.session.synthetic({ sessionID: id, text: line, description: "bark: mail", resume: false });
+    };
+
+    // OpenCode sends the prompt when this ends, and never when it throws. A line that comes later is still given to the session:
+    // bark says some things only once.
+    const beforePrompt = ({ sessionID }) => Promise.race([saysUnread(sessionID).catch(() => {}), pause(PROMPT)]);
 
     const look = async () => {
       const all = open();
@@ -392,6 +417,8 @@ export default {
     looks();
     offers();
     answers().catch(() => {});
+    // An OpenCode that has no such hook has all the rest.
+    (async () => ctx.session.hook("prompt", beforePrompt))().catch(() => {});
     return () => {
       over.abort();
       for (const its of [...sessions.values()]) end(its);

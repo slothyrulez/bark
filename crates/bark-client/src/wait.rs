@@ -7,7 +7,8 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 use crate::{
-    CALL_INBOX, Client, ClientError, Folders, NOT_TYPED, Reply, Request, Unread, started_by,
+    CALL_INBOX, Client, ClientError, Folders, NOT_TYPED, Reply, Request, Unread, WENT_ON,
+    before_prompt, started_by, went_to,
 };
 
 /// How many senders it names.
@@ -143,6 +144,30 @@ impl News {
 }
 
 impl Unread {
+    /// What the agent hears before a prompt, in one line, for an agent program that gives it to the model as if the user had typed
+    /// it. News of pairings are not in it: the node would have to hear that they were said.
+    pub fn as_typed(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if !self.from.is_empty() {
+            parts.push(format!("{} unread from {}", self.total(), self.names()));
+        }
+        if self.notices > 0 {
+            let number = self.notices;
+            parts.push(format!(
+                "{number} of yours ended without an acknowledgement"
+            ));
+        }
+        if self.listed > 0 {
+            parts.push(format!("{} listed before, not acknowledged", self.listed));
+        }
+        // The node says these two only once.
+        let went_on = self.went_on.then(|| WENT_ON.to_owned());
+        let went_to = self.went_to.as_ref().map(went_to);
+        let mail = before_prompt(&parts, self.listed);
+        let said: Vec<_> = [went_on, went_to, mail].into_iter().flatten().collect();
+        (!said.is_empty()).then(|| format!("{} {NOT_TYPED}", said.join(" ")))
+    }
+
     pub fn total(&self) -> usize {
         self.from.iter().map(|(_, number)| number).sum()
     }

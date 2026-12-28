@@ -18,6 +18,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep_until, timeout};
 
+use crate::unread;
 use crate::waiter::{self, TAKEN, words};
 use crate::{NOT_YET, Tries, Try, WAKE_OFF};
 
@@ -41,6 +42,10 @@ const HEARS: Duration = Duration::from_secs(75);
 const _: () = assert!(HEARS.as_secs() >= waiter::HEARS.as_secs() + 10);
 /// The same when all of this ends.
 const LAST_WORD: Duration = Duration::from_secs(3);
+/// How long what asks at a prompt may take. The plugin lets the prompt go sooner, and gives the session a line that comes later.
+const ASKS: Duration = Duration::from_secs(5);
+// Else it would be killed just when it has the answer, and the node says some things only once.
+const _: () = assert!(ASKS.as_secs() > unread::ANSWERS.as_secs());
 /// Before what waits is started again that ended without a word: at first, and at the most.
 const AGAIN: Duration = Duration::from_secs(1);
 const AT_MOST: Duration = Duration::from_secs(60);
@@ -124,11 +129,17 @@ pub async fn session_with(
     if wakes {
         waker.says_that_it_runs();
     }
+    let mut prompts = JoinSet::new();
     let ended = loop {
         tokio::select! {
             line = plugin.recv() => {
                 let Some(line) = line else { break Ok(()) };
                 let line = object(&line);
+                if let Some(prompt) = line.get("prompt").and_then(Value::as_u64) {
+                    let asks = program(waits, bark, "unread");
+                    prompts.spawn(async move { (prompt, unread_line(asks).await) });
+                    continue;
+                }
                 if let Err(error) = hears(&line, &mut server, &mut waker).await {
                     break Err(error);
                 }
@@ -147,6 +158,13 @@ pub async fn session_with(
                     Ok(_) => {}
                 }
             }
+            Some(Ok((prompt, line))) = prompts.join_next() => {
+                let mut answer = json!({"prompt": prompt});
+                if let Some(line) = line {
+                    answer["line"] = line.into();
+                }
+                say(&answer)?;
+            }
             news = waker.next() => match news {
                 Woken::Mail(number, line) => say(&json!({"mail": number, "line": line}))?,
                 Woken::Off => say(&json!({"off": true}))?,
@@ -155,6 +173,24 @@ pub async fn session_with(
     };
     tokio::join!(waker.ends(), server.ends());
     ended
+}
+
+/// `bark-<agent>` for this session, below this process: the node takes the word for a session only from there.
+fn program(program: &Path, bark: &Path, does: &str) -> Command {
+    let mut command = Command::new(program);
+    command.arg("--bark").arg(bark).arg(does);
+    command.arg("--session").arg(std::process::id().to_string());
+    command.stderr(Stdio::null()).kill_on_drop(true);
+    command
+}
+
+/// What the session hears before a prompt. Whatever goes wrong, it hears nothing: its user waits.
+async fn unread_line(mut asks: Command) -> Option<String> {
+    let asked = asks.stdin(Stdio::null()).output();
+    let ran = timeout(ASKS, asked).await.ok()?.ok()?;
+    let said = String::from_utf8(ran.stdout).ok()?;
+    let line = said.lines().next()?;
+    (ran.status.success() && !line.is_empty()).then(|| line.into())
 }
 
 /// A line of the plugin.
@@ -388,20 +424,16 @@ impl Waker {
     }
 
     fn start(&self) -> io::Result<Waiting> {
-        let mut command = Command::new(&self.program);
-        command.arg("--bark").arg(&self.bark).arg("wait");
-        command.arg("--session").arg(std::process::id().to_string());
+        let mut command = program(&self.program, &self.bark, "wait");
         if let Some(id) = std::env::var_os(CONVERSATION).filter(|id| !id.is_empty()) {
             command.arg("--conversation").arg(id);
         }
         if self.gave_up {
             command.arg("--gave-up");
         }
-        command.kill_on_drop(true);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
             .spawn()?;
         let lines = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
         Ok(Waiting {
