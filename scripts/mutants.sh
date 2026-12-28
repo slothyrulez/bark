@@ -51,6 +51,13 @@ done
 mkdir -p "$scratch"
 scratch=$(cd "$scratch" && pwd)
 copy="$scratch/copy"
+# Two at once would take the copy away from each other. What fails then would count as caught.
+if other=$(cat "$scratch/running" 2> /dev/null) && kill -0 "$other" 2> /dev/null; then
+  echo "mutants: another run uses $scratch: process $other. Wait for it, or set MUTANTS_SCRATCH" >&2
+  exit 2
+fi
+echo $$ > "$scratch/running"
+trap 'rm -rf "$copy" "$scratch/running"' EXIT
 # A killed run leaves its copy, with a full target/ of gigabytes, behind.
 rm -rf "$copy"
 # Nobody should take the results of an earlier run for those of this one.
@@ -85,7 +92,6 @@ if command -v systemd-run > /dev/null; then
     -p MemoryMax=6G -p CPUQuota=200% -p CPUWeight=1 -p IOWeight=1 "${caps[@]}")
 fi
 child=
-trap 'rm -rf "$copy"' EXIT
 # Whoever ends this script means what it runs.
 trap '[ -z "$child" ] || { kill "$child" 2> /dev/null; wait "$child" || true; }; exit 130' INT TERM HUP
 capped() { # folder, command...

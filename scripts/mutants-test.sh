@@ -137,6 +137,18 @@ run FAILS='^mutants .*--package=bark-proto' CODE=2
 check "a missed mutant: exits as cargo-mutants does" test "$code" -eq 2
 check "...after the other crates" has "cargo: mutants .*--package=bark-link " "$out"
 
+mkdir -p "$scratch/copy/of-the-other"
+echo $$ > "$scratch/running"
+run
+check "another run uses the same folder: exits 2" test "$code" -eq 2
+check "...says which" has "process $$" "$out"
+check "...and leaves its copy alone" test -d "$scratch/copy/of-the-other"
+# No process has this number: Linux and the Mac end before it.
+echo 99999999 > "$scratch/running"
+run
+check "one that was killed does not stop the next" test "$code" -eq 0
+check "...which leaves no such note" test ! -e "$scratch/running"
+
 out=$(env -u MUTANTS_SCRATCH PATH="$stubbed" "$script" --file x.rs 2>&1)
 check "by default all that goes in the checkout's .scratch/mutants" has "TMPDIR=$repo/.scratch/mutants" "$out"
 
