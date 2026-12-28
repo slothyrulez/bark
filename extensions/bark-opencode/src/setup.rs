@@ -128,7 +128,7 @@ fn not_installed() -> (String, u8) {
 /// settings have besides them. Only sentences from here and the number of the version. It never fails, and waits for
 /// nothing but the one answer of `opencode`.
 pub fn state(bark: Option<&Path>) -> String {
-    let agent = agent();
+    let agent = version().unwrap_or_else(|(why, _)| why.into());
     // Every machine gets every extension, so this is the usual case. What an OpenCode left behind says nothing.
     if agent == NOT_FOUND {
         return format!("agent: {agent}\n");
@@ -209,34 +209,51 @@ pub fn state(bark: Option<&Path>) -> String {
     )
 }
 
-/// The version that `opencode --version` prints, or why there is none. Only a line that is a version as a whole counts,
-/// also behind the name of the program: a number somewhere in what it prints may be anything.
-fn agent() -> String {
+/// The version that `opencode --version` prints, or why there is none, and then what it printed. Only a line that is a version
+/// as a whole counts, also behind the name of the program: a number somewhere in what it prints may be anything.
+fn version() -> Result<String, (&'static str, String)> {
     let Some(opencode) = found() else {
-        return NOT_FOUND.into();
+        return Err((NOT_FOUND, String::new()));
     };
     let mut opencode = Command::new(opencode);
     // From a folder that is no project.
     opencode.current_dir("/").arg("--version");
-    let said = match ask(&mut opencode, AGENT, MOST) {
+    let answer = match ask(&mut opencode, AGENT, MOST) {
         Ok(answer) => answer,
-        Err(Unanswered::Missing | Unanswered::Unstarted) => return "does not start".into(),
-        Err(Unanswered::Silent) => return "does not answer".into(),
+        Err(Unanswered::Missing | Unanswered::Unstarted) => {
+            return Err(("does not start", String::new()));
+        }
+        Err(Unanswered::Silent) => return Err(("does not answer", String::new())),
     };
-    let version = said
+    let version = answer
         .lines()
         .map(|line| line.strip_prefix("opencode v").unwrap_or(line))
         .find(|line| is_version(line));
-    version.map_or_else(|| "says nothing".into(), str::to_owned)
+    let version = version.map(str::to_owned);
+    version.ok_or(("says nothing", answer.said))
 }
 
-/// One before 2.0 does not load such a plugin, and a server that works must not go for it.
-fn is_too_old() -> Option<Blocker> {
-    let version = agent();
-    let major: u32 = version.split('.').next()?.parse().ok()?;
-    (major < 2).then(|| Blocker {
-        what: format!("bark's plugin needs OpenCode 2.0 or newer, and this is {version}"),
-        then: format!("update OpenCode{AGAIN}"),
+/// One before 2.0 does not load such a plugin, and a server that works must not go for it. So this also stops at one of which
+/// it does not know the version.
+fn may_be_too_old() -> Option<Blocker> {
+    let needs = "bark's plugin needs OpenCode 2.0 or newer, and";
+    let (why, printed) = match version() {
+        Ok(version) => {
+            let major = version.split('.').next().and_then(|it| it.parse().ok());
+            return major.is_none_or(|major: u32| major < 2).then(|| Blocker {
+                what: format!("{needs} this is {version}"),
+                then: format!("update OpenCode{AGAIN}"),
+            });
+        }
+        Err(why) => why,
+    };
+    let why = match printed.lines().map(str::trim).find(|it| !it.is_empty()) {
+        Some(line) => format!("names no version: {}", shown::said(line, false)),
+        None => why.into(),
+    };
+    Some(Blocker {
+        what: format!("{needs} `opencode --version` {why}"),
+        then: format!("see to that, or update OpenCode{AGAIN}"),
     })
 }
 
@@ -683,7 +700,7 @@ impl Plan {
     /// asked before the first change, and when the plan is only shown.
     fn can_be_done(&self) -> Result<(), String> {
         let refuses = |blocker: &Blocker| blocker.refusal();
-        if let Some(blocker) = is_too_old() {
+        if let Some(blocker) = may_be_too_old() {
             return Err(blocker.refusal());
         }
         match &self.servers {

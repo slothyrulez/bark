@@ -679,7 +679,8 @@ is another bark than the one for the plugin, the plan says so. In these cases it
 - There is a `server.js` or `tui.js` that bark did not write. bark knows its own by the whole text, so one that you have changed is
   yours, and `--remove` leaves it alone too. Files of bark for a bark in another place are replaced, and setup says so
 - One of the two is a link, and what it leads to would have to change. `--remove` takes the link away and leaves the other file
-- OpenCode is older than 2.0. It does not load such a plugin, and there the server is what works
+- OpenCode is older than 2.0. It does not load such a plugin, and there the server is what works. Also when `opencode --version` names no
+  version: then setup shows the first line that it printed, or says that it does not answer or does not start
 
 If you turned bark off in OpenCode, it stays off: setup says so and ends with 3. That is a server `bark` with `disabled`, or with `enabled`
 in the form from before 2.0. Or it is `plugins` in the settings, when the last entry there that fits is `-bark`, also as `-*`. In `cli.json`

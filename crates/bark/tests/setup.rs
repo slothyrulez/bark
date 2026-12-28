@@ -1627,7 +1627,8 @@ fn the_real_parts_go_together() {
     assert_eq!(works(&[]), all_in);
 
     // And OpenCode, which has two files of bark's.
-    write_program(&home.path("bin/opencode"), "#!/bin/sh\nexit 1\n");
+    let opencode = "#!/bin/sh\necho opencode v2.6.7\n";
+    write_program(&home.path("bin/opencode"), opencode);
     let plan = alone("opencode");
     assert!(
         plan.starts_with("bark needs a plugin in OpenCode."),
