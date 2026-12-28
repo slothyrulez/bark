@@ -16,7 +16,7 @@ use bark_testkit::wait::{poll_until, poll_until_for};
 use place::{BARK, Place};
 use rustix::process::{Signal, kill_process};
 use serde_json::{Value, json};
-use server::{Other, Server, test_of};
+use server::{Other, Server, only_runs, test_of};
 
 fn hook(place: &Place, what: &str) -> Command {
     place::extension("claude");
@@ -645,9 +645,12 @@ fn a_session_hears_its_new_name_also_if_the_node_starts_again_before_that() {
     let mut two = resumed(&place, "two");
     assert_eq!(two.name(), "web-2");
     has_now(&place, "web-2", "two");
+    // With other words for that, the wait below would wait for nothing.
+    only_runs(&mut two, "web");
     one.end();
     poll_until("the session of web is gone", || {
-        !two.works("who", json!({})).contains("Running: web")
+        !two.works("who", json!({}))
+            .contains("Running, sees a message later: web.")
     });
     has_now(&place, "web", "one");
     place.kill();

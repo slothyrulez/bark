@@ -67,6 +67,20 @@ fn after_three_it_is_enough_however_long_that_took() {
     }
 }
 
+/// Nobody is asked for ever, also when the extension has said "no" before and then woke the session.
+#[test]
+fn one_no_may_pass_after_a_wake_without_an_answer_and_the_next_one_counts() {
+    assert!(!Tries::default().may_pass(), "before any wake");
+    let (mut tries, _) = once();
+    for _ in 0..2 {
+        tries.asks_anew();
+        assert!(tries.may_pass());
+        for _ in 0..3 {
+            assert!(!tries.may_pass());
+        }
+    }
+}
+
 /// It needs both, in any order, and a minute as between the others.
 #[test]
 fn one_more_comes_after_a_later_call_when_the_extension_says_that_it_wakes() {

@@ -403,14 +403,8 @@ async fn half_a_request_is_not_carried_out() {
     .await
     .unwrap();
     drop(raw);
-    // When the mailbox is free again, the node has seen the end.
-    let until = Instant::now() + LIMIT;
-    loop {
-        assert!(Instant::now() < until, "the mailbox is not free again");
-        if node.session("/a").await.1.as_str() == "a" {
-            break;
-        }
-    }
+    // When nobody is in the mailbox, the node has seen the end.
+    until(&mut web, "a", Presence::Away).await;
     assert!(inbox(&mut web).await.is_empty());
 }
 
@@ -727,7 +721,14 @@ async fn a_changed_message_is_refused(change: &str) {
     let node = start(&folders);
     let (mut api, _) = node.session("/src/api").await;
     let (mut web, _) = node.session("/src/web").await;
-    let notices = list(&mut api, 0).await.1.notices;
+    // It delivers what waited right after its start, but it may answer before that.
+    let end = std::time::Instant::now() + DEADLINE;
+    let notices = loop {
+        let notices = list(&mut api, 0).await.1.notices;
+        if !notices.is_empty() || std::time::Instant::now() >= end {
+            break notices;
+        }
+    };
     assert_eq!(notices.len(), 1);
     assert_eq!(
         (notices[0].id, notices[0].reason),
@@ -2678,7 +2679,8 @@ async fn a_second_session_with_the_same_conversation_keeps_its_own_mailbox() {
     drop(one);
     until(&mut api, "web", Presence::Away).await;
     has_now(&node, "1").await;
-    assert_eq!(presence(&mut api, "web-2").await, Presence::Running);
+    // The hook is gone, and the node hears that a little later.
+    until(&mut api, "web-2", Presence::Running).await;
     assert_eq!(presence(&mut api, "web").await, Presence::Away);
 }
 
@@ -3111,11 +3113,16 @@ async fn a_mailbox_has_the_agent_program_of_its_last_session() {
     node.stop();
     let node = start(&folders);
     assert_eq!(agents(&node).await, both);
+    let mut api = node.client().await;
+    enter_as(&mut api, "/src/api", Some("api"), None).await;
     for (says, has) in [(Some("claude"), Some("claude")), (None, None)] {
         let mut web = node.client().await;
         enter_as(&mut web, "/src/web", Some("web"), says).await;
         let agents = agents(&node).await;
         assert_eq!(agents[1], ("web".into(), has.map(str::to_owned)));
+        // The next one gets its mailbox only when the node knows that this one is gone.
+        drop(web);
+        until(&mut api, "web", Presence::Away).await;
     }
 }
 
@@ -3184,7 +3191,9 @@ async fn a_session_of_an_older_bark_enters_and_has_no_agent() {
     let node = start(&folders);
     let mut newer = node.client().await;
     enter_as(&mut newer, "/src/web", None, Some("codex")).await;
+    let (mut db, _) = node.session("/src/db").await;
     drop(newer);
+    until(&mut db, "web", Presence::Away).await;
     for (line, name) in [
         (
             r#"{"enter":{"folder":{"Unix":[47,115,114,99,47,119,101,98]},"before":"web"}}"#,
@@ -3209,7 +3218,11 @@ async fn a_session_of_an_older_bark_enters_and_has_no_agent() {
     // What it had from a newer session before is gone: its last session did not say.
     assert_eq!(
         agents(&node).await,
-        [("api".into(), None), ("web".into(), None)]
+        [
+            ("api".into(), None),
+            ("db".into(), None),
+            ("web".into(), None)
+        ]
     );
 }
 
@@ -4186,6 +4199,8 @@ async fn the_mailbox_of_a_session_that_closed_before_the_update_can_be_taken_ove
     let web_2 = "web-2".parse().unwrap();
     let mut open = node.client().await;
     assert_eq!(enter(&mut open, "/src/web", Some(&web_2)).await, web_2);
+    // By now the node has begun to count.
+    let runs = Instant::now();
     let mut new = node.client().await;
     assert_eq!(resume(&mut new, "/src/web", "1").await.as_str(), "web-3");
     let takes = |name: &str| Request::Rename(name.parse().unwrap());
@@ -4204,7 +4219,7 @@ async fn the_mailbox_of_a_session_that_closed_before_the_update_can_be_taken_ove
         assert_eq!(from_elsewhere, Reply::Renamed(Renamed::Taken));
         assert_eq!(texts(&inbox(&mut new).await), [""; 0]);
     }
-    tokio::time::sleep((unknown + SOON).saturating_sub(started.elapsed())).await;
+    tokio::time::sleep((unknown + SOON).saturating_sub(runs.elapsed())).await;
     let of_one_that_runs = new.ask(&takes("web-2")).await.unwrap();
     assert_eq!(of_one_that_runs, Reply::Renamed(Renamed::Taken));
     let taken = new.ask(&takes("web")).await.unwrap();
@@ -5012,7 +5027,8 @@ async fn a_test_of_waking_says_why_nothing_wakes_the_session() {
     }
 }
 
-/// Antigravity's hook names it before it asks. So its first prompt there hears of what was listed before.
+/// Antigravity's hook names it before it asks. So its first prompt there hears of what was listed before. What is too long for a
+/// conversation, or empty, is none, and the session stays in the one that it has.
 #[tokio::test]
 async fn a_conversation_that_a_hook_names_at_a_prompt_is_reminded_there() {
     let root = tempfile::tempdir().unwrap();
@@ -5022,7 +5038,18 @@ async fn a_conversation_that_a_hook_names_at_a_prompt_is_reminded_there() {
     resume(&mut web, "/src/web", "1").await;
     send(&mut api, "web", "1", None).await;
     assert_eq!(inbox(&mut web).await.len(), 1);
-    for (conversation, listed) in [("1", 1), ("1", 0), ("2", 1), ("2", 0), ("1", 0), ("2", 0)] {
+    let (longest, too_long) = ("x".repeat(100), "x".repeat(101));
+    for (conversation, listed) in [
+        ("1", 1),
+        ("1", 0),
+        ("2", 1),
+        ("2", 0),
+        ("", 0),
+        (&too_long, 0),
+        (&longest, 1),
+        ("1", 0),
+        ("2", 0),
+    ] {
         let said = at_prompt_in(&node, conversation).await;
         assert_eq!(said, listed_before(listed), "{conversation}");
     }
