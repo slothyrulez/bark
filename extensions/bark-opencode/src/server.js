@@ -44,8 +44,13 @@ const CANCELLED = "The call was cancelled. It is not certain whether this was do
 const OBJECT = { type: "object" };
 const WINDOWS = { id: "bark", methods: { shows: { input: OBJECT, output: OBJECT } }, events: {} };
 
-// What the windows have said last. Each copy hears only some of them, and all need to know.
-const windows = (globalThis[Symbol.for("bark.opencode.1")] ??= new Map());
+// What each copy has to know of the others, also of those that a reload has ended.
+const { windows, leaving } = (globalThis[Symbol.for("bark.opencode.1")] ??= {
+  // What the windows have said last. Each copy hears only some of them.
+  windows: new Map(),
+  // The sessions whose process is ending. With another one beside it, the session would get another mailbox.
+  leaving: new Map(),
+});
 
 const isText = (it) => typeof it === "string";
 // It goes to a program, and names a mailbox there.
@@ -91,8 +96,6 @@ export default {
     // By the id of the session that the user started. Those of its subagents lead to it.
     const sessions = new Map();
     const roots = new Map();
-    // Those whose process is ending. With another one beside it, the session would get another mailbox.
-    const leaving = new Map();
     let why;
 
     const rootOf = async (id) => {
@@ -218,8 +221,11 @@ export default {
       });
       const root = await rootOf(sessionID);
       if (!isPlain(root.id)) throw new Error("bark cannot use the id of this session. Nothing was done.");
-      await leaving.get(root.id);
-      const its = await session(root.id);
+      let its;
+      do {
+        await leaving.get(root.id);
+        its = await session(root.id);
+      } while (leaving.has(root.id));
       if (over.signal.aborted || signal?.aborted) throw new Error(CANCELLED);
       its.used = Date.now();
       return new Promise((done, failed) => {

@@ -23,6 +23,7 @@ const open = async (opencode, answer = async () => ({})) => {
       toast: { show: (it) => its.toasts.push(it) },
     },
   });
+  opencode.windows.push(its.close);
   return its;
 };
 const says = (its) => its.said.map(({ on, tabs }) => [on, tabs]);

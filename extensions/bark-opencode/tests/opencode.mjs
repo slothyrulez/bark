@@ -48,7 +48,7 @@ if (args[2] === "tools") {
     if (got.tool === "rename") process.exit(1);
   }).on("close", () => {
     clearInterval(timer);
-    setTimeout(() => log({ end: true }), has("lingers") ? 100 : 0);
+    setTimeout(() => log({ end: true }), has("lingers") ? 300 : 0);
   });
 }
 `;
@@ -92,6 +92,8 @@ export class OpenCode {
   takes = Promise.resolve();
   streams = new Set();
   copies = [];
+  /** The ends of its windows. One that stays open would keep a test that failed from ending. */
+  windows = [];
 
   constructor(times = {}) {
     // The names of folders are compared, and on a Mac the one for temporary files is a link.
@@ -236,6 +238,7 @@ export class OpenCode {
   }
 
   async end() {
+    for (const close of this.windows) close();
     for (const copy of this.copies) await copy.stop();
     const starts = () => this.lines().filter((it) => it.start?.[2] === "session").map((it) => it.pid);
     await until("no process is left", () => starts().every((pid) => {

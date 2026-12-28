@@ -264,6 +264,44 @@ test("a reload ends them all, and a window has its session back after it", withi
   await until("again", () => opencode.started().length === 2);
 }, { GONE: 60_000 }));
 
+// OpenCode loads bark's part again when any plugin changes. A process that waits for a slow node ends only later, and with both
+// alive the second one would get another mailbox: what others send to the first one then reaches nobody.
+for (const [how, comes] of [
+  ["a window has its session", (web) => web.shows("w1", "ses_a")],
+  ["a session is started by its call", (web) => web.call("who", "ses_a")],
+]) {
+  test(`after a reload in a call ${how} only when the last process has ended`, within(async (opencode) => {
+    opencode.is("lingers");
+    opencode.session("ses_a");
+    const before = await opencode.serve();
+    await before.ready();
+    const waits = rejects(before.call("send", "ses_a"), /not certain/);
+    await until("sent", () => opencode.got().length);
+    const web = await opencode.serve();
+    await web.ready();
+    await before.stop();
+    await waits;
+    await comes(web);
+    await until("again", () => opencode.started().length === 2);
+    const lines = opencode.lines().filter((it) => it.end || it.start?.[2] === "session");
+    deepEqual(lines.map((it) => (it.end ? "end" : "start")), ["start", "end", "start"]);
+  }, { GONE: 60_000 }));
+}
+
+test("a session that moves in a call is started there only when its last process has ended", within(async (opencode) => {
+  opencode.is("lingers");
+  opencode.session("ses_a");
+  const [web, api] = [await opencode.serve("web"), await opencode.serve("api")];
+  await Promise.all([web.ready(), api.ready()]);
+  await web.shows("w1", "ses_a");
+  await until("web", () => opencode.started().length === 1);
+  opencode.session("ses_a", "api");
+  opencode.emit("session.moved", "ses_a");
+  await until("api", () => opencode.started().length === 2);
+  const lines = opencode.lines().filter((it) => it.end || it.start?.[2] === "session");
+  deepEqual(lines.map((it) => (it.end ? "end" : "start")), ["start", "end", "start"]);
+}, { GONE: 60_000 }));
+
 test("bark listens to no event that holds a text", within(async (opencode) => {
   await (await opencode.serve()).ready();
   const types = [...opencode.streams].flatMap((it) => it.types);
