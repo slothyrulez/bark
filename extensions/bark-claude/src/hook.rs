@@ -35,10 +35,11 @@ pub async fn wait(program: &Path) -> Result<ExitCode, Box<dyn std::error::Error>
     }
     let folders = Folders::locate(|name| std::env::var_os(name))?;
     let session = session()?;
-    let news = wait_for_news(&folders, program, PATIENCE, session, conversation());
+    let conversation = conversation();
+    let news = wait_for_news(&folders, program, PATIENCE, session, conversation.clone());
     let waited = tokio::select! {
         waited = news => waited,
-        never = title::passes_on(&folders, session) => match never {},
+        never = title::passes_on(&folders, session, conversation) => match never {},
     };
     match waited {
         Waited::Told(told) => {
@@ -123,7 +124,7 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
 }
 
 /// Claude Code tells it to hooks and MCP servers. `claude --resume` goes on with the same one.
-pub fn conversation() -> Option<String> {
+fn conversation() -> Option<String> {
     std::env::var("CLAUDE_CODE_SESSION_ID").ok()
 }
 

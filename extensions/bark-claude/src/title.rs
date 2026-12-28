@@ -2,13 +2,13 @@
 
 use std::convert::Infallible;
 use std::io::IsTerminal as _;
+use std::path::Path;
 use std::time::Duration;
 
 use bark_client::{Client, Folders, Reply, Request, read_file};
 use tokio::time::sleep;
 
 use crate::PATIENCE;
-use crate::hook::conversation;
 use crate::setup::claude_folder;
 
 /// How often it looks at the title.
@@ -41,7 +41,12 @@ pub async fn input() -> Option<Input> {
 
 /// Passes on what the session is called, for as long as its hook waits: others can write to it by that name before anybody
 /// has prompted it. The hook that runs before a prompt does the same, and can say so to the session.
-pub async fn passes_on(folders: &Folders, session: i32) -> Infallible {
+pub async fn passes_on(
+    folders: &Folders,
+    session: i32,
+    conversation: Option<String>,
+) -> Infallible {
+    let file = claude_folder().map(|it| it.join(format!("sessions/{session}.json")));
     let mut title = at_the_start().await;
     let mut taken = None;
     let mut again = SOON;
@@ -59,7 +64,9 @@ pub async fn passes_on(folders: &Folders, session: i32) -> Infallible {
             again = SOON;
             sleep(LOOKS).await;
         }
-        title = named(session).or(title);
+        let now = file.as_deref();
+        let now = now.and_then(|file| named(file, session, conversation.as_deref()));
+        title = now.or(title);
     }
 }
 
@@ -72,7 +79,7 @@ async fn at_the_start() -> Option<String> {
 
 /// The title in the file that Claude Code keeps of each session that runs. After a `/rename` nothing else says it before the
 /// next prompt. The file is described nowhere, so whatever does not look as expected means that nothing is known.
-fn named(session: i32) -> Option<String> {
+fn named(file: &Path, session: i32, conversation: Option<&str>) -> Option<String> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Session {
@@ -81,11 +88,10 @@ fn named(session: i32) -> Option<String> {
         name: String,
         name_source: String,
     }
-    let file = claude_folder()?.join(format!("sessions/{session}.json"));
-    let text = read_file(&file, LONGEST).ok()??;
+    let text = read_file(file, LONGEST).ok()??;
     let its: Session = serde_json::from_slice(&text).ok()?;
     // The file of a process from before may still be there, or of the conversation from before a `/clear`.
-    let is_its = its.pid == session && Some(its.session_id) == conversation();
+    let is_its = its.pid == session && Some(its.session_id.as_str()) == conversation;
     // Not one that Claude Code made up, `auto` or `derived`: the hook before a prompt does not get those either.
     let is_chosen = ["user", "peer"].contains(&its.name_source.as_str());
     (is_its && is_chosen).then_some(its.name)
