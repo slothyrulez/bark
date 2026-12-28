@@ -403,14 +403,8 @@ async fn half_a_request_is_not_carried_out() {
     .await
     .unwrap();
     drop(raw);
-    // When the mailbox is free again, the node has seen the end.
-    let until = Instant::now() + LIMIT;
-    loop {
-        assert!(Instant::now() < until, "the mailbox is not free again");
-        if node.session("/a").await.1.as_str() == "a" {
-            break;
-        }
-    }
+    // When nobody is in the mailbox, the node has seen the end.
+    until(&mut web, "a", Presence::Away).await;
     assert!(inbox(&mut web).await.is_empty());
 }
 
@@ -2685,7 +2679,8 @@ async fn a_second_session_with_the_same_conversation_keeps_its_own_mailbox() {
     drop(one);
     until(&mut api, "web", Presence::Away).await;
     has_now(&node, "1").await;
-    assert_eq!(presence(&mut api, "web-2").await, Presence::Running);
+    // The hook is gone, and the node hears that a little later.
+    until(&mut api, "web-2", Presence::Running).await;
     assert_eq!(presence(&mut api, "web").await, Presence::Away);
 }
 
@@ -3037,11 +3032,16 @@ async fn a_mailbox_has_the_agent_program_of_its_last_session() {
     node.stop();
     let node = start(&folders);
     assert_eq!(agents(&node).await, both);
+    let mut api = node.client().await;
+    enter_as(&mut api, "/src/api", Some("api"), None).await;
     for (says, has) in [(Some("claude"), Some("claude")), (None, None)] {
         let mut web = node.client().await;
         enter_as(&mut web, "/src/web", Some("web"), says).await;
         let agents = agents(&node).await;
         assert_eq!(agents[1], ("web".into(), has.map(str::to_owned)));
+        // The next one gets its mailbox only when the node knows that this one is gone.
+        drop(web);
+        until(&mut api, "web", Presence::Away).await;
     }
 }
 
@@ -3110,7 +3110,9 @@ async fn a_session_of_an_older_bark_enters_and_has_no_agent() {
     let node = start(&folders);
     let mut newer = node.client().await;
     enter_as(&mut newer, "/src/web", None, Some("codex")).await;
+    let (mut db, _) = node.session("/src/db").await;
     drop(newer);
+    until(&mut db, "web", Presence::Away).await;
     for (line, name) in [
         (
             r#"{"enter":{"folder":{"Unix":[47,115,114,99,47,119,101,98]},"before":"web"}}"#,
@@ -3135,7 +3137,11 @@ async fn a_session_of_an_older_bark_enters_and_has_no_agent() {
     // What it had from a newer session before is gone: its last session did not say.
     assert_eq!(
         agents(&node).await,
-        [("api".into(), None), ("web".into(), None)]
+        [
+            ("api".into(), None),
+            ("db".into(), None),
+            ("web".into(), None)
+        ]
     );
 }
 
