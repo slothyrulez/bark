@@ -18,13 +18,25 @@ check() { # name, command...
 has() { grep -q -- "$1" <<< "$2"; }
 lacks() { ! grep -q -- "$1" <<< "$2"; }
 
-# Stubs: cargo prints its arguments and the TMPDIR it got; systemd-run says it ran, then runs
-# the command after its options; cargo-mutants only has to exist.
+# Stubs: cargo prints its arguments and what it got in the environment. It fails for the arguments that match
+# FAILS, with the code CODE, and finds a mutant only in the crates in MUTANTS. systemd-run says it ran, then runs
+# the command after its options; cargo-mutants and cargo-nextest only have to exist.
 bin="$work/bin"
 mkdir -p "$bin"
-printf '#!/bin/bash\necho "cargo: $* | TMPDIR=$TMPDIR"\n' > "$bin/cargo"
+cat > "$bin/cargo" << 'EOS'
+#!/bin/bash
+if [[ "$*" == *--list* ]]; then
+  for crate in ${MUTANTS-bark-proto bark-store bark-link}; do
+    if [[ " $* " == *" --package=$crate "* ]]; then echo "a mutant of $crate"; fi
+  done
+  exit
+fi
+echo "cargo: $* | TMPDIR=$TMPDIR NEXTEST_PROFILE=$NEXTEST_PROFILE"
+if [[ -n ${FAILS-} && "$*" =~ $FAILS ]]; then exit "$CODE"; fi
+EOS
 printf '#!/bin/bash\necho "scope: $*"\nwhile [[ $1 == -* ]]; do if [[ $1 == -p ]]; then shift 2; else shift; fi; done\nexec "$@"\n' > "$bin/systemd-run"
 printf '#!/bin/bash\n' > "$bin/cargo-mutants"
+cp "$bin/cargo-mutants" "$bin/cargo-nextest"
 chmod +x "$bin"/*
 stubbed="$bin:$PATH"
 scratch="$work/scratch"
@@ -65,16 +77,47 @@ check "...and a tree copy a killed run left is gone" test ! -e "$scratch/cargo-m
 out=$(PATH="$stubbed" MUTANTS_SCRATCH="$scratch" BASE="$base" "$script" --file x.rs 2>&1)
 check "extra arguments reach cargo-mutants" has "--file x.rs" "$out"
 check "...instead of the diff" lacks "--in-diff" "$out"
-for crate in bark-proto bark-store bark-link; do
-  check "...with $crate covered" has "--package=$crate " "$out"
-done
-check "...one job, each mutant timed from the unmutated run" has "--jobs 1 --timeout-multiplier 2" "$out"
-check "...but with time for all tests, because the unmutated run has only some" has "--minimum-test-timeout 240 " "$out"
-check "...and no fixed timeout, which would cap the unmutated run too" lacks "--timeout [0-9]" "$out"
+runs() { # crate, crates whose tests run
+  local crate=$1
+  shift
+  check "...$crate: first its tests without a fault" has "cargo: nextest run --no-fail-fast ${*/#/--package=} |" "$out"
+  check "...$crate: then the same tests for each mutant" has \
+    "cargo: mutants --package=$crate ${*/#/--test-package=} --test-tool nextest " "$out"
+}
+runs bark-proto bark-proto bark-client bark-store bark-link bark-node
+runs bark-store bark-store bark-node
+runs bark-link bark-link bark-node
+check "...no test of bark itself or of an extension" lacks "package=bark[ -]*\(agy\|claude\|codex\|pi\)\? " "$out"
+check "...with the nearest tests first" has "NEXTEST_PROFILE=mutants" "$out"
+check "...one job, and time for a mutant from the first run" has "--jobs 1 --timeout 6[0-9] " "$out"
 check "...copying without ignored files" has "--gitignore true" "$out"
 check "...inside a scope capped at 6 GB and 2 cores" has "MemoryMax=6G -p CPUQuota=200%" "$out"
 check "...at the lowest priority" has "nice -n 19" "$out"
 check "...with its copies in MUTANTS_SCRATCH" has "TMPDIR=$scratch" "$out"
+
+run() { # settings of the stub...
+  out=$(env "$@" PATH="$stubbed" MUTANTS_SCRATCH="$scratch" "$script" --file x.rs 2>&1)
+  code=$?
+}
+run MUTANTS=bark-store
+check "a crate with nothing to break: its tests do not run" lacks "test-package=bark-link" "$out"
+check "...and those of the others do" has "mutants --package=bark-store " "$out"
+check "...exits 0" test "$code" -eq 0
+run MUTANTS=
+check "nothing to break at all: says so" has "nothing to break" "$out"
+check "...and runs no test" lacks "cargo:" "$out"
+run FAILS='^nextest run --no-fail-fast --package=bark-store' CODE=100
+check "a test fails without a fault: exits 4" test "$code" -eq 4
+check "...says so" has "failed before any fault was put into bark-store" "$out"
+check "...and breaks nothing there" lacks "mutants --package=bark-store" "$out"
+run FAILS='^nextest run --no-run' CODE=101
+check "the tests do not build: that is no success" test "$code" -eq 101
+check "...and nothing is broken" lacks "cargo: mutants" "$out"
+run FAILS='^mutants --package=bark-proto' CODE=2
+check "a missed mutant: exits as cargo-mutants does" test "$code" -eq 2
+check "...after the other crates" has "mutants --package=bark-link " "$out"
+run FAILS='^mutants --package=bark-link' CODE=4
+check "the tests fail only in the copy: says so" has "failed in the copy" "$out"
 
 out=$(env -u MUTANTS_SCRATCH PATH="$stubbed" "$script" --file x.rs 2>&1)
 check "by default the copies go in the checkout's .scratch/mutants" has "TMPDIR=$repo/.scratch/mutants" "$out"
@@ -87,6 +130,9 @@ out=$(PATH="$bare" /bin/bash "$script" 2>&1)
 code=$?
 check "without cargo-mutants: exits 2" test "$code" -eq 2
 check "...and names the install command" has "cargo install cargo-mutants --locked" "$out"
+ln -s "$bin/cargo-mutants" "$bare/cargo-mutants"
+out=$(PATH="$bare" /bin/bash "$script" 2>&1)
+check "without cargo-nextest: names that one" has "cargo install cargo-nextest --locked" "$out"
 
 if [ "$fails" -gt 0 ]; then
   echo "$fails check(s) failed"
