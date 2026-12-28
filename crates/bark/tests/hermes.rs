@@ -6,6 +6,7 @@ mod server;
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -185,7 +186,7 @@ fn setup_says_which_mail_nobody_would_see_any_more() {
     user.switch("config.yaml", &settings.to_string());
     // Not the one of this test: it may lead to a real Hermes.
     let path = format!("{}:/usr/bin:/bin", root.display());
-    let setup = |args: &[&str]| {
+    let ran = |args: &[&str]| {
         let mut command = Command::new(place::extension("hermes"));
         command
             .args(["--bark", BARK, "setup"])
@@ -194,7 +195,10 @@ fn setup_says_which_mail_nobody_would_see_any_more() {
             .env("HERMES_HOME", user.hermes.path())
             .env("HOME", &root)
             .env("PATH", &path);
-        let ran = run(command.args(args));
+        run(command.args(args))
+    };
+    let setup = |args: &[&str]| {
+        let ran = ran(args);
         assert!(ran.status.success(), "{ran:?}");
         String::from_utf8(ran.stdout).unwrap()
     };
@@ -231,9 +235,26 @@ fn setup_says_which_mail_nobody_would_see_any_more() {
         drop(shared.input.take());
         ended(&mut shared.child);
     }
+    let says = "Mail still waits in here, a mailbox that all sessions of Hermes had together. A Hermes that still runs may still read \
+        it: before you start it again, tell it: \"Read your bark inbox.\" After that, no session gets that mailbox, and only whoever sent \
+        the mail can send it again: `bark log` names them.\n";
+    // Also when what comes after that fails: the next time there is no server any more that would tell of it.
+    let hermes = user.hermes.path();
+    fs::remove_file(hermes.join("bark.toml")).unwrap();
+    fs::create_dir_all(hermes.join("plugins/bark")).unwrap();
+    let may = |mode| fs::set_permissions(hermes, fs::Permissions::from_mode(mode)).unwrap();
+    may(0o500);
+    let ran = ran(&["--write"]);
+    may(0o700);
+    let why = String::from_utf8(ran.stderr).unwrap();
+    assert_eq!(ran.status.code(), Some(1), "{why}");
+    let begins = "bark: bark is in Hermes, but wakes no session: ";
+    assert!(
+        why.starts_with(begins) && why.ends_with(&format!("\n{says}")),
+        "{why}"
+    );
+    user.switch("config.yaml", &settings.to_string());
     let said = setup(&["--write"]);
-    let says = "Mail still waits in here, a mailbox that all sessions of Hermes had together. No session gets that one again: ask \
-        whoever sent it to send it again. `bark log` names them.\n";
     assert!(said.contains(says), "{said}");
     assert!(!is_said(&setup(&["--write"])));
 }

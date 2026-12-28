@@ -886,8 +886,8 @@ If that takes longer than bark waits for a plan, ask `bark setup hermes` alone: 
 **A server `bark` in the settings goes when the plugin comes.** Earlier versions of these pages told you to add one. With it, each session
 would see two barks. Setup asks Hermes to take it out with `hermes mcp remove bark`, after the plugin is in. What `approvals.tools` says about
 bark's tools holds for the plugin too: they have the same names. All sessions had one mailbox with that server, and none of them gets it
-with the plugin. If mail still waits there, the plan names the mailbox, so that you can have it read first. It asks the node for that, if
-one runs. In these cases it changes nothing, says why and ends with 1:
+with the plugin. If mail still waits there, the plan names the mailbox, so that you can have it read first. After `--write` a Hermes that
+still runs may read it until you start it again. Setup asks the node what waits, if one runs. In these cases it changes nothing, says why and ends with 1:
 
 - The server `bark` is not bark's: its program has another name than `bark`, or gets something else than `mcp`. Give it another name there.
   `--remove` leaves it alone, names it and ends with 0

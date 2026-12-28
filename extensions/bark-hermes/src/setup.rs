@@ -746,7 +746,7 @@ impl Plan {
         }
         if let Some(waits) = self.still_waits("have") {
             plan += &format!(
-                "\n{waits} once the plugin is in. So first tell Hermes: \"Read your bark inbox.\"\n"
+                "\n{waits} No session gets that one once the plugin is in. So first tell Hermes: \"Read your bark inbox.\"\n"
             );
         }
         plan += "\n";
@@ -763,7 +763,7 @@ impl Plan {
         let names = shared_with_mail(HERMES.word);
         (!names.is_empty()).then(|| {
             format!(
-                "Mail still waits in {}, a mailbox that all sessions of Hermes {have} together. No session gets that one",
+                "Mail still waits in {}, a mailbox that all sessions of Hermes {have} together.",
                 names.join(" and in ")
             )
         })
@@ -899,14 +899,30 @@ impl Plan {
                 "The server `bark`{started} is gone from {}: the plugin does its work.\n",
                 self.files.settings()
             );
-            if let Some(waits) = waits {
-                said += &format!(
-                    "{waits} again: ask whoever sent it to send it again. `bark log` names them.\n"
-                );
-            }
+            // Unless the next look says otherwise.
+            self.settings.server = None;
         }
+        // Also with what fails from here on: without that server the next setup does not know of it any more.
+        let waits = waits.map(|waits| {
+            format!(
+                "{waits} A Hermes that still runs may still read it: before you start it again, tell it: \"Read your bark inbox.\" After \
+                that, no session gets that mailbox, and only whoever sent the mail can send it again: `bark log` names them."
+            )
+        });
+        let with_mail = |why: String| match &waits {
+            Some(waits) => format!("{}\n{waits}", why.trim_end()),
+            None => why,
+        };
         if !steps.is_empty() {
-            self.did(&steps).map_err(|why| failed(why, true))?;
+            let did = self.did(&steps);
+            let is_out = self.settings.server.is_none();
+            did.map_err(|why| {
+                let why = failed(why, true);
+                if is_out { with_mail(why) } else { why }
+            })?;
+        }
+        if let Some(waits) = &waits {
+            said += &format!("{waits}\n");
         }
         let switch = &self.files.switch;
         let turned = match wake {
@@ -914,7 +930,9 @@ impl Plan {
             false if turns_on => switch.turn_on_if_unsaid(),
             false => Ok(()),
         };
-        turned.map_err(|error| format!("bark is in Hermes, but wakes no session: {error}"))?;
+        turned.map_err(|error| {
+            with_mail(format!("bark is in Hermes, but wakes no session: {error}"))
+        })?;
         said += &self.waking();
         if was_in && switch.stands() == Waking::On {
             said += match steps.is_empty() {
