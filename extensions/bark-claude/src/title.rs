@@ -72,7 +72,8 @@ pub async fn passes_on(
 }
 
 /// The title in the file that Claude Code keeps of each session that runs. After a `/rename` nothing else says it before the
-/// next prompt. The file is described nowhere, so whatever does not look as expected means that nothing is known.
+/// next prompt. The file is described nowhere, so whatever does not look as expected means that nothing is known. bark reads
+/// these files too, in `background.rs`, for a session that moves to the background.
 fn named(file: &Path, session: i32, conversation: Option<&str>) -> Option<String> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
