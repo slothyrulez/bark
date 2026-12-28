@@ -1,0 +1,17 @@
+//! Files that a message takes along. What of a session's folder may be sent, and whether the names and sizes
+//! that another machine offers may be taken. It knows no node and no network, and it blocks while it reads.
+//!
+//! A file's name is as private as a message's text: no error and no `Debug` here says one. Whoever has to
+//! tell an agent which file it was asks for it with [`Refusal::at`].
+
+#![deny(clippy::disallowed_methods)]
+
+mod folder;
+mod name;
+mod offer;
+mod refusal;
+
+pub use folder::{Folder, Found, Links, Listed, Rules, Seen, Walked};
+pub use name::{FILE_NAME_MAX, FileName, FileNameError, PART_MAX};
+pub use offer::{Limits, check};
+pub use refusal::{Fault, Refusal};

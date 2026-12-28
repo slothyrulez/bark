@@ -1,0 +1,87 @@
+use std::fmt;
+use std::io;
+
+use crate::FileNameError;
+
+/// What is wrong. It holds no name, so it may go into a log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Fault {
+    #[error("{0}")]
+    Name(#[from] FileNameError),
+    #[error("it is not in the folder that the session works in")]
+    Outside,
+    #[error("the session works in the home folder or in one above it")]
+    TooWide,
+    #[error("it is in a folder of bark")]
+    Own,
+    #[error("files with this name are not sent")]
+    NotSent,
+    #[error("it is a link")]
+    Link,
+    #[error("it is neither a file nor a folder")]
+    Special,
+    #[error("it is not there")]
+    Missing,
+    #[error("it cannot be read: {0}")]
+    Unreadable(io::ErrorKind),
+    #[error("it changed while bark read it")]
+    Changed,
+    #[error("another file has the same name where large and small letters are the same")]
+    Same,
+    #[error("there is no file in it")]
+    Nothing,
+    #[error("more than {most} files")]
+    TooMany { most: usize },
+    #[error("more than {most} files and folders to look at")]
+    TooMuchToWalk { most: usize },
+    #[error("more than {most} bytes in all")]
+    TooLarge { most: u64 },
+}
+
+/// The first fault that was found. One is enough: then nothing is sent, or nothing is taken.
+///
+/// `Display` and `Debug` leave out which file it was.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Refusal {
+    fault: Fault,
+    at: Option<String>,
+}
+
+impl Refusal {
+    pub(crate) fn new(fault: impl Into<Fault>, at: impl Into<String>) -> Self {
+        Self {
+            fault: fault.into(),
+            at: Some(at.into()),
+        }
+    }
+
+    pub fn fault(&self) -> Fault {
+        self.fault
+    }
+
+    /// Which file or folder, for the agent that asked. It is as it was found: it may hold any character, and
+    /// be of any length.
+    pub fn at(&self) -> Option<&str> {
+        self.at.as_deref()
+    }
+}
+
+impl From<Fault> for Refusal {
+    fn from(fault: Fault) -> Self {
+        Self { fault, at: None }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fault.fmt(f)
+    }
+}
+
+impl fmt::Debug for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Refusal").field(&self.fault).finish()
+    }
+}
+
+impl std::error::Error for Refusal {}

@@ -1,0 +1,96 @@
+use std::collections::HashSet;
+
+use crate::{Fault, FileName, Refusal};
+
+/// How much one message may take along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub files: usize,
+    /// Of all files together.
+    pub bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            files: 1000,
+            bytes: 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// Whether files with these names and sizes may be put into one folder. Nothing of it is believed: it may come
+/// from another machine, and it is read only until the first fault.
+pub fn check<'a>(
+    files: impl IntoIterator<Item = (&'a str, u64)>,
+    limits: &Limits,
+) -> Result<Vec<FileName>, Refusal> {
+    let mut count = Count::default();
+    let mut together = Together::default();
+    let mut names = Vec::new();
+    for (text, bytes) in files {
+        let refused = |fault: Fault| Refusal::new(fault, text);
+        count.add(bytes, limits).map_err(refused)?;
+        let name = text.parse().map_err(|error| Refusal::new(error, text))?;
+        together.add(&name).map_err(refused)?;
+        names.push(name);
+    }
+    if names.is_empty() {
+        return Err(Fault::Nothing.into());
+    }
+    Ok(names)
+}
+
+/// Files and bytes so far.
+#[derive(Default)]
+pub(crate) struct Count {
+    files: usize,
+    bytes: u64,
+}
+
+impl Count {
+    pub(crate) fn add(&mut self, bytes: u64, limits: &Limits) -> Result<(), Fault> {
+        self.files += 1;
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.files > limits.files {
+            return Err(Fault::TooMany { most: limits.files });
+        }
+        if self.bytes > limits.bytes {
+            return Err(Fault::TooLarge { most: limits.bytes });
+        }
+        Ok(())
+    }
+}
+
+/// The names in one folder, as a file system sees them for which large and small letters are the same.
+#[derive(Default)]
+pub(crate) struct Together {
+    files: HashSet<String>,
+    folders: HashSet<String>,
+}
+
+impl Together {
+    pub(crate) fn add(&mut self, name: &FileName) -> Result<(), Fault> {
+        let name = folded(name.as_str());
+        let above = || name.match_indices('/').map(|(end, _)| &name[..end]);
+        if self.folders.contains(&name) || above().any(|folder| self.files.contains(folder)) {
+            return Err(Fault::Same);
+        }
+        for folder in above() {
+            if !self.folders.contains(folder) {
+                self.folders.insert(folder.to_owned());
+            }
+        }
+        match self.files.insert(name) {
+            true => Ok(()),
+            false => Err(Fault::Same),
+        }
+    }
+}
+
+/// A text without the difference between large and small letters. First up and then down: `ß` and `SS` are the
+/// same, and so are the two small forms of `Σ`.
+pub(crate) fn folded(text: &str) -> String {
+    let up = text.chars().flat_map(char::to_uppercase);
+    up.flat_map(char::to_lowercase).collect()
+}

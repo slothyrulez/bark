@@ -1,0 +1,511 @@
+//! What of a session's folder may be sent.
+
+use std::fs::{self, File};
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::process::Command;
+
+use bark_files::{Fault, FileNameError, Folder, Limits, Links, Refusal, Rules, Walked};
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use tempfile::TempDir;
+
+/// Each file holds its own name, a name with a slash at its end is a folder.
+fn place(names: &[&str]) -> TempDir {
+    let place = tempfile::tempdir().unwrap();
+    for name in names {
+        let path = place.path().join(name);
+        if name.ends_with('/') {
+            fs::create_dir_all(path).unwrap();
+        } else {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, name).unwrap();
+        }
+    }
+    place
+}
+
+fn walk(place: &Path, rules: Rules, paths: &[&str]) -> Result<Walked, Refusal> {
+    Folder::open(place, rules)?.walk(paths)
+}
+
+fn names(walked: &Walked) -> Vec<&str> {
+    let names = walked.files.iter().map(|file| file.name.as_str());
+    names.collect()
+}
+
+#[track_caller]
+fn refuses(place: &Path, rules: Rules, paths: &[&str], fault: Fault, at: &str) {
+    let refusal = walk(place, rules, paths).err().expect("a refusal");
+    assert_eq!((refusal.fault(), refusal.at()), (fault, Some(at)));
+}
+
+#[test]
+fn a_file_has_its_name_from_the_folder_on_its_size_and_its_hash() {
+    let place = place(&["src/main.rs", "other"]);
+    let folder = Folder::open(place.path(), Rules::default()).unwrap();
+    let listed = folder.list(&["src/main.rs"]).unwrap();
+    let [file] = &listed.files[..] else {
+        panic!("{} files", listed.files.len());
+    };
+    assert_eq!(file.name.as_str(), "src/main.rs");
+    assert_eq!(file.bytes, 11);
+    assert_eq!(file.hash, *blake3::hash(b"src/main.rs").as_bytes());
+    assert!(listed.left_out.is_empty());
+}
+
+#[test]
+fn a_large_and_an_empty_file_have_the_hash_of_what_is_in_them() {
+    let place = place(&[]);
+    let large: Vec<u8> = (0..3_000_001_u32)
+        .map(|n| n.to_le_bytes()[0] ^ n.to_le_bytes()[1])
+        .collect();
+    fs::write(place.path().join("large"), &large).unwrap();
+    fs::write(place.path().join("empty"), "").unwrap();
+    let folder = Folder::open(place.path(), Rules::default()).unwrap();
+    let files = folder.list(&["large", "empty"]).unwrap().files;
+    assert_eq!(
+        (files[0].bytes, files[0].hash),
+        (0, *blake3::hash(b"").as_bytes())
+    );
+    assert_eq!(
+        (files[1].bytes, files[1].hash),
+        (3_000_001, *blake3::hash(&large).as_bytes())
+    );
+}
+
+#[test]
+fn a_folder_brings_all_that_is_in_it_in_the_order_of_the_names() {
+    let place = place(&["a/z", "a/b/c", "a/b/a", "a/.hidden", "b"]);
+    let walked = walk(place.path(), Rules::default(), &["a"]).unwrap();
+    assert_eq!(names(&walked), ["a/.hidden", "a/b/a", "a/b/c", "a/z"]);
+}
+
+#[test]
+fn each_way_to_write_a_path_gives_the_same_name() {
+    let place = place(&["a/b"]);
+    // As on a Mac, where /tmp is a link.
+    let link = place.path().with_extension("link");
+    symlink(place.path(), &link).unwrap();
+    for root in [place.path(), &link] {
+        for from in [place.path(), &link] {
+            let whole = from.join("a/b").to_str().unwrap().to_owned();
+            // The path that the session has and the true one are known, not every other link to it.
+            if root == place.path() && from == link {
+                refuses(root, Rules::default(), &[&whole], Fault::Outside, &whole);
+                continue;
+            }
+            let walked = walk(root, Rules::default(), &[&whole]).unwrap();
+            assert_eq!(names(&walked), ["a/b"]);
+        }
+        for path in ["a/b", "./a/b", "a//b", "a/./b", "a", "a/", ".", "./"] {
+            let walked = walk(root, Rules::default(), &[path]).unwrap();
+            assert_eq!(names(&walked), ["a/b"], "{path}");
+        }
+    }
+    fs::remove_file(link).unwrap();
+}
+
+#[test]
+fn a_file_that_is_asked_for_twice_is_sent_once() {
+    let place = place(&["a/b", "a/c"]);
+    let walked = walk(place.path(), Rules::default(), &["a/b", "a", "./a/b"]).unwrap();
+    assert_eq!(names(&walked), ["a/b", "a/c"]);
+}
+
+#[test]
+fn nothing_outside_of_the_folder_is_sent() {
+    let place = place(&["in/a", "out"]);
+    let root = place.path().join("in");
+    let out = place.path().join("out").to_str().unwrap().to_owned();
+    let near = format!("{}side/a", root.to_str().unwrap());
+    for path in [
+        "../out",
+        "x/../../out",
+        "a/..",
+        "..",
+        "/",
+        "/etc/passwd",
+        &out,
+        &near,
+    ] {
+        refuses(&root, Rules::default(), &[path], Fault::Outside, path);
+    }
+}
+
+#[test]
+fn a_link_refuses_the_send_wherever_it_is() {
+    let place = place(&["in/a/b", "out/secret"]);
+    let root = place.path().join("in");
+    symlink("../out/secret", root.join("file")).unwrap();
+    symlink("../out", root.join("folder")).unwrap();
+    symlink("nowhere", root.join("a/broken")).unwrap();
+    symlink("a/b", root.join("near")).unwrap();
+    for (path, at) in [
+        ("file", "file"),
+        ("folder", "folder"),
+        ("folder/", "folder"),
+        ("folder/secret", "folder"),
+        ("near", "near"),
+        ("a", "a/broken"),
+        // What is in a folder itself comes before what is in the folders there.
+        (".", "file"),
+    ] {
+        refuses(&root, Rules::default(), &[path], Fault::Link, at);
+    }
+}
+
+#[test]
+fn links_can_be_left_out_and_are_told() {
+    let place = place(&["a/b"]);
+    symlink("b", place.path().join("a/link")).unwrap();
+    let rules = || Rules {
+        links: Links::LeaveOut,
+        ..Rules::default()
+    };
+    let walked = walk(place.path(), rules(), &["a"]).unwrap();
+    assert_eq!(names(&walked), ["a/b"]);
+    assert_eq!(walked.left_out, ["a/link"]);
+    // Whoever names it wants it.
+    refuses(place.path(), rules(), &["a/link"], Fault::Link, "a/link");
+}
+
+/// A pipe would hold up whoever opens it.
+#[test]
+fn a_pipe_and_a_socket_refuse_the_send() {
+    let place = place(&["a/b"]);
+    let made = Command::new("mkfifo")
+        .arg(place.path().join("a/pipe"))
+        .status();
+    assert!(made.unwrap().success());
+    refuses(
+        place.path(),
+        Rules::default(),
+        &["a"],
+        Fault::Special,
+        "a/pipe",
+    );
+    refuses(
+        place.path(),
+        Rules::default(),
+        &["a/pipe"],
+        Fault::Special,
+        "a/pipe",
+    );
+    fs::remove_file(place.path().join("a/pipe")).unwrap();
+    let _socket = UnixListener::bind(place.path().join("a/socket")).unwrap();
+    refuses(
+        place.path(),
+        Rules::default(),
+        &["a"],
+        Fault::Special,
+        "a/socket",
+    );
+}
+
+#[test]
+fn what_is_not_there_or_not_to_be_read_is_named() {
+    let place = place(&["a/b", "locked", "shut/c"]);
+    let at = |name: &str| place.path().join(name);
+    for path in ["x", "a/x", "a/b/x", ""] {
+        refuses(
+            place.path(),
+            Rules::default(),
+            &[path],
+            Fault::Missing,
+            path,
+        );
+    }
+    let set =
+        |name: &str, mode| fs::set_permissions(at(name), fs::Permissions::from_mode(mode)).unwrap();
+    set("locked", 0o000);
+    set("shut", 0o000);
+    if File::open(at("locked")).is_err() {
+        // Not for root.
+        let denied = Fault::Unreadable(std::io::ErrorKind::PermissionDenied);
+        refuses(
+            place.path(),
+            Rules::default(),
+            &["locked"],
+            denied,
+            "locked",
+        );
+        refuses(place.path(), Rules::default(), &["shut"], denied, "shut");
+    }
+    set("shut", 0o700);
+}
+
+#[test]
+fn a_name_that_the_other_side_would_refuse_is_not_sent() {
+    let place = place(&["a/b\nc", "d\\e"]);
+    let fault = Fault::Name(FileNameError::Character);
+    refuses(place.path(), Rules::default(), &["a"], fault, "a/b\nc");
+    refuses(place.path(), Rules::default(), &["d\\e"], fault, "d\\e");
+}
+
+#[test]
+#[cfg(target_os = "linux")] // A Mac makes no such file.
+fn a_name_that_is_no_text_refuses_the_send() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let place = place(&["a/b"]);
+    let name = std::ffi::OsStr::from_bytes(b"a/\xff");
+    fs::write(place.path().join(name), "").unwrap();
+    let fault = Fault::Name(FileNameError::NotText);
+    refuses(place.path(), Rules::default(), &["a"], fault, "a/\u{fffd}");
+}
+
+#[test]
+#[cfg(target_os = "linux")] // On a Mac they are one file.
+fn two_files_that_would_be_one_on_a_mac_refuse_the_send() {
+    let place = place(&["a/Read", "a/read"]);
+    refuses(
+        place.path(),
+        Rules::default(),
+        &["a"],
+        Fault::Same,
+        "a/read",
+    );
+}
+
+#[test]
+fn the_limits_count_all_paths_together() {
+    let place = place(&["a/1", "a/2", "b/3"]);
+    let rules = |files, bytes| Rules {
+        limits: Limits { files, bytes },
+        ..Rules::default()
+    };
+    assert!(walk(place.path(), rules(3, 9), &["a", "b"]).is_ok());
+    let most = Fault::TooMany { most: 2 };
+    refuses(place.path(), rules(2, 9), &["a", "b"], most, "b/3");
+    let most = Fault::TooLarge { most: 8 };
+    refuses(place.path(), rules(3, 8), &["a", "b"], most, "b/3");
+}
+
+/// A file with a hole takes no room, and its size is no lie.
+#[test]
+fn a_file_of_a_huge_size_is_refused_before_it_is_read() {
+    let place = place(&[]);
+    let file = File::create(place.path().join("huge")).unwrap();
+    file.set_len(1 << 40).unwrap();
+    let most = Limits::default().bytes;
+    let folder = Folder::open(place.path(), Rules::default()).unwrap();
+    let refusal = folder.list(&["huge"]).err().expect("a refusal");
+    assert_eq!(refusal.fault(), Fault::TooLarge { most });
+}
+
+/// Folders without a file cost time as well.
+#[test]
+fn the_walk_has_an_end() {
+    let place = place(&["a/1/", "a/2/", "a/3/", "a/f", "b"]);
+    let rules = |entries| Rules {
+        entries,
+        ..Rules::default()
+    };
+    let walked = walk(place.path(), rules(6), &["a", "b"]).unwrap();
+    assert_eq!(names(&walked), ["a/f", "b"]);
+    // At the last path, and in the middle of a folder, which is not read to its end.
+    refuses(
+        place.path(),
+        rules(5),
+        &["a", "b"],
+        Fault::TooMuchToWalk { most: 5 },
+        "b",
+    );
+    refuses(
+        place.path(),
+        rules(4),
+        &["a", "b"],
+        Fault::TooMuchToWalk { most: 4 },
+        "a",
+    );
+}
+
+#[test]
+fn a_folder_without_a_file_is_told() {
+    let place = place(&["a/b", "a/empty/", "a/deep/er/", "none/"]);
+    let walked = walk(place.path(), Rules::default(), &["a"]).unwrap();
+    assert_eq!(names(&walked), ["a/b"]);
+    assert_eq!(walked.left_out, ["a/deep/er", "a/empty"]);
+    refuses(
+        place.path(),
+        Rules::default(),
+        &["none"],
+        Fault::Nothing,
+        "none",
+    );
+    refuses(
+        place.path(),
+        Rules::default(),
+        &["a", "none"],
+        Fault::Nothing,
+        "none",
+    );
+    let nothing: [&str; 0] = [];
+    let refusal = walk(place.path(), Rules::default(), &nothing)
+        .err()
+        .expect("a refusal");
+    assert_eq!((refusal.fault(), refusal.at()), (Fault::Nothing, None));
+}
+
+#[test]
+fn names_can_be_refused_and_left_out() {
+    let place = place(&[
+        "a/.env",
+        "a/b",
+        "c/.git/config",
+        "c/.git/x/y",
+        "c/d",
+        "e/.gitignore",
+    ]);
+    let rules = || Rules {
+        refused: vec![".env".into()],
+        left_out: vec![".git".into()],
+        ..Rules::default()
+    };
+    refuses(place.path(), rules(), &["a"], Fault::NotSent, "a/.env");
+    refuses(place.path(), rules(), &["a/.env"], Fault::NotSent, "a/.env");
+    refuses(
+        place.path(),
+        rules(),
+        &["f/g/.git/h"],
+        Fault::NotSent,
+        "f/g/.git",
+    );
+    let walked = walk(place.path(), rules(), &["c", "e"]).unwrap();
+    assert_eq!(names(&walked), ["c/d", "e/.gitignore"]);
+    assert_eq!(walked.left_out, ["c/.git"]);
+    // Whoever names it wants it.
+    for path in ["c/.git", "c/.git/config", "c/.git/x/y"] {
+        refuses(place.path(), rules(), &[path], Fault::NotSent, "c/.git");
+    }
+}
+
+/// A Mac opens `.env` for `.ENV`.
+#[test]
+fn a_name_is_refused_in_any_case() {
+    let place = place(&["a/.ENV"]);
+    let rules = Rules {
+        refused: vec![".env".into()],
+        ..Rules::default()
+    };
+    refuses(place.path(), rules, &["a"], Fault::NotSent, "a/.ENV");
+}
+
+#[test]
+fn nothing_of_bark_is_sent() {
+    let place = place(&["share/bark/data", "share/other", "bark"]);
+    let rules = || Rules {
+        own: vec![
+            place.path().join("share/bark"),
+            place.path().join("not/there"),
+        ],
+        ..Rules::default()
+    };
+    for path in [".", "share", "share/bark", "share/bark/data"] {
+        refuses(place.path(), rules(), &[path], Fault::Own, "share/bark");
+    }
+    let walked = walk(place.path(), rules(), &["share/other", "bark"]).unwrap();
+    assert_eq!(names(&walked), ["bark", "share/other"]);
+    // A session that works in there.
+    fs::create_dir(place.path().join("share/bark/deep")).unwrap();
+    for root in ["share/bark", "share/bark/deep"] {
+        let refusal = Folder::open(&place.path().join(root), rules())
+            .err()
+            .expect("a refusal");
+        assert_eq!(refusal.fault(), Fault::Own);
+    }
+}
+
+/// Then nobody can tell whether the session works in it.
+#[test]
+fn a_folder_of_bark_that_cannot_be_looked_at_refuses_all() {
+    let place = place(&["shut/bark/data", "work/a"]);
+    let shut = place.path().join("shut");
+    let set = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+    set(0o000);
+    let root = fs::read_dir(&shut).is_ok();
+    let rules = Rules {
+        own: vec![shut.join("bark")],
+        ..Rules::default()
+    };
+    let opened = Folder::open(&place.path().join("work"), rules);
+    set(0o700);
+    let denied = Fault::Unreadable(std::io::ErrorKind::PermissionDenied);
+    if !root {
+        assert_eq!(opened.err().expect("a refusal").fault(), denied);
+    }
+}
+
+/// An agent program that is started from here must not get the folder.
+#[test]
+#[cfg(target_os = "linux")] // It reads /proc.
+fn no_other_program_gets_the_open_folder() {
+    let place = place(&["a"]);
+    let _folder = Folder::open(place.path(), Rules::default()).unwrap();
+    let list = Command::new("ls")
+        .args(["-l", "/proc/self/fd"])
+        .output()
+        .unwrap();
+    let list = String::from_utf8(list.stdout).unwrap();
+    assert!(list.contains(" -> "), "{list}");
+    assert!(!list.contains(place.path().to_str().unwrap()), "{list}");
+}
+
+/// By what the folder is, not by how its path is written.
+#[test]
+fn a_session_that_works_in_the_home_folder_or_above_can_be_refused() {
+    let place = place(&["home/me/work/a", "home/other/b"]);
+    let at = |name: &str| place.path().join(name);
+    symlink("home/me", at("link")).unwrap();
+    let rules = || Rules {
+        too_wide: vec![at("link")],
+        ..Rules::default()
+    };
+    for root in ["home/me", "link", "home", ".", "home/me/work/.."] {
+        let refusal = Folder::open(&at(root), rules()).err().expect("a refusal");
+        assert_eq!(refusal.fault(), Fault::TooWide, "{root}");
+    }
+    for root in ["home/me/work", "home/other"] {
+        assert!(Folder::open(&at(root), rules()).is_ok(), "{root}");
+    }
+    assert!(Folder::open(&at("home/me"), Rules::default()).is_ok());
+}
+
+#[test]
+fn a_session_without_a_folder_sends_nothing() {
+    let place = place(&["a"]);
+    for (root, fault) in [("gone", Fault::Missing), ("a", Fault::Special)] {
+        let opened = Folder::open(&place.path().join(root), Rules::default());
+        assert_eq!(opened.err().expect("a refusal").fault(), fault);
+    }
+}
+
+/// A Mac gives a program 256 open files.
+#[test]
+fn a_deep_folder_does_not_use_up_the_open_files() {
+    let place = tempfile::tempdir().unwrap();
+    let deep = "d/".repeat(150) + "file";
+    fs::create_dir_all(place.path().join(&deep).parent().unwrap()).unwrap();
+    fs::write(place.path().join(&deep), "").unwrap();
+    // Each test has a process of its own.
+    let before = getrlimit(Resource::Nofile);
+    let few = Rlimit {
+        current: Some(40),
+        ..before
+    };
+    setrlimit(Resource::Nofile, few).unwrap();
+    let folder = Folder::open(place.path(), Rules::default()).unwrap();
+    let listed = folder.list(&["."]);
+    setrlimit(Resource::Nofile, before).unwrap();
+    assert_eq!(listed.unwrap().files[0].name.as_str(), deep);
+}
+
+#[test]
+fn no_error_says_a_name() {
+    let place = place(&["a"]);
+    let refusal = walk(place.path(), Rules::default(), &["secret"])
+        .err()
+        .expect("a refusal");
+    assert_eq!(refusal.to_string(), "it is not there");
+    assert_eq!(format!("{refusal:?}"), "Refusal(Missing)");
+}

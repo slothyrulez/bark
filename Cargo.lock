@@ -331,6 +331,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bark-files"
+version = "0.3.0"
+dependencies = [
+ "blake3",
+ "rustix 1.1.6",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "bark-hermes"
 version = "0.3.0"
 dependencies = [

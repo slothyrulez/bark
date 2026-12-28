@@ -1,0 +1,497 @@
+use std::collections::BTreeMap;
+use std::fs::{File, Metadata};
+use std::io::{self, Read as _};
+use std::os::fd::AsFd as _;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Component, Path, PathBuf};
+
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, open, openat, statat};
+use rustix::io::Errno;
+
+use crate::offer::{Count, Together, folded};
+use crate::{Fault, FileName, FileNameError, Limits, Refusal};
+
+/// What happens with a link inside a folder that is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Links {
+    /// It refuses the whole send.
+    #[default]
+    Refuse,
+    /// It is not sent, and told.
+    LeaveOut,
+}
+
+/// What may be sent, as values: the user's choice, not this crate's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rules {
+    pub limits: Limits,
+    /// How many files and folders are looked at, also those that are left out.
+    pub entries: usize,
+    /// Nothing in these folders is sent: bark's own.
+    pub own: Vec<PathBuf>,
+    /// A session that works in one of these folders, or above one, sends no files: the user's home.
+    pub too_wide: Vec<PathBuf>,
+    /// A file or folder with one of these names refuses the whole send. Large and small letters are the same.
+    pub refused: Vec<String>,
+    /// A file or folder with one of these names is not sent, and told. Whoever asks for it by its own path is
+    /// refused.
+    pub left_out: Vec<String>,
+    pub links: Links,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            limits: Limits::default(),
+            entries: 10_000,
+            own: Vec::new(),
+            too_wide: Vec::new(),
+            refused: Vec::new(),
+            left_out: Vec::new(),
+            links: Links::default(),
+        }
+    }
+}
+
+/// A file that may be sent, as it was when the folder was walked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub name: FileName,
+    pub bytes: u64,
+}
+
+pub struct Walked {
+    /// In the order of their names.
+    pub files: Vec<Seen>,
+    /// What was not sent although its folder was: links, names that are left out, folders without a file.
+    pub left_out: Vec<String>,
+}
+
+/// A file with the BLAKE3 hash of what is in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub name: FileName,
+    pub bytes: u64,
+    pub hash: [u8; 32],
+}
+
+pub struct Listed {
+    pub files: Vec<Found>,
+    pub left_out: Vec<String>,
+}
+
+/// Which folder it is, whatever its path is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Id {
+    disk: u64,
+    number: u64,
+}
+
+impl From<&Metadata> for Id {
+    fn from(it: &Metadata) -> Self {
+        Self {
+            disk: it.dev(),
+            number: it.ino(),
+        }
+    }
+}
+
+/// The folder that a session works in, held open: it stays this one, whatever is put at its path later.
+///
+/// Everything in it is opened from here on, one part of its path after the other, and no part may be a link.
+/// So nothing outside is reached, also when somebody changes the folder at that moment.
+pub struct Folder {
+    root: File,
+    /// How its path may be written: as the session has it, and without links.
+    paths: [PathBuf; 2],
+    own: Vec<Id>,
+    rules: Rules,
+}
+
+impl Folder {
+    pub fn open(path: &Path, mut rules: Rules) -> Result<Self, Refusal> {
+        let failed = |error: io::Error| Refusal::from(fault(&error));
+        let real = path.canonicalize().map_err(failed)?;
+        let flags = [OFlags::RDONLY, OFlags::DIRECTORY, OFlags::CLOEXEC];
+        let flags = flags.into_iter().collect();
+        let root = match open(&real, flags, Mode::empty()) {
+            Ok(root) => File::from(root),
+            Err(Errno::NOTDIR) => return Err(Fault::Special.into()),
+            Err(error) => return Err(failed(error.into())),
+        };
+        let id = Id::from(&root.metadata().map_err(failed)?);
+
+        // A folder that is not there holds nothing. One that cannot be looked at might.
+        let ids = |paths: &[PathBuf], above: bool| {
+            let mut ids = Vec::new();
+            for path in paths {
+                match with_above(path, above) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    found => ids.extend(found.map_err(failed)?),
+                }
+            }
+            Ok::<_, Refusal>(ids)
+        };
+        if ids(&rules.too_wide, true)?.contains(&id) {
+            return Err(Fault::TooWide.into());
+        }
+        let own = ids(&rules.own, false)?;
+        if with_above(&real, true)
+            .map_err(failed)?
+            .iter()
+            .any(|above| own.contains(above))
+        {
+            return Err(Fault::Own.into());
+        }
+        for name in rules.refused.iter_mut().chain(&mut rules.left_out) {
+            *name = folded(name);
+        }
+        Ok(Self {
+            root,
+            paths: [path.to_owned(), real],
+            own,
+            rules,
+        })
+    }
+
+    /// Finds the files. Each path is one of a file or a folder, from this folder on or from the root of the disk.
+    pub fn walk(&self, paths: &[impl AsRef<str>]) -> Result<Walked, Refusal> {
+        let mut walk = Walk {
+            folder: self,
+            entries: 0,
+            count: Count::default(),
+            files: BTreeMap::new(),
+            left_out: Vec::new(),
+        };
+        for path in paths {
+            walk.path(path.as_ref())?;
+        }
+        walk.end()
+    }
+
+    /// Reads one of them. It may have become something else since.
+    pub fn hash(&self, file: &Seen) -> Result<[u8; 32], Refusal> {
+        let name = file.name.as_str();
+        let refused = |fault| Refusal::new(fault, name);
+        let Thing::File(open, _) = self.reach(name)? else {
+            return Err(refused(Fault::Changed));
+        };
+        let mut hasher = blake3::Hasher::new();
+        // One byte more than there should be, and never on and on behind somebody who writes.
+        let read = hasher.update_reader(open.take(file.bytes.saturating_add(1)));
+        read.map_err(|error| refused(fault(&error)))?;
+        match hasher.count() == file.bytes {
+            true => Ok(*hasher.finalize().as_bytes()),
+            false => Err(refused(Fault::Changed)),
+        }
+    }
+
+    /// Finds the files and reads each.
+    pub fn list(&self, paths: &[impl AsRef<str>]) -> Result<Listed, Refusal> {
+        let Walked { files, left_out } = self.walk(paths)?;
+        let files = files.into_iter().map(|seen| {
+            Ok(Found {
+                hash: self.hash(&seen)?,
+                name: seen.name,
+                bytes: seen.bytes,
+            })
+        });
+        Ok(Listed {
+            files: files.collect::<Result<_, Refusal>>()?,
+            left_out,
+        })
+    }
+
+    /// A path as the session writes it, as a name below this folder: empty for the folder itself.
+    fn below(&self, path: &str) -> Result<String, Refusal> {
+        let refused = |fault| Refusal::new(fault, path);
+        let mut rest = Path::new(path);
+        if path.is_empty() {
+            return Err(refused(Fault::Missing));
+        }
+        if rest.is_absolute() {
+            let known = self.paths.iter();
+            let below = known.filter_map(|root| rest.strip_prefix(root).ok()).next();
+            rest = below.ok_or_else(|| refused(Fault::Outside))?;
+        }
+        let mut parts = Vec::new();
+        for part in rest.components() {
+            match part {
+                Component::CurDir => {}
+                Component::Normal(part) => parts.push(part.to_str().unwrap_or_default()),
+                _ => return Err(refused(Fault::Outside)),
+            }
+        }
+        Ok(parts.join("/"))
+    }
+
+    /// Opens what has this name, from the folder on. A fault is told of the part that has it.
+    fn reach(&self, name: &str) -> Result<Thing, Refusal> {
+        let root = self.root.try_clone();
+        let root = root.map_err(|error| Refusal::new(fault(&error), name))?;
+        let mut here = Thing::Folder(root);
+        for (part, so_far) in parts(name) {
+            let Thing::Folder(folder) = here else {
+                return Err(Refusal::new(Fault::Missing, name));
+            };
+            let told = |fault| Refusal::new(fault, so_far);
+            here = self.open_in(&folder, part).map_err(told)?;
+        }
+        Ok(here)
+    }
+
+    /// Opens one thing in an open folder.
+    fn open_in(&self, folder: &File, name: &str) -> Result<Thing, Fault> {
+        // Looked at first: to open a device can do something, and a socket cannot be opened.
+        let kind = kind(folder, name)?;
+        let only = match kind {
+            FileType::RegularFile => OFlags::empty(),
+            FileType::Directory => OFlags::DIRECTORY,
+            FileType::Symlink => return Err(Fault::Link),
+            _ => return Err(Fault::Special),
+        };
+        // It may be another thing by now. A pipe must not hold it up, and a link is not followed.
+        let flags = [
+            OFlags::RDONLY,
+            OFlags::NOFOLLOW,
+            OFlags::NONBLOCK,
+            OFlags::NOCTTY,
+            OFlags::CLOEXEC,
+            only,
+        ];
+        let flags = flags.into_iter().collect();
+        let open = match openat(folder, name, flags, Mode::empty()) {
+            Ok(open) => File::from(open),
+            Err(Errno::LOOP | Errno::NOTDIR | Errno::NXIO) => return Err(Fault::Changed),
+            Err(error) => return Err(fault(&error.into())),
+        };
+        let is = open.metadata().map_err(|error| fault(&error))?;
+        if is.is_dir() {
+            match self.own.contains(&Id::from(&is)) {
+                true => Err(Fault::Own),
+                false => Ok(Thing::Folder(open)),
+            }
+        } else if is.is_file() {
+            Ok(Thing::File(open, is.len()))
+        } else {
+            Err(Fault::Special)
+        }
+    }
+
+    /// What the rules say of a name in a folder.
+    fn rule(&self, part: &str) -> Rule {
+        let part = folded(part);
+        if self.rules.refused.contains(&part) {
+            Rule::Refused
+        } else if self.rules.left_out.contains(&part) {
+            Rule::LeftOut
+        } else {
+            Rule::Sent
+        }
+    }
+}
+
+/// What was opened. A file has its size at that moment.
+enum Thing {
+    File(File, u64),
+    Folder(File),
+}
+
+#[derive(PartialEq)]
+enum Rule {
+    Sent,
+    Refused,
+    LeftOut,
+}
+
+struct Walk<'a> {
+    folder: &'a Folder,
+    entries: usize,
+    count: Count,
+    files: BTreeMap<FileName, u64>,
+    left_out: Vec<String>,
+}
+
+impl Walk<'_> {
+    /// One of the paths that were asked for. Whoever names a thing wants it, so here nothing is left out.
+    fn path(&mut self, path: &str) -> Result<(), Refusal> {
+        let name = self.folder.below(path)?;
+        if !name.is_empty() {
+            name.parse::<FileName>()
+                .map_err(|error| Refusal::new(error, &name))?;
+        }
+        for (part, so_far) in parts(&name) {
+            if self.folder.rule(part) != Rule::Sent {
+                return Err(Refusal::new(Fault::NotSent, so_far));
+            }
+        }
+        let thing = self.folder.reach(&name)?;
+        self.look(&name)?;
+        match thing {
+            Thing::File(_, bytes) => self.file(&name, bytes),
+            Thing::Folder(_) => {
+                self.all_in(&name)?;
+                // Also when all of it was asked for before.
+                match self.has_below(&name) {
+                    true => Ok(()),
+                    false => Err(Refusal::new(Fault::Nothing, path)),
+                }
+            }
+        }
+    }
+
+    /// Goes through a folder and all folders in it. Only one is open at a time, however deep it goes.
+    fn all_in(&mut self, name: &str) -> Result<(), Refusal> {
+        let mut open = vec![name.to_owned()];
+        while let Some(name) = open.pop() {
+            let Thing::Folder(folder) = self.folder.reach(&name)? else {
+                return Err(Refusal::new(Fault::Changed, name));
+            };
+            let parts = self.parts(&folder, &name)?;
+            if parts.is_empty() {
+                self.left_out.push(name);
+                continue;
+            }
+            let mut folders = Vec::new();
+            for part in parts {
+                let whole = joined(&name, &part);
+                // All of them, before they are kept: a folder has no end that is known.
+                self.look(&whole)?;
+                let refused = |fault| Refusal::new(fault, &whole);
+                match self.folder.rule(&part) {
+                    Rule::Refused => return Err(refused(Fault::NotSent)),
+                    Rule::LeftOut => {
+                        self.left_out.push(whole);
+                        continue;
+                    }
+                    Rule::Sent => {}
+                }
+                match self.folder.open_in(&folder, &part) {
+                    Ok(Thing::Folder(_)) => folders.push(whole),
+                    Ok(Thing::File(_, bytes)) => self.file(&whole, bytes)?,
+                    Err(Fault::Link) if self.folder.rules.links == Links::LeaveOut => {
+                        self.left_out.push(whole);
+                    }
+                    Err(fault) => return Err(refused(fault)),
+                }
+            }
+            open.extend(folders.into_iter().rev());
+        }
+        Ok(())
+    }
+
+    /// The names in a folder, in order. It is not read further than the walk may go.
+    fn parts(&self, folder: &File, name: &str) -> Result<Vec<String>, Refusal> {
+        let failed = |error: Errno| Refusal::new(fault(&error.into()), name);
+        let most = self.folder.rules.entries;
+        let mut parts = Vec::new();
+        for entry in Dir::read_from(folder).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            let part = match entry.file_name().to_str() {
+                Ok("." | "..") => continue,
+                Ok(part) => part,
+                Err(_) => {
+                    let part = entry.file_name().to_string_lossy();
+                    return Err(Refusal::new(FileNameError::NotText, joined(name, &part)));
+                }
+            };
+            if self.entries + parts.len() >= most {
+                return Err(Refusal::new(Fault::TooMuchToWalk { most }, name));
+            }
+            parts.push(part.to_owned());
+        }
+        parts.sort_unstable();
+        Ok(parts)
+    }
+
+    fn look(&mut self, name: &str) -> Result<(), Refusal> {
+        let most = self.folder.rules.entries;
+        self.entries += 1;
+        match self.entries > most {
+            true => Err(Refusal::new(Fault::TooMuchToWalk { most }, name)),
+            false => Ok(()),
+        }
+    }
+
+    fn file(&mut self, name: &str, bytes: u64) -> Result<(), Refusal> {
+        let refused = |fault| Refusal::new(fault, name);
+        let name = name
+            .parse()
+            .map_err(|error: FileNameError| refused(error.into()))?;
+        if self.files.contains_key(&name) {
+            return Ok(());
+        }
+        self.count
+            .add(bytes, &self.folder.rules.limits)
+            .map_err(refused)?;
+        self.files.insert(name, bytes);
+        Ok(())
+    }
+
+    fn has_below(&self, folder: &str) -> bool {
+        let start = joined(folder, "");
+        self.files
+            .keys()
+            .any(|name| name.as_str().starts_with(&start))
+    }
+
+    fn end(mut self) -> Result<Walked, Refusal> {
+        if self.files.is_empty() {
+            return Err(Fault::Nothing.into());
+        }
+        self.left_out.sort_unstable();
+        self.left_out.dedup();
+        // As the other side will do it.
+        let mut together = Together::default();
+        for name in self.files.keys() {
+            together
+                .add(name)
+                .map_err(|fault| Refusal::new(fault, name.as_str()))?;
+        }
+        Ok(Walked {
+            files: self
+                .files
+                .into_iter()
+                .map(|(name, bytes)| Seen { name, bytes })
+                .collect(),
+            left_out: self.left_out,
+        })
+    }
+}
+
+/// Each part of a name, and the name up to it. None for the folder that is walked, whose name is empty.
+fn parts(name: &str) -> impl Iterator<Item = (&str, &str)> {
+    let ends = name.match_indices('/').map(|(end, _)| end);
+    let so_far = ends.chain([name.len()]).map(|end| &name[..end]);
+    let parts = name.split('/').zip(so_far);
+    parts.filter(|(part, _)| !part.is_empty())
+}
+
+fn joined(folder: &str, part: &str) -> String {
+    match folder {
+        "" => part.to_owned(),
+        _ => format!("{folder}/{part}"),
+    }
+}
+
+/// What is there now, and not what a link leads to.
+fn kind(folder: &File, name: &str) -> Result<FileType, Fault> {
+    let is = statat(folder.as_fd(), name, AtFlags::SYMLINK_NOFOLLOW);
+    let is = is.map_err(|error| fault(&error.into()))?;
+    Ok(FileType::from_raw_mode(is.st_mode))
+}
+
+/// A folder, and those above it if they are wanted too.
+fn with_above(path: &Path, above: bool) -> io::Result<Vec<Id>> {
+    let path = path.canonicalize()?;
+    let take = if above { usize::MAX } else { 1 };
+    let folders = path.ancestors().take(take);
+    folders.map(|it| Ok(Id::from(&it.metadata()?))).collect()
+}
+
+fn fault(error: &io::Error) -> Fault {
+    match error.kind() {
+        io::ErrorKind::NotFound => Fault::Missing,
+        kind => Fault::Unreadable(kind),
+    }
+}
