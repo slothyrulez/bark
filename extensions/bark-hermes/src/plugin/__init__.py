@@ -133,7 +133,8 @@ class Turn:
         self.id = id
         self.context = contextvars.copy_context()
         self.key = get_session_env("HERMES_SESSION_KEY", "")
-        self.surface = ctx.session_surface()
+        # Not whether bark may: its user can turn that off.
+        self.can_be_woken = ctx.session_surface() in WOKEN
         # Whether a line of bark's began it, or may have.
         self.is_barks = False
         self.folder = ctx.session_cwd()
@@ -208,9 +209,7 @@ class Bark:
             if session_id not in self.roots:
                 self.unknown[session_id] = turn
                 return
-            its = self._goes_on(self.roots[session_id], turn)
-            if is_seen and not its.child and not its.is_paused(its.started):
-                self._start(its, True)
+            self._starts_if_seen(self._goes_on(self.roots[session_id], turn), is_seen)
 
     def tool_is_called(self, session_id="", conversation_id="", **_):
         with self.lock:
@@ -254,6 +253,10 @@ class Bark:
 
     # The process of a conversation.
 
+    def _starts_if_seen(self, its, is_seen):
+        if is_seen and not its.child and not its.is_paused(its.started):
+            self._start(its, True)
+
     def _start(self, its, is_seen, folder=None):
         if self.over.is_set() or not PLAIN.fullmatch(its.id):
             return
@@ -264,7 +267,7 @@ class Bark:
         its.waits = its.is_off = its.tells = False
         its.child = child = Child()
         # Others hear at once when nothing will wake this one. That holds until it waits for the first time.
-        its.write(version=VERSION, wakes=bool(is_seen and its.turn and its.turn.surface in WOKEN))
+        its.write(version=VERSION, wakes=bool(is_seen and its.turn and its.turn.can_be_woken))
         with self.processes.lock:
             old, self.processes.last[its.id] = self.processes.last.get(its.id), child
         try:
@@ -447,10 +450,9 @@ class Bark:
             its.used = time.monotonic()
         if time.monotonic() - its.used > KEPT:
             return self._end(its)
-        if is_seen and not its.child and not its.is_paused(its.started):
-            self._start(its, True)
+        self._starts_if_seen(its, is_seen)
         is_idle = not its.turns and not its.is_off and not its.tells and not its.is_paused(its.told)
-        self._wait(its, is_seen and is_idle and its.turn.surface in WOKEN)
+        self._wait(its, is_seen and is_idle and its.turn.can_be_woken)
 
     def offers(self):
         while not self.over.is_set():
