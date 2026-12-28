@@ -43,7 +43,8 @@ wait.
   acknowledged, it now says that `inbox` lists them again if the agent does not know them. Some agents called it for nothing
 - **bark mentions such messages once, and then every ten minutes at most**, and no longer before every prompt. It does so again
   when the agent has listed its mail, and in a new conversation once bark knows of that, mostly at the first prompt. Unread mail
-  it tells every time, as before
+  it tells every time, as before. Two conversations that take turns in one window are each reminded once in that time, not at each
+  change
 - Mail that came while bark's background process started again, during the last wake for older mail, got no wake of its own. The
   session heard of it only with the next message or call. Now it is woken for that mail too
 - When a wake did not work for now, and the next one not at all, `who` said at once that a message wakes the session. Now bark first

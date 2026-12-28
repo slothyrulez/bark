@@ -19,9 +19,10 @@ pub const THREAD: &str = "01a2a98a-1401-72b2-8781-e1867bc7a7ec";
 
 /// It says which one it is as an extension does. Every other run is a line in `asked`. How it ends is in a
 /// file with the name of the question: `ask` for `wake --ask`, `wake` for `wake`. While `hangs` is there, a
-/// `wake` does not end: it starts a child that does not end either, and waits for it. `slow-version` and
-/// `slow-ask` make it miss that question once, by being slower than bark waits. Those two questions are noted
-/// last, so one that bark gave up on is not among them, also when the computer was too busy for it.
+/// `wake` does not end: it starts a child that does not end either, and waits for it. While `holds` is there, one waits
+/// with how it ends, which it has read by then. `slow-version` and `slow-ask` make it miss that question once, by being
+/// slower than bark waits. Those two questions are noted last, so one that bark gave up on is not among them, also when
+/// the computer was too busy for it.
 const PROGRAM: &str = r#"#!/bin/sh
 here=${0%/*}
 slow() {
@@ -50,6 +51,10 @@ case "$3" in
             sleep 120
         fi
         read -r code < "$here/wake"
+        if [ -e "$here/holds" ]; then
+            echo > "$here/held"
+            while [ -e "$here/holds" ]; do sleep 0.1; done
+        fi
         echo "$code" >> "$here/woke"
         exit "$code" ;;
 esac
@@ -110,6 +115,20 @@ impl StandIn {
             true => fs::write(self.file("hangs"), "").unwrap(),
             false => fs::remove_file(self.file("hangs")).unwrap(),
         }
+    }
+
+    /// The next `wake` ends as it is set now, and not before `lets_go`.
+    pub fn holds(&self) {
+        fs::write(self.file("holds"), "").unwrap();
+    }
+
+    /// Whether one waits for that.
+    pub fn is_held(&self) -> bool {
+        self.file("held").exists()
+    }
+
+    pub fn lets_go(&self) {
+        fs::remove_file(self.file("holds")).unwrap();
     }
 
     /// The `wake` that hangs, once it has started.
