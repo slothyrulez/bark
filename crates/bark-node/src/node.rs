@@ -637,6 +637,48 @@ impl Node {
         }
     }
 
+    /// The mailbox that a session gets from the last one of its conversation, which may run on. An extension with many
+    /// sessions in one process starts the next one while the last one still ends. All of this has to be so, and otherwise
+    /// it gets the mailbox only if that is free:
+    ///
+    /// 1. Both say that they stand for their conversation. Who does not has no `parent` here.
+    /// 2. It had no mailbox `before`. The last one names its mailbox when it comes back, so the two cannot take it in turns.
+    /// 3. Folder and conversation lead to that mailbox, and the last one is still with that conversation.
+    /// 4. One program started both, or the last one has ended, or who started that has. So two agent programs that run the
+    ///    same conversation keep a mailbox each.
+    /// 5. It was not started before the last one.
+    async fn takes_from_the_last_one(
+        &self,
+        folder: &Path,
+        before: Option<&SessionName>,
+        conversation: Option<&str>,
+        own: Option<Holder>,
+        others: &[(SessionName, Holder)],
+    ) -> Result<Option<SessionName>, StoreError> {
+        let own = own.filter(|own| before.is_none() && own.parent.is_some());
+        let (Some(own), Some(conversation)) = (own, conversation) else {
+            return Ok(None);
+        };
+        let its = self.store.is_with(folder, conversation).await?;
+        Ok(its.filter(|its| {
+            let last = others.iter().find(|(name, _)| name == its);
+            last.is_some_and(|(_, last)| last.is_followed_by(own))
+        }))
+    }
+
+    /// Whoever is in this mailbox has none any more. If its server waits for mail, it hears of none: the mail there is
+    /// that of the next one.
+    fn is_taken_from(&mut self, mailbox: &SessionName) {
+        let ended = self
+            .sessions
+            .extract_if(|_, session| session.mailbox == *mailbox);
+        for (number, _) in ended {
+            self.ended.insert(number);
+            self.claims.retain(|(session, _), _| *session != number);
+        }
+        self.store.is_left(mailbox);
+    }
+
     /// Usually the hook is there a moment before the MCP server, and then waits for that too.
     async fn wait(&mut self, peer: Peer, session: i32, waiting: Waiting) {
         let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
@@ -1350,18 +1392,19 @@ impl Node {
                 window,
                 agent,
                 shares_parent,
+                stands_for_conversation,
             } = request
             else {
                 return Ok(Reply::Failed("enter a mailbox first".into()));
             };
             let folder = Path::new(&folder);
             let conversation = conversation.filter(|it| is_conversation(it));
-            let server = peer.pid.and_then(Process::with);
+            let mut above = peer.pid.into_iter().flat_map(Process::upwards);
+            let server = above.next();
             let process = match shares_parent {
                 true => server,
-                false => peer.pid.and_then(Process::parent),
+                false => above.next(),
             };
-            let holder = process.map(|session| Holder { session, server });
             // Its hook may have been there first, and knows better.
             let hook = process.and_then(|process| self.waiting.get(&Woken::Hook(process)));
             let hook = hook.filter(|hook| !hook.reply.is_closed());
@@ -1377,13 +1420,24 @@ impl Node {
                 }
                 None => false,
             };
-            let written = holder.map(Holder::stored);
             self.ended_leave().await;
             let all = self.holders().await?;
+            // When its parent ends, the system gives the session another one. So what was noted first counts.
+            let is_own = |its: &Holder| Some(its.session) == process;
+            let mut noted = all.iter().filter(|(_, its)| is_own(its));
+            let holder = process.map(|session| Holder {
+                session,
+                server,
+                parent: match stands_for_conversation {
+                    true => noted
+                        .find_map(|(_, its)| its.parent)
+                        .or_else(|| above.next()),
+                    false => None,
+                },
+            });
+            let written = holder.map(Holder::stored);
             let mut held = held(&all, holder);
-            let (own, others): (Vec<_>, Vec<_>) = all
-                .into_iter()
-                .partition(|(_, its)| Some(its.session) == process);
+            let (own, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, its)| is_own(its));
             let own = own.into_iter().map(|(name, _)| name);
             let own: Vec<_> = own.filter(|name| !held.contains(name)).collect();
             // Its name from before may be nobody's or another's by now, if a hook renamed the mailbox. An older
@@ -1411,17 +1465,13 @@ impl Node {
                 let written = written.as_deref();
                 self.store.comes(conversation, written, left).await?;
             }
-            if let Some(left) = left {
-                // Its connection has no mailbox any more.
-                let ended = self
-                    .sessions
-                    .extract_if(|_, session| session.mailbox == *left);
-                // If its server waits for mail, it hears of none any more: the mail there is the new owner's.
-                for (number, _) in ended {
-                    self.ended.insert(number);
-                    self.claims.retain(|(session, _), _| *session != number);
-                }
-                held.retain(|name| name != left);
+            let its = conversation.as_deref();
+            let from_the_last_one = self
+                .takes_from_the_last_one(folder, before.as_ref(), its, holder, &others)
+                .await?;
+            if let Some(taken) = left.or(from_the_last_one.as_ref()) {
+                self.is_taken_from(taken);
+                held.retain(|name| name != taken);
             }
             let comer = Comer {
                 before: before.as_ref().filter(|_| !is_lost),

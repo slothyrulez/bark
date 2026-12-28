@@ -47,6 +47,11 @@ pub enum Request {
         /// this connection. A node that does not know this refuses it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shares_parent: bool,
+        /// The session is only there for this conversation, and whoever started it closes it when it starts the
+        /// next one for that. So the next one gets the mailbox also while this one still ends. A node that does not
+        /// know this refuses it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stands_for_conversation: bool,
     },
     /// All of it is done, or nothing. Asked again with the same ids, it sends nothing again.
     Send {
@@ -222,18 +227,17 @@ impl Request {
         {
             return Some(older);
         }
-        if let Self::Enter { shares_parent, .. } = &mut older
-            && std::mem::take(shares_parent)
-        {
-            return Some(older);
-        }
-        if let Self::Enter { agent, .. } = &mut older
-            && agent.take().is_some()
-        {
-            return Some(older);
-        }
-        if let Self::Enter { window, .. } = &mut older
-            && window.take().is_some()
+        if let Self::Enter {
+            stands_for_conversation,
+            shares_parent,
+            agent,
+            window,
+            ..
+        } = &mut older
+            && (std::mem::take(stands_for_conversation)
+                || std::mem::take(shares_parent)
+                || agent.take().is_some()
+                || window.take().is_some())
         {
             return Some(older);
         }

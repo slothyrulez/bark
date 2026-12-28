@@ -197,7 +197,8 @@ the server and not for the agent program itself:
 
 - **With `BARK_CONVERSATION`, also an empty one, nothing counts that Claude Code says.** An agent program that somebody starts in
   a terminal of Claude Code has the variables of that session, and hands them on to its servers. `BARK_WINDOW` alone does nothing.
-- **It is a hint and proves nothing.** Every program can set it. A session gets only a mailbox that no other one uses.
+- **It is a hint and proves nothing.** Every program can set it. A session gets only a mailbox that no other one uses. The one exception is
+  [the next `bark-<agent> session` of the same session](#an-agent-program-with-many-sessions-in-one-process).
 - **Look at the id before you hand it on.** Some agent programs read it from a file that somebody else may have written, or run
   what a variable of a server starts with.
 
@@ -320,10 +321,12 @@ plugin of bark's in that process can start a program for each session, which sta
 bark's repository all of this is in `bark_client`: `session::session`, `session::tools` and `waits`.
 
 The plugin starts it in the folder of the session, with the two variables above, and with pipes for its input and output. When the plugin
-closes the input, or is gone, all of it ends. Each side writes one JSON object in each line, and passes over keys and lines that it does not know.
+closes the input, or is gone, all of it ends. The plugin has to start it itself, in the process that lasts as long as the agent program, and
+not through a shell or a helper that runs on: bark compares who started the last one and the next one of a session. Each side writes one JSON object in each line, and passes over keys and lines that it does not know.
 
 **The first line of both is `{"version":1}`.** Who reads another version there does nothing and ends. The plugin may add `"wakes":false` for
 a session that it will not wake: then others hear at once that nothing wakes it, until the first `{"wait":true}`. bark's server has it in `BARK_WAKES`.
+`session` also sets `BARK_STANDS_FOR_CONVERSATION` for it, which says that this server is there for that one session alone. Set it for no other server.
 
 | The plugin writes | What it means |
 |---|---|
@@ -353,9 +356,10 @@ a session that it will not wake: then others hear at once that nothing wakes it,
   no turn, as when no window shows the session any more. Else the count would begin anew with nobody there, and never end. The plugin
   for OpenCode cannot tell who began a turn, so it says it of each one that begins while it waits.
 - **`{"wait":true}` straight after a line, without a word about that,** counts as a `failed`.
-- **Start the same session again only when its last process has ended,** also when the agent program has loaded your plugin anew
-  meanwhile: the new copy has to know that. With both alive the second one gets another mailbox, and mail that comes there stays
-  there. It may take some seconds to end, when the node is slow.
+- **To start the same session again, close the input of its last process. You need not wait for its end,** also when the agent program
+  has loaded your plugin anew meanwhile. It may take some seconds to end when the node is slow, and the new one has the mailbox at once,
+  with the mail in it. If the last one is asked something after that, it says that another session has its mailbox now.
+  When two agent programs that run have the same session, each keeps a mailbox of its own.
 - **Write no half of a character.** `JSON.stringify` writes one as `\ud83d`, bark cannot read such a line, and nobody answers the call.
   `toWellFormed()` helps.
 - **When `session` ends by itself**, nobody knows whether the calls without an answer were done. Say so to the agent, with the `if_unsure`

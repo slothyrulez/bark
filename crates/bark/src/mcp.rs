@@ -363,6 +363,7 @@ impl Session {
             conversation: first.or_else(starter::conversation),
             window,
             shares_parent: agent.as_ref().is_some_and(agents::shares_parent),
+            stands_for_conversation: starter::stands_for_conversation(),
             agent,
         };
         let name = match client.ask(&enter).await? {

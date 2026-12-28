@@ -23,7 +23,7 @@ use bark_store::{Comer, Store};
 use bark_testkit::clock::movable;
 use bark_testkit::process::LIMIT;
 use bark_testkit::syncs::count;
-use bark_testkit::wait::{DEADLINE, poll_until};
+use bark_testkit::wait::{DEADLINE, poll_for, poll_until};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -113,6 +113,7 @@ async fn enter(client: &mut Client, folder: &str, before: Option<&SessionName>) 
         window: None,
         agent: None,
         shares_parent: false,
+        stands_for_conversation: false,
     };
     match client.ask(&request).await.unwrap() {
         Reply::Entered(name) => name,
@@ -263,6 +264,7 @@ async fn a_connection_speaks_only_for_its_own_mailbox() {
         window: None,
         agent: None,
         shares_parent: false,
+        stands_for_conversation: false,
     };
     let reply = client.ask(&again).await.unwrap();
     assert!(matches!(reply, Reply::Failed(_)), "{reply:?}");
@@ -542,6 +544,7 @@ async fn a_folder_whose_name_is_not_unicode_has_a_mailbox_too() {
         window: None,
         agent: None,
         shares_parent: false,
+        stands_for_conversation: false,
     };
     let reply = client.ask(&request).await.unwrap();
     assert_eq!(reply, Reply::Entered("caf".parse().unwrap()));
@@ -2311,17 +2314,27 @@ async fn comes_back(
     before: Option<&str>,
     conversation: &str,
 ) -> SessionName {
-    let request = Request::Enter {
+    let request = enter_for(folder, before, conversation, false);
+    match client.ask(&request).await.unwrap() {
+        Reply::Entered(name) => name,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn enter_for(
+    folder: &str,
+    before: Option<&str>,
+    conversation: &str,
+    stands_for_conversation: bool,
+) -> Request {
+    Request::Enter {
         folder: folder.into(),
         before: before.map(|name| name.parse().unwrap()),
         conversation: Some(conversation.into()),
         window: None,
         agent: None,
         shares_parent: false,
-    };
-    match client.ask(&request).await.unwrap() {
-        Reply::Entered(name) => name,
-        other => panic!("{other:?}"),
+        stands_for_conversation,
     }
 }
 
@@ -2559,6 +2572,7 @@ async fn what_a_hook_said_before_its_session_entered_counts() {
         window: None,
         agent: Some("claude".parse().unwrap()),
         shares_parent: false,
+        stands_for_conversation: false,
     };
     let wait = waits("3");
     let _ = tokio::join!(
@@ -2734,6 +2748,7 @@ async fn a_session_from_before_the_system_started_again_has_ended() {
     let holder = Holder {
         session: own,
         server: None,
+        parent: None,
     };
     let earlier = holder
         .stored()
@@ -2808,6 +2823,7 @@ async fn if_the_name_it_had_is_taken_the_conversation_counts() {
             window: None,
             agent: None,
             shares_parent: false,
+            stands_for_conversation: false,
         };
         let entered = client.ask(&request).await.unwrap();
         assert_eq!(entered, Reply::Entered(expected.parse().unwrap()));
@@ -2928,10 +2944,8 @@ const REQUEST: &str = "BARK_TEST_REQUEST";
 
 /// What the node answers a program that this process starts. The program has ended then, but its connection has not.
 fn answers_one_that_ends(node: &Running, request: &Request) -> Reply {
-    let mut program = Command::new(std::env::current_exe().unwrap());
-    let name = "program_that_ends_before_its_connection";
+    let mut program = this_program("program_that_ends_before_its_connection");
     program
-        .args(["--exact", name, "--ignored", "--nocapture"])
         .env(SOCKET, node.folders.socket())
         .env(REQUEST, serde_json::to_string(request).unwrap());
     let output = String::from_utf8(program.output().unwrap().stdout).unwrap();
@@ -2956,6 +2970,7 @@ fn server_has_ended(node: &Running, window: Window, conversation: &str, mailbox:
         window: None,
         agent: None,
         shares_parent: window == Window::Closed,
+        stands_for_conversation: false,
     };
     let entered = Reply::Entered(mailbox.parse().unwrap());
     assert_eq!(answers_one_that_ends(node, &enter), entered);
@@ -3092,6 +3107,7 @@ async fn enter_as(client: &mut Client, folder: &str, before: Option<&str>, agent
         window: None,
         agent: agent.map(|it| it.parse().unwrap()),
         shares_parent: false,
+        stands_for_conversation: false,
     };
     let entered = client.ask(&request).await.unwrap();
     assert!(matches!(entered, Reply::Entered(_)), "{entered:?}");
@@ -3312,6 +3328,7 @@ async fn a_node_of_an_older_bark_is_asked_again_without_the_agent() {
         window,
         agent: agent.map(|it| it.parse().unwrap()),
         shares_parent: false,
+        stands_for_conversation: false,
     };
     let window = Process {
         pid: 42,
@@ -4109,6 +4126,7 @@ async fn a_session_of_codex_that_comes_back_in_time_keeps_its_mailbox_and_name()
         window: None,
         agent: Some("codex".parse().unwrap()),
         shares_parent: true,
+        stands_for_conversation: false,
     };
     let (mut api, _) = node.session("/src/api").await;
     let web = || Reply::Entered("web".parse().unwrap());
@@ -4271,6 +4289,7 @@ async fn a_mailbox_of_nobody_known_is_taken_over_once_and_for_good() {
         window: None,
         agent: Some(agent.parse().unwrap()),
         shares_parent: false,
+        stands_for_conversation: false,
     };
     let mut first = node.client().await;
     let entered = first.ask(&enter("2", "claude")).await.unwrap();
@@ -5098,5 +5117,320 @@ async fn two_conversations_that_take_turns_are_reminded_every_ten_minutes_each()
             ..Unread::default()
         });
         assert_eq!(at_prompt_in(&node, conversation).await, both);
+    }
+}
+
+/// How many programs there are to be below this one.
+const BELOW: &str = "BARK_TEST_BELOW";
+
+/// Stands for an agent program, for the `session` that it starts, or for the server of that. The system says who started
+/// whom, so none of them can be the test itself.
+#[test]
+#[ignore = "a program for the tests below"]
+fn program_of_a_session() {
+    let below = std::env::var(BELOW).expect("only the tests below start this");
+    let below: u32 = below.parse().unwrap();
+    println!("\npid {}", std::process::id());
+    if below > 0 {
+        let mut next = this_program("program_of_a_session");
+        let mut next = next.env(BELOW, (below - 1).to_string()).spawn().unwrap();
+        next.wait().unwrap();
+        if below == AGENT {
+            // The agent program runs on. The test ends it.
+            std::thread::sleep(2 * LIMIT);
+        }
+        return;
+    }
+    let mut node = None;
+    for request in io::stdin().lines() {
+        let new = || {
+            let socket = std::env::var(SOCKET).unwrap();
+            BufReader::new(std::os::unix::net::UnixStream::connect(socket).unwrap())
+        };
+        let connection = node.get_or_insert_with(new);
+        // It may be closed already.
+        let _ = writeln!(connection.get_mut(), "{}", request.unwrap());
+        let mut answer = String::new();
+        if !matches!(connection.read_line(&mut answer), Ok(1..)) {
+            node = None;
+            answer = "none".into();
+        }
+        println!("\nanswer {}", answer.trim_end());
+    }
+}
+
+fn this_program(test: &str) -> Command {
+    let mut program = Command::new(std::env::current_exe().unwrap());
+    program.args(["--exact", test, "--ignored", "--nocapture"]);
+    program
+}
+
+/// The programs of one session, started by the test or by an agent program of its own.
+struct Programs {
+    first: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    output: std::io::Lines<BufReader<std::process::ChildStdout>>,
+    /// Who was started first is the first.
+    all: Vec<Process>,
+}
+
+const SESSION: u32 = 1;
+const AGENT: u32 = 2;
+
+fn programs(node: &Running, below: u32) -> Programs {
+    let mut first = this_program("program_of_a_session");
+    first.env(BELOW, below.to_string());
+    first.env(SOCKET, node.folders.socket());
+    first.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut first = first.spawn().unwrap();
+    let output = BufReader::new(first.stdout.take().unwrap()).lines();
+    let mut programs = Programs {
+        input: first.stdin.take(),
+        first,
+        output,
+        all: Vec::new(),
+    };
+    for _ in 0..=below {
+        let pid = programs.says("pid ").parse().unwrap();
+        programs.all.push(Process::with(pid).unwrap());
+    }
+    programs
+}
+
+impl Programs {
+    fn says(&mut self, what: &str) -> String {
+        let mut lines = self.output.by_ref().map(Result::unwrap);
+        let its = lines.find_map(|line| line.strip_prefix(what).map(str::to_owned));
+        its.expect("it ended")
+    }
+
+    /// `None` if the node has closed the connection instead. The next request goes over another one.
+    fn ask(&mut self, request: &Request) -> Option<Reply> {
+        let request = serde_json::to_string(request).unwrap();
+        writeln!(self.input.as_mut().unwrap(), "{request}").unwrap();
+        let answer = self.says("answer ");
+        (answer != "none").then(|| serde_json::from_str(&answer).unwrap())
+    }
+
+    fn enters(&mut self, request: &Request) -> String {
+        match self.ask(request) {
+            Some(Reply::Entered(name)) => name.to_string(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn listed(&mut self) -> Vec<String> {
+        match self.ask(&Request::Inbox { after: 0 }) {
+            Some(Reply::Inbox { page, .. }) => texts(&page.messages)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn server(&self) -> Process {
+        self.all[self.all.len() - 1]
+    }
+
+    fn session(&self) -> Process {
+        self.all[self.all.len() - 2]
+    }
+
+    /// Kills it, and waits until the system says that it has ended.
+    fn kill(&mut self, which: Process) {
+        let pid = rustix::process::Pid::from_raw(which.pid).unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+        if which == self.all[0] {
+            self.first.wait().unwrap();
+        }
+        poll_until("its end", || which.has_ended());
+    }
+}
+
+/// The server ends with its input, and the session with that.
+impl Drop for Programs {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        if self.all.len() > 2 {
+            let _ = self.first.kill();
+        }
+        let _ = self.first.wait();
+    }
+}
+
+/// It comes for the first time, for this conversation.
+fn for_conversation(conversation: &str) -> Request {
+    enter_for("/src/web", None, conversation, true)
+}
+
+/// The extension of an agent program closes the last one, and does not wait for its end.
+#[tokio::test]
+async fn the_next_session_of_the_same_agent_program_gets_the_mailbox_while_the_last_one_runs() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let mut last = programs(&node, SESSION);
+    assert_eq!(last.enters(&for_conversation("1")), "web");
+    send(&mut api, "web", "for the conversation", None).await;
+    let mut next = programs(&node, SESSION);
+    assert_eq!(next.enters(&for_conversation("1")), "web");
+    assert_eq!(next.listed(), ["for the conversation"]);
+    assert_eq!(others(&mut api).await, ["web"]);
+    assert_eq!(presence(&mut api, "web").await, Presence::Running);
+    send(&mut api, "web", "one more", None).await;
+    assert_eq!(next.listed(), ["for the conversation", "one more"]);
+    assert!(last.session().runs() && last.server().runs());
+}
+
+#[tokio::test]
+async fn a_session_gets_the_mailbox_of_one_whose_agent_program_has_ended() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let mut last = programs(&node, AGENT);
+    assert_eq!(last.enters(&for_conversation("1")), "web");
+    last.kill(last.all[0]);
+    let mut next = programs(&node, SESSION);
+    assert_eq!(next.enters(&for_conversation("1")), "web");
+    assert!(last.session().runs() && last.server().runs());
+}
+
+#[tokio::test]
+async fn a_session_gets_the_mailbox_of_one_that_has_ended_while_its_server_runs_on() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let mut last = programs(&node, AGENT);
+    assert_eq!(last.enters(&for_conversation("1")), "web");
+    last.kill(last.session());
+    let mut next = programs(&node, SESSION);
+    assert_eq!(next.enters(&for_conversation("1")), "web");
+    assert!(last.all[0].runs() && last.server().runs());
+}
+
+/// After a start of the node the last one may not be back yet, or it is, and its agent program has ended meanwhile.
+#[tokio::test]
+async fn a_mailbox_remembers_who_started_its_session() {
+    for is_back in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let folders = folders(&root);
+        let node = start(&folders);
+        let mut last = programs(&node, AGENT);
+        assert_eq!(last.enters(&for_conversation("1")), "web");
+        node.stop();
+        let node = start(&folders);
+        last.kill(last.all[0]);
+        if is_back {
+            assert_eq!(last.ask(&Request::Who), None, "that node has ended");
+            assert_eq!(last.enters(&with_before("web")), "web");
+        }
+        let mut next = programs(&node, SESSION);
+        assert_eq!(next.enters(&for_conversation("1")), "web", "{is_back}");
+        assert!(last.session().runs() && last.server().runs());
+    }
+}
+
+/// It had this mailbox.
+fn with_before(name: &str) -> Request {
+    enter_for("/src/web", Some(name), "1", true)
+}
+
+/// Both run, and nobody has closed one of them.
+#[tokio::test]
+async fn a_session_of_another_agent_program_gets_a_mailbox_of_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut one, mut two) = (programs(&node, AGENT), programs(&node, AGENT));
+    assert_eq!(one.enters(&for_conversation("1")), "web");
+    assert_eq!(two.enters(&for_conversation("1")), "web-2");
+    send(&mut api, "web", "for the first", None).await;
+    assert_eq!(one.listed(), ["for the first"]);
+    assert!(two.listed().is_empty());
+}
+
+/// Somebody goes on with the same conversation twice in one shell.
+#[tokio::test]
+async fn only_one_that_stands_for_a_conversation_takes_a_mailbox_over() {
+    for says in [[false, true], [true, false], [false, false]] {
+        let root = tempfile::tempdir().unwrap();
+        let node = start(&folders(&root));
+        let [one, two] = says.map(|says| enter_for("/src/web", None, "1", says));
+        let mut last = programs(&node, SESSION);
+        assert_eq!(last.enters(&one), "web");
+        let mut next = programs(&node, SESSION);
+        assert_eq!(next.enters(&two), "web-2", "{says:?}");
+        assert!(last.listed().is_empty(), "it is still there");
+    }
+}
+
+/// So the two cannot take it in turns.
+#[tokio::test]
+async fn one_that_lost_its_mailbox_does_not_take_it_back() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let mut last = programs(&node, SESSION);
+    assert_eq!(last.enters(&for_conversation("1")), "web");
+    let mut next = programs(&node, SESSION);
+    assert_eq!(next.enters(&for_conversation("1")), "web");
+    assert_eq!(last.ask(&Request::Who), None);
+    assert_eq!(last.enters(&with_before("web")), "web-2");
+    send(&mut api, "web", "for the next one", None).await;
+    assert_eq!(next.listed(), ["for the next one"]);
+    assert!(last.listed().is_empty());
+}
+
+/// Of two that were started in the same second a Mac does not say which one was first. This one comes back, so it is not new.
+#[tokio::test]
+async fn a_session_that_had_a_mailbox_does_not_take_that_of_another_one() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let mut last = programs(&node, SESSION);
+    assert_eq!(last.enters(&for_conversation("1")), "web");
+    let mut next = programs(&node, SESSION);
+    assert_eq!(next.enters(&with_before("web-2")), "web-2");
+    assert!(last.listed().is_empty(), "it is still there");
+}
+
+/// A server may enter only with the first call of its session, and that may come when there is a newer session already.
+#[tokio::test]
+async fn an_older_session_that_enters_later_does_not_take_the_mailbox() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let mut last = programs(&node, SESSION);
+    // Start times are whole seconds on a Mac, and hundredths on Linux.
+    let mut next = poll_for("a session that was started later", || {
+        let next = programs(&node, SESSION);
+        (next.session().started > last.session().started).then_some(next)
+    });
+    assert_eq!(next.enters(&for_conversation("1")), "web");
+    assert_eq!(last.enters(&for_conversation("1")), "web-2");
+    assert!(next.listed().is_empty(), "it is still there");
+}
+
+/// The mailbox had both, and the session is with the second one now.
+#[tokio::test]
+async fn a_session_that_went_on_with_another_conversation_keeps_its_mailbox() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let mut last = programs(&node, SESSION);
+    assert_eq!(last.enters(&for_conversation("1")), "web");
+    last.ask(&Request::Conversation("2".into())).unwrap();
+    let mut next = programs(&node, SESSION);
+    assert_eq!(next.enters(&for_conversation("1")), "web-2");
+    assert!(last.listed().is_empty(), "it is still there");
+}
+
+#[tokio::test]
+async fn another_folder_or_conversation_is_another_mailbox() {
+    let in_api = enter_for("/src/api", None, "1", true);
+    for (other, its) in [(in_api, "api"), (for_conversation("2"), "web-2")] {
+        let root = tempfile::tempdir().unwrap();
+        let node = start(&folders(&root));
+        let mut one = programs(&node, SESSION);
+        assert_eq!(one.enters(&for_conversation("1")), "web");
+        let mut two = programs(&node, SESSION);
+        assert_eq!(two.enters(&other), its);
+        assert!(one.listed().is_empty(), "it is still there");
     }
 }

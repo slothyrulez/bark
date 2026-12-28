@@ -78,6 +78,7 @@ fn requests() -> Vec<Request> {
             window: None,
             agent: None,
             shares_parent: false,
+            stands_for_conversation: false,
         },
         Request::Enter {
             folder: "/home/me".into(),
@@ -86,6 +87,7 @@ fn requests() -> Vec<Request> {
             window: Some(PROCESS),
             agent: None,
             shares_parent: false,
+            stands_for_conversation: false,
         },
         Request::Enter {
             folder: "/home/me".into(),
@@ -94,6 +96,7 @@ fn requests() -> Vec<Request> {
             window: Some(PROCESS),
             agent: Some("codex".parse().unwrap()),
             shares_parent: true,
+            stands_for_conversation: true,
         },
         Request::Send {
             to: vec![("api".parse().unwrap(), id(1))],

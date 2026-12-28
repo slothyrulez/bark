@@ -64,7 +64,11 @@ impl User {
 
     /// As the plugin starts it for this session, before its first line.
     fn starts(&self, id: &str, has_window: bool) -> Session {
-        let mut command = self.command("session");
+        self.starts_as(&place::extension("opencode"), id, has_window)
+    }
+
+    fn starts_as(&self, program: &Path, id: &str, has_window: bool) -> Session {
+        let mut command = self.command_of(program, "session");
         command.env("BARK_CONVERSATION", id);
         if has_window {
             command.env("BARK_WINDOW", "true");
@@ -72,9 +76,25 @@ impl User {
         Session::of(command)
     }
 
+    /// The same below a program of its own, which is the `child` here.
+    fn window_of_another_opencode(&self, id: &str) -> Session {
+        let opencode = self.config.path().join("opencode");
+        let program = place::extension("opencode");
+        // `sh` gives a program in the background no input of its own accord.
+        let text = format!(
+            "#!/bin/sh\nexec 3<&0\n'{}' \"$@\" <&3 &\nexec 3<&-\nwait\n",
+            program.display()
+        );
+        write_program(&opencode, &text);
+        Self::is_there(self.starts_as(&opencode, id, true))
+    }
+
     /// One that a window shows.
     fn window(&self, id: &str) -> Session {
-        let mut session = self.starts(id, true);
+        Self::is_there(self.starts(id, true))
+    }
+
+    fn is_there(mut session: Session) -> Session {
         session.write(&json!({"version": 1}));
         assert_eq!(session.line(), json!({"version": 1}));
         session
@@ -677,33 +697,71 @@ fn it_ends_with_the_plugin_also_while_the_node_hangs() {
     assert!(took < Duration::from_secs(8), "{took:?}");
 }
 
-/// As when OpenCode loads the plugin again in a call: the plugin starts the session again once this process has ended, which does
-/// not wait for ever. The node hears of both only later, and what others have sent to the session is still there.
+/// A call is under way, and the node hears of all this only later. What others have sent to the session is still there.
 #[test]
-fn a_session_that_ended_while_the_node_hung_has_its_mailbox_back() {
+fn the_next_process_of_a_session_has_its_mailbox_while_the_node_hangs() {
+    for how in [
+        "the last one has ended",
+        "the plugin has closed the last one, which still ends",
+        "OpenCode was started again, and the last one still ends",
+    ] {
+        let is_new_opencode = how.starts_with("OpenCode");
+        let user = User::new();
+        let mut api = Other::new(&user.place);
+        let mut last = match is_new_opencode {
+            true => user.window_of_another_opencode(A),
+            false => user.window(A),
+        };
+        assert_eq!(last.name(), "web");
+        api.send("SECRET");
+        let node = user.place.the_node();
+        kill_process(node, Signal::STOP).unwrap();
+        last.write(&json!({"call": 100, "tool": "inbox", "input": {}}));
+        std::thread::sleep(Duration::from_millis(300));
+        if is_new_opencode {
+            last.child.kill().unwrap();
+        }
+        drop(last.input.take());
+        if !how.ends_with("still ends") {
+            ended(&mut last.child);
+        }
+        let mut next = user.window(A);
+        next.write(&json!({"call": 1, "tool": "who", "input": {}}));
+        std::thread::sleep(Duration::from_millis(300));
+        kill_process(node, Signal::CONT).unwrap();
+        next.calls = 1;
+        let who = next.line();
+        let who = who["text"].as_str().unwrap();
+        assert!(who.starts_with("You are web."), "{how}: {who}");
+        let (inbox, _) = next.call("inbox", &json!({}));
+        assert!(inbox.contains("SECRET"), "{how}: {inbox}");
+    }
+}
+
+/// Nobody has closed the last one, as when it hangs. The mail is for the next one, which waits for it.
+#[test]
+fn the_next_process_of_a_session_is_woken_and_not_the_last_one() {
     let user = User::new();
     let mut api = Other::new(&user.place);
-    let mut session = user.window(A);
-    assert_eq!(session.name(), "web");
+    let mut last = user.window(A);
+    assert_eq!(last.name(), "web");
+    last.waits(true);
+    api.until("web is woken", true);
+    let mut next = user.window(A);
+    assert_eq!(next.name(), "web");
+    next.waits(true);
+    api.until("web is woken", true);
     api.send("SECRET");
-    let node = user.place.the_node();
-    kill_process(node, Signal::STOP).unwrap();
-    session.write(&json!({"call": 100, "tool": "inbox", "input": {}}));
-    std::thread::sleep(Duration::from_millis(300));
-    drop(session.input.take());
-    ended(&mut session.child);
-    let mut again = user.window(A);
-    again.write(&json!({"call": 1, "tool": "who", "input": {}}));
-    std::thread::sleep(Duration::from_millis(300));
-    kill_process(node, Signal::CONT).unwrap();
-    let who = again.line();
+    let mail = next.mail();
+    next.write(&json!({"told": mail}));
+    assert!(next.call("inbox", &json!({})).0.contains("SECRET"));
+    last.is_silent(Duration::from_secs(1));
+    let (said, failed) = last.call("inbox", &json!({}));
     assert!(
-        who["text"].as_str().unwrap().starts_with("You are web."),
-        "{who}"
+        failed && said.starts_with("Another session has your mailbox now"),
+        "{said}"
     );
-    again.calls = 1;
-    let (inbox, _) = again.call("inbox", &json!({}));
-    assert!(inbox.contains("SECRET"), "{inbox}");
+    assert_eq!(next.name(), "web");
 }
 
 #[test]

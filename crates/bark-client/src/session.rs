@@ -32,6 +32,9 @@ const START: &str = "start";
 const WAKES: &str = "BARK_WAKES";
 const CONVERSATION: &str = "BARK_CONVERSATION";
 const WINDOW: &str = "BARK_WINDOW";
+/// `true` for bark's server below this: the node may give it the mailbox of the last process of the conversation, which may
+/// still be ending.
+const STANDS_FOR_CONVERSATION: &str = "BARK_STANDS_FOR_CONVERSATION";
 
 /// How long what it started may take to end by itself.
 const ENDS: Duration = Duration::from_secs(12);
@@ -62,7 +65,10 @@ const LIST_AGAIN: &str =
 pub async fn tools(bark: &Path, prefix: Option<&str>) -> Result<String, Box<dyn Error>> {
     let mut command = Command::new(bark);
     // An empty one: this may run in a session of another agent program, which has one.
-    command.env(CONVERSATION, "").env_remove(WINDOW);
+    command.env(CONVERSATION, "");
+    command
+        .env_remove(WINDOW)
+        .env_remove(STANDS_FOR_CONVERSATION);
     let mut server = Server::start(command, "bark").await?;
     let instructions = loop {
         if let Said::Started(instructions) = server.next().await? {
@@ -118,6 +124,7 @@ pub async fn session_with(
     }
     let wakes = first.get("wakes") != Some(&json!(false));
     let mut command = Command::new(bark);
+    command.env(STANDS_FOR_CONVERSATION, "true");
     command.env(WAKES, if wakes { "true" } else { "false" });
     let mut server = Server::start(command, client).await?;
     let mut waker = Waker::new(bark, waits, minute);

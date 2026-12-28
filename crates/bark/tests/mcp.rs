@@ -588,6 +588,7 @@ fn a_session_in_the_background_enters_an_older_node_too() {
                 conversation: Some(_),
                 agent: None,
                 shares_parent: false,
+                stands_for_conversation: false,
                 ..
             }
         ),
@@ -1675,6 +1676,70 @@ fn a_session_that_an_extension_names_no_window_enters_with_its_first_call() {
         assert!(stub.listener.accept().is_err(), "{word:?}");
         session.write(INBOX);
         entered_as(&stub, &place, Some(OF_PI));
+    }
+}
+
+/// It has the mailbox of its conversation also while the last one of that still ends. So nobody else may say it.
+#[test]
+fn only_what_stands_for_a_conversation_says_so() {
+    let word = ("BARK_STANDS_FOR_CONVERSATION", "true");
+    for (own, says) in [
+        (vec![("BARK_CONVERSATION", OF_PI), word], true),
+        (vec![("BARK_CONVERSATION", OF_PI)], false),
+        (
+            vec![
+                ("BARK_CONVERSATION", OF_PI),
+                ("BARK_STANDS_FOR_CONVERSATION", "1"),
+            ],
+            false,
+        ),
+        (vec![("BARK_CONVERSATION", ""), word], false),
+        // Then the id is that of Claude Code.
+        (vec![word], false),
+    ] {
+        let (place, claude) = (Place::new(), tempfile::tempdir().unwrap());
+        let stub = Stub::new(&place);
+        let mut session = by_an_extension(&place, claude.path(), &own);
+        session.initialize_as(json!({"name": "pi", "version": "1.11.0"}), "2025-11-25");
+        session.write(INBOX);
+        let asked = Line(BufReader::new(stub.accept())).hear();
+        let Request::Enter {
+            stands_for_conversation,
+            ..
+        } = asked
+        else {
+            panic!("it did not enter: {asked:?}");
+        };
+        assert_eq!(stands_for_conversation, says, "{own:?}");
+    }
+}
+
+/// The node from before an update still runs. All else that the session says is still heard.
+#[test]
+fn a_node_that_does_not_know_what_stands_for_a_conversation_is_asked_without_that() {
+    let (place, claude) = (Place::new(), tempfile::tempdir().unwrap());
+    let stub = Stub::new(&place);
+    let own = [
+        ("BARK_CONVERSATION", OF_PI),
+        ("BARK_STANDS_FOR_CONVERSATION", "true"),
+    ];
+    let mut session = by_an_extension(&place, claude.path(), &own);
+    session.initialize_as(json!({"name": "pi", "version": "1.11.0"}), "2025-11-25");
+    session.write(INBOX);
+    let mut line = Line(BufReader::new(stub.accept()));
+    for says in [true, false] {
+        let asked = line.any();
+        let Request::Enter {
+            conversation: Some(id),
+            agent: Some(_),
+            stands_for_conversation,
+            ..
+        } = &asked
+        else {
+            panic!("{asked:?}");
+        };
+        assert_eq!((id.as_str(), *stands_for_conversation), (OF_PI, says));
+        line.say_json(&json!({"failed": "not a request that this version of bark knows"}));
     }
 }
 
@@ -2950,6 +3015,7 @@ async fn an_old_name_does_not_open_the_mailbox_of_a_session_that_runs() {
         window: None,
         agent: None,
         shares_parent: false,
+        stands_for_conversation: false,
     };
     // Nor does it get it as a free one with a default name.
     let mut client = Client::connect(&place.folders).await.unwrap();
@@ -2979,6 +3045,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
             window: None,
             agent: None,
             shares_parent: false,
+            stands_for_conversation: false,
         };
         let entered = ask(&mut client, &enter).await;
         assert_eq!(
@@ -3009,6 +3076,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         window: None,
         agent: None,
         shares_parent: false,
+        stands_for_conversation: false,
     };
     let Reply::Entered(name) = ask(&mut unsure, &enter).await else {
         panic!("it did not enter");
@@ -3030,6 +3098,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         window: None,
         agent: None,
         shares_parent: false,
+        stands_for_conversation: false,
     };
     ask(&mut new, &enter).await;
     assert_eq!(ask(&mut new, &Request::IsBack).await, Reply::IsBack(false));

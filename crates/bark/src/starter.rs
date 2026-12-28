@@ -1,9 +1,10 @@
 //! What the program that starts `bark mcp` says about its session, in the environment. Claude Code says it in
-//! variables of its own. The extension of another agent program, which has the program start bark, says it in two of
-//! bark's.
+//! variables of its own. The extension of another agent program, which has the program start bark, says it in some
+//! of bark's.
 //!
 //! None of it proves anything: whoever starts bark can say what they like. It is a hint which mailbox is meant, and
-//! the node gives a session only a mailbox that nobody uses.
+//! the node gives a session only a mailbox that nobody uses, or that of the last process that stood for its
+//! conversation.
 
 use std::path::PathBuf;
 
@@ -15,6 +16,8 @@ use crate::{background, claude};
 const CONVERSATION: &str = "BARK_CONVERSATION";
 /// `true` in a window in which somebody sits.
 const WINDOW: &str = "BARK_WINDOW";
+/// `true` below a `bark-<agent> session`, which stands for one conversation.
+const STANDS_FOR_CONVERSATION: &str = "BARK_STANDS_FOR_CONVERSATION";
 /// `false` for a session that its extension will not wake.
 const WAKES: &str = "BARK_WAKES";
 
@@ -31,6 +34,13 @@ pub fn conversation() -> Option<String> {
         return id.filter(|id| !id.is_empty());
     }
     claude::conversation()
+}
+
+/// Whether this server is only there for the one conversation that is named.
+pub fn stands_for_conversation() -> bool {
+    is_named()
+        && conversation().is_some()
+        && std::env::var_os(STANDS_FOR_CONVERSATION).is_some_and(|word| word == "true")
 }
 
 /// Whether somebody uses this session, and not a script.

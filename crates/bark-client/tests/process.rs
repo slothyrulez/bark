@@ -69,6 +69,10 @@ fn holder() -> Holder {
             started: 70,
         },
         server: Some(own()),
+        parent: Some(Process {
+            pid: 6,
+            started: 60,
+        }),
     }
 }
 
@@ -76,6 +80,7 @@ fn holder() -> Holder {
 fn a_holder_that_was_stored_is_the_same_one() {
     let without = Holder {
         server: None,
+        parent: None,
         ..holder()
     };
     for holder in [holder(), without, Holder::ENDED] {
@@ -101,7 +106,51 @@ fn a_holder_that_an_older_bark_stored_counts_as_from_this_start() {
     let Process { pid, started } = own();
     let older = format!(r#"{{"pid":{pid},"started":{started}}}"#);
     let older = Holder::restored(&older).unwrap();
-    assert_eq!((older.session, older.server), (own(), None));
+    let Holder {
+        session,
+        server,
+        parent,
+    } = older;
+    assert_eq!((session, server, parent), (own(), None, None));
+}
+
+/// The node gives the mailbox of a conversation to the next session only then.
+#[test]
+fn a_session_follows_one_of_the_same_parent_or_one_that_has_ended_or_whose_parent_has() {
+    let runs = own();
+    let other = Process::parent(runs.pid).unwrap();
+    let gone = Process::ENDED;
+    let of = |session, parent| Holder {
+        session,
+        server: None,
+        parent,
+    };
+    let next = |parent| of(runs, parent);
+    for (last, next, follows) in [
+        (of(runs, Some(other)), next(Some(other)), true),
+        (of(runs, Some(other)), next(Some(runs)), false),
+        (of(runs, Some(gone)), next(Some(runs)), true),
+        (of(gone, Some(other)), next(Some(runs)), true),
+        // Who started one of them could not be read, or it does not stand for a conversation.
+        (of(gone, None), next(Some(runs)), false),
+        (of(gone, Some(gone)), next(None), false),
+        (of(gone, None), next(None), false),
+    ] {
+        assert_eq!(last.is_followed_by(next), follows, "{last:?} {next:?}");
+    }
+}
+
+/// It may be long until it asks for its mailbox. By then the next one may have it.
+#[test]
+fn a_session_that_was_started_before_another_one_does_not_follow_it() {
+    let at = |started| Holder {
+        session: Process { pid: 7, started },
+        server: None,
+        parent: Some(own()),
+    };
+    for (last, next, follows) in [(70, 71, true), (70, 70, true), (71, 70, false)] {
+        assert_eq!(at(last).is_followed_by(at(next)), follows, "{last} {next}");
+    }
 }
 
 #[test]

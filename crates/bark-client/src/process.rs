@@ -26,6 +26,16 @@ impl Process {
         look(parent).map(|(process, _)| process)
     }
 
+    /// That process, its parent, and so on. Each is looked at only when it is asked for.
+    pub fn upwards(from: i32) -> impl Iterator<Item = Self> {
+        let mut next = Some(from);
+        std::iter::from_fn(move || {
+            let (process, parent) = look(next.take()?)?;
+            next = Some(parent);
+            Some(process)
+        })
+    }
+
     /// A hook says which session it is from. That holds only if the session started it, also through
     /// other processes such as a shell.
     pub fn above(claimed: i32, below: i32) -> Option<Self> {
@@ -118,6 +128,9 @@ pub struct Holder {
     /// The MCP server that had the mailbox for it. One session may start several, one after the other or side
     /// by side. `None` if that is not known.
     pub server: Option<Process>,
+    /// The parent of the session when that entered for the first time, if the session stands for its conversation. That is
+    /// the agent program. `None` also if it could not be read.
+    pub parent: Option<Process>,
 }
 
 impl Holder {
@@ -125,14 +138,32 @@ impl Holder {
     pub const ENDED: Self = Self {
         session: Process::ENDED,
         server: None,
+        parent: None,
     };
 
+    /// Whether `next` can only come after this one, as far as the processes say. For two sessions that have the same
+    /// conversation: the node asks for more before a mailbox changes hands. When two agent programs that run have it,
+    /// neither comes after the other.
+    pub fn is_followed_by(self, next: Self) -> bool {
+        let (Some(its), Some(parent)) = (self.parent, next.parent) else {
+            return false;
+        };
+        // One may enter long after it was started, when there is a newer one already.
+        self.session.started <= next.session.started
+            && (its == parent || self.session.has_ended() || its.has_ended())
+    }
+
     pub fn stored(self) -> String {
-        let Self { session, server } = self;
+        let Self {
+            session,
+            server,
+            parent,
+        } = self;
         let system = this_start().map(str::to_owned);
         let stored = Stored {
             session,
             server,
+            parent,
             system,
         };
         serde_json::to_string(&stored).expect("numbers and a text")
@@ -152,6 +183,7 @@ impl Holder {
             false => Self {
                 session: stored.session,
                 server: stored.server,
+                parent: stored.parent,
             },
         })
     }
@@ -163,6 +195,8 @@ struct Stored {
     session: Process,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     server: Option<Process>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<Process>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     system: Option<String>,
 }

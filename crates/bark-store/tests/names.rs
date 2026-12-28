@@ -1032,6 +1032,26 @@ async fn a_conversation_has_one_mailbox_in_each_folder() {
     );
 }
 
+/// The next session of that conversation may take it over then, also from one that runs on.
+#[tokio::test]
+async fn a_mailbox_is_with_the_newest_conversation_of_its_session() {
+    let mut node = Node::new().await;
+    let [web, api] = ["/src/web", "/src/api"].map(Path::new);
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    let second = node.comes("/src/web", Some("one"), Some("2"), &[]).await;
+    assert_eq!(second, "web-2", "the first one is still there");
+    let its = |folder, conversation| node.store.is_with(folder, conversation);
+    assert_eq!(its(web, "one").await.unwrap(), Some(name("web")));
+    assert_eq!(its(api, "one").await.unwrap(), None);
+    assert_eq!(its(web, "two").await.unwrap(), None);
+    node.goes_on("web", "two", &[]).await;
+    let its = |folder, conversation| node.store.is_with(folder, conversation);
+    assert_eq!(its(web, "one").await.unwrap(), None);
+    assert_eq!(its(web, "two").await.unwrap(), Some(name("web")));
+    node.store.is_left(&name("web"));
+    assert_eq!(node.resume("/src/web", "two").await, "web");
+}
+
 /// It gets the mailbox of its window only then, so this has to outlive the node and the mailbox.
 #[tokio::test]
 async fn a_conversation_comes_for_the_first_time_only_once() {
