@@ -173,6 +173,15 @@ enum Part {
     Code,
 }
 
+impl Part {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Code => "__init__.py",
+            Self::About => "plugin.yaml",
+        }
+    }
+}
+
 /// In the order in which they are written.
 const PARTS: [Part; 2] = [Part::Code, Part::About];
 
@@ -204,10 +213,7 @@ impl Files {
     }
 
     fn of(&self, part: Part) -> PathBuf {
-        self.plugin().join(match part {
-            Part::Code => "__init__.py",
-            Part::About => "plugin.yaml",
-        })
+        self.plugin().join(part.name())
     }
 
     /// The file with the settings, for a sentence.
@@ -235,7 +241,7 @@ impl Files {
         let Ok(all) = fs::read_dir(self.plugin()) else {
             return false;
         };
-        let own = |name: &str| ["__init__.py", "plugin.yaml"].contains(&name);
+        let own = |name: &str| PARTS.iter().any(|part| part.name() == name);
         all.flatten().any(|it| {
             let name = it.file_name();
             let is_plain = it.file_type().is_ok_and(|kind| kind.is_dir());
@@ -260,7 +266,7 @@ fn is_of_python(folder: &Path) -> bool {
 fn text(part: Part, bark: &str) -> String {
     match part {
         Part::Code => CODE.render(bark),
-        Part::About => include_str!("plugin/plugin.yaml").into(),
+        Part::About => ABOUT.render(bark),
     }
 }
 
