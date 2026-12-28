@@ -1,11 +1,22 @@
 //! What the user called a session in Claude Code, with `--name` or `/rename`. bark names its mailbox after that.
 
+use std::convert::Infallible;
 use std::io::IsTerminal as _;
 use std::time::Duration;
 
-use bark_client::{Client, Folders, Reply, Request};
+use bark_client::{Client, Folders, Reply, Request, read_file};
+use tokio::time::sleep;
 
 use crate::PATIENCE;
+use crate::hook::conversation;
+use crate::setup::claude_folder;
+
+/// How often it looks at the title.
+const LOOKS: Duration = Duration::from_secs(2);
+/// When it asks a node again that has not taken the title.
+const SOON: Duration = Duration::from_millis(250);
+/// More than the file of a session has.
+const LONGEST: u64 = 64 * 1024;
 
 /// What Claude Code writes to a hook.
 #[derive(serde::Deserialize)]
@@ -28,20 +39,56 @@ pub async fn input() -> Option<Input> {
     input.ok()?.ok()?.ok()
 }
 
-/// Passes on the title that the session starts with, while its hook waits: others can write to it by that name before
-/// anybody has prompted it. At a prompt the hook that runs before it does that, and can say so to the session.
-pub async fn passes_on(folders: &Folders, session: i32) {
-    let input = input().await;
-    let input = input.filter(|it| it.hook_event_name.as_deref() == Some("SessionStart"));
-    let Some(title) = input.and_then(|it| it.session_title) else {
-        return;
-    };
-    let mut pause = Duration::from_millis(250);
-    // Its server may not have its mailbox yet, or the node is not there or an older one.
-    while !is_taken(folders, session, &title).await {
-        tokio::time::sleep(pause).await;
-        pause = (pause * 2).min(Duration::from_secs(30));
+/// Passes on what the session is called, for as long as its hook waits: others can write to it by that name before anybody
+/// has prompted it. The hook that runs before a prompt does the same, and can say so to the session.
+pub async fn passes_on(folders: &Folders, session: i32) -> Infallible {
+    let mut title = at_the_start().await;
+    let mut taken = None;
+    let mut again = SOON;
+    loop {
+        let is_open = match &title {
+            Some(now) if title != taken => !is_taken(folders, session, now).await,
+            _ => false,
+        };
+        if is_open {
+            // Its server may not have its mailbox yet, or the node is not there or an older one.
+            sleep(again).await;
+            again = (again * 2).min(Duration::from_secs(30));
+        } else {
+            taken.clone_from(&title);
+            again = SOON;
+            sleep(LOOKS).await;
+        }
+        title = named(session).or(title);
     }
+}
+
+/// With `--name`, or because somebody goes on with a session that has a title. Claude Code says so to the first hook.
+async fn at_the_start() -> Option<String> {
+    let input = input().await?;
+    let is_start = input.hook_event_name.as_deref() == Some("SessionStart");
+    input.session_title.filter(|_| is_start)
+}
+
+/// The title in the file that Claude Code keeps of each session that runs. After a `/rename` nothing else says it before the
+/// next prompt. The file is described nowhere, so whatever does not look as expected means that nothing is known.
+fn named(session: i32) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Session {
+        pid: i32,
+        session_id: String,
+        name: String,
+        name_source: String,
+    }
+    let file = claude_folder()?.join(format!("sessions/{session}.json"));
+    let text = read_file(&file, LONGEST).ok()??;
+    let its: Session = serde_json::from_slice(&text).ok()?;
+    // The file of a process from before may still be there, or of the conversation from before a `/clear`.
+    let is_its = its.pid == session && Some(its.session_id) == conversation();
+    // Not one that Claude Code made up, `auto` or `derived`: the hook before a prompt does not get those either.
+    let is_chosen = ["user", "peer"].contains(&its.name_source.as_str());
+    (is_its && is_chosen).then_some(its.name)
 }
 
 /// Whether the node has it now. It starts none: the hook does that, which waits for mail.

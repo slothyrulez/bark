@@ -8,6 +8,7 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt as _;
+use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -27,11 +28,17 @@ fn hook(place: &Place, what: &str) -> Command {
         .env("CLAUDE_CODE_ENTRYPOINT", "cli")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDE_JOB_DIR")
+        .env("CLAUDE_CONFIG_DIR", claude_folder(place))
         .env("CLAUDE_PID", std::process::id().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     command
+}
+
+/// Where Claude Code keeps its own files.
+fn claude_folder(place: &Place) -> PathBuf {
+    place.folders.data.with_file_name("claude")
 }
 
 /// Its exit code, and what it wrote to stdout and to stderr.
@@ -735,6 +742,112 @@ fn a_session_that_is_started_with_a_name_has_it_before_any_prompt() {
     assert!(!failed, "{sent}");
     let expected = "bark: 1 new from session api. The tool `inbox` lists them.\n";
     assert_eq!(end(waits), (Some(2), String::new(), expected.into()));
+}
+
+/// What Claude Code 2.1.358 was seen to write about a session with this title that somebody chose, in the conversation "1".
+fn its_file(title: &str) -> Value {
+    json!({
+        "pid": std::process::id(), "sessionId": "1", "cwd": "/src/web", "kind": "interactive",
+        "name": title, "nameSource": "user", "nameSince": 1_798_459_784_261_u64, "status": "idle",
+    })
+}
+
+/// Writes that file, in one step.
+fn writes(place: &Place, text: &str) {
+    let folder = claude_folder(place).join("sessions");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("new"), text).unwrap();
+    let its = folder.join(format!("{}.json", std::process::id()));
+    fs::rename(folder.join("new"), its).unwrap();
+}
+
+fn waits_in(place: &Place, conversation: &str) -> Child {
+    let mut waits = hook(place, "wait");
+    let waits = waits.env("CLAUDE_CODE_SESSION_ID", conversation);
+    waits.spawn().unwrap()
+}
+
+/// After a `/rename`, or a name given to a session in the background, no hook runs before the next prompt.
+#[test]
+fn a_session_that_is_named_while_it_is_idle_has_that_name_soon() {
+    let place = Place::new();
+    let mut api = Other::new(&place);
+    let mut web = Server::ready(&place, "/src/web");
+    let waits = waits_in(&place, "1");
+    api.until_web_listens();
+    writes(&place, &its_file("Alpha").to_string());
+    until_known(&mut api, "alpha");
+    // As one is named that was started with a name in the background.
+    let mut beta = its_file("beta");
+    beta["nameSource"] = "peer".into();
+    writes(&place, &beta.to_string());
+    until_known(&mut api, "beta");
+    let expected = "bark: you are beta now, after the name of your session.\n";
+    assert_eq!(prompt(&place, "beta"), expected);
+    // One that it chose itself stays.
+    web.works("rename", json!({"name": "mine"}));
+    writes(&place, &its_file("gamma").to_string());
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(web.name(), "mine");
+    api.0.works("send", json!({"to": "mine", "text": "SECRET"}));
+    assert_eq!(end(waits).0, Some(2));
+}
+
+/// Nobody describes that file, so it may look different after an update of Claude Code. And bark uses no name that Claude
+/// Code made up: the hook before a prompt would not get it either.
+#[test]
+fn a_file_of_a_session_that_is_not_as_expected_names_nothing() {
+    let with = |key: &str, value: Value| {
+        let mut file = its_file("front");
+        file[key] = value;
+        Some(file.to_string())
+    };
+    let without = |key: &str| {
+        let mut file = its_file("front");
+        file.as_object_mut().unwrap().remove(key).unwrap();
+        Some(file.to_string())
+    };
+    let files = [
+        None,
+        Some(String::new()),
+        Some(its_file("front").to_string().replace('}', "")),
+        Some(json!([its_file("front")]).to_string()),
+        with("nameSource", "auto".into()),
+        with("nameSource", "derived".into()),
+        with("nameSource", "another".into()),
+        with("nameSource", Value::Null),
+        with("name", json!(["front"])),
+        with("pid", 1.into()),
+        with("sessionId", "2".into()),
+        with("status", "x".repeat(70_000).into()),
+        without("nameSource"),
+        without("name"),
+        without("pid"),
+        without("sessionId"),
+    ];
+    let sessions = files.map(|file| {
+        let place = Place::new();
+        if let Some(file) = &file {
+            writes(&place, file);
+        }
+        let mut web = Server::ready(&place, "/src/web");
+        assert_eq!(web.name(), "web");
+        let waits = waits_in(&place, "1");
+        (file, place, web, waits)
+    });
+    // Each has looked at its file by then.
+    std::thread::sleep(Duration::from_millis(3000));
+    let sessions = sessions.map(|(file, place, mut web, waits)| {
+        assert_eq!(web.name(), "web", "{file:?}");
+        writes(&place, &its_file("back").to_string());
+        (file, place, web, waits)
+    });
+    // They go on, and look again.
+    for (file, _place, mut web, mut waits) in sessions {
+        poll_until(&format!("the name after {file:?}"), || web.name() == "back");
+        waits.kill().unwrap();
+        waits.wait().unwrap();
+    }
 }
 
 /// Such a node may run on after an update. It refuses the title, and the hook wakes the session as before.
