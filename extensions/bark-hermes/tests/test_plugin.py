@@ -44,6 +44,19 @@ class Tools(unittest.TestCase):
             hermes.unset("broken")
             hermes.ready()
 
+    def test_it_says_once_in_the_log_that_bark_is_missing(self):
+        with Hermes(PAUSE=0.02) as hermes, self.assertLogs(level="WARNING") as logs:
+            program = hermes.program.rename(hermes.home / "aside")
+            hermes.load()
+            until("the word", lambda: logs.output)
+            later(30)
+            self.assertEqual(len(logs.output), 1, logs.output)
+            hermes.set("broken")
+            program.rename(hermes.program)
+            until("another word", lambda: len(logs.output) == 2)
+            hermes.unset("broken")
+            hermes.ready()
+
     def test_those_of_another_release_are_not_offered(self):
         with Hermes() as hermes, self.assertLogs(level="WARNING") as logs:
             hermes.set("newer")
@@ -200,6 +213,43 @@ class Calls(unittest.TestCase):
             self.assertIn("not certain", json.loads(hermes.turn("a").call("send"))["error"])
             self.assertEqual(until("the cancel", lambda: hermes.got("cancel")), [{"cancel": 1}])
 
+    # bark may have listed the mail by then, and announces only what is new.
+    def test_an_inbox_without_an_answer_is_to_be_listed_again(self):
+        with Hermes().load().ready() as hermes:
+            turn = hermes.turn("a")
+            for what, why in [("hangs", "in time"), ("dies", "has ended")]:
+                with self.subTest(what):
+                    hermes.set("inbox", what)
+                    said = json.loads(turn.call("inbox"))["error"]
+                    self.assertIn(why, said)
+                    self.assertIn("call `inbox` again", said)
+                    hermes.unset("inbox")
+            self.assertEqual(turn.call("inbox"), "empty")
+            self.assertNotIn("inbox", json.loads(turn.call("send"))["error"])
+
+    # The folder decides about the mailbox, so no other one takes its place.
+    def test_when_the_folder_of_the_conversation_is_missing_it_says_so(self):
+        with Hermes().load().ready() as hermes:
+            turn = hermes.turn("a", cwd="gone")
+            hermes.folder("gone").rmdir()
+            said = json.loads(turn.call("who"))["error"]
+            self.assertIn(str(hermes.home / "gone"), said)
+            self.assertIn("Nothing was done", said)
+            self.assertNotIn("bark report", said)
+            self.assertEqual(hermes.started(), [])
+            hermes.folder("gone")
+            self.assertEqual(turn.call("who"), "you are a")
+
+    # A fault of this file that nobody knows of. It costs that call, and not the conversation.
+    def test_a_fault_while_it_reads_ends_the_process_and_the_next_call_works(self):
+        with Hermes(CALL=5).load().ready() as hermes, patch("threading.excepthook") as seen:
+            turn = hermes.turn("a")
+            with patch.object(hermes.plugin.Bark, "_hears", side_effect=ValueError):
+                self.assertIn("not certain", json.loads(turn.call("who"))["error"])
+            self.assertEqual(turn.call("who"), "you are a")
+            self.assertEqual(seen.call_count, 1)
+            self.assertEqual(hermes.started(), ["a", "a"])
+
 
 class Waking(unittest.TestCase):
     def idle(self, hermes, session="a", **more):
@@ -226,6 +276,18 @@ class Waking(unittest.TestCase):
             later(5)
             self.assertEqual(len(hermes.got("wait")), waits)
             until("the next try", lambda: len(hermes.got("wait")) > waits)
+
+    def test_when_hermes_fails_over_a_line_it_was_not_told_either(self):
+        def fails():
+            raise RuntimeError
+
+        with Hermes(PAUSE=60).load().ready() as hermes:
+            hermes.meanwhile = fails
+            self.idle(hermes)
+            hermes.set("mail", "bark: mail")
+            self.assertEqual(until("the word", lambda: hermes.got("told")), [{"told": 1, "failed": True}])
+            self.assertEqual(hermes.turn("a").begin().call("who"), "you are a")
+            self.assertEqual(hermes.started(), ["a"])
 
     def test_it_waits_only_between_turns(self):
         with Hermes().load().ready() as hermes:
@@ -372,16 +434,29 @@ class Ends(unittest.TestCase):
             until("the end", lambda: hermes.ended() == 1)
             self.assertEqual(hermes.turn("a", first=False).call("who"), "you are a")
 
+    # bark tells it again to the next one that waits.
+    def test_mail_of_a_process_that_is_ending_starts_no_turn(self):
+        with Hermes(PAUSE=60).load().ready() as hermes:
+            hermes.set("lingers", "0.5")
+            hermes.open("a")
+            hermes.turn("a").begin().end()
+            until("the wait", lambda: {"wait": True} in hermes.got("wait"))
+            hermes.finalize("a")
+            hermes.set("mail", "bark: mail")
+            until("the mail", lambda: not hermes.has("mail"))
+            until("the end", lambda: hermes.ended() == 1)
+            self.assertEqual((hermes.injected, hermes.got("told")), ([], []))
+
     # With both alive the new one would get another mailbox, and mail for that would stay there.
     def test_a_conversation_that_comes_back_waits_for_the_end_of_its_old_process(self):
         with Hermes(CALL=20).load().ready() as hermes:
-            hermes.set("lingers", "0.3")
+            hermes.set("lingers", "1")
             hermes.turn("a").call("who")
             hermes.finalize("a")
             begun = time.monotonic()
             turn = hermes.turn("a").begin()
             hermes.turn("b").begin().call("who")
-            self.assertLess(time.monotonic() - begun, 0.25)
+            self.assertLess(time.monotonic() - begun, 0.9)
             self.assertEqual(turn.call("who"), "you are a")
             its = [next(iter(it.keys() - {"pid"})) for it in hermes.lines() if it.keys() & {"start", "end"}]
             # The tools, `a`, `b`, and `a` again.
@@ -415,7 +490,8 @@ class Ends(unittest.TestCase):
             self.assertEqual([what for what, pid in its if pid not in tools], ["start", "end", "start"], its)
 
     def test_an_old_process_that_does_not_end_is_ended(self):
-        with Hermes(CALL=20, ENDS=0.2).load().ready() as hermes:
+        # The second one is not to end while it would linger too.
+        with Hermes(CALL=20, ENDS=0.2, KEPT=60).load().ready() as hermes:
             hermes.set("lingers", "60")
             hermes.turn("a").call("who")
             hermes.finalize("a")
@@ -439,6 +515,11 @@ class Ends(unittest.TestCase):
             self.assertEqual(hermes.ended(), 0)
             turn.end()
             until("the end", lambda: hermes.ended() == 1)
+
+    # Its turn may have come from elsewhere, or be over.
+    def test_it_does_not_end_while_a_call_waits(self):
+        with Hermes(KEPT=0.05, CALL=0.6).load().ready() as hermes:
+            self.assertIn("in time", json.loads(hermes.turn("a").call("send"))["error"])
 
     def test_a_process_that_ends_at_once_is_not_started_in_a_loop(self):
         with Hermes(PAUSE=0.2).load().ready() as hermes:

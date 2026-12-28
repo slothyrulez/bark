@@ -343,6 +343,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     }
     let is_shared = files.has_more();
     let is_link = files.plugin().is_symlink() || own.iter().any(|(_, is_link)| *is_link);
+    let mut is_still_named = settings.as_ref().is_some_and(|it| it.is_enabled);
     let has_name = |settings: &Settings| {
         settings.is_enabled || settings.is_disabled || settings.takes_lines.is_some()
     };
@@ -351,7 +352,9 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         && !is_foreign
     {
         // Its command takes the whole folder with it. Without the files it does not know the plugin.
-        let taken = match own.is_empty() || is_link || is_shared {
+        let keeps_name = own.is_empty() || is_link || is_shared;
+        is_still_named &= keeps_name;
+        let taken = match keeps_name {
             true if settings.takes_lines.is_some() => {
                 hermes.does(&["config", "unset", "plugins.entries.bark"])
             }
@@ -436,6 +439,17 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
             said => format!(". {}", said.replace('\n', " ")),
         };
         return Err(format!("{}{out}{said}{words}", left.join(". ")));
+    }
+    if is_still_named {
+        // What is left may be a plugin of theirs.
+        let passes = match is_foreign {
+            true => "",
+            false => " Hermes passes over a name without a plugin.",
+        };
+        said += &format!(
+            "`plugins.enabled` in {} still names `bark`.{passes}\n",
+            files.settings()
+        );
     }
     let is_there = hermes.is_some();
     if !is_there && names_bark(&files.folder) {
@@ -780,6 +794,25 @@ impl Plan {
         plan + "\n`bark-hermes setup --files` shows them whole.\n"
     }
 
+    /// Looks whether Hermes did that: its commands also end well when they did nothing.
+    fn did(&mut self, steps: &[Step]) -> Result<(), Failed> {
+        self.settings = self.hermes.settings()?;
+        let is_still = |step: &&Step| match step {
+            Step::TakeLines => self.settings.takes_lines != Some(true),
+            Step::Enable => !self.settings.is_enabled || self.settings.is_disabled,
+            Step::RemoveServer => self.settings.server.is_some(),
+        };
+        match steps.iter().find(is_still) {
+            Some(step) => Err(format!(
+                "`hermes {}` did not fail, but {} is as before",
+                shown::command(step.args()),
+                self.files.settings()
+            )
+            .into()),
+            None => Ok(()),
+        }
+    }
+
     /// The plugin first, so that there is no moment in which a session has no bark. Waking comes last, when bark is in. It
     /// is turned on where nobody has said yes or no, or with `wake`.
     fn carry_out(mut self, wake: bool) -> Result<String, String> {
@@ -824,7 +857,12 @@ impl Plan {
                 said += &format!("It took the place of a file of bark that {was}.\n");
             }
         }
-        for step in &steps {
+        for (number, step) in steps.iter().enumerate() {
+            // Until the plugin is in, a session has its bark from the server.
+            if *step == Step::RemoveServer && number > 0 {
+                let did = self.did(&steps[..number]);
+                did.map_err(|why| failed(why, true))?;
+            }
             let done = self.hermes.does(step.args());
             done.map_err(|why| failed(why, has_changed))?;
             has_changed = true;
@@ -842,21 +880,7 @@ impl Plan {
             );
         }
         if !steps.is_empty() {
-            // Its commands also end well when they did nothing.
-            self.settings = self.hermes.settings().map_err(|why| failed(why, true))?;
-            let is_still = |step: &&Step| match step {
-                Step::TakeLines => self.settings.takes_lines != Some(true),
-                Step::Enable => !self.settings.is_enabled || self.settings.is_disabled,
-                Step::RemoveServer => self.settings.server.is_some(),
-            };
-            if let Some(step) = steps.iter().find(is_still) {
-                let why = format!(
-                    "`hermes {}` did not fail, but {} is as before",
-                    shown::command(step.args()),
-                    self.files.settings()
-                );
-                return Err(failed(why.into(), true));
-            }
+            self.did(&steps).map_err(|why| failed(why, true))?;
         }
         let switch = &self.files.switch;
         let turned = match wake {

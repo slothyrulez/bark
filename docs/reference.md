@@ -809,7 +809,8 @@ the file it wakes nobody. `--write` alone writes it only where there is none. Wa
 says that bark is in Hermes, and ends with 1. `--remove` turns waking off first, and leaves a file that says no, for when bark comes back.
 
 It goes to the folder that `HERMES_HOME` names, or to `~/.hermes`. If you have chosen a profile with `hermes profile use`, it goes to the
-folder of that one. Each profile has its own plugin and its own switch.
+folder of that one. Each profile has its own plugin and its own switch. A profile that you name only for one command, as with
+`hermes -p work`, is not the chosen one: name its folder with `HERMES_HOME=~/.hermes/profiles/work bark setup hermes --write`.
 
 Without a `hermes`, `setup` ends with 4, and with `--write` it ends with 1. `--remove` takes out the files all the same, and says if the
 settings still name bark. The numbers mean the same as for [`bark-codex setup`](#bark-codex-setup). It takes the first `hermes` in a part

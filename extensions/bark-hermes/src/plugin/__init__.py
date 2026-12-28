@@ -60,6 +60,9 @@ OTHER_VERSION = (
     "Ask your user to run `bark setup hermes --write` and then to start Hermes again."
 )
 LATE = "bark did not answer in time. It is not certain whether this was done."
+NO_FOLDER = "bark does not start: {} is not there, or is no folder, and this conversation works in it. Nothing was done."
+# bark may have listed the mail, and it announces only what comes after that.
+LIST_AGAIN = " Mail may wait for you that nothing announces any more, so call `inbox` again."
 
 # The environment of the gateway holds the keys of the user. bark needs none of them.
 HANDED_ON = ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG")
@@ -263,34 +266,44 @@ class Bark:
         while old and not old.ended.wait(ENDS):
             if old.runs:
                 old.runs.kill()
-        words = NOT_DONE
-        # It may have been ended before it began.
-        if its.child is child:
-            try:
-                child.runs = subprocess.Popen(
-                    [_program(), "--bark", BARK, "session"],
-                    cwd=folder,
-                    env=environment,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    encoding="utf-8",
-                    errors="replace",
-                )
-            except OSError:
-                pass
-        if child.runs:
-            _thread(self._writes, child)
-            words = self._reads(its, child)
-        with self.lock:
+        # For a fault in here.
+        words = NOT_CERTAIN
+        try:
+            # It may have been ended before it began.
             if its.child is child:
-                self._gone(its, words)
-        if child.runs:
-            child.runs.wait()
-        with self.processes.lock:
-            if self.processes.last.get(its.id) is child:
-                del self.processes.last[its.id]
-        child.ended.set()
+                words = self._run(its, child, folder, environment)
+        finally:
+            # Always, as each later process of this conversation waits for this one.
+            with self.lock:
+                if its.child is child:
+                    self._gone(its, words)
+            if child.runs:
+                child.runs.wait()
+            with self.processes.lock:
+                if self.processes.last.get(its.id) is child:
+                    del self.processes.last[its.id]
+            child.ended.set()
+
+    def _run(self, its, child, folder, environment):
+        """Until it says no more. Gives the words for the calls that have no answer then."""
+        # No other folder takes its place: the folder decides about the mailbox.
+        if folder and not os.path.isdir(folder):
+            return NO_FOLDER.format(folder)
+        try:
+            child.runs = subprocess.Popen(
+                [_program(), "--bark", BARK, "session"],
+                cwd=folder,
+                env=environment,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except OSError:
+            return NOT_DONE
+        _thread(self._writes, child)
+        return self._reads(its, child)
 
     @staticmethod
     def _writes(child):
@@ -301,10 +314,11 @@ class Bark:
                 input.flush()
         except OSError:
             pass
-        try:
-            input.close()
-        except OSError:
-            pass
+        finally:
+            try:
+                input.close()
+            except OSError:
+                pass
 
     def _reads(self, its, child):
         """Until it ends. Gives the words for the calls that have no answer then."""
@@ -382,6 +396,7 @@ class Bark:
         self._wait(its, is_seen and is_idle and its.turn.surface in WOKEN)
 
     def offers(self):
+        said = None
         while not self.over.is_set():
             try:
                 its = subprocess.run(
@@ -399,7 +414,10 @@ class Bark:
                     raise ValueError(OTHER_VERSION)
                 instructions, tools = its["instructions"], [(it["name"], it["description"], it["input"]) for it in its["tools"]]
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-                logging.getLogger(__name__).warning("bark's tools are missing: %s", error)
+                # Not each minute anew.
+                if str(error) != said:
+                    said = str(error)
+                    logging.getLogger(__name__).warning("bark's tools are missing: %s", said)
                 self.over.wait(PAUSE)
                 continue
             self.ctx.register_system_prompt_section("bark", instructions)
@@ -436,12 +454,15 @@ class Bark:
             its.calls[number] = answer
             its.write(call=number, tool=tool, input=input)
         try:
-            return answer.get(timeout=CALL)
+            text, is_failed = answer.get(timeout=CALL)
         except queue.Empty:
             with self.lock:
                 if its.calls.pop(number, None):
                     its.write(cancel=number)
-            return LATE, True
+            text, is_failed = LATE, True
+        if tool == "inbox" and is_failed and text in (LATE, NOT_CERTAIN):
+            text += LIST_AGAIN
+        return text, is_failed
 
     def end(self):
         self.over.set()

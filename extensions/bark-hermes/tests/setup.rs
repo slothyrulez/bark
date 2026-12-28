@@ -101,6 +101,14 @@ impl Home {
         format!("{ALREADY}{}", self.wakes())
     }
 
+    /// Only Hermes changes its settings, and it has no command for that alone.
+    fn still_named(&self) -> String {
+        format!(
+            "`plugins.enabled` in {} still names `bark`. Hermes passes over a name without a plugin.\n",
+            self.of("config.yaml")
+        )
+    }
+
     fn is_off(&self) -> String {
         format!("Waking is off: {} is deleted.\n", self.of("bark.toml"))
     }
@@ -405,6 +413,25 @@ fn what_somebody_else_has_in_that_folder_stays() {
     );
     home.ends(&["--remove"], 0, &stays);
 
+    // Also once Hermes knows it: its command would delete that file.
+    let home = Home::new();
+    home.works(&["--write"]);
+    home.write(".hermes/plugins/bark/__init__.py", &changed);
+    let out = home.works(&["--remove"]);
+    let file = home.of("plugins/bark/__init__.py");
+    assert!(
+        out.contains(&format!("{file} is not as bark writes it and stays")),
+        "{out}"
+    );
+    let named = format!(
+        "`plugins.enabled` in {} still names `bark`.\n",
+        home.of("config.yaml")
+    );
+    assert!(out.contains(&named), "{out}");
+    let left = home.read(".hermes/plugins/bark/__init__.py");
+    assert_eq!(left, Some(changed));
+    assert_eq!(home.changes(), [LINES, ENABLE]);
+
     // Hermes would delete the folder with everything in it.
     for more in ["notes.txt", "__pycache__/mine.pyc"] {
         let home = Home::new();
@@ -413,7 +440,7 @@ fn what_somebody_else_has_in_that_folder_stays() {
         home.write(&mine, "mine");
         assert_eq!(
             home.works(&["--remove"]),
-            format!("{GONE}{}", home.is_off())
+            format!("{GONE}{}{}", home.is_off(), home.still_named())
         );
         assert_eq!(home.read(&mine).as_deref(), Some("mine"));
         assert!(!home.path(".hermes/plugins/bark/__init__.py").exists());
@@ -475,6 +502,8 @@ fn it_looks_whether_hermes_did_what_it_was_asked() {
         );
         assert_eq!(home.fails(&["--write"]), expected);
         assert_eq!(home.turned(), None, "it wakes nobody yet");
+        // Before the plugin is in, the server is what gives a session its bark.
+        assert!(home.settings()["mcp_servers"]["bark"].is_object());
         if asked == REMOVE {
             let why = home.fails(&["--remove"]);
             let still = format!(
@@ -486,6 +515,36 @@ fn it_looks_whether_hermes_did_what_it_was_asked() {
         home.works(&["--write"]);
         home.is_in();
     }
+}
+
+/// Without an answer nobody knows whether there is a server, and with it each session would see two barks.
+#[test]
+fn a_question_that_fails_is_no_no() {
+    let home = Home::new();
+    home.sets(&by_hand(&home.text("bin/bark")));
+    let asked = "config get mcp_servers.bark --json";
+    home.write("fails", asked);
+    home.refuses(&format!(
+        "`hermes {asked}` failed, so nothing changed. Hermes said:\n    something is wrong\n    and more"
+    ));
+}
+
+/// What cannot be done in the end is refused before the first change.
+#[test]
+fn where_waking_cannot_be_turned_on_nothing_changes() {
+    let home = Home::new();
+    home.write("mine.toml", "wake = false\n");
+    symlink(home.path("mine.toml"), home.path(".hermes/bark.toml")).unwrap();
+    let before = home.all();
+    let why = home.fails(&["--write", "--wake"]);
+    let file = home.of("bark.toml");
+    assert!(
+        why.starts_with(&format!("bark: {file} is a link"))
+            && why.ends_with(", so nothing changed\n"),
+        "{why}"
+    );
+    assert_eq!(home.all(), before);
+    assert_eq!(home.changes(), [""; 0]);
 }
 
 #[test]
@@ -516,11 +575,14 @@ fn it_goes_where_this_hermes_keeps_its_settings() {
     home.works(&["--write"]);
     home.is_in();
 
-    home.write(".hermes/active_profile", "gone");
-    home.refuses(&format!(
-        "{} names a profile that is not there, so nothing changed: `hermes profile use default` goes back to the usual one",
-        home.of("active_profile")
-    ));
+    // The second one is a folder that is there, but no name.
+    for name in ["gone", "../profiles/work"] {
+        home.write(".hermes/active_profile", name);
+        home.refuses(&format!(
+            "{} names a profile that is not there, so nothing changed: `hermes profile use default` goes back to the usual one",
+            home.of("active_profile")
+        ));
+    }
     // Whoever names the folder of a profile means that one.
     let mut named = home.command(&["setup"]);
     let ran = run(named.env("HERMES_HOME", &profile));

@@ -24,7 +24,8 @@ LOG = "THE_LOG"
 lock = threading.Lock()
 has = lambda it: os.path.exists(LOG + "." + it)
 def log(**it):
-    with lock, open(LOG, "a") as file: file.write(json.dumps({"pid": os.getpid(), **it}) + "\n")
+    # At once, as others write there too.
+    with lock, open(LOG, "ab", 0) as file: file.write(json.dumps({"pid": os.getpid(), **it}).encode() + b"\n")
 def say(**it):
     with lock: print(json.dumps(it), flush=True)
 log(start=sys.argv[1:], cwd=os.getcwd(), env=dict(os.environ))
@@ -65,6 +66,9 @@ for line in open(0, encoding="utf-8"):
     if tool == "send" and "text" in got["input"]: say(answer=got["call"], text="sent " + got["input"]["text"])
     if tool == "ack": say(answer=got["call"], text="no such message", failed=True)
     if tool == "rename": sys.exit(1)
+    if tool == "inbox" and has("inbox"):
+        if open(LOG + ".inbox").read() == "dies": sys.exit(1)
+        continue
     if tool == "inbox": print("no JSON"); say(unknown=1); say(answer=99, text="nobody asked"); say(answer=got["call"], text="empty")
 if has("lingers"): time.sleep(float(open(LOG + ".lingers").read()))
 log(end=True)
@@ -197,8 +201,13 @@ class Hermes:
     def unset(self, name):
         os.remove(f"{self.log}.{name}")
 
+    def has(self, name):
+        return os.path.exists(f"{self.log}.{name}")
+
     def lines(self):
-        return [json.loads(it) for it in self.log.read_text().splitlines()] if self.log.exists() else []
+        # The last one may not be whole yet.
+        whole = self.log.read_bytes().split(b"\n")[:-1] if self.log.exists() else []
+        return [json.loads(it) for it in whole]
 
     def started(self):
         return [it["env"]["BARK_CONVERSATION"] for it in self.lines() if "start" in it and it["start"][2] == "session"]
