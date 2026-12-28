@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use bark_client::setup::is_bark;
 use bark_client::shown::{self, path, said, visible};
 use bark_client::switch::{Switch, Waking};
 use bark_client::{
@@ -493,13 +494,6 @@ pub fn folder(place: Option<&str>) -> Result<PathBuf> {
 /// The file in which Codex keeps the servers of its user.
 fn settings(place: Option<&str>) -> Result<PathBuf> {
     Ok(folder(place)?.join("config.toml"))
-}
-
-/// Whether a program with this path is bark, wherever it is.
-fn is_bark(path: &str) -> bool {
-    Path::new(path)
-        .file_name()
-        .is_some_and(|name| name == "bark")
 }
 
 /// Whether this is a file that can be run. A folder has the same bit.

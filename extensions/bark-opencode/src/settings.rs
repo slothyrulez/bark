@@ -6,7 +6,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use bark_client::setup::{Unread, key, keys};
+use bark_client::setup::{Unread, is_bark, key, keys};
 use bark_client::{NotRead, read_file, shown};
 use serde_json::{Map, Value};
 
@@ -163,10 +163,7 @@ impl Entry {
         let Some((program, args)) = words.split_first() else {
             return Err("its `command` is empty");
         };
-        if Path::new(program)
-            .file_name()
-            .is_none_or(|name| name != "bark")
-        {
+        if !is_bark(program) {
             return Err("its `command` is another program");
         }
         if args != ["mcp"] {

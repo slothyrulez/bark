@@ -11,12 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bark_client::session;
-use bark_client::setup::named_or_beside;
+use bark_client::setup::{Change, named_or_beside};
 use bark_client::switch::Waking;
 use bark_client::{EXTENSION, News, WAKE_OFF, Waits, waits};
 use clap::{Parser, Subcommand};
-
-use setup::Change;
 
 /// The part of bark that belongs to Hermes.
 #[derive(Parser)]
@@ -143,12 +141,7 @@ fn main() -> ExitCode {
                 wake,
                 ..
             } => {
-                let change = match (write, remove) {
-                    (true, _) => Change::Write { wake },
-                    (_, true) => Change::Remove,
-                    _ => Change::Show,
-                };
-                let done = setup::setup(change, bark.as_deref());
+                let done = setup::setup(Change::of(write, remove, wake), bark.as_deref());
                 done.map(say).map_err(Into::into)
             }
             Command::Tools => named_or_beside(bark.as_deref())

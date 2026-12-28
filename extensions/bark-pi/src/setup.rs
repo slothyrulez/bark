@@ -10,8 +10,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use bark_client::setup::{
-    AGAIN, Blocker, Lies, NOTHING, Script, Unread, beside, can_write_beside, checked, key, keys,
-    put,
+    AGAIN, Blocker, Change, LONGEST, Lies, NOTHING, Script, Unread, beside, can_write_beside,
+    checked, full, is_bark, key, keys, not_written, put,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{
@@ -35,8 +35,6 @@ const AFTER_ITS_TURN: &str =
 const AGENT: Duration = Duration::from_secs(6);
 const _: () = assert!(state_fits(&[AGENT]));
 const MOST: usize = 16 * 1024;
-/// The longest `mcp.json` that `setup` reads: far more than anybody keeps there.
-const LONGEST: u64 = 64 * 1024 * 1024;
 
 /// What `agent: ` says when there is no pi. Then nothing more is said.
 const NOT_FOUND: &str = "not found";
@@ -49,16 +47,6 @@ const PI: Agent = Agent {
     word: "pi",
     session: "window of pi",
 };
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Change {
-    Show,
-    /// And turn waking on, whatever was said before.
-    Write {
-        wake: bool,
-    },
-    Remove,
-}
 
 /// What it says when it is done and how it ends then, or why it is not done.
 pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String> {
@@ -306,13 +294,9 @@ impl Files {
 
 /// Where pi keeps what its user set, found as pi finds it.
 pub fn folder() -> Result<PathBuf, String> {
-    let full = |name: &str, path: PathBuf| match path.is_absolute() {
-        true => Ok(path),
-        false => Err(format!("{name} is not a full path{NOTHING}")),
-    };
     let home = || {
         let home = std::env::var_os("HOME").unwrap_or_default();
-        full("HOME", home.into())
+        full("HOME", home)
     };
     let named = std::env::var_os("PI_CODING_AGENT_DIR").filter(|named| !named.is_empty());
     match named.map(PathBuf::from) {
@@ -332,15 +316,6 @@ fn not_barks(servers: &Path, why: &str) -> Blocker {
             shown::path(servers)
         ),
         then: format!("give it another name there or take it out by hand{AGAIN}"),
-    }
-}
-
-/// About something else in the place of bark's file.
-fn not_written(script: &Path) -> Blocker {
-    Blocker {
-        what: format!("{} is not as bark writes it", shown::path(script)),
-        // Not another name: pi would load it under that too, and two files cannot give it one server.
-        then: format!("move it out of that folder{AGAIN}"),
     }
 }
 
@@ -717,10 +692,7 @@ impl Entry {
         let entry = entry.as_object().ok_or("it is not an object")?;
         let command = entry.get("command").and_then(Value::as_str);
         let command = command.ok_or("it has no `command`")?;
-        if Path::new(command)
-            .file_name()
-            .is_none_or(|name| name != "bark")
-        {
+        if !is_bark(command) {
             return Err("its `command` is another program");
         }
         if entry.get("args") != Some(&json!(["mcp"])) {

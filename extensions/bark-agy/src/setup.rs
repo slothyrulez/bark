@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use bark_client::setup::{Before, change};
+use bark_client::setup::{Before, change, is_bark};
 use bark_client::{
     NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, Unanswered, ask, is_version, on_path,
     read_file, same_program, shown, state_fits,
@@ -1093,7 +1093,7 @@ impl Entry {
         let command = entry.get("command").and_then(Value::as_str);
         let named = command.ok_or("it has no `command`")?;
         let command = Path::new(named);
-        if command.file_name().is_none_or(|name| name != "bark") {
+        if !is_bark(command) {
             return Err("its `command` is another program");
         }
         if entry.get("args") != Some(&json!(["mcp"])) {

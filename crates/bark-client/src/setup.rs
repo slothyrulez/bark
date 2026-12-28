@@ -16,6 +16,44 @@ use crate::{Client, Folders, Load, NotRead, Reply, Request, read_file, shown};
 /// What an error ends with when it came before the first change.
 pub const NOTHING: &str = ", so nothing changed";
 pub const AGAIN: &str = ", and then run this again";
+/// The longest file of an agent program that a setup reads: far more than anybody keeps there.
+pub const LONGEST: u64 = 64 * 1024 * 1024;
+
+/// What a setup is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Show,
+    /// And turn waking on, whatever was said before.
+    Write {
+        wake: bool,
+    },
+    Remove,
+}
+
+impl Change {
+    /// By the options with these names. Nobody gives both of the first two.
+    pub fn of(write: bool, remove: bool, wake: bool) -> Self {
+        match (write, remove) {
+            (true, _) => Self::Write { wake },
+            (_, true) => Self::Remove,
+            _ => Self::Show,
+        }
+    }
+}
+
+/// Whether a program with this path is bark, wherever it is.
+pub fn is_bark(path: impl AsRef<Path>) -> bool {
+    path.as_ref().file_name().is_some_and(|name| name == "bark")
+}
+
+/// The folder that a variable of the environment names. A path that is not full would mean another one from each folder.
+pub fn full(name: &str, path: impl Into<PathBuf>) -> Result<PathBuf, String> {
+    let path = path.into();
+    match path.is_absolute() {
+        true => Ok(path),
+        false => Err(format!("{name} is not a full path{NOTHING}")),
+    }
+}
 
 /// What stands in a text for the path of bark.
 const PATH: &str = "\"/the/path/of/bark\"";
@@ -48,10 +86,7 @@ impl Texts {
             let (before, after) = text.split_once(PATH)?;
             let path = file.strip_prefix(before)?.strip_suffix(after)?;
             let bark: String = serde_json::from_str(path).ok()?;
-            let is_barks = Path::new(&bark).is_absolute()
-                && Path::new(&bark)
-                    .file_name()
-                    .is_some_and(|name| name == "bark");
+            let is_barks = Path::new(&bark).is_absolute() && is_bark(&bark);
             (is_barks && rendered(text, &bark) == file).then_some(Script {
                 bark,
                 is_now: number == 0,
@@ -150,6 +185,15 @@ impl Blocker {
     }
 }
 
+/// About something else in the place of a file of bark's.
+pub fn not_written(file: &Path) -> Blocker {
+    Blocker {
+        what: format!("{} is not as bark writes it", shown::path(file)),
+        // Not another name: the agent program may load it under that too.
+        then: format!("move it out of that folder{AGAIN}"),
+    }
+}
+
 /// The bark that somebody named. An agent program starts it from the folder of the session, so only a full path finds it.
 pub fn checked(bark: &Path) -> Result<String, String> {
     let odd = |why: &str| format!("`--bark` {why}{NOTHING}: {}", shown::path(bark));
@@ -162,7 +206,7 @@ pub fn checked(bark: &Path) -> Result<String, String> {
     if !found.is_file() {
         return Err(odd("is not a file"));
     }
-    if bark.file_name().is_none_or(|name| name != "bark") {
+    if !is_bark(bark) {
         // It would not know its own file again.
         return Err(odd("does not have the name `bark`"));
     }

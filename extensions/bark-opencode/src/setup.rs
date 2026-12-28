@@ -3,7 +3,6 @@
 //! settings are its user's, and OpenCode has no command that takes a server out. So bark cuts out that one entry, keeps
 //! the file from before, and stops at whatever it cannot leave as it is.
 
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
@@ -13,8 +12,8 @@ use std::slice;
 use std::time::Duration;
 
 use bark_client::setup::{
-    AGAIN, Blocker, Lies, NOTHING, Texts, Unread, beside, can_write_beside, change, checked,
-    named_or_beside, put, shared_with_mail,
+    AGAIN, Blocker, Change, LONGEST, Lies, NOTHING, Texts, Unread, beside, can_write_beside,
+    change, checked, full, named_or_beside, not_written, put, shared_with_mail,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{
@@ -42,8 +41,6 @@ const AFTER_ITS_TURN: &str = "A session that is open now is woken once its next 
 const AGENT: Duration = Duration::from_secs(6);
 const _: () = assert!(state_fits(&[AGENT]));
 const MOST: usize = 16 * 1024;
-/// The longest file of the settings that `setup` reads: far more than anybody keeps there.
-const LONGEST: u64 = 64 * 1024 * 1024;
 
 /// What `agent: ` says when there is no OpenCode. Then nothing more is said.
 const NOT_FOUND: &str = "not found";
@@ -56,16 +53,6 @@ const OPENCODE: Agent = Agent {
     word: "opencode",
     session: "session of OpenCode",
 };
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Change {
-    Show,
-    /// And turn waking on, whatever was said before.
-    Write {
-        wake: bool,
-    },
-    Remove,
-}
 
 /// What it says when it is done and how it ends then, or why it is not done.
 pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String> {
@@ -473,10 +460,6 @@ fn text(part: Part, bark: &str) -> String {
 /// Where OpenCode keeps what its user set, found as OpenCode finds it.
 fn folder() -> Result<PathBuf, String> {
     let named = |name: &str| std::env::var_os(name).filter(|named| !named.is_empty());
-    let full = |name: &str, path: OsString| match Path::new(&path).is_absolute() {
-        true => Ok(PathBuf::from(path)),
-        false => Err(format!("{name} is not a full path{NOTHING}")),
-    };
     if let Some(own) = named("OPENCODE_CONFIG_DIR") {
         return full("OPENCODE_CONFIG_DIR", own);
     }
@@ -496,14 +479,6 @@ fn not_barks(file: &Path, path: &[&str], why: &str) -> Blocker {
             shown::path(file)
         ),
         then: format!("give it another name there or take it out by hand{AGAIN}"),
-    }
-}
-
-/// About something else in the place of a file of bark's.
-fn not_written(file: &Path) -> Blocker {
-    Blocker {
-        what: format!("{} is not as bark writes it", shown::path(file)),
-        then: format!("move it out of that folder{AGAIN}"),
     }
 }
 

@@ -8,8 +8,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use bark_client::setup::{
-    AGAIN, Blocker, Lies, NOTHING, Texts, Unread, beside, can_write_beside, checked,
-    named_or_beside, put, shared_with_mail,
+    AGAIN, Blocker, Change, LONGEST, Lies, NOTHING, Texts, Unread, beside, can_write_beside,
+    checked, named_or_beside, not_written, put, shared_with_mail,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{NOT_INSTALLED, NOTHING_TO_DO, Unanswered, ask, same_program, shown, state_fits};
@@ -42,16 +42,6 @@ const HERMES: Agent = Agent {
     word: "hermes",
     session: "session of Hermes",
 };
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Change {
-    Show,
-    /// And turn waking on, whatever was said before.
-    Write {
-        wake: bool,
-    },
-    Remove,
-}
 
 /// What it says when it is done and how it ends then, or why it is not done.
 pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String> {
@@ -275,14 +265,6 @@ fn not_barks(file: &str) -> Blocker {
     }
 }
 
-/// About something else in the place of a file of bark's.
-fn not_written(file: &Path) -> Blocker {
-    Blocker {
-        what: format!("{} is not as bark writes it", shown::path(file)),
-        then: format!("move it out of that folder{AGAIN}"),
-    }
-}
-
 /// Takes out what is bark's, each part on its own: nothing is worse half done. The switch goes first: nobody shall have to
 /// mend something else before bark stops waking. What somebody else has under one of the names stays, and is said.
 fn remove(files: &Files) -> Result<(String, u8), String> {
@@ -483,7 +465,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
 
 /// Whether the word stands anywhere in the settings. For a Hermes that is not there any more, so nobody can ask it.
 fn names_bark(folder: &Path) -> bool {
-    let text = bark_client::read_file(&hermes::settings(folder), 64 * 1024 * 1024);
+    let text = bark_client::read_file(&hermes::settings(folder), LONGEST);
     let text = text.ok().flatten().unwrap_or_default();
     text.windows(4).any(|it| it == b"bark")
 }
