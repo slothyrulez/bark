@@ -193,8 +193,9 @@ struct Session {
     conversation: Option<String>,
     /// Whether a hook has named that too.
     is_confirmed: bool,
-    /// When its hook has mentioned last what was listed before. `None` if the agent has to hear of that at the next prompt.
-    reminded: Option<Instant>,
+    /// When its hook has mentioned last what was listed before, in each conversation. One that is not in here has to hear of
+    /// that at its next prompt.
+    reminded: HashMap<Option<String>, Instant>,
 }
 
 impl Session {
@@ -623,7 +624,7 @@ impl Node {
     }
 
     /// The node hears that a connection has ended only after all that was asked before. Its server may have ended
-    /// long ago, and whoever comes back for the mailbox must not find it in use.
+    /// long ago, and whoever comes for the mailbox must not find it in use.
     async fn ended_leave(&mut self) {
         let has_ended = |its: &Session| its.server().is_some_and(Process::has_ended);
         let all = self.sessions.iter();
@@ -869,7 +870,6 @@ impl Node {
         if is_new {
             // After a `/clear` the agent knows nothing of what its hook has named.
             its.named.clear();
-            its.reminded = None;
             its.conversation = Some(conversation.clone());
         }
         let (own, mailbox) = (its.holder, its.mailbox.clone());
@@ -897,6 +897,7 @@ impl Node {
         conversation: &str,
         hears: bool,
     ) -> Result<Option<SessionName>, StoreError> {
+        self.ended_leave().await;
         let held = held(&self.holders().await?, own);
         let ended = Holder::ENDED.stored();
         let went = (self.store).goes_on(mailbox, conversation, &held, &ended, hears);
@@ -923,6 +924,7 @@ impl Node {
     ) -> Result<Renamed, StoreError> {
         let mut renamed = self.store.rename(from, to).await?;
         if renamed == Renamed::Taken {
+            self.ended_leave().await;
             let is_free = match self.last_in(to).await? {
                 Some(its) => !is_held(&its, own),
                 // An older bark did not write down who it was.
@@ -957,7 +959,7 @@ impl Node {
     fn has_to_be_reminded(&mut self, mailbox: &SessionName) {
         let sessions = self.sessions.values_mut();
         for session in sessions.filter(|session| session.mailbox == *mailbox) {
-            session.reminded = None;
+            session.reminded.clear();
         }
     }
 
@@ -967,10 +969,12 @@ impl Node {
         let Some(session) = self.newest_session(process) else {
             return true;
         };
-        let last = session.reminded;
-        let mentions = has_a_line || last.is_none_or(|last| now.duration_since(last) >= REMINDED);
+        // The others hear of it anyway, so they need not be kept.
+        let is_recent = |last: &mut Instant| now.duration_since(*last) < REMINDED;
+        session.reminded.retain(|_, last| is_recent(last));
+        let mentions = has_a_line || !session.reminded.contains_key(&session.conversation);
         if mentions {
-            session.reminded = Some(now);
+            session.reminded.insert(session.conversation.clone(), now);
         }
         mentions
     }
@@ -1450,7 +1454,7 @@ impl Node {
                 named: Vec::new(),
                 conversation,
                 is_confirmed: false,
-                reminded: None,
+                reminded: HashMap::new(),
             };
             self.sessions.insert(number, session);
             // Who is back takes the name that it gets now for its own, and would not tell the agent.

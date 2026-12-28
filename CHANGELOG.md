@@ -24,6 +24,8 @@ wait.
 - **bark says that nothing wakes a window of pi when it has given up on that**, as it does after three turns in a row of which it
   did not hear that pi has the line: in `who`, `send` and `bark status`. New mail does not wake the window then either, until you
   send a prompt there
+- **A window that goes on with a conversation of another one gets its mailbox also when that one has only just been closed.** On a
+  busy computer it could stay in its own, and was not told of the mail for that conversation
 - **`bark setup` looks once more before it puts the new settings of Claude Code or the new hooks of Antigravity in place.** What you or
   the agent program saved while it wrote is kept. Before, it was lost. Only what is saved in the very last moment, while bark reads
   the file that once more, can still be lost
@@ -41,7 +43,8 @@ wait.
   acknowledged, it now says that `inbox` lists them again if the agent does not know them. Some agents called it for nothing
 - **bark mentions such messages once, and then every ten minutes at most**, and no longer before every prompt. It does so again
   when the agent has listed its mail, and in a new conversation once bark knows of that, mostly at the first prompt. Unread mail
-  it tells every time, as before
+  it tells every time, as before. Two conversations that take turns in one window are each reminded once in that time, not at each
+  change
 - Mail that came while bark's background process started again, during the last wake for older mail, got no wake of its own. The
   session heard of it only with the next message or call. Now it is woken for that mail too
 - When a wake did not work for now, and the next one not at all, `who` said at once that a message wakes the session. Now bark first
