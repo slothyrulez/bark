@@ -608,44 +608,74 @@ fn a_session_that_works_in_the_home_folder_or_above_is_refused_unless_told_other
     assert!(Folder::open(&home, rules).is_ok());
 }
 
-const NO_HOME: &str = "BARK_FILES_NO_HOME";
+const WRONG_HOME: &str = "BARK_FILES_WRONG_HOME";
 
 /// Not a test by itself: it runs where `HOME` is wrong.
 #[test]
-fn opens_nothing_where_home_is_wrong() {
-    if std::env::var(NO_HOME).is_err() {
+fn opens_no_home_where_home_is_wrong() {
+    let Some(home) = std::env::var_os(WRONG_HOME) else {
         return;
-    }
-    let place = place(&["a"]);
-    for root in [place.path(), Path::new("/")] {
+    };
+    for root in [Path::new(&home), Path::new("/")] {
         let refusal = Folder::open(root, Rules::default())
             .err()
             .expect("a refusal");
-        assert_eq!(refusal.fault(), Fault::NoHome);
+        assert_eq!(refusal.fault(), Fault::TooWide);
     }
     println!("it was so");
 }
 
-/// Else whoever has a wrong one sends from the whole disk.
+/// Else whoever has a wrong one sends from the whole disk. The system knows the home folder too.
 #[test]
-fn without_a_home_folder_nothing_is_sent() {
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "only here the system has it in a file"
+)]
+fn a_wrong_home_does_not_open_the_right_one() {
     let not_a_folder = place(&["file"]);
     let file = not_a_folder.path().join("file");
-    // The second is there, seen from the folder that the tests run in.
-    for home in [Path::new("/nowhere/at/all"), Path::new("src"), &file] {
+    // The second is there, seen from the folder that the tests run in. The last is a folder, and not the right one.
+    for home in [
+        Path::new("/nowhere/at/all"),
+        Path::new("src"),
+        &file,
+        not_a_folder.path(),
+    ] {
         let child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "opens_nothing_where_home_is_wrong",
+                "opens_no_home_where_home_is_wrong",
                 "--nocapture",
             ])
+            .env(WRONG_HOME, std::env::home_dir().unwrap())
             .env("HOME", home)
-            .env(NO_HOME, "1")
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&child.stdout);
         assert!(said.contains("it was so"), "{home:?}: {said}");
     }
+}
+
+#[test]
+fn where_no_home_folder_can_be_found_nothing_is_sent() {
+    let place = place(&["a"]);
+    let gone = place.path().join("gone");
+    let rules = |too_wide| Rules {
+        too_wide,
+        ..Rules::default()
+    };
+    for homes in [
+        vec![gone.clone()],
+        vec!["".into()],
+        vec!["src".into(), gone.clone()],
+    ] {
+        let refusal = Folder::open(place.path(), rules(homes))
+            .err()
+            .expect("a refusal");
+        assert_eq!(refusal.fault(), Fault::NoHome);
+    }
+    let other = tempfile::tempdir().unwrap();
+    assert!(Folder::open(place.path(), rules(vec![gone, other.path().to_owned()])).is_ok());
 }
 
 #[test]

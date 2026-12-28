@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bark_files::{Fault, FileName, Folder, Found, Limits, Received, Refusal, Rules, Taking, Whole};
-use bark_proto::MessageId;
+use bark_proto::{MachineKey, MessageId, SigningKey};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tempfile::TempDir;
 
@@ -57,7 +57,8 @@ fn place() -> Place {
 
 impl Place {
     fn begin(&self, files: Vec<Found>) -> Result<Taking, Refusal> {
-        self.received.begin(&self.id, files, &LIMITS, 0, until())
+        self.received
+            .begin(&from(), &self.id, files, &LIMITS, 0, until())
     }
 
     fn whole(&self) -> PathBuf {
@@ -65,8 +66,16 @@ impl Place {
     }
 
     fn half(&self) -> PathBuf {
-        self.halves.join(self.id.to_string()).join("files")
+        self.halves
+            .join(from().to_string())
+            .join(self.id.to_string())
+            .join("files")
     }
+}
+
+/// The machine that all of this comes from, if no other is named.
+fn from() -> MachineKey {
+    SigningKey::from_bytes(&[1; 32]).machine_key()
 }
 
 fn until() -> SystemTime {
@@ -172,7 +181,7 @@ fn the_folder_of_a_message_is_told_without_links() {
     symlink(&place.root, &link).unwrap();
     let received = Received::open(&link, &place.halves).unwrap();
     let mut taking = received
-        .begin(&place.id, offer(), &LIMITS, 0, until())
+        .begin(&from(), &place.id, offer(), &LIMITS, 0, until())
         .unwrap();
     put_all(&mut taking);
     assert_eq!(finish(taking).unwrap(), place.whole());
@@ -184,7 +193,7 @@ fn only_the_user_may_read_what_arrived() {
     fs::set_permissions(&place.root, fs::Permissions::from_mode(0o755)).unwrap();
     let received = Received::open(&place.root, &place.halves).unwrap();
     let mut taking = received
-        .begin(&place.id, offer(), &LIMITS, 0, until())
+        .begin(&from(), &place.id, offer(), &LIMITS, 0, until())
         .unwrap();
     put_all(&mut taking);
     let whole = finish(taking).unwrap();
@@ -308,7 +317,11 @@ fn nothing_is_made_for_an_offer_that_is_refused() {
         names: 100,
         folders: 100,
     };
-    let begin = |files, limits| place.received.begin(&place.id, files, limits, 0, until());
+    let begin = |files, limits| {
+        place
+            .received
+            .begin(&from(), &place.id, files, limits, 0, until())
+    };
     refused(
         begin(offer(), &small),
         Fault::TooMany { most: 2 },
@@ -337,7 +350,7 @@ fn the_disk_keeps_some_room() {
     let begin = |leave| {
         place
             .received
-            .begin(&place.id, offer(), &LIMITS, leave, until())
+            .begin(&from(), &place.id, offer(), &LIMITS, leave, until())
     };
     refused(begin(u64::MAX), Fault::NoRoom, None);
     refused(begin(1 << 60), Fault::NoRoom, None);
@@ -346,7 +359,7 @@ fn the_disk_keeps_some_room() {
     let empty = || vec![found("a/b", b"")];
     let begun = place
         .received
-        .begin(&place.id, empty(), &LIMITS, u64::MAX, until());
+        .begin(&from(), &place.id, empty(), &LIMITS, u64::MAX, until());
     refused(begun, Fault::NoRoom, None);
     // What is there already needs no room.
     let mut taking = begin(0).unwrap();
@@ -372,7 +385,7 @@ fn it_goes_on_after_a_stop_with_what_is_whole() {
     assert_eq!(tree(&place.whole()), offered());
     // For the way back.
     assert_eq!(halves(&place.received), [place.id]);
-    place.received.settled(&place.id).unwrap();
+    place.received.settled(&from(), &place.id).unwrap();
     assert!(halves(&place.received).is_empty());
 }
 
@@ -392,7 +405,7 @@ fn it_goes_on_with_a_large_offer_too() {
     let begin = || {
         place
             .received
-            .begin(&place.id, files.clone(), &limits, 0, until())
+            .begin(&from(), &place.id, files.clone(), &limits, 0, until())
             .unwrap()
     };
     let mut taking = begin();
@@ -464,19 +477,19 @@ fn the_files_of_one_message_can_be_deleted() {
     let mut taking = place.begin(offer()).unwrap();
     put_all(&mut taking);
     finish(taking).unwrap();
-    place.received.settled(&place.id).unwrap();
+    place.received.settled(&from(), &place.id).unwrap();
     let other = MessageId::random();
     drop(
         place
             .received
-            .begin(&other, offer(), &LIMITS, 0, until())
+            .begin(&from(), &other, offer(), &LIMITS, 0, until())
             .unwrap(),
     );
     let third = MessageId::random();
     place.received.remove(&third).unwrap();
     assert_eq!(halves(&place.received), [other]);
     assert!(place.whole().exists());
-    place.received.remove(&other).unwrap();
+    place.received.forget(&from(), &other).unwrap();
     assert!(halves(&place.received).is_empty());
     assert!(place.whole().exists());
     place.received.remove(&place.id).unwrap();
@@ -566,7 +579,9 @@ fn large() -> Vec<(Found, Vec<u8>)> {
 fn take_large(received: &Received, id: &MessageId) -> PathBuf {
     let files = large();
     let offer = files.iter().map(|(file, _)| file.clone()).collect();
-    let mut taking = received.begin(id, offer, &LIMITS, 0, until()).unwrap();
+    let mut taking = received
+        .begin(&from(), id, offer, &LIMITS, 0, until())
+        .unwrap();
     for (file, text) in &files {
         if taking.missing().any(|it| it == file) {
             taking.put(&file.name, &text[..]).unwrap();
@@ -640,7 +655,12 @@ fn a_kill_at_any_moment_leaves_all_or_nothing() {
         child.kill().unwrap();
         child.wait().unwrap();
         let whole = place.root.join(id.to_string());
-        let half = place.halves.join(id.to_string()).join("files").exists();
+        let half = place
+            .halves
+            .join(from().to_string())
+            .join(id.to_string())
+            .join("files")
+            .exists();
         match (whole.exists(), half) {
             (true, false) => {
                 after += 1;
@@ -679,7 +699,7 @@ fn a_message_that_is_whole_waits_until_it_is_put_in_its_place() {
     assert_eq!(tree(&place.whole()), offered());
     assert_eq!(place.received.arrived().unwrap(), [place.id]);
     // It may also be known only after a stop.
-    place.received.back(&place.id).unwrap();
+    place.received.back(&from(), &place.id).unwrap();
     finish(place.begin(offer()).unwrap()).unwrap();
     assert_eq!(tree(&place.whole()), offered());
 }
@@ -691,14 +711,14 @@ fn a_message_goes_back_with_all_its_files_and_its_time() {
     let mut taking = place.begin(offer()).unwrap();
     put_all(&mut taking);
     finish(taking).unwrap();
-    place.received.back(&place.id).unwrap();
+    place.received.back(&from(), &place.id).unwrap();
     assert!(!place.whole().exists());
     assert_eq!(tree(&place.half()), offered());
     assert_eq!(place.received.halves().unwrap()[0].until, Some(until()));
     assert!(place.received.arrived().unwrap().is_empty());
     // Again, or for one that never was there.
-    place.received.back(&place.id).unwrap();
-    place.received.back(&MessageId::random()).unwrap();
+    place.received.back(&from(), &place.id).unwrap();
+    place.received.back(&from(), &MessageId::random()).unwrap();
     assert_eq!(halves(&place.received), [place.id]);
     assert!(place.begin(offer()).unwrap().missing().next().is_none());
 }
@@ -713,7 +733,7 @@ fn what_was_changed_before_it_went_back_is_taken_anew() {
     fs::write(place.whole().join("a"), "x").unwrap();
     // Something may lie in the way.
     fs::create_dir_all(place.half().join("old")).unwrap();
-    place.received.back(&place.id).unwrap();
+    place.received.back(&from(), &place.id).unwrap();
     let mut taking = place.begin(offer()).unwrap();
     assert_eq!(missing(&taking), ["a"]);
     put_all(&mut taking);
@@ -750,7 +770,11 @@ fn half_a_message_keeps_the_time_when_it_is_over() {
     assert!(half().begun > before && half().begun < before + Duration::from_secs(60));
     // The last word counts, and what is there stays.
     let later = until() + Duration::from_secs(5);
-    let begin = |until| place.received.begin(&place.id, offer(), &LIMITS, 0, until);
+    let begin = |until| {
+        place
+            .received
+            .begin(&from(), &place.id, offer(), &LIMITS, 0, until)
+    };
     assert_eq!(missing(&begin(later).unwrap()), ["a", "b/d/e"]);
     assert_eq!(half().until, Some(later));
     drop(begin(UNIX_EPOCH - Duration::from_secs(5)).unwrap());
@@ -810,8 +834,13 @@ fn only_one_takes_the_files_of_a_message_at_a_time() {
     let place = place();
     let busy = || {
         refused(place.begin(offer()), Fault::Busy, None);
-        refused(place.received.back(&place.id), Fault::Busy, None);
-        refused(place.received.settled(&place.id), Fault::Busy, None);
+        refused(place.received.back(&from(), &place.id), Fault::Busy, None);
+        refused(
+            place.received.settled(&from(), &place.id),
+            Fault::Busy,
+            None,
+        );
+        refused(place.received.forget(&from(), &place.id), Fault::Busy, None);
         refused(place.received.remove(&place.id), Fault::Busy, None);
     };
     let mut taking = place.begin(offer()).unwrap();
@@ -820,20 +849,20 @@ fn only_one_takes_the_files_of_a_message_at_a_time() {
     drop(
         place
             .received
-            .begin(&other, offer(), &LIMITS, 0, until())
+            .begin(&from(), &other, offer(), &LIMITS, 0, until())
             .unwrap(),
     );
-    place.received.remove(&other).unwrap();
+    place.received.forget(&from(), &other).unwrap();
     put_all(&mut taking);
     let whole = taking.whole().unwrap();
     busy();
     whole.place().unwrap();
-    place.received.back(&place.id).unwrap();
+    place.received.back(&from(), &place.id).unwrap();
     // Also when it ends without a result.
     drop(place.begin(offer()).unwrap());
     refused(place.begin(Vec::new()), Fault::Nothing, None);
     drop(place.begin(offer()).unwrap());
-    place.received.remove(&place.id).unwrap();
+    place.received.forget(&from(), &place.id).unwrap();
     assert!(halves(&place.received).is_empty());
 }
 
@@ -927,7 +956,7 @@ fn the_deepest_offer_can_be_deleted_with_few_open_files() {
     // Another offer deletes what is there, and so does the end.
     drop(place.begin(offer()).unwrap());
     assert!(tree(&place.half()).is_empty());
-    place.received.remove(&place.id).unwrap();
+    place.received.forget(&from(), &place.id).unwrap();
     assert!(halves(&place.received).is_empty());
 }
 
@@ -961,10 +990,10 @@ fn halves_can_be_asked_for_while_some_go() {
                 drop(
                     place
                         .received
-                        .begin(&id, offer(), &LIMITS, 0, until())
+                        .begin(&from(), &id, offer(), &LIMITS, 0, until())
                         .unwrap(),
                 );
-                place.received.settled(&id).unwrap();
+                place.received.settled(&from(), &id).unwrap();
             }
         });
         let all: Vec<_> = (0..20_000).map(|_| place.received.halves()).collect();
@@ -982,7 +1011,7 @@ fn halves_can_be_asked_for_while_some_go() {
 fn what_is_in_the_way_is_no_hindrance() {
     let place = place();
     let outside = place.halves.with_file_name("outside");
-    let made = place.halves.join(place.id.to_string());
+    let made = place.half().parent().unwrap().to_owned();
     let link = |at: &Path| symlink(&outside, at).unwrap();
     let pipe = |at: &Path| assert!(Command::new("mkfifo").arg(at).status().unwrap().success());
     let ways: [Change; 6] = [
@@ -1005,16 +1034,124 @@ fn what_is_in_the_way_is_no_hindrance() {
     for (count, way) in ways.iter().enumerate() {
         for remove in [false, true] {
             fs::write(&outside, "mine").unwrap();
+            fs::create_dir_all(made.parent().unwrap()).unwrap();
             way(&made);
             if remove {
-                place.received.remove(&place.id).unwrap();
+                place.received.forget(&from(), &place.id).unwrap();
                 assert!(made.symlink_metadata().is_err(), "{count}");
             }
             let mut taking = place.begin(offer()).unwrap();
             put_all(&mut taking);
             finish(taking).unwrap();
             assert_eq!(fs::read(&outside).unwrap(), b"mine", "{count}");
+            place.received.forget(&from(), &place.id).unwrap();
             place.received.remove(&place.id).unwrap();
+            fs::remove_dir(made.parent().unwrap()).unwrap();
         }
     }
+}
+
+/// Its author chooses the id, so two machines can choose the same.
+#[test]
+fn two_machines_with_the_same_id_do_not_meet() {
+    let place = place();
+    let other = SigningKey::from_bytes(&[2; 32]).machine_key();
+    let theirs = || vec![found("a", b"theirs")];
+    let begin = || {
+        place
+            .received
+            .begin(&other, &place.id, theirs(), &LIMITS, 0, until())
+    };
+    let mut taking = place.begin(offer()).unwrap();
+    let mut second = begin().unwrap();
+    second.put(&name("a"), &b"theirs"[..]).unwrap();
+    assert_eq!(missing(&taking), ["a", "b/c", "b/d/e"]);
+    put_all(&mut taking);
+    finish(taking).unwrap();
+    // The first one is there, and nothing that is done with the second one touches it.
+    refused(second.whole().unwrap().place(), Fault::Taken, None);
+    refused(begin(), Fault::Taken, None);
+    let mut machines: Vec<_> = place
+        .received
+        .halves()
+        .unwrap()
+        .into_iter()
+        .map(|half| half.from)
+        .collect();
+    machines.sort_by_key(ToString::to_string);
+    let mut both = [from(), other];
+    both.sort_by_key(ToString::to_string);
+    assert_eq!(machines, both);
+    place.received.forget(&other, &place.id).unwrap();
+    assert_eq!(tree(&place.whole()), offered());
+    assert_eq!(place.received.halves().unwrap()[0].from, from());
+    place.received.settled(&from(), &place.id).unwrap();
+    assert_eq!(tree(&place.whole()), offered());
+}
+
+const SYNCED: &str = "BARK_FILES_SYNCED";
+
+/// Not a test by itself: the next one watches what it asks of the system.
+#[test]
+fn asks_the_disk_to_keep_it() {
+    if std::env::var(SYNCED).is_err() {
+        return;
+    }
+    let place = place();
+    let step = |name: &str| fs::write(place.halves.with_file_name(name), "").unwrap();
+    let mut taking = place.begin(offer()).unwrap();
+    put_all(&mut taking);
+    step("STEP-whole");
+    let whole = taking.whole().unwrap();
+    step("STEP-place");
+    whole.place().unwrap();
+    step("STEP-again");
+    drop(place.begin(offer()).unwrap().whole().unwrap());
+    step("STEP-settled");
+    place.received.settled(&from(), &place.id).unwrap();
+    step("STEP-end");
+}
+
+/// A loss of power cannot be tried here. What was asked of the disk can be seen.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "it needs strace")]
+fn all_is_safe_on_the_disk_before_it_is_in_its_place() {
+    let ran = Command::new("strace")
+        .args(["-f", "-qq", "-y", "-e", "trace=fsync,openat"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "asks_the_disk_to_keep_it"])
+        .env(SYNCED, "1")
+        .output()
+        .expect("strace is installed");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    // What was synced in each step, from the folder of all data on.
+    let synced = |from: &str, to: &str| {
+        let (_, rest) = said.split_once(from).expect(from);
+        let (step, _) = rest.split_once(to).expect(to);
+        let paths = step
+            .lines()
+            .filter_map(|line| line.split_once("fsync(")?.1.split_once('<'));
+        let paths = paths.filter_map(|(_, path)| Some(path.split_once('>')?.0.to_owned()));
+        paths.collect::<Vec<_>>()
+    };
+    let ends = |paths: &[String], ends: &[&str]| {
+        for end in ends {
+            assert!(
+                paths.iter().any(|path| path.ends_with(end)),
+                "{end} in {paths:?}"
+            );
+        }
+    };
+    let files = ["/a", "/b/c", "/b/d/e", "/b", "/b/d"];
+    let whole = synced("STEP-whole", "STEP-place");
+    ends(&whole, &files);
+    ends(&whole, &["/files", "/half"]);
+    assert_eq!(whole.len(), 9, "{whole:?}");
+    // It is done while nobody else gets an answer.
+    assert_eq!(synced("STEP-place", "STEP-again"), [""; 0]);
+    // As after a kill: nobody knows whether it was kept.
+    let again = synced("STEP-again", "STEP-settled");
+    ends(&again, &files);
+    ends(&again, &["/files"]);
+    ends(&synced("STEP-settled", "STEP-end"), &["/files"]);
 }

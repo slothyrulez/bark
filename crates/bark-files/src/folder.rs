@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, open, openat, statat};
 use rustix::io::Errno;
+use rustix::process::getuid;
 
 use crate::offer::{Count, Together, folded};
 use crate::{Fault, FileName, FileNameError, Limits, Refusal};
@@ -30,7 +31,7 @@ pub struct Rules {
     /// Nothing in these folders is sent: bark's own.
     pub own: Vec<PathBuf>,
     /// A session that works in one of these folders, or above one, sends no files. At first it is the user's home.
-    /// Each has to be there: who has a wrong one would send from everywhere.
+    /// If none of them can be found nothing is sent, unless the list is empty.
     pub too_wide: Vec<PathBuf>,
     /// A file or folder with one of these names refuses the whole send. Large and small letters are the same.
     pub refused: Vec<String>,
@@ -49,8 +50,7 @@ impl Default for Rules {
             limits: Limits::default(),
             entries: 10_000,
             own: Vec::new(),
-            // If there is none, then a folder without a name, and that is never found.
-            too_wide: vec![std::env::home_dir().unwrap_or_default()],
+            too_wide: homes(),
             refused: Vec::new(),
             left_out: Vec::new(),
             hidden: false,
@@ -128,11 +128,14 @@ impl Folder {
         // From here on it is asked what was opened. At its path there may be another one by now.
         let above = above_open(&root).map_err(failed)?;
 
-        for wide in &rules.too_wide {
-            let ids = match wide.is_absolute() && wide.is_dir() {
-                true => with_above(wide).map_err(failed)?,
-                false => return Err(Fault::NoHome.into()),
-            };
+        // One that is not from the top on is another one for each program.
+        let is_there = |wide: &&PathBuf| wide.is_absolute() && wide.is_dir();
+        let mut too_wide = rules.too_wide.iter().filter(is_there).peekable();
+        if too_wide.peek().is_none() && !rules.too_wide.is_empty() {
+            return Err(Fault::NoHome.into());
+        }
+        for wide in too_wide {
+            let ids = with_above(wide).map_err(failed)?;
             if above.first().is_some_and(|root| ids.contains(root)) {
                 return Err(Fault::TooWide.into());
             }
@@ -513,6 +516,20 @@ fn kind(folder: &File, name: &str) -> Result<FileType, Fault> {
     let is = statat(folder.as_fd(), name, AtFlags::SYMLINK_NOFOLLOW);
     let is = is.map_err(|error| fault(&error.into()))?;
     Ok(FileType::from_raw_mode(is.st_mode))
+}
+
+/// The home folder as the user has it set, and as the system knows it: the first one may be wrong. If there is none, then
+/// a folder without a name, and that is never found.
+fn homes() -> Vec<PathBuf> {
+    let user = getuid().as_raw().to_string();
+    let known = std::fs::read("/etc/passwd").unwrap_or_default();
+    let known = String::from_utf8_lossy(&known);
+    let known = known.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.nth(2)? == user).then(|| fields.nth(2).map(PathBuf::from))?
+    });
+    let set = std::env::home_dir().unwrap_or_default();
+    [set].into_iter().chain(known).collect()
 }
 
 /// A folder, and those above it, by its path.
