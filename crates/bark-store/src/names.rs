@@ -395,7 +395,7 @@ impl Store {
     ) -> Result<Renamed, StoreError> {
         let now = self.now();
         let renamed = whole(&mut self.connection, async |step| {
-            change(step, now, from, to, CHOSEN).await
+            change(step, now, from, to, CHOSEN, false).await
         })
         .await?;
         if renamed == Renamed::Done && self.live.remove(from) {
@@ -507,13 +507,13 @@ impl Store {
         };
         let now = self.now();
         let named = whole(&mut self.connection, async |step| {
-            let sql = "SELECT folder, titled, position, unheard FROM mailboxes WHERE name = ?1";
+            let sql = "SELECT folder, titled, unheard FROM mailboxes WHERE name = ?1";
             let mut rows = step.query(sql, (own.to_string(),)).await?;
             let Some(row) = rows.next().await? else {
                 return Ok(None);
             };
             let (folder, titled): (Vec<u8>, Option<String>) = (row.get(0)?, row.get(1)?);
-            let (mailbox, is_unheard): (i64, bool) = (row.get(2)?, row.get(3)?);
+            let is_unheard: bool = row.get(2)?;
             drop(rows);
             let is_given = match &titled {
                 None => is_default(Path::new(OsStr::from_bytes(&folder)), own),
@@ -522,28 +522,23 @@ impl Store {
             if !is_given {
                 return Ok(None);
             }
-            let mut named = None;
             // `front-2` stays that when `front` ends.
             if titled.is_some_and(|titled| titled == wanted.as_str()) {
-                named = Some(own.clone());
-            } else {
-                for name in (1..=TITLED).map_while(|number| title_name(title, number)) {
-                    if change(step, now, own, &name, wanted.as_str()).await? == Renamed::Done {
-                        named = Some(name);
-                        break;
-                    }
+                if !(hears && is_unheard) {
+                    return Ok(None);
+                }
+                let sql = "UPDATE mailboxes SET unheard = 0 WHERE name = ?1";
+                step.execute(sql, (own.to_string(),)).await?;
+                return Ok(Some(own.clone()));
+            }
+            for name in (1..=TITLED).map_while(|number| title_name(title, number)) {
+                let is_new = name != *own;
+                let unheard = !hears && (is_unheard || is_new);
+                if change(step, now, own, &name, wanted.as_str(), unheard).await? == Renamed::Done {
+                    return Ok((is_new || hears && is_unheard).then_some(name));
                 }
             }
-            let Some(name) = named else {
-                return Ok(None);
-            };
-            let is_new = name != *own;
-            let is_to_hear = is_unheard || is_new;
-            if is_to_hear {
-                let sql = "UPDATE mailboxes SET unheard = ?2 WHERE position = ?1";
-                step.execute(sql, (mailbox, i64::from(!hears))).await?;
-            }
-            Ok((is_new || hears && is_to_hear).then_some(name))
+            Ok(None)
         })
         .await?;
         if let Some(name) = &named
@@ -743,6 +738,7 @@ async fn change(
     from: &SessionName,
     to: &SessionName,
     titled: &str,
+    unheard: bool,
 ) -> Result<Renamed, StoreError> {
     let Some(mailbox) = named(step, from).await? else {
         return Ok(Renamed::Unknown);
@@ -750,9 +746,9 @@ async fn change(
     if from != to && !may_have(step, now, Some(mailbox), to).await? {
         return Ok(Renamed::Taken);
     }
-    // Whoever asks says the name.
-    let sql = "UPDATE mailboxes SET name = ?2, titled = ?3, unheard = 0 WHERE position = ?1";
-    step.execute(sql, (mailbox, to.to_string(), titled)).await?;
+    let sql = "UPDATE mailboxes SET name = ?2, titled = ?3, unheard = ?4 WHERE position = ?1";
+    let row = (mailbox, to.to_string(), titled, i64::from(unheard));
+    step.execute(sql, row).await?;
     if from != to {
         leads_nowhere(step, to).await?;
         forward(step, now, from, mailbox).await?;
