@@ -945,6 +945,10 @@ Is one session of Hermes for bark: it has the mailbox, passes on the calls of th
 starts one for each session, with `--bark PATH` naming the bark that it starts, and speaks with it in [lines](extensions.md); you do not
 need it. It ends when its input closes. `bark-hermes --version` says which one this is.
 
+A session gets another one only when its last one has ended, for example after Hermes has loaded the plugin again. If that takes longer than
+30 seconds, the plugin ends the last one. A call waits up to two minutes in all. If bark has not got it by then, or when you stop it, it is
+taken back, and the answer says that nothing was done.
+
 ### `bark-hermes wait`
 
 Waits for mail for one idle session of Hermes. `bark-hermes session` starts it; you do not need it. It ends with 3 when waking is turned

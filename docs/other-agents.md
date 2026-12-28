@@ -161,6 +161,9 @@ An editor may show only the answer. While Hermes works, nothing comes: one line 
 
 When Hermes loads its plugins anew, as after `hermes plugins install`, a session is closed for bark until its next turn. Its mail waits.
 
+No hook of bark runs in Hermes at a prompt, as in OpenCode: a session hears no more of a message that it has listed and not acknowledged. That
+stays in its `inbox` until it is acknowledged or its time runs out.
+
 **Plain `hermes chat` is not woken:** it would show neither the turn nor a question of Hermes whether a tool may run. There, tell the agent
 to read its inbox.
 
