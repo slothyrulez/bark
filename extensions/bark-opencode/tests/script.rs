@@ -5,8 +5,9 @@ use std::fs;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
-use bark_testkit::process::output;
+use bark_testkit::process::output_within;
 use rustix::process::{Pid, Signal, kill_process_group};
 
 /// `node --test` has a process for each file, and these have the programs that they start. Where one hangs, all of them end
@@ -20,6 +21,9 @@ impl Drop for Group {
         }
     }
 }
+
+/// For all of them together: they take ten seconds on an idle computer. Each wait in them has a limit of its own.
+const ALL: Duration = Duration::from_secs(100);
 
 #[test]
 fn the_tests_of_the_two_files_pass() {
@@ -40,7 +44,7 @@ fn the_tests_of_the_two_files_pass() {
     let node = node.stderr(Stdio::piped()).process_group(0).spawn();
     let node = node.unwrap();
     let _group = Group(Pid::from_child(&node));
-    let ran = output(node);
+    let ran = output_within(node, ALL);
     let said = String::from_utf8_lossy(&ran.stdout);
     let has_passed = ran.status.success() && said.contains("\n# fail 0\n");
     assert!(has_passed && !said.contains("\n# pass 0\n"), "{said}");
