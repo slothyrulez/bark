@@ -754,6 +754,13 @@ impl Node {
         }
     }
 
+    /// The session of this process, for a hook that it has started, and notes that the hook has reported.
+    fn hooked_by(&mut self, peer: &Peer, session: i32) -> Option<Process> {
+        let process = Process::above(session, peer.pid?)?;
+        self.reported(process, false);
+        Some(process)
+    }
+
     /// A hook of this process has said something: they run there. One that `waits` shows too that whoever turned waking
     /// off has turned it on again.
     fn reported(&mut self, process: Process, waits: bool) {
@@ -990,22 +997,19 @@ impl Node {
         self.wake().await;
     }
 
-    /// Names the mailbox of that session after its title. The name, if there is one to say. `hears` if the session is told
+    /// Names this mailbox after the title of its session. The name, if there is one to say. `hears` if the session is told
     /// so now.
     async fn titled(
         &mut self,
-        process: Process,
+        own: &SessionName,
         title: &str,
         hears: bool,
     ) -> Result<Option<SessionName>, StoreError> {
-        let Some(own) = self.mailbox(process).cloned() else {
-            return Ok(None);
-        };
-        let named = self.store.entitle(&own, title, hears).await?;
+        let named = self.store.entitle(own, title, hears).await?;
         if let Some(name) = &named
-            && *name != own
+            && name != own
         {
-            self.moved(&own, name).await;
+            self.moved(own, name).await;
         }
         Ok(named)
     }
@@ -1196,10 +1200,9 @@ impl Node {
     async fn answer(&mut self, peer: Peer, request: Request) -> Result<Reply, StoreError> {
         let number = peer.number;
         if let Request::Runs { session } = request {
-            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+            if self.hooked_by(&peer, session).is_none() {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
-            };
-            self.reported(process, false);
+            }
             return Ok(Reply::Noted);
         }
         if let Request::InConversation {
@@ -1207,10 +1210,9 @@ impl Node {
             conversation,
         } = request
         {
-            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+            let Some(process) = self.hooked_by(&peer, session) else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process, false);
             if is_conversation(&conversation)
                 && let Some(session) = self.newest(process)
             {
@@ -1219,11 +1221,9 @@ impl Node {
             return Ok(Reply::Noted);
         }
         if let Request::Unread { session } = request {
-            let process = peer.pid.and_then(|pid| Process::above(session, pid));
-            let Some(process) = process else {
+            let Some(process) = self.hooked_by(&peer, session) else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process, false);
             let Some(mailbox) = self.mailbox(process).cloned() else {
                 return Ok(Reply::Unread(Unread::default()));
             };
@@ -1245,22 +1245,22 @@ impl Node {
             }));
         }
         if let Request::Titled { session, title } = request {
-            let process = peer.pid.and_then(|pid| Process::above(session, pid));
-            let Some(process) = process else {
+            let Some(process) = self.hooked_by(&peer, session) else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process, false);
-            return Ok(Reply::Titled(self.titled(process, &title, true).await?));
+            let Some(own) = self.mailbox(process).cloned() else {
+                return Ok(Reply::Titled(None));
+            };
+            return Ok(Reply::Titled(self.titled(&own, &title, true).await?));
         }
         if let Request::Called { session, title } = request {
-            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+            let Some(process) = self.hooked_by(&peer, session) else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process, false);
-            if self.newest(process).is_none() {
+            let Some(own) = self.mailbox(process).cloned() else {
                 return Ok(Reply::Failed(NO_SESSION_OF_ITS_OWN.into()));
-            }
-            self.titled(process, &title, false).await?;
+            };
+            self.titled(&own, &title, false).await?;
             return Ok(Reply::Noted);
         }
         if let Request::IsBack = request {
