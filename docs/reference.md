@@ -823,6 +823,10 @@ Is one session of OpenCode for bark: it has the mailbox, passes on the calls of 
 starts one for each session, with `--bark PATH` naming the bark that it starts, and speaks with it in [lines](extensions.md); you do not
 need it. It ends when its input closes. `bark-opencode --version` says which one this is.
 
+A session gets another one only when its last one has ended, for example after OpenCode has loaded the plugin again. A call waits up to 20
+seconds for that, and then says that nothing was done. That limit is only for one that is to end: a call to one that hangs otherwise waits
+until somebody cancels it.
+
 ### `bark-opencode wait`
 
 Waits for mail for one idle session of OpenCode. `bark-opencode session` starts it; you do not need it. It ends with 3 when waking is
