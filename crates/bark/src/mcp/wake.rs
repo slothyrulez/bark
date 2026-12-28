@@ -221,9 +221,6 @@ async fn wakes_while_it_can(
     let mut waiter = Waiter::new(seen, session);
     let mut minds_signals = false;
     let mut silences = 0;
-    // The last wake said nothing certain, so one "no" may be about the same moment: an update has taken the agent program
-    // away, say. The next one counts.
-    let mut may_pass = false;
     loop {
         called.borrow_and_update();
         let asking = seen.asking.lock().await;
@@ -241,7 +238,7 @@ async fn wakes_while_it_can(
                     return false;
                 }
                 last = waiter.tries.last().unwrap_or(last);
-                may_pass = true;
+                waiter.tries.asks_anew();
                 false
             }
             // What it needs comes from the session, and one that calls nothing does nothing.
@@ -251,7 +248,7 @@ async fn wakes_while_it_can(
                 silences >= SILENCES
             }
             Some(Woke::Off) => return true,
-            Some(Woke::No) if std::mem::take(&mut may_pass) => false,
+            Some(Woke::No) if waiter.tries.may_pass() => false,
             Some(Woke::No) | None => return false,
         };
         let pause = async {
