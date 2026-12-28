@@ -4118,6 +4118,8 @@ async fn the_mailbox_of_a_session_that_closed_before_the_update_can_be_taken_ove
     let web_2 = "web-2".parse().unwrap();
     let mut open = node.client().await;
     assert_eq!(enter(&mut open, "/src/web", Some(&web_2)).await, web_2);
+    // By now the node has begun to count.
+    let runs = Instant::now();
     let mut new = node.client().await;
     assert_eq!(resume(&mut new, "/src/web", "1").await.as_str(), "web-3");
     let takes = |name: &str| Request::Rename(name.parse().unwrap());
@@ -4136,17 +4138,10 @@ async fn the_mailbox_of_a_session_that_closed_before_the_update_can_be_taken_ove
         assert_eq!(from_elsewhere, Reply::Renamed(Renamed::Taken));
         assert_eq!(texts(&inbox(&mut new).await), [""; 0]);
     }
-    tokio::time::sleep((unknown + SOON).saturating_sub(started.elapsed())).await;
+    tokio::time::sleep((unknown + SOON).saturating_sub(runs.elapsed())).await;
     let of_one_that_runs = new.ask(&takes("web-2")).await.unwrap();
     assert_eq!(of_one_that_runs, Reply::Renamed(Renamed::Taken));
-    // The node counts from its own start, which was a little later.
-    let taken = loop {
-        let taken = new.ask(&takes("web")).await.unwrap();
-        if !matches!(taken, Reply::Rejected(_)) || started.elapsed() > DEADLINE {
-            break taken;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let taken = new.ask(&takes("web")).await.unwrap();
     assert_eq!(taken, Reply::Renamed(Renamed::Done));
     assert_eq!(texts(&inbox(&mut new).await), ["web"]);
     assert_eq!(texts(&inbox(&mut open).await), ["web-2"]);
