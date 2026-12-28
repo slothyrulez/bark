@@ -19,11 +19,12 @@ pub(crate) const FILES: &[u8] = b"bark-files/1";
 /// The most bytes that a piece may have: 1 MiB of a file, and the hashes that prove it.
 pub const PIECE_MAX: usize = 1024 * 1024 + 12 * 1024;
 
-/// How long the other machine may say nothing, or take nothing. Long, because it may read from a slow
-/// disk, and because a line gives room back only in large steps, an eighth of `FILES_ROOM`.
+/// How long nothing may move, see [`patient`]. Long, because the other machine may read from a slow disk,
+/// and because it gives room back only in large steps, an eighth of `FILES_ROOM`.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// What may be on its way to the machine that fetches. The more, the faster over a long way.
+/// What may be on its way to the machine that fetches, and what the one that gives holds until it has
+/// arrived. The more, the faster over a long way.
 pub(crate) const FILES_ROOM: u32 = 2 * 1024 * 1024;
 
 const WELCOME: u8 = b'!';
@@ -96,7 +97,8 @@ impl Fetching {
     /// nothing is made for those that have not come. After an error the connection is closed, also when
     /// this is dropped before it ends.
     pub async fn piece(&mut self, length: usize) -> Result<Result<Vec<u8>, No>, LinkError> {
-        self.streams
+        let heard = self
+            .streams
             .hear(async |hears| {
                 loop {
                     match hears.byte().await? {
@@ -111,7 +113,12 @@ impl Fetching {
                     }
                 }
             })
-            .await
+            .await;
+        if let Ok(Err(_)) = heard {
+            // There is nothing more to fetch, and nothing broke.
+            self.turn.done();
+        }
+        heard
     }
 
     /// All is there. Dropping it instead says that the transfer broke.
@@ -191,9 +198,26 @@ impl Giving {
     pub async fn no(mut self, no: No) {
         let mut why = No::ALL.into_iter().filter(|(_, it)| *it == no);
         let why = why.next().map_or(0, |(byte, _)| byte);
+        // Else this machine might never be heard, if the other one gets a no each time before it asks.
+        self.turn.asked();
         if self.streams.say(&[&[NO, why]]).await.is_ok() {
             let _ = self.streams.says.finish();
             let _ = timeout(PATIENCE, self.streams.inner.closed()).await;
+        }
+    }
+}
+
+/// Waits as long as something moves. `None` once nothing has for `PATIENCE`: `what` did not end, and
+/// nothing that was said before is still being sent. On a slow line that takes long, and the other side
+/// cannot answer what it has not got yet.
+async fn patient<T>(connection: &endpoint::Connection, what: impl Future<Output = T>) -> Option<T> {
+    tokio::pin!(what);
+    loop {
+        let sent = connection.stats().frame_tx.stream;
+        match timeout(PATIENCE, &mut what).await {
+            Ok(done) => return Some(done),
+            Err(_) if connection.stats().frame_tx.stream == sent => return None,
+            Err(_) => {}
         }
     }
 }
@@ -261,10 +285,10 @@ impl Streams {
     async fn say(&mut self, parts: &[&[u8]]) -> Result<(), LinkError> {
         self.begins()?;
         for piece in parts.iter().flat_map(|part| part.chunks(PIECE)) {
-            match timeout(PATIENCE, self.says.write_all(piece)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => return Err(why(&self.inner)),
-                Err(_) => {
+            match patient(&self.inner, self.says.write_all(piece)).await {
+                Some(Ok(())) => {}
+                Some(Err(_)) => return Err(why(&self.inner)),
+                None => {
                     close(&self.inner, BROKEN);
                     return Err(LinkError::Stuck);
                 }
@@ -305,10 +329,10 @@ impl Hears {
         let mut bytes = Vec::new();
         while bytes.len() < length {
             let at_most = READ_MAX.min(length - bytes.len());
-            match timeout(PATIENCE, self.stream.read_chunk(at_most)).await {
-                Ok(Ok(Some(chunk))) => bytes.extend_from_slice(&chunk),
-                Ok(_) => return Err(why(&self.inner)),
-                Err(_) => return Err(LinkError::Silent),
+            match patient(&self.inner, self.stream.read_chunk(at_most)).await {
+                Some(Ok(Some(chunk))) => bytes.extend_from_slice(&chunk),
+                Some(_) => return Err(why(&self.inner)),
+                None => return Err(LinkError::Silent),
             }
         }
         Ok(bytes)

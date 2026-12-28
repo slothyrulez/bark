@@ -9,6 +9,7 @@ use bark_link::{
     Connection, Event, Fetching, Giving, Keeper, LinkError, LinkSecret, No, PIECE_MAX, Run,
 };
 use bark_proto::{ALPN, Frame, MessageId};
+use bark_testkit::network::{Network, Weather};
 use bark_testkit::wait::DEADLINE;
 use iroh::endpoint::{self, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
@@ -68,12 +69,29 @@ struct Two {
 
 impl Two {
     async fn new() -> Self {
+        let (one, other) = Self::strangers().await;
+        one.pair(other.key(), other.address());
+        other.pair(one.key(), one.address());
+        Self::linked(one, other).await
+    }
+
+    /// With a network between them that can be made worse.
+    async fn apart() -> (Self, Network) {
+        let (one, other) = Self::strangers().await;
+        let network = Network::between(one.address(), other.address());
+        one.pair(other.key(), network.to_other.at());
+        other.pair(one.key(), network.to_one.at());
+        (Self::linked(one, other).await, network)
+    }
+
+    async fn strangers() -> (Keeper, Keeper) {
         let secrets = [LinkSecret::generate(), LinkSecret::generate()];
         let one = Keeper::open(&secrets[0], anywhere("127.0.0.2"), []).await;
         let other = Keeper::open(&secrets[1], anywhere("127.0.0.3"), []).await;
-        let (one, other) = (one.unwrap(), other.unwrap());
-        one.pair(other.key(), other.address());
-        other.pair(one.key(), one.address());
+        (one.unwrap(), other.unwrap())
+    }
+
+    async fn linked(one: Keeper, other: Keeper) -> Self {
         let links = [Vec::new(), Vec::new()];
         let mut two = Self { one, other, links };
         let linked = async {
@@ -181,6 +199,85 @@ async fn a_no_arrives_with_its_reason() {
         let (got, ()) = soon(async { tokio::join!(hears, giving.no(no)) }).await;
         assert_eq!(got, Ok(Err(no)));
     }
+}
+
+/// The next message has nothing to do with it.
+#[tokio::test]
+async fn after_a_no_the_next_one_is_fetched_at_once() {
+    let mut two = Two::new().await;
+    for _ in 0..6 {
+        let begun = Instant::now();
+        let (mut fetching, giving) = two.fetch().await;
+        assert!(begun.elapsed() < Duration::from_millis(400), "at once");
+        let hears = async move { fetching.piece(10).await };
+        let (got, ()) = soon(async { tokio::join!(hears, giving.no(No::Over)) }).await;
+        assert_eq!(got, Ok(Err(No::Over)));
+    }
+}
+
+/// Also if nothing is ever asked.
+#[tokio::test]
+async fn one_that_only_says_no_gets_its_turn() {
+    let two = Two::new().await;
+    let Two {
+        one,
+        other,
+        links: _links,
+    } = two;
+    let fetches: Vec<_> = (0..1000)
+        .map(|_| one.fetch(other.key(), MessageId::random()))
+        .collect();
+    let asks = async {
+        for fetch in fetches {
+            let mut fetching = fetch.await.unwrap();
+            assert_eq!(fetching.piece(1).await, Ok(Err(No::Over)));
+        }
+    };
+    let back = other.fetch(one.key(), MessageId::random());
+    let refuse = |mut keeper: Keeper| async move {
+        let mut links = Vec::new();
+        loop {
+            match keeper.next().await {
+                Some(Event::Connected(connection)) => links.push(connection),
+                Some(Event::Asked(giving)) => drop(tokio::spawn(giving.no(No::Over))),
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    tokio::select! {
+        fetching = soon(back) => assert!(fetching.is_ok()),
+        () = asks => panic!("all were fetched before"),
+        _ = async { tokio::join!(refuse(one), refuse(other)) } => {}
+    }
+}
+
+/// The line is so slow that a piece needs longer than anybody may say nothing. But all the time something
+/// comes.
+#[tokio::test]
+#[ignore = "it takes 80 seconds"]
+async fn a_slow_line_only_takes_longer() {
+    let (mut two, network) = Two::apart().await;
+    let (mut fetching, mut giving) = two.fetch().await;
+    network.set(Weather {
+        bytes_a_second: Some(14_000),
+        ..Weather::GOOD
+    });
+    fetching.ask(run(0, 0, 1)).await.unwrap();
+    let give = async {
+        assert_eq!(giving.asked().await, Ok(Some(run(0, 0, 1))));
+        giving.give(&vec![7; PIECE_MAX]).await.unwrap();
+        giving.asked().await
+    };
+    let begun = Instant::now();
+    let fetch = async {
+        let got = fetching.piece(PIECE_MAX).await;
+        assert!(got.unwrap().unwrap() == vec![7; PIECE_MAX]);
+        fetching.done();
+    };
+    let ((), end) = tokio::join!(fetch, give);
+    assert_eq!(end, Ok(None));
+    assert!(begun.elapsed() > Duration::from_secs(65), "it was slow");
+    two.talk().await;
 }
 
 /// It does not even try.

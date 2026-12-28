@@ -223,6 +223,8 @@ fn settings(room: u32, streams: u32) -> QuicTransportConfig {
         .max_concurrent_bidi_streams(0_u32.into())
         .max_concurrent_uni_streams(streams.into())
         .stream_receive_window(room.into())
+        // Else it would hold 10 MB for a machine that takes nothing.
+        .send_window(FILES_ROOM.into())
         // Bark never reads any, and they would pile up.
         .datagram_receive_buffer_size(None)
         // It would need a socket that never splits a packet. The smallest size always fits.

@@ -1004,6 +1004,7 @@ async fn a_bad_network_loses_no_frame_and_changes_no_order() {
         lost: 0.1,
         late: Duration::from_millis(5),
         mixed: Duration::from_millis(10),
+        ..Weather::GOOD
     });
     let (dialled, taken) = tokio::join!(one.connect(other.key()), accepted(&mut other));
     let (mut dialled, mut taken) = (dialled.unwrap(), taken);
