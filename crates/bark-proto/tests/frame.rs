@@ -140,7 +140,7 @@ fn the_encoding_is_known() {
     {"who":{}}
     {"sessions":{"sessions":[["api","listening"],["web","running"],["db","away"]],"more":2}}
     "#);
-    insta::assert_snapshot!(String::from_utf8_lossy(ALPN), @"bark/4");
+    insta::assert_snapshot!(String::from_utf8_lossy(ALPN), @"bark/5");
 }
 
 #[test]
