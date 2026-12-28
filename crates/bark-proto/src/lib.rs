@@ -32,7 +32,7 @@ pub use state::{
     Acked, Break, Change, Checked, Load, Notice, Notices, Page, PairingNews, Queue, Reason,
     Renamed, Sent, Share, Step, Track, Waiting, Why,
 };
-pub use text::{TEXT_MAX, Text};
+pub use text::{TEXT_MAX, Text, is_invisible};
 
 /// Puts a type in a frame as the text that `Display` writes and `FromStr` checks.
 macro_rules! travels_as_text {

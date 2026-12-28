@@ -1,6 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use bark_proto::is_invisible;
+
 /// The most bytes a name may have, with its folders.
 pub const FILE_NAME_MAX: usize = 1024;
 /// The most bytes between two slashes: no file system of Linux or a Mac takes more.
@@ -15,7 +17,9 @@ pub enum FileNameError {
     TooLong,
     #[error("the name leads out of its folder")]
     Leads,
-    #[error("a name holds no backslash and no character that cannot be seen")]
+    #[error(
+        "the name has a backslash or a character that cannot be seen, as some emoji have: rename it"
+    )]
     Character,
     #[error("the name is not UTF-8")]
     NotText,
@@ -61,32 +65,7 @@ impl fmt::Debug for FileName {
     }
 }
 
-/// Unicode 17, `Default_Ignorable_Code_Point`: what is not displayed. It has the marks that turn the
-/// direction of a text, and the tag characters that hide a whole text in another. And the marks for
-/// annotations.
-/// `bark` has the same list for the text of a message.
 fn is_unseen(char: char) -> bool {
-    char == '\\'
-        || char.is_control()
-        || matches!(
-            char,
-                '\u{2028}' | '\u{2029}'
-                | '\u{ad}'
-                | '\u{34f}'
-                | '\u{61c}'
-                | '\u{115f}'..='\u{1160}'
-                | '\u{17b4}'..='\u{17b5}'
-                | '\u{180b}'..='\u{180f}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{3164}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff0}'..='\u{fffb}'
-                | '\u{1bca0}'..='\u{1bca3}'
-                | '\u{1d173}'..='\u{1d17a}'
-                | '\u{e0000}'..='\u{e0fff}'
-        )
+    let ends_a_line = matches!(char, '\u{2028}' | '\u{2029}');
+    char == '\\' || char.is_control() || ends_a_line || is_invisible(char)
 }

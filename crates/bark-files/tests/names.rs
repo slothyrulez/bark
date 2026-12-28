@@ -55,8 +55,24 @@ fn no_part_of_a_name_is_empty() {
 #[test]
 fn a_name_holds_nothing_that_cannot_be_seen() {
     for c in [
-        '\0', '\n', '\r', '\t', '\u{1b}', '\u{7f}', '\u{85}', '\u{9b}', '\u{200b}', '\u{200e}',
-        '\u{202e}', '\u{2028}', '\u{2029}', '\u{2066}', '\u{feff}', '\\',
+        '\0',
+        '\n',
+        '\r',
+        '\t',
+        '\u{1b}',
+        '\u{7f}',
+        '\u{85}',
+        '\u{9b}',
+        '\u{200b}',
+        '\u{200e}',
+        '\u{202e}',
+        '\u{2028}',
+        '\u{2029}',
+        '\u{2066}',
+        '\u{feff}',
+        '\u{fe0f}',
+        '\u{e0041}',
+        '\\',
     ] {
         for text in [format!("{c}"), format!("a{c}b"), format!("a/{c}/b")] {
             assert_eq!(refused(&text), FileNameError::Character, "{c:?}");
