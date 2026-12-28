@@ -110,6 +110,7 @@ class Hermes:
         self.log = self.home / "log"
         self.hooks, self.tools, self.sections, self.unloads = {}, {}, {}, []
         self.viewers, self.injected, self.accepts, self.turns = {}, [], True, 0
+        self.refuses = None
         # What happens before `inject_message` comes back.
         self.meanwhile = lambda: None
         (self.home / "bin").mkdir()
@@ -154,6 +155,8 @@ class Hermes:
         self.hooks[name] = callback
 
     def register_tool(self, name, toolset, schema, handler):
+        if name == self.refuses:
+            raise ValueError(name)
         self.tools[name] = {"toolset": toolset, "schema": schema, "handler": handler}
 
     def register_system_prompt_section(self, id, content):
@@ -187,6 +190,10 @@ class Hermes:
 
     def finalize(self, session):
         self.hooks["on_session_finalize"](session_id=session, platform="local", reason="new_session")
+
+    def bark(self):
+        """What the plugin has made of itself."""
+        return self.hooks["pre_llm_call"].__self__
 
     def folder(self, name):
         (self.home / name).mkdir(exist_ok=True)

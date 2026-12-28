@@ -466,6 +466,19 @@ fn a_link_goes_and_what_it_leads_to_stays() {
     assert!(home.path("mine/__init__.py").exists() && !link.is_symlink());
 }
 
+/// Its command ends well when it did nothing. bark takes out its files itself then.
+#[test]
+fn it_says_that_the_settings_name_bark_also_when_hermes_did_nothing() {
+    let home = Home::new();
+    home.works(&["--write"]);
+    home.write("odd", "plugins remove bark");
+    assert_eq!(
+        home.works(&["--remove"]),
+        format!("{GONE}{}{}", home.is_off(), home.still_named())
+    );
+    assert!(!home.path(".hermes/plugins/bark").exists());
+}
+
 /// Hermes says that there is no such entry then, though there is one.
 #[test]
 fn settings_that_hermes_cannot_read_stop_it() {

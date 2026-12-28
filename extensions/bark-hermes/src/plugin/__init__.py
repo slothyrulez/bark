@@ -5,6 +5,8 @@ mailbox. While somebody looks at a conversation that is idle, that process waits
 
 Hermes loads it in the gateway, where all turns run, and in each window, where none does. It waits for a hook, and a hook may
 come from any thread. So nothing here waits for bark but a call of a tool.
+
+Whatever raises in here may cost one call or one wake, but never the conversation, nor another one.
 """
 
 import contextvars
@@ -100,7 +102,9 @@ def _program():
 
 
 def _environment(**more):
-    its = {name: value for name, value in os.environ.items() if name in HANDED_ON or name.startswith(HANDED_ON_ALL)}
+    # Hermes changes them meanwhile, in other threads. One that is gone by now is left out.
+    names = [name for name in list(os.environ) if name in HANDED_ON or name.startswith(HANDED_ON_ALL)]
+    its = {name: value for name in names if (value := os.environ.get(name)) is not None}
     return {**its, "HERMES_HOME": HERMES, **more}
 
 
@@ -149,8 +153,9 @@ class Conversation:
         self.started = self.told = None
 
     def write(self, **line):
+        # What cannot be written raises here, and not in the thread that writes for all calls.
         if self.child:
-            self.child.lines.put(line)
+            self.child.lines.put(_line(line))
 
     def is_paused(self, since):
         return since is not None and time.monotonic() - since < PAUSE
@@ -169,6 +174,8 @@ class Bark:
         self.unknown = {}
         # The lines that Hermes has got from here. By them a turn is known that came from one: Hermes does not say so.
         self.given = set()
+        # What the log of Hermes has from here.
+        self.warned = set()
 
     # What Hermes says.
 
@@ -236,16 +243,27 @@ class Bark:
     def _start(self, its, is_seen, folder=None):
         if self.over.is_set() or not PLAIN.fullmatch(its.id):
             return
-        its.waits = its.is_off = False
         its.started = time.monotonic()
         folder = its.turn.folder if its.turn else folder
-        more = {"BARK_CONVERSATION": its.id, "BARK_WINDOW": "true" if is_seen else "false"}
-        its.child = Child()
+        environment = _environment(BARK_CONVERSATION=its.id, BARK_WINDOW="true" if is_seen else "false")
+        # What the one before was told, and did not answer, is over.
+        its.waits = its.is_off = its.tells = False
+        its.child = child = Child()
         # Others hear at once when nothing will wake this one. That holds until it waits for the first time.
         its.write(version=VERSION, wakes=bool(is_seen and its.turn and its.turn.surface in WOKEN))
         with self.processes.lock:
-            old, self.processes.last[its.id] = self.processes.last.get(its.id), its.child
-        _thread(self._runs, its, its.child, old, folder or None, _environment(**more))
+            old, self.processes.last[its.id] = self.processes.last.get(its.id), child
+        try:
+            _thread(self._runs, its, child, old, folder or None, environment)
+        except RuntimeError:
+            # There are too many. Nobody would ever say that this one has ended, and the old one may still run.
+            with self.processes.lock:
+                if old:
+                    self.processes.last[its.id] = old
+                else:
+                    del self.processes.last[its.id]
+            child.ended.set()
+            self._gone(its, NOT_DONE)
 
     def _end(self, its):
         if not its:
@@ -262,27 +280,32 @@ class Bark:
         its.calls.clear()
 
     def _runs(self, its, child, old, folder, environment):
-        # While the old one has the mailbox, a new one would get another, and mail for that would never be read.
-        while old and not old.ended.wait(ENDS):
-            if old.runs:
-                old.runs.kill()
+        try:
+            self._lives(its, child, old, folder, environment)
+        finally:
+            # Always, as each later process of this conversation waits for this one.
+            with self.processes.lock:
+                if self.processes.last.get(its.id) is child:
+                    del self.processes.last[its.id]
+            child.ended.set()
+
+    def _lives(self, its, child, old, folder, environment):
         # For a fault in here.
         words = NOT_CERTAIN
         try:
+            # While the old one has the mailbox, a new one would get another, and mail for that would never be read.
+            while old and not old.ended.wait(ENDS):
+                if old.runs:
+                    old.runs.kill()
             # It may have been ended before it began.
             if its.child is child:
                 words = self._run(its, child, folder, environment)
         finally:
-            # Always, as each later process of this conversation waits for this one.
             with self.lock:
                 if its.child is child:
                     self._gone(its, words)
             if child.runs:
                 child.runs.wait()
-            with self.processes.lock:
-                if self.processes.last.get(its.id) is child:
-                    del self.processes.last[its.id]
-            child.ended.set()
 
     def _run(self, its, child, folder, environment):
         """Until it says no more. Gives the words for the calls that have no answer then."""
@@ -302,7 +325,12 @@ class Bark:
             )
         except OSError:
             return NOT_DONE
-        _thread(self._writes, child)
+        try:
+            _thread(self._writes, child)
+        except RuntimeError:
+            # It has not got a line, and ends without one.
+            child.runs.stdin.close()
+            return NOT_DONE
         return self._reads(its, child)
 
     @staticmethod
@@ -310,7 +338,7 @@ class Bark:
         input = child.runs.stdin
         try:
             while (line := child.lines.get()) is not None:
-                input.write(_line(line))
+                input.write(line)
                 input.flush()
         except OSError:
             pass
@@ -375,9 +403,18 @@ class Bark:
                 all = [(its, its.turn) for its in self.conversations.values()]
             for its, turn in all:
                 is_seen = self._is_seen(turn)
-                with self.lock:
-                    if self.conversations.get(its.id) is its:
-                        self._look(its, is_seen)
+                try:
+                    with self.lock:
+                        if self.conversations.get(its.id) is its:
+                            self._look(its, is_seen)
+                except Exception as error:
+                    self._warns("bark could not look after a conversation: %s", type(error).__name__)
+
+    def _warns(self, text, what):
+        """In the log of Hermes, but not each time anew."""
+        if (text, what) not in self.warned:
+            self.warned.add((text, what))
+            logging.getLogger(__name__).warning(text, what)
 
     def _is_seen(self, turn):
         try:
@@ -396,7 +433,6 @@ class Bark:
         self._wait(its, is_seen and is_idle and its.turn.surface in WOKEN)
 
     def offers(self):
-        said = None
         while not self.over.is_set():
             try:
                 its = subprocess.run(
@@ -413,19 +449,22 @@ class Bark:
                 if its["version"] != VERSION:
                     raise ValueError(OTHER_VERSION)
                 instructions, tools = its["instructions"], [(it["name"], it["description"], it["input"]) for it in its["tools"]]
-            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-                # Not each minute anew.
-                if str(error) != said:
-                    said = str(error)
-                    logging.getLogger(__name__).warning("bark's tools are missing: %s", said)
+            except Exception as error:
+                self._warns("bark's tools are missing: %s", str(error))
                 self.over.wait(PAUSE)
                 continue
-            self.ctx.register_system_prompt_section("bark", instructions)
+            try:
+                self.ctx.register_system_prompt_section("bark", instructions)
+            except Exception as error:
+                self._warns("Hermes does not take bark's instructions: %s", str(error))
             for tool, description, input in tools:
                 # The name that an MCP server's tool has. By it Hermes marks what comes back as the words of others.
                 name = f"mcp__bark__{tool}"
                 schema = {"name": name, "description": description, "parameters": input}
-                self.ctx.register_tool(name=name, toolset="bark", schema=schema, handler=self._handler(tool))
+                try:
+                    self.ctx.register_tool(name=name, toolset="bark", schema=schema, handler=self._handler(tool))
+                except Exception as error:
+                    self._warns("Hermes does not take a tool of bark: %s", str(error))
             return
 
     def _handler(self, tool):
@@ -451,8 +490,8 @@ class Bark:
                 return NOT_DONE, True
             its.last += 1
             number = its.last
-            its.calls[number] = answer
             its.write(call=number, tool=tool, input=input)
+            its.calls[number] = answer
         try:
             text, is_failed = answer.get(timeout=CALL)
         except queue.Empty:

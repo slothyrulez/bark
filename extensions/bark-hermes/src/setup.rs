@@ -353,13 +353,16 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     {
         // Its command takes the whole folder with it. Without the files it does not know the plugin.
         let keeps_name = own.is_empty() || is_link || is_shared;
-        is_still_named &= keeps_name;
         let taken = match keeps_name {
-            true if settings.takes_lines.is_some() => {
-                hermes.does(&["config", "unset", "plugins.entries.bark"])
-            }
-            true => Ok(String::new()),
-            false => hermes.does(&["plugins", "remove", "bark"]),
+            true if settings.takes_lines.is_some() => hermes
+                .does(&["config", "unset", "plugins.entries.bark"])
+                .map(drop),
+            true => Ok(()),
+            // It may end well and do nothing.
+            false => hermes
+                .does(&["plugins", "remove", "bark"])
+                .and_then(|_| hermes.settings())
+                .map(|now| is_still_named = now.is_enabled),
         };
         if let Err(why) = taken {
             left.push(why.what);

@@ -247,7 +247,7 @@ class Calls(unittest.TestCase):
             with patch.object(hermes.plugin.Bark, "_hears", side_effect=ValueError):
                 self.assertIn("not certain", json.loads(turn.call("who"))["error"])
             self.assertEqual(turn.call("who"), "you are a")
-            self.assertEqual(seen.call_count, 1)
+            until("the word about it", lambda: seen.call_count == 1)
             self.assertEqual(hermes.started(), ["a", "a"])
 
 
@@ -423,6 +423,102 @@ class Waking(unittest.TestCase):
             hermes.unset("off")
             hermes.set("mail", "bark: mail")
             hermes.turn("a").begin().end()
+            until("the wake", lambda: hermes.injected)
+
+
+def fails_once(hermes, what, error, run=None):
+    """The next time, in the plugin as it is loaded now. With `run`, only for the thread that runs this."""
+    real = getattr(hermes.plugin, what)
+
+    def fails(*its, **more):
+        if run and its[0].__name__ != run:
+            return real(*its, **more)
+        setattr(hermes.plugin, what, real)
+        raise error
+
+    setattr(hermes.plugin, what, fails)
+    return lambda: getattr(hermes.plugin, what) is real
+
+
+# Of whatever raises in here: it may cost one call or one wake, but never the conversation, nor another one.
+class Faults(unittest.TestCase):
+    def test_one_that_cannot_start_holds_back_no_later_one(self):
+        faults = [("_environment", KeyError("GONE"), None), ("_thread", RuntimeError(), "_runs"), ("_thread", RuntimeError(), "_writes")]
+        for what, error, run in faults:
+            for then in ["call", "finalize", "reload"]:
+                with self.subTest(what=what, run=run, then=then), Hermes(CALL=3).load().ready() as hermes:
+                    turn = hermes.turn("a")
+                    has_failed = fails_once(hermes, what, error, run)
+                    if what == "_thread":
+                        self.assertIn("Nothing was done", json.loads(turn.call("who"))["error"])
+                    else:
+                        with self.assertRaises(KeyError):
+                            hermes.plugin.Bark.call(hermes.bark(), "who", {}, "a")
+                    self.assertTrue(has_failed())
+                    if then == "finalize":
+                        hermes.finalize("a")
+                    if then == "reload":
+                        hermes.unload()
+                        hermes.load().ready()
+                    self.assertEqual(hermes.turn("a").call("who"), "you are a")
+
+    def test_one_that_cannot_start_leaves_the_old_one_in_its_place(self):
+        with Hermes(CALL=20).load().ready() as hermes:
+            hermes.set("lingers", "0.5")
+            hermes.turn("a").call("who")
+            hermes.finalize("a")
+            fails_once(hermes, "_thread", RuntimeError(), "_runs")
+            hermes.turn("a").call("who")
+            self.assertEqual(hermes.turn("a").call("who"), "you are a")
+            tools = {it["pid"] for it in hermes.lines() if it.get("start", [""] * 3)[2] == "tools"}
+            its = [next(iter(it.keys() & {"start", "end"})) for it in hermes.lines() if it.keys() & {"start", "end"} and it["pid"] not in tools]
+            self.assertEqual(its, ["start", "end", "start"])
+
+    def test_a_fault_with_one_conversation_does_not_keep_others_from_being_woken(self):
+        with Hermes(PAUSE=0.05, KEPT=60).load().ready() as hermes, self.assertLogs(level="WARNING") as logs:
+            hermes.turn("a").begin().end()
+            has_failed = fails_once(hermes, "_environment", KeyError("GONE"))
+            hermes.open("a")
+            until("the fault", has_failed)
+            hermes.open("b")
+            hermes.turn("b").begin().end()
+            until("both wait", lambda: hermes.got("wait") == [{"wait": True}] * 2)
+            self.assertEqual((len(logs.output), "KeyError" in logs.output[0]), (1, True), logs.output)
+
+    # Hermes changes them while it runs.
+    def test_a_variable_that_goes_meanwhile_is_left_out(self):
+        class Goes(dict):
+            def __getitem__(self, name):
+                raise KeyError(name)
+
+        with Hermes().load().ready() as hermes, patch.object(os.environ, "_data", Goes(os.environ._data)):
+            self.assertEqual(set(hermes.plugin._environment()), {"HERMES_HOME"})
+
+    def test_a_call_that_cannot_be_written_costs_no_other(self):
+        with Hermes().load().ready() as hermes:
+            turn = hermes.turn("a")
+            self.assertEqual(turn.call("who"), "you are a")
+            with self.assertRaises(TypeError):
+                hermes.bark().call("send", {"text": object()}, "a")
+            self.assertEqual(turn.call("who"), "you are a")
+            self.assertEqual(hermes.started(), ["a"])
+
+    def test_a_tool_that_hermes_refuses_costs_no_other(self):
+        with Hermes() as hermes, self.assertLogs(level="WARNING"):
+            hermes.refuses = "mcp__bark__send"
+            hermes.load()
+            until("the others", lambda: len(hermes.tools) == 4)
+
+    # The process that it came from is gone then.
+    def test_a_fault_over_a_line_does_not_end_the_waking(self):
+        with Hermes(PAUSE=0.05).load().ready() as hermes, patch("threading.excepthook"):
+            hermes.open("a")
+            hermes.turn("a").begin().end()
+            hermes.bark().given = None
+            hermes.set("mail", "bark: mail")
+            until("the end", lambda: hermes.ended() == 1)
+            hermes.bark().given = set()
+            hermes.set("mail", "bark: mail")
             until("the wake", lambda: hermes.injected)
 
 
