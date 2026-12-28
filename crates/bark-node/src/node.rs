@@ -545,6 +545,7 @@ impl Node {
                     Request::NothingWakes(why) if !self.sessions.contains_key(&peer.number) => {
                         return self.nothing_wakes(peer, why, reply);
                     }
+                    Request::GaveUp { session } => return self.gave_up(peer, session, reply),
                     Request::Test(name) => return self.test(name, reply).await,
                     Request::Invite(label) => return self.invite(peer, label, reply),
                     Request::Invited => {
@@ -712,10 +713,35 @@ impl Node {
             let _ = reply.send(Reply::Noted);
             return;
         }
+        self.claims_for(session, why, peer.number, reply);
+    }
+
+    /// What waited for the mail of this session says that it does not any more.
+    fn gave_up(&mut self, peer: Peer, session: i32, reply: oneshot::Sender<Reply>) {
+        let process = peer.pid.and_then(|pid| Process::above(session, pid));
+        let Some(process) = process else {
+            let _ = reply.send(Reply::Failed(NOT_ITS_SESSION.into()));
+            return;
+        };
+        self.reported(process, false);
+        let Some(session) = self.newest(process) else {
+            let _ = reply.send(Reply::Failed(NO_SESSION_OF_ITS_OWN.into()));
+            return;
+        };
+        self.claims_for(session, Unwoken::Extension, peer.number, reply);
+    }
+
+    fn claims_for(
+        &mut self,
+        session: u64,
+        why: Unwoken,
+        number: u64,
+        reply: oneshot::Sender<Reply>,
+    ) {
         let claim = Claim {
             since: (self.hook_clock)(),
             waiting: Waiting {
-                number: peer.number,
+                number,
                 conversation: None,
                 reply,
                 // It is told of no mail.
@@ -811,8 +837,8 @@ impl Node {
                         "nothing wakes {name}: no hook of bark has reported in that session. What to do: {NOTHING_WAKES}"
                     ),
                     Unwoken::Extension => format!(
-                        "nothing wakes {name}: the extension for its agent program does not, its user turned \
-                    that off, or it is Claude Code outside of a terminal"
+                        "nothing wakes {name}: the extension for its agent program does not, or gave up after three \
+                    tries of which it heard nothing. Or its user turned that off, or it is Claude Code outside of a terminal"
                     ),
                 }
             }
@@ -1447,6 +1473,7 @@ impl Node {
             | Request::Unread { .. }
             | Request::InConversation { .. }
             | Request::Runs { .. }
+            | Request::GaveUp { .. }
             | Request::Titled { .. }
             | Request::IsBack
             | Request::Status
@@ -2718,6 +2745,7 @@ async fn serve(stream: UnixStream, number: u64, node: mpsc::Sender<Event>) {
                         | Request::WaitForMail
                         | Request::WaitForNewestMail
                         | Request::NothingWakes(_)
+                        | Request::GaveUp { .. }
                 ) || request.pairs();
                 // A broadcast is not sent for whoever has left.
                 let may_leave = waits || matches!(request, Request::ToAll { .. });

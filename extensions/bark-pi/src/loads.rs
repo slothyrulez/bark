@@ -5,10 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
+use bark_client::setup::{AGAIN, Blocker};
 use bark_client::{read_file, shown};
 use serde_json::{Map, Value};
-
-use crate::setup::{AGAIN, Blocker};
 
 /// The file, as the lists in pi's settings name it.
 const NAMED: &str = "extensions/bark.js";

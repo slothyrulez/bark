@@ -7,7 +7,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use bark_testkit::process::{copy_program, run, write_program};
+use bark_testkit::process::{copy_program, run, run_stopped_when, write_program};
 use bark_testkit::terminal::Terminal;
 use place::Place;
 use serde_json::{Value, json};
@@ -20,8 +20,7 @@ const BARK: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/only-claude/bark");
 
 /// What setup says where it finds none of the agent programs that it knows. Only then is one that is missing
 /// spoken of.
-const NONE: &str =
-    "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi\n";
+const NONE: &str = "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi, OpenCode\n";
 
 /// Does to `.claude.json` what the real one does, and notes how it was called.
 const CLAUDE: &str = r#"#!/bin/sh
@@ -756,6 +755,72 @@ while [ ! -e "$HOME/go" ]; do sleep 0.05; done
     }
 }
 
+/// Runs this, and puts `theirs` in the place of the file while the new one of bark is still in part: it gets its mode only when
+/// all of it is there, and the file has another one than `0o600`. So that was before bark's last look at the file. `None` if it
+/// was too fast for that.
+fn saved_during(command: &mut Command, file: &Path, theirs: &str) -> Option<Output> {
+    let folder = file.parent().unwrap();
+    let ready = folder.join("theirs");
+    fs::write(&ready, theirs).unwrap();
+    fs::set_permissions(&ready, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+    let in_part = || {
+        let there = fs::read_dir(folder).unwrap().map(Result::unwrap);
+        let mut new = there.filter(|it| it.file_name().to_string_lossy().contains(".bark-new."));
+        new.any(|it| it.metadata().is_ok_and(|it| it.mode() & 0o777 == 0o600))
+    };
+    let saves = || fs::rename(&ready, file).unwrap();
+    let (ran, saved) = run_stopped_when(command, in_part, saves);
+    saved.then_some(ran)
+}
+
+/// Claude Code writes its settings too, and so does its user. What they save while bark writes stays, and bark's hooks are
+/// put into that. Also where there is no copy from before yet: it is then of what they saved.
+#[test]
+fn what_somebody_saves_while_it_writes_the_settings_is_not_lost() {
+    // Long, so that writing it takes a while on every disk.
+    let long = SETTINGS.replace("\"1\"", &format!("\"{}\"", "1".repeat(2_000_000)));
+    let saved = |has_copy: bool, change: &str| {
+        let home = Home::with(&long);
+        fs::write(home.servers(), server_of(BARK)).unwrap();
+        if change == "--remove" {
+            home.works(&["--write"]);
+        }
+        if has_copy {
+            fs::write(home.copy(), "before").unwrap();
+        }
+        let theirs = home.read().replace("\"opus\"", "\"haiku\"");
+        // The part itself: it is the one to stop, and not the bark that waits for it.
+        let mut part = Command::new(place::extension("claude"));
+        part.args(["--bark", BARK, "setup", change]);
+        home.at_home(&mut part);
+        let ran = saved_during(&mut part, &home.settings(), &theirs)?;
+        assert!(ran.status.success(), "{ran:?}");
+        Some((home, theirs))
+    };
+    for (has_copy, change) in [(false, "--write"), (true, "--write"), (true, "--remove")] {
+        let (home, theirs) = (0..100)
+            .find_map(|_| saved(has_copy, change))
+            .expect("it was always too fast");
+        let expected = long.replace("\"opus\"", "\"haiku\"");
+        let expected = match change {
+            "--write" => with_hooks(&expected),
+            _ => serde_json::from_str(&expected).unwrap(),
+        };
+        // Not with what they hold: that is long.
+        assert!(written(&home) == expected, "{change}, {has_copy}");
+        let copy = fs::read_to_string(home.copy()).unwrap();
+        let before = if has_copy { "before" } else { &theirs };
+        assert!(copy == before, "{change}, {has_copy}: the copy");
+        let mut left = names(&home.path("claude"));
+        left.retain(|name| name != "calls");
+        assert_eq!(
+            left,
+            [".claude.json", "settings.json", "settings.json.before-bark"]
+        );
+    }
+}
+
 /// What it writes is always a file that was not there before. So nothing is written through a link that somebody
 /// put at that very name, and a file that an ended run left there holds up nobody: the next name is taken. The
 /// stand-in knows the name, because it is started by the program that writes.
@@ -1472,10 +1537,11 @@ esac
 "#;
 
 /// The real parts together. The reference shows how that looks for Claude Code with bark, Codex without, and no
-/// Antigravity and no pi, so its example is what comes here.
+/// Antigravity, no pi and no OpenCode, so its example is what comes here.
 #[test]
 fn the_real_parts_go_together() {
-    let bark = place::only("every-part", &["claude", "codex", "agy", "pi"]).join("bark");
+    let all = ["claude", "codex", "agy", "pi", "opencode"];
+    let bark = place::only("every-part", &all).join("bark");
     let home = Home::with(SETTINGS);
     write_program(&home.path("bin/codex"), CODEX_KEEPS);
     fs::create_dir(home.path(".codex")).unwrap();
@@ -1483,7 +1549,9 @@ fn the_real_parts_go_together() {
         let mut command = home.command(&bark, args);
         command
             .env_remove("CODEX_HOME")
-            .env_remove("PI_CODING_AGENT_DIR");
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("OPENCODE_CONFIG_DIR")
+            .env_remove("XDG_CONFIG_HOME");
         command
     };
     let works = |args: &[&str]| said(run(&mut setup(args)));
@@ -1561,6 +1629,24 @@ fn the_real_parts_go_together() {
     );
     assert_eq!(works(&[]), all_in);
 
+    // And OpenCode, which has two files of bark's.
+    let opencode = "#!/bin/sh\necho opencode v2.6.7\n";
+    write_program(&home.path("bin/opencode"), opencode);
+    let plan = alone("opencode");
+    assert!(
+        plan.starts_with("bark needs a plugin in OpenCode."),
+        "{plan}"
+    );
+    assert_eq!(works(&[]), format!("{all_in}\n{plan}\n\n{last}"));
+    let wrote = works(&["--write"]);
+    let now = format!("{all_in}\nbark is in OpenCode now.");
+    assert!(wrote.starts_with(&now), "{wrote}");
+    let plugin = home.path(".config/opencode/plugins/bark");
+    let script = fs::read_to_string(plugin.join("server.js")).unwrap();
+    assert!(script.contains(bark.to_str().unwrap()), "{script}");
+    let sleeps = home.path(".config/opencode/bark.toml");
+    assert!(works(&[]).ends_with(&format!(" turns that off, in {}.\n", sleeps.display())));
+
     // Without its program, the part takes out its hook and says what stays. The others are out all the same.
     fs::rename(home.path("bin/agy"), home.path("agy")).unwrap();
     let ran = run(&mut setup(&["--remove"]));
@@ -1577,14 +1663,15 @@ fn the_real_parts_go_together() {
     assert!(!home.path(".pi/agent/extensions/bark.js").exists());
     assert!(out.starts_with(gone), "{out}");
     assert!(!home.path(".codex/bark.toml").exists() && !switch.exists());
+    assert!(!plugin.exists() && !sleeps.exists());
     // And where there is none of them any more, nobody is told of a fault in one.
-    for program in ["claude", "codex", "agy", "pi"] {
+    for program in all {
         fs::remove_file(home.path("bin").join(program)).unwrap();
     }
     let none = why(run(&mut setup(&["--remove"])));
     assert_eq!(
         none,
-        "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi"
+        "bark: bark finds no agent program that it knows: Claude Code, Codex, Antigravity, pi, OpenCode"
     );
 }
 

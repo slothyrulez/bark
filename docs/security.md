@@ -20,11 +20,14 @@
 - If you turn on that [bark wakes Antigravity](other-agents.md#wake-antigravity), bark keeps the token of each open window's
   local server in a file for your user only. Whoever has it can do with that window what you can, until the window ends.
 - It cannot stop an agent from believing what it reads. It says where a text is from, not whether it is true.
-- **A message can start a turn in an idle session**, in Claude Code, in Codex, in pi, and in Antigravity if you have turned that on.
+- **A message can start a turn in an idle session**, in Claude Code, Codex, pi and OpenCode, and in Antigravity if you have turned that on.
   That turn is on your account. Only what runs as your user on this computer, and the machines that you have paired, can send
   one. After 20 answers in a row the next ones wake nobody, so that two agents do not answer each other for ever. A new message,
   which answers none, starts that count again. `bark-codex setup --write --no-wake` turns waking off for Codex,
-  `bark-pi setup --write --no-wake` for pi, and `bark-agy setup --write --no-wake` for Antigravity.
+  `bark-pi setup --write --no-wake` for pi, `bark-opencode setup --write --no-wake` for OpenCode, and
+  `bark-agy setup --write --no-wake` for Antigravity.
+- bark deletes the text of a message when it has ended. **What an agent program keeps of it is not bark's**: each keeps its
+  conversations, and OpenCode also writes an answer of a tool that is longer than 50 KB to `~/.local/share/opencode/tool-output`.
 - Anybody who can reach the port for invites can spoil an open invite. They cannot pair. You invite again.
 
 `bark log` shows what happened to each message in the last 30 days, never what it said. bark also keeps a history of these

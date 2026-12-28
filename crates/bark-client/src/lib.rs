@@ -10,11 +10,14 @@ mod folders;
 mod local;
 mod process;
 mod program;
+pub mod session;
+pub mod setup;
 pub mod shown;
 pub mod switch;
 mod tries;
 mod version;
 mod wait;
+mod waiter;
 mod words;
 
 pub use ask::{
@@ -35,7 +38,8 @@ pub use version::{
     CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, WAKE_NOT_YET, WAKE_OFF, is_uuid,
     is_version,
 };
-pub use wait::{NAMED, News, Told, Waited, says_that_it_runs, wait_for_news};
+pub use wait::{NAMED, News, Told, Waited, says_that_it_gave_up, says_that_it_runs, wait_for_news};
+pub use waiter::{Waits, waits};
 pub use words::{
     CALL_INBOX, WENT_ON, ago, before_now, before_prompt, named_now, unexpected, went_to,
 };

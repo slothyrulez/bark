@@ -2,13 +2,13 @@
 //! in its settings. Both files belong to somebody else, so whatever is odd stops it.
 
 use std::error::Error;
-use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{self, Read, Write as _};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::fs;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
+use bark_client::setup::{Before, can_put, change};
 use bark_client::shown::{self, path, said, visible};
 use bark_client::{
     Client, Folders, NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, Unanswered, ask,
@@ -727,86 +727,22 @@ fn cannot(what: &str, file: &Path) -> impl Fn(io::Error) -> Box<dyn Error> {
     move |error| format!("{start}: {error}").into()
 }
 
-/// Where the settings are, behind a link if they are one, and with which mode. Asked each time that they are
-/// written, and never kept: `claude` may have put another file there since.
-struct Place {
-    target: PathBuf,
-    mode: Permissions,
-    /// Whether there are settings. Where there are none, their folder is made.
-    old: bool,
-}
-
-fn place(file: &Path) -> Result<Place> {
-    let (target, mode, old) = match fs::canonicalize(file) {
-        Ok(target) => {
-            let mode = fs::metadata(&target).map_err(cannot("read", &target))?;
-            (target, mode.permissions(), true)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let folder = file.parent().unwrap_or(file);
-            fs::create_dir_all(folder).map_err(cannot("make the folder", folder))?;
-            (file.into(), Permissions::from_mode(0o600), false)
-        }
-        Err(error) => return Err(cannot("find", file)(error)),
-    };
-    Ok(Place { target, mode, old })
-}
-
-impl Place {
-    /// Where the new settings are written before they are put in the place of the old ones.
-    fn new_file(&self) -> PathBuf {
-        self.target.with_file_name("settings.json.bark-new")
-    }
-
-    /// Where the copy from before will lie, if one is to be made: beside the settings as Claude Code names
-    /// them, and only once, so that it stays the one from before. Also a link to nothing is one.
-    fn copy(&self, file: &Path, had: bool) -> Option<PathBuf> {
-        let copy = file.with_file_name("settings.json.before-bark");
-        (self.old && !had && fs::symlink_metadata(&copy).is_err()).then_some(copy)
+/// Where the settings are, behind a link if they are one. Asked each time that they are written, and never kept:
+/// `claude` may have put another file there since.
+fn place(file: &Path) -> Result<PathBuf> {
+    match fs::canonicalize(file) {
+        Ok(place) => Ok(place),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(file.into()),
+        Err(error) => Err(cannot("find", file)(error)),
     }
 }
 
-/// A new file beside this one, under a name that only this run has: the name, a dot and the number of this
-/// process. Never a file that is there already. So nothing is written through a link that somebody put there, and
-/// two that run at once do not write each other's files.
-///
-/// A run that was ended while it wrote leaves its file, and a later one may have the same number: in a container
-/// it is always the same small one. So where the name is taken, the next one is tried, with a number after it.
-fn fresh(file: &Path) -> Result<(PathBuf, File)> {
-    let name = file.file_name().unwrap_or_default();
-    let mut again = 0;
-    loop {
-        let mut own = name.to_owned();
-        own.push(format!(".{}", std::process::id()));
-        if again > 0 {
-            own.push(format!(".{again}"));
-        }
-        let new = file.with_file_name(own);
-        match made(&new) {
-            Ok(made) => return Ok((new, made)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && again + 1 < NAMES => {
-                again += 1;
-            }
-            Err(error) => return Err(cannot("write", &new)(error)),
-        }
-    }
-}
-
-/// How many names `fresh` tries for one file.
-const NAMES: usize = 8;
-
-/// A file that was not there, for this user alone until it is filled.
-fn made(new: &Path) -> io::Result<File> {
-    let mut made = OpenOptions::new();
-    made.write(true).create_new(true).mode(0o600).open(new)
-}
-
-/// Writes all of it into a new file, which gets this mode only when all of it is there: a file that is left in
-/// part stays this user's alone.
-fn filled(mut new: File, mut all: impl Read, mode: &Permissions) -> io::Result<()> {
-    io::copy(&mut all, &mut new)?;
-    new.set_permissions(mode.clone())?;
-    new.sync_all()
+/// Where the copy from before will lie, if one is to be made of settings that `had` hooks of bark or not: beside the
+/// settings as Claude Code names them, and only once, so that it stays the one from before. Also a link to nothing is
+/// one.
+fn copy(file: &Path, had: bool) -> Option<PathBuf> {
+    let copy = file.with_file_name("settings.json.before-bark");
+    (!had && fs::symlink_metadata(&copy).is_err()).then_some(copy)
 }
 
 /// Tries whether the settings can be written with exactly these hooks of bark, and leaves nothing but a folder
@@ -814,70 +750,49 @@ fn filled(mut new: File, mut all: impl Read, mode: &Permissions) -> io::Result<(
 /// here, while nothing has changed yet. Nothing is kept for later, because others write there meanwhile: `claude`,
 /// and another setup.
 fn tried(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
-    let Some(Changed { had, .. }) = changed(file, wanted)? else {
+    let settings = read(file)?;
+    let is_there = settings.is_some();
+    let Some(Changed { had, .. }) = with_hooks(settings.unwrap_or_default(), file, wanted)? else {
         return Ok(());
     };
-    let place = place(file)?;
-    for file in [Some(place.new_file()), place.copy(file, had)]
-        .iter()
-        .flatten()
-    {
-        let (made, _) = fresh(file)?;
-        let _ = fs::remove_file(made);
+    can_put(&place(file)?)?;
+    if let Some(copy) = copy(file, had).filter(|_| is_there) {
+        Before::can_be(&copy)?;
     }
     Ok(())
 }
 
-/// Keeps the settings as they are before bark changes them. Written whole under a name of its own and then put
-/// in place, and only if no copy is there: so a copy is never there in part, and the first one stays.
-///
-/// It is put in place with a second name for the same file, which some file systems do not have. There it is
-/// written in its place, and taken away if that fails: a missing link never stops a setup. No test makes such a
-/// link fail, which takes a file system of that kind.
-fn keep(place: &Place, copy: &Path) -> Result<()> {
-    let fill = |new: File| {
-        File::open(&place.target).and_then(|settings| filled(new, settings, &place.mode))
-    };
-    // Another setup that ran at once kept them: that is no fault.
-    let there = |error: &io::Error| error.kind() == io::ErrorKind::AlreadyExists;
-    let (first, new) = fresh(copy)?;
-    let kept = fill(new).and_then(|()| match fs::hard_link(&first, copy) {
-        Err(error) if !there(&error) => match made(copy) {
-            Ok(new) => fill(new).inspect_err(|_| {
-                let _ = fs::remove_file(copy);
-            }),
-            Err(error) if there(&error) => Ok(()),
-            Err(error) => Err(error),
-        },
-        _ => Ok(()),
-    });
-    let _ = fs::remove_file(&first);
-    kept.map_err(cannot("write", copy))
+/// Puts exactly these hooks of bark into the settings, if they do not have them. All of it is read here and
+/// now, also where the settings are and their mode: `claude` may have run since they were looked at. And whoever
+/// saves them meanwhile loses nothing.
+fn write(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
+    let kept = change(&place(file)?, LONGEST, |was| {
+        with_hooks_in(was, file, wanted).map_err(|why| why.to_string())
+    })?;
+    if let Some(Some(before)) = kept {
+        before.stays();
+    }
+    Ok(())
 }
 
-/// Puts exactly these hooks of bark into the settings, if they do not have them. All of it is read here and
-/// now, also where the settings are and their mode: `claude` may have run since they were looked at.
-fn write(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
-    let Some(Changed { settings, had }) = changed(file, wanted)? else {
-        return Ok(());
+/// The text of the settings with these hooks, and the copy of what was there, if one is to be kept.
+fn with_hooks_in(
+    was: Option<&[u8]>,
+    file: &Path,
+    wanted: &[(&str, Value)],
+) -> Result<Option<(String, Option<Before>)>> {
+    let settings = was.map(|was| understood(file, was)).transpose()?;
+    let Some(Changed { settings, had }) = with_hooks(settings.unwrap_or_default(), file, wanted)?
+    else {
+        return Ok(None);
     };
-    let place = place(file)?;
-    if let Some(copy) = place.copy(file, had) {
-        keep(&place, &copy)?;
-    }
     let mut text = serde_json::to_string_pretty(&settings)?;
     text.push('\n');
-    // Sessions read it at any time, so it is never there in part.
-    let (new, made) = fresh(&place.new_file())?;
-    let written = filled(made, text.as_bytes(), &place.mode).map_err(cannot("write", &new));
-    let placed = written.and_then(|()| {
-        let what = format!("put {} in the place of", path(&new));
-        fs::rename(&new, &place.target).map_err(cannot(&what, &place.target))
-    });
-    if placed.is_err() {
-        let _ = fs::remove_file(&new);
-    }
-    placed
+    let before = match (was, copy(file, had)) {
+        (Some(was), Some(copy)) => Some(Before::of(copy, &place(file)?, was)?),
+        _ => None,
+    };
+    Ok(Some((text, before)))
 }
 
 /// How the server stands after `claude` ran and bark's is not in: read from the file, so that what is done by

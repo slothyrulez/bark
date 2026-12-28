@@ -34,8 +34,16 @@ waking is on again and the window waits: after `/reload`, or when its next turn 
 has not reported for a minute, for example because `bark-pi` is not there any more: `bark setup pi` says what is missing.
 
 bark also stops waking a window of pi after three turns in a row for which it got no word that pi has the line, because each one costs
-a turn. New mail does not wake the window then either. A prompt that you send there begins anew, and so does `/new` or `/reload`.
-bark does not say so by itself: `who` and `bark status` show the window as `running`.
+a turn, and it says so here. New mail does not wake the window then either. A prompt that you send there begins anew, and so does
+`/new` or `/reload`. The log of the node, which `bark status` names, may say what is wrong.
+
+**In OpenCode**, bark's plugin there wakes the session that a window shows. bark says this at once of a session that no window shows. When you
+turned waking off with `bark-opencode setup --write --no-wake`, it says so of each session as soon as that has called a tool of bark for the
+first time. The mark goes away when a window shows the session, or when waking is on again and the next turn has ended.
+
+And it says so when it has given up: three times in a row it gave the session a line, and does not know whether that has it. Each time
+would cost a turn. The next turn that you start begins it anew, but not one in the minute after the third line: then it is the turn after
+that. OpenCode does not say who began a turn, so one that another plugin began counts too.
 
 **In any other agent program**, the extension for it wakes a session. bark says this when there is no extension, when it does
 not wake sessions, or when you turned that off: as soon as the session has called a tool of bark for the first time.
@@ -48,6 +56,8 @@ Where bark is not certain, it says only `running`:
   the node before. That is so for each session that was open when the node started again, as after an update, and for one that
   started the node itself. A session that you start afterwards is marked if nothing wakes it
 - for a window of pi in which waking was on and was turned off later. After `/new` or `/reload`, bark knows it
+- for a session of OpenCode in which waking was on and was turned off later, or that no window shows any more. One that is idle just
+  then is even said to be woken, until its next turn or message
 - for a session of pi that has bark's server from `mcp.json` and not from bark's file, while waking is on. Nothing wakes it:
   `bark setup pi` says what to do
 - for a session on another machine, in `who` and `send`: look at `bark status` there
