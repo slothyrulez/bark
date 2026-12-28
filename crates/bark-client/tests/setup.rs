@@ -196,3 +196,25 @@ fn the_copy_from_before_is_there_only_when_the_change_is_done() {
     assert_eq!(mode & 0o777, 0o640);
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
 }
+
+/// Another one may have made its copy since, and that one is older. A link to nothing is no copy.
+#[test]
+fn the_copy_from_before_never_goes_over_a_file() {
+    let (folder, file) = settings("old");
+    let copy = folder.path().join("settings.json.before-bark");
+    let before = Before::of(copy.clone(), &file, b"old").unwrap();
+    fs::write(&copy, "older").unwrap();
+    before.stays();
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "older");
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+
+    fs::remove_file(&copy).unwrap();
+    let elsewhere = folder.path().join("elsewhere");
+    symlink(&elsewhere, &copy).unwrap();
+    let before = Before::of(copy.clone(), &file, b"old").unwrap();
+    before.stays();
+    assert!(!fs::symlink_metadata(&copy).unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "old");
+    assert!(!elsewhere.exists());
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+}

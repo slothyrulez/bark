@@ -194,6 +194,9 @@ bark wakes an idle Codex session when mail comes for it. Each time is a turn on 
   Once bark was in, the line stays away, also after a plan or a `--write` that failed: an older bark may still be there. It
   comes back in two cases: `bark setup --remove` found neither bark nor the agent program, and you install that program again,
   or you took bark out and a later `--write` failed. Nothing else reads the file, and without it only that line is missing
+- **A setup that is killed while it writes** may leave a file next to the one that it changes, with a number at its end:
+  `settings.json.bark-new.4711`, which you can delete, or `settings.json.before-bark.4711`. That second one is the copy from before
+  bark: keep it if there is none without a number
 
 Claude Code keeps the server, so setup needs `claude` on the `PATH` where the server has to change, and only there. If you
 reach Claude Code in a way that setup does not see, and the server is there, `bark setup --write` still renews the hooks. It

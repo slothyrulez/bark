@@ -414,15 +414,46 @@ fn write_has_antigravity_add_the_server_and_writes_the_hook() {
 }
 
 #[test]
-fn an_empty_file_is_one_with_nothing_in_it() {
+fn an_empty_file_of_the_servers_is_one_without_servers() {
     let home = Home::new();
     home.write("mcp_config.json", "");
-    home.write("hooks.json", "\n");
     assert_eq!(home.works(&["--remove"]), NOT);
     assert_eq!(home.works(&["--write"]), NOW);
     assert_eq!(home.read("mcp_config.json"), Some(servers(&[home.own()])));
     assert_eq!(home.read("hooks.json"), Some(home.hooks()));
-    assert_eq!(home.read("hooks.json.before-bark").as_deref(), Some("\n"));
+}
+
+/// Somebody may be in the middle of saving their hooks. So it is not taken for a file without hooks, also not when it is
+/// empty only by the time that bark writes.
+#[test]
+fn an_empty_file_of_the_hooks_stops_it() {
+    let home = Home::new();
+    let file = home.file("hooks.json");
+    let empty = format!("{} is empty", file.display());
+    let helps = "write `{}` into it or delete it, and then run this again";
+    for text in ["", " \n"] {
+        home.write("hooks.json", text);
+        for args in MODES {
+            home.refuses(args, &refusal(&empty, helps));
+        }
+        assert_eq!(home.calls(), "", "{text:?}");
+    }
+
+    home.write("hooks.json", "{}");
+    for (change, how_far) in [
+        ("--write", "The server is in, the hook is not"),
+        ("--remove", "The server is out, the hook is not"),
+    ] {
+        let mut command = home.command(&[change]);
+        command.env("AGY_THEN", format!(": > '{}'", file.display()));
+        let why = failed(&run(&mut command));
+        assert!(
+            why.starts_with(&format!("bark: {empty}. {how_far}: ")),
+            "{why}"
+        );
+        assert_eq!(home.read("hooks.json").as_deref(), Some(""));
+        home.write("hooks.json", &home.hooks());
+    }
 }
 
 #[test]
@@ -1283,10 +1314,15 @@ fn what_is_no_file_or_too_long_stops_it_at_once() {
             home.refuses(&["--remove"], &why);
         }
         spaces(&file, LONGEST);
-        assert!(
-            home.shows()
-                .starts_with("bark needs a server and a hook in Antigravity.")
-        );
+        if name == "hooks.json" {
+            let why = home.fails(&[]);
+            assert!(why.contains(" is empty, so nothing changed: "), "{why}");
+        } else {
+            assert!(
+                home.shows()
+                    .starts_with("bark needs a server and a hook in Antigravity.")
+            );
+        }
     }
     // Behind a link too, for the hooks: at a link among the servers it stops for another reason.
     let home = Home::new();
