@@ -109,8 +109,12 @@ fn bark(place: &Place, args: &[&str]) -> String {
 
 /// `other` has no hooks. When a minute is over for it, one is over for all that came before it.
 fn a_minute_is_over(node: &Timed, web: &mut Server, other: &str) {
-    node.goes_on(61);
-    nothing_wakes(web, other);
+    let never = format!("Nothing wakes these, they see a message when they call `inbox`: {other}.");
+    // Its server says a little after it has entered that no hook came, and the minute counts from then.
+    poll_until("a minute is over", || {
+        node.goes_on(61);
+        sees(web, &never)
+    });
     node.goes_on(1000);
 }
 
@@ -467,6 +471,8 @@ fn in_pi_it_is_so_as_long_as_its_user_has_turned_waking_off() {
     // It had no word that pi has a line.
     assert_eq!(process::ended(&mut waiter).code(), Some(1));
     only_runs(&mut api, "web");
+    // Everybody else knows it before the server of the session, and nothing shows when that has heard it.
+    std::thread::sleep(Duration::from_secs(1));
     drop(node);
     let node = Timed::start(&place);
     assert_eq!(window.web.name(), "web");
