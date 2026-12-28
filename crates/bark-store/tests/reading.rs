@@ -99,6 +99,18 @@ impl Mailbox {
         message.message().id
     }
 
+    /// One that is to wake nobody.
+    async fn handed_quiet(&mut self, text: &str) {
+        let quiet = SigningKey::from_bytes(&[2; 32]).sign(Draft {
+            to: name("web"),
+            to_machine: key(1),
+            no_hurry: true,
+            ..reply("api", MessageId::random(), text)
+        });
+        let received = self.store.handed(&quiet, EXPIRY_MAX, &LIMITS);
+        assert_eq!(received.await.unwrap(), Received::Accepted);
+    }
+
     /// As after a restart.
     async fn reopen(self) -> Self {
         let Self {
@@ -326,6 +338,33 @@ async fn what_somebody_is_being_told_counts_once_they_have_heard() {
     assert_eq!(mailbox.announce().await, [], "what was listed");
 }
 
+/// By it one knows whether a later one has come that nobody was woken for.
+#[tokio::test]
+async fn the_newest_is_the_last_one_that_is_to_wake() {
+    let web = name("web");
+    let (mut mailbox, _) = Mailbox::with(&["one"]).await;
+    let (_, told) = mailbox.store.news(&web).await.unwrap();
+    let first = told.newest().unwrap();
+    mailbox.handed_quiet("quiet").await;
+    let (from, told) = mailbox.store.news(&web).await.unwrap();
+    assert_eq!((from.len(), told.newest()), (2, Some(first)));
+    let later = mailbox.handed("later").await;
+    let (_, told) = mailbox.store.news(&web).await.unwrap();
+    assert!(told.newest() > Some(first), "{told:?}");
+    // It has ended, and the first is the newest again. Whatever comes then is later than both.
+    let had = told.newest();
+    mailbox.ack("web", 2, later).await;
+    let (_, told) = mailbox.store.news(&web).await.unwrap();
+    assert_eq!(told.newest(), Some(first));
+    mailbox = mailbox.reopen().await;
+    mailbox.handed("last").await;
+    let (_, told) = mailbox.store.news(&web).await.unwrap();
+    assert!(told.newest() > had, "{told:?}");
+    mailbox.store.heard(&told).await.unwrap();
+    let (_, told) = mailbox.store.news(&web).await.unwrap();
+    assert_eq!(told.newest(), None);
+}
+
 /// Its time may run out before the session is idle. The text is gone then, and there is nothing to tell.
 #[tokio::test]
 async fn what_ran_out_of_time_is_told_to_nobody() {
@@ -341,14 +380,7 @@ async fn what_ran_out_of_time_is_told_to_nobody() {
 async fn a_quiet_message_that_was_told_is_not_told_again() {
     let web = name("web");
     let (mut mailbox, _) = Mailbox::with(&[]).await;
-    let quiet = SigningKey::from_bytes(&[2; 32]).sign(Draft {
-        to: name("web"),
-        to_machine: key(1),
-        no_hurry: true,
-        ..reply("api", MessageId::random(), "quiet")
-    });
-    let received = mailbox.store.handed(&quiet, EXPIRY_MAX, &LIMITS);
-    assert_eq!(received.await.unwrap(), Received::Accepted);
+    mailbox.handed_quiet("quiet").await;
     assert_eq!(mailbox.store.news(&web).await.unwrap().0, []);
     mailbox.handed("wakes").await;
     let (from, told) = mailbox.store.news(&web).await.unwrap();

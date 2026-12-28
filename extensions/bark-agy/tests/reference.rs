@@ -50,7 +50,7 @@ fn the_reference_has_each_command_with_its_options() {
     let page = fs::read_to_string(page).unwrap();
     let all = help(&[]);
     let commands = listed(&all, "Commands:");
-    assert_eq!(commands, ["setup", "hook", "state"]);
+    assert_eq!(commands, ["setup", "hook", "state", "here", "wake"]);
     // What comes before a command, such as `--version`, has no part of its own. `setup` has it.
     let before = listed(&all, "Options:");
     assert_eq!(before, ["--bark", "--version"]);
@@ -61,7 +61,10 @@ fn the_reference_has_each_command_with_its_options() {
         assert!(listed(&help, "Commands:").is_empty(), "{help}");
         let mut options = listed(&help, "Options:");
         if command == "setup" {
-            assert_eq!(options, ["--bark", "--write", "--remove"]);
+            assert_eq!(
+                options,
+                ["--bark", "--write", "--remove", "--wake", "--no-wake"]
+            );
             options.extend(before.iter().cloned());
         } else {
             options.retain(|option| !before.contains(option));

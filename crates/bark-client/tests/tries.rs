@@ -12,7 +12,7 @@ fn once() -> (Tries, Instant) {
     let mut tries = Tries::default();
     let now = Instant::now();
     assert_eq!(tries.next(now), Try::Nothing, "no mail");
-    tries.mail();
+    tries.mail(Some(1));
     assert_eq!(tries.next(now), Try::Now);
     tries.unanswered(now);
     (tries, now)
@@ -132,7 +132,7 @@ fn a_list_ends_it() {
         // Whether the extension wakes is asked a minute after this.
         assert_eq!(tries.last(), Some(now));
         // The next mail does not wait for that.
-        tries.mail();
+        tries.mail(Some(1));
         assert_eq!(tries.next(now), Try::Now);
     }
 }
@@ -141,15 +141,57 @@ fn a_list_ends_it() {
 #[test]
 fn mail_that_another_node_tells_of_is_the_same_mail() {
     let (mut tries, first) = once();
-    tries.mail();
+    tries.mail(Some(1));
     assert_eq!(tries.next(first), Try::At(first + NOT_YET));
     tries.unanswered(first + NOT_YET);
-    tries.mail();
+    tries.mail(Some(1));
     let third = first + NOT_YET * 2;
     tries.unanswered(third);
     // It ended before it heard that this is enough.
-    tries.mail();
+    tries.mail(Some(1));
     assert_eq!(tries.next(third + NOT_YET), Try::Enough);
+}
+
+/// A later one may have come while a node was started again, before one has heard that the first counts as told. It waits
+/// for the minute, because the session may have been told a moment ago.
+#[test]
+fn a_later_message_is_new_mail() {
+    let (mut tries, first) = once();
+    tries.unanswered(first + NOT_YET);
+    let mut last = first + NOT_YET * 2;
+    tries.unanswered(last);
+    tries.mail(Some(3));
+    for _ in 0..3 {
+        assert_eq!(tries.next(last), Try::At(last + NOT_YET));
+        last += NOT_YET;
+        assert_eq!(tries.next(last), Try::Now);
+        tries.unanswered(last);
+        tries.mail(Some(3));
+    }
+    // The later one has run out, and what is left is no new mail. Nor is it when a node tells of both again.
+    for older in [1, 2, 3] {
+        tries.mail(Some(older));
+        assert_eq!(tries.next(last + NOT_YET), Try::Enough, "{older}");
+    }
+    tries.mail(Some(4));
+    assert_eq!(tries.next(last + NOT_YET), Try::Now);
+}
+
+/// Then nobody knows whether there is a later one, and it is the same mail until a node has heard that it counts as told.
+#[test]
+fn an_older_node_does_not_say_which_message_is_the_newest() {
+    for [before, after] in [[None, None], [None, Some(2)], [Some(1), None]] {
+        let mut tries = Tries::default();
+        let mut now = Instant::now();
+        tries.mail(before);
+        for _ in 0..3 {
+            assert_eq!(tries.next(now), Try::Now);
+            tries.unanswered(now);
+            now += NOT_YET;
+        }
+        tries.mail(after);
+        assert_eq!(tries.next(now), Try::Enough, "{before:?}, {after:?}");
+    }
 }
 
 /// Once the last node has heard, what one tells of is new, and has its own three.
@@ -158,7 +200,7 @@ fn new_mail_starts_anew() {
     let (mut tries, third) = enough();
     let mut now = third;
     for _ in 0..3 {
-        tries.mail();
+        tries.mail(Some(1));
         assert_eq!(tries.next(now), Try::Now);
         tries.unanswered(now);
         now += NOT_YET;

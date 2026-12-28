@@ -138,11 +138,16 @@ fn requests() -> Vec<Request> {
         },
         Request::Heard,
         Request::WaitForMail,
+        Request::WaitForNewestMail,
         Request::NothingWakes(Unwoken::NoHook),
         Request::NothingWakes(Unwoken::Extension),
         Request::Agent("codex".parse().unwrap()),
         Request::Conversation("c1".into()),
         Request::Unread { session: 42 },
+        Request::InConversation {
+            session: 42,
+            conversation: "c1".into(),
+        },
         Request::Runs { session: 42 },
         Request::Titled {
             session: 42,
@@ -184,10 +189,12 @@ fn requests() -> Vec<Request> {
             | Request::Wait { .. }
             | Request::Heard
             | Request::WaitForMail
+            | Request::WaitForNewestMail
             | Request::NothingWakes(_)
             | Request::Agent(_)
             | Request::Conversation(_)
             | Request::Unread { .. }
+            | Request::InConversation { .. }
             | Request::Runs { .. }
             | Request::Titled { .. }
             | Request::IsBack
@@ -438,6 +445,7 @@ fn replies() -> Vec<Reply> {
             pairings: vec![(Change::Paired, label())],
             went_on: true,
             went_to: Some(name("web")),
+            newest: Some(7),
         }),
         Reply::Replaced,
         Reply::Noted,

@@ -326,7 +326,8 @@ fn before_a_prompt_it_says_how_much_is_unread() {
         let messages = read["messages"].as_array().unwrap().iter();
         messages.map(|message| message["id"].clone()).collect()
     };
-    let expected = "bark: 2 listed before, not acknowledged. The tool `inbox` lists them.\n";
+    let expected = "bark: 2 listed before, not acknowledged. If you do not know them, the tool `inbox` \
+        lists them again.\n";
     assert_eq!(unread(), (Some(0), expected.into(), String::new()));
     // The next session of this folder gets the same mailbox, and knows nothing of all this.
     drop(web);
@@ -362,7 +363,9 @@ fn d07_a_cancelled_inbox_is_mentioned_at_the_next_prompt() {
     web.ask("ping", json!({}));
     kill_process(node, Signal::CONT).unwrap();
     assert_eq!(web.name(), "web");
-    let expected = "bark: 1 listed before, not acknowledged. The tool `inbox` lists them.\n";
+    // So the line must not say that there is nothing new.
+    let expected = "bark: 1 listed before, not acknowledged. If you do not know it, the tool `inbox` lists \
+        it again.\n";
     let said = said(process::run(&mut hook(&place, "unread")));
     assert_eq!(said, (Some(0), expected.into(), String::new()));
     assert_eq!(web.inbox()["messages"][0]["text"], "hello");

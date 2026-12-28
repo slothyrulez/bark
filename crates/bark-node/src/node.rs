@@ -55,6 +55,10 @@ const LISTED: usize = 20;
 /// one that waits asks a new node again within 30 seconds.
 const NO_HOOK: Duration = Duration::from_secs(60);
 
+/// How long a hook says nothing of mail that the agent has listed, once it has mentioned that. The agent may not have
+/// heard it, or may have forgotten it: a hook that was cut off, a summary of the conversation. The node hears of neither.
+const REMINDED: Duration = Duration::from_secs(10 * 60);
+
 /// What the user can do then.
 const NOTHING_WAKES: &str = "https://github.com/slothyrulez/bark/blob/main/docs/troubleshooting.md#nothing-wakes-my-session";
 
@@ -189,6 +193,8 @@ struct Session {
     conversation: Option<String>,
     /// Whether a hook has named that too.
     is_confirmed: bool,
+    /// When its hook has mentioned last what was listed before. `None` if the agent has to hear of that at the next prompt.
+    reminded: Option<Instant>,
 }
 
 impl Session {
@@ -233,6 +239,8 @@ struct Waiting {
     reply: oneshot::Sender<Reply>,
     /// It says `Heard`. Who does not has heard its answer as far as anybody knows.
     says_heard: bool,
+    /// Its answer also has the newest message that is to wake. An older one could not read that.
+    hears_newest: bool,
 }
 
 /// Whom a connection was told to wake.
@@ -370,7 +378,8 @@ impl Node {
         self
     }
 
-    /// Reads this for how long no hook has reported, instead of the clock. For tests.
+    /// Reads this for how long no hook has reported, and since when one has mentioned nothing, instead of the clock.
+    /// For tests.
     #[doc(hidden)]
     pub fn hook_clock(mut self, now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
         self.hook_clock = Box::new(now);
@@ -523,11 +532,15 @@ impl Node {
                             conversation: conversation.filter(|it| is_conversation(it)),
                             reply,
                             says_heard,
+                            hears_newest: false,
                         };
                         return self.wait(peer, session, waiting).await;
                     }
-                    Request::WaitForMail if !self.sessions.contains_key(&peer.number) => {
-                        return self.wait_for_mail(peer, reply).await;
+                    Request::WaitForMail | Request::WaitForNewestMail
+                        if !self.sessions.contains_key(&peer.number) =>
+                    {
+                        let hears_newest = matches!(*request, Request::WaitForNewestMail);
+                        return self.wait_for_mail(peer, hears_newest, reply).await;
                     }
                     Request::NothingWakes(why) if !self.sessions.contains_key(&peer.number) => {
                         return self.nothing_wakes(peer, why, reply);
@@ -643,7 +656,12 @@ impl Node {
 
     /// For the session of the process that asks, which nothing in the request names: the system says who is
     /// on the other side of the socket. So no process waits for a mailbox of another one.
-    async fn wait_for_mail(&mut self, peer: Peer, reply: oneshot::Sender<Reply>) {
+    async fn wait_for_mail(
+        &mut self,
+        peer: Peer,
+        hears_newest: bool,
+        reply: oneshot::Sender<Reply>,
+    ) {
         let number = peer.number;
         let Some((session, reply)) = self.session_of(peer, reply) else {
             return;
@@ -654,6 +672,7 @@ impl Node {
             conversation: None,
             reply,
             says_heard: true,
+            hears_newest,
         };
         if let Some(old) = self.waiting.insert(session, waiting) {
             let _ = old.reply.send(Reply::Replaced);
@@ -701,6 +720,7 @@ impl Node {
                 reply,
                 // It is told of no mail.
                 says_heard: false,
+                hears_newest: false,
             },
         };
         if let Some(old) = self.claims.insert((session, why), claim) {
@@ -823,6 +843,7 @@ impl Node {
         if is_new {
             // After a `/clear` the agent knows nothing of what its hook has named.
             its.named.clear();
+            its.reminded = None;
             its.conversation = Some(conversation.clone());
         }
         let (own, mailbox) = (its.holder, its.mailbox.clone());
@@ -883,6 +904,8 @@ impl Node {
             };
             if is_free {
                 renamed = self.store.take_over(from, to).await?;
+                // It knows nothing of the mail there.
+                self.has_to_be_reminded(from);
             }
         }
         if renamed == Renamed::Done {
@@ -903,6 +926,27 @@ impl Node {
         let mut absent = self.absent().await?.into_iter();
         let is_of_nobody_known = absent.any(|(name, holder)| name == *to && holder.is_none());
         Ok(is_of_nobody_known && self.store.are_side_by_side(from, to).await?)
+    }
+
+    fn has_to_be_reminded(&mut self, mailbox: &SessionName) {
+        let sessions = self.sessions.values_mut();
+        for session in sessions.filter(|session| session.mailbox == *mailbox) {
+            session.reminded = None;
+        }
+    }
+
+    /// Whether the hook mentions now what the agent has listed before. In a line that is there anyway it always does.
+    fn reminds(&mut self, process: Process, has_a_line: bool) -> bool {
+        let now = (self.hook_clock)();
+        let Some(session) = self.newest_session(process) else {
+            return true;
+        };
+        let last = session.reminded;
+        let mentions = has_a_line || last.is_none_or(|last| now.duration_since(last) >= REMINDED);
+        if mentions {
+            session.reminded = Some(now);
+        }
+        mentions
     }
 
     async fn moved(&mut self, from: &SessionName, to: &SessionName) {
@@ -1052,6 +1096,7 @@ impl Node {
             && let Some(waiting) = self.waiting.remove(&woken)
         {
             self.woken.insert(woken, Instant::now());
+            let newest = unsaid.as_ref().and_then(Told::newest);
             let told = Waked {
                 woken,
                 mailbox,
@@ -1061,6 +1106,7 @@ impl Node {
             self.told.insert(waiting.number, told);
             let _ = waiting.reply.send(Reply::Unread(Unread {
                 from,
+                newest: newest.filter(|_| waiting.hears_newest),
                 ..Unread::default()
             }));
         }
@@ -1126,6 +1172,22 @@ impl Node {
             self.reported(process, false);
             return Ok(Reply::Noted);
         }
+        if let Request::InConversation {
+            session,
+            conversation,
+        } = request
+        {
+            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+                return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
+            };
+            self.reported(process, false);
+            if is_conversation(&conversation)
+                && let Some(session) = self.newest(process)
+            {
+                self.names(session, conversation, true).await;
+            }
+            return Ok(Reply::Noted);
+        }
         if let Request::Unread { session } = request {
             let process = peer.pid.and_then(|pid| Process::above(session, pid));
             let Some(process) = process else {
@@ -1139,13 +1201,17 @@ impl Node {
             let pairings = self
                 .not_named_yet(number, process, unread.pairings)
                 .into_iter();
+            // Not every hook names pairings. For one that does not, they are news at each prompt.
+            let has_a_line = !unread.from.is_empty() || unread.notices > 0;
+            let reminds = unread.listed > 0 && self.reminds(process, has_a_line);
             return Ok(Reply::Unread(Unread {
                 from: self.named(unread.from).await?,
                 notices: unread.notices,
-                listed: unread.listed,
+                listed: if reminds { unread.listed } else { 0 },
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
                 went_on: self.hears_that_it_went_on(process),
                 went_to: self.has_to_hear(&mailbox).await?,
+                newest: None,
             }));
         }
         if let Request::Titled { session, title } = request {
@@ -1358,6 +1424,7 @@ impl Node {
                 named: Vec::new(),
                 conversation,
                 is_confirmed: false,
+                reminded: None,
             };
             self.sessions.insert(number, session);
             // Who is back takes the name that it gets now for its own, and would not tell the agent.
@@ -1375,8 +1442,10 @@ impl Node {
             Request::Enter { .. }
             | Request::Wait { .. }
             | Request::WaitForMail
+            | Request::WaitForNewestMail
             | Request::NothingWakes(_)
             | Request::Unread { .. }
+            | Request::InConversation { .. }
             | Request::Runs { .. }
             | Request::Titled { .. }
             | Request::IsBack
@@ -1420,6 +1489,10 @@ impl Node {
                     ),
                     _ => (Notices::default(), Vec::new()),
                 };
+                // The agent may never see this list: the call was cancelled, for example.
+                if !(page.messages.is_empty() && notices.notices.is_empty()) {
+                    self.has_to_be_reminded(&name);
+                }
                 // Also who wrote what they pass on.
                 let from = page.messages.iter().flat_map(|it| it.message.chain());
                 let named: Vec<_> = from
@@ -2641,7 +2714,10 @@ async fn serve(stream: UnixStream, number: u64, node: mpsc::Sender<Event>) {
                 let (reply, answer) = oneshot::channel();
                 let waits = matches!(
                     request,
-                    Request::Wait { .. } | Request::WaitForMail | Request::NothingWakes(_)
+                    Request::Wait { .. }
+                        | Request::WaitForMail
+                        | Request::WaitForNewestMail
+                        | Request::NothingWakes(_)
                 ) || request.pairs();
                 // A broadcast is not sent for whoever has left.
                 let may_leave = waits || matches!(request, Request::ToAll { .. });
@@ -2649,6 +2725,7 @@ async fn serve(stream: UnixStream, number: u64, node: mpsc::Sender<Event>) {
                 says_heard = matches!(
                     request,
                     Request::WaitForMail
+                        | Request::WaitForNewestMail
                         | Request::Wait {
                             says_heard: true,
                             ..
