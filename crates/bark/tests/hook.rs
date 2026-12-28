@@ -671,15 +671,19 @@ fn a_session_hears_its_new_name_also_if_the_node_starts_again_before_that() {
     assert!(has.contains(&("web".into(), Some("one".into()))), "{has:?}");
 }
 
-/// The hook before a prompt, as Claude Code runs it in a session with this name.
-fn prompt(place: &Place, title: &str) -> String {
+/// This hook, as Claude Code runs it in a session with this title.
+fn titled(place: &Place, what: &str, title: &str) -> Child {
     let input = json!({"session_id": "1", "session_title": title, "prompt": "SECRET"});
-    let mut command = hook(place, "unread");
+    let mut command = hook(place, what);
     let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(input.to_string().as_bytes()).unwrap();
-    drop(stdin);
-    let (code, out, error) = said(child.wait_with_output().unwrap());
+    child
+}
+
+/// What the hook before a prompt says in a session with this title.
+fn prompt(place: &Place, title: &str) -> String {
+    let (code, out, error) = end(titled(place, "unread", title));
     assert_eq!((code, error.as_str()), (Some(0), ""));
     out
 }
@@ -705,16 +709,6 @@ fn a_session_gets_the_name_that_it_has_in_claude_code() {
     assert_eq!(web.name(), "mine");
 }
 
-/// The hook that waits, as Claude Code starts it at this event in a session with this title.
-fn waits_at(place: &Place, event: &str, title: &str) -> Child {
-    let input = json!({"session_id": "1", "hook_event_name": event, "session_title": title});
-    let mut command = hook(place, "wait");
-    let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(input.to_string().as_bytes()).unwrap();
-    child
-}
-
 /// Until `api` could wake a session with this name.
 fn until_known(api: &mut Other, name: &str) {
     let expected = format!("Your message wakes: {name}.");
@@ -729,7 +723,7 @@ fn a_session_that_is_started_with_a_name_has_it_before_any_prompt() {
     let place = Place::new();
     let mut api = Other::new(&place);
     // The hook is there before the mailbox.
-    let waits = waits_at(&place, "SessionStart", "Fix the login!");
+    let waits = titled(&place, "wait", "Fix the login!");
     std::thread::sleep(Duration::from_millis(300));
     let mut web = Server::ready(&place, "/src/web");
     until_known(&mut api, "fix-the-login");
@@ -857,7 +851,7 @@ fn a_hook_waits_also_when_an_older_node_does_not_take_the_title() {
     let place = Place::new();
     place.folders.prepare().unwrap();
     let listener = UnixListener::bind(place.folders.socket()).unwrap();
-    let waits = waits_at(&place, "SessionStart", "front");
+    let waits = titled(&place, "wait", "front");
     let mut waiting = None;
     let mut refused = 0;
     // The hook may ask in any order. After the second refusal there is mail.

@@ -21,7 +21,6 @@ const LONGEST: u64 = 64 * 1024;
 /// What Claude Code writes to a hook.
 #[derive(serde::Deserialize)]
 pub struct Input {
-    hook_event_name: Option<String>,
     /// Only what somebody chose. A title that Claude Code made up is not in it.
     pub session_title: Option<String>,
 }
@@ -47,7 +46,9 @@ pub async fn passes_on(
     conversation: Option<String>,
 ) -> Infallible {
     let file = claude_folder().map(|it| it.join(format!("sessions/{session}.json")));
-    let mut title = at_the_start().await;
+    // With `--name`, or because somebody goes on with a session that has a title: Claude Code says so to the first hook. At a
+    // prompt it is the title that the other hook passes on too, and whichever comes first, that one says it.
+    let mut title = input().await.and_then(|it| it.session_title);
     let mut taken = None;
     let mut again = SOON;
     loop {
@@ -68,13 +69,6 @@ pub async fn passes_on(
         let now = now.and_then(|file| named(file, session, conversation.as_deref()));
         title = now.or(title);
     }
-}
-
-/// With `--name`, or because somebody goes on with a session that has a title. Claude Code says so to the first hook.
-async fn at_the_start() -> Option<String> {
-    let input = input().await?;
-    let is_start = input.hook_event_name.as_deref() == Some("SessionStart");
-    input.session_title.filter(|_| is_start)
 }
 
 /// The title in the file that Claude Code keeps of each session that runs. After a `/rename` nothing else says it before the
