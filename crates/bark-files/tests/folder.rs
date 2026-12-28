@@ -6,7 +6,7 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
 
-use bark_files::{Fault, FileNameError, Folder, Limits, Links, Refusal, Rules, Walked};
+use bark_files::{Fault, FileNameError, Folder, Limits, Links, Refusal, Rules, Seen, Walked};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tempfile::TempDir;
 
@@ -415,6 +415,33 @@ fn what_is_hidden_is_left_out_at_any_depth_and_told() {
         names(&walk(place.path(), rules, &["b"]).unwrap()),
         ["b/..g/h", "b/.env", "b/.venv/lib/y", "b/c"]
     );
+}
+
+/// Whoever reads later, for another machine, has only the name. It has to pass the same rules again.
+#[test]
+fn a_file_is_read_by_the_same_rules_as_it_was_found() {
+    let place = place(&["a", ".env", ".git/x", "b/key", "c/d"]);
+    let rules = Rules {
+        refused: vec!["key".into()],
+        left_out: vec!["c".into()],
+        ..Rules::default()
+    };
+    let folder = Folder::open(place.path(), rules).unwrap();
+    for (name, fault, at) in [
+        (".env", Fault::Hidden, ".env"),
+        (".git/x", Fault::Hidden, ".git"),
+        ("b/key", Fault::NotSent, "b/key"),
+        ("c/d", Fault::NotSent, "c"),
+    ] {
+        let file = Seen {
+            name: name.parse().unwrap(),
+            bytes: name.len() as u64,
+        };
+        for refusal in [folder.read(&file).map(drop), folder.hash(&file).map(drop)] {
+            let refusal = refusal.unwrap_err();
+            assert_eq!((refusal.fault(), refusal.at()), (fault, Some(at)));
+        }
+    }
 }
 
 /// It is not sent, so nobody has to look into it.

@@ -176,6 +176,7 @@ impl Folder {
     /// Opens one of them. It may have become something else since, and whoever reads it has to check that.
     pub fn read(&self, file: &Seen) -> Result<File, Refusal> {
         let name = file.name.as_str();
+        self.allows(name)?;
         match self.reach(name)? {
             Thing::File(open, _) => Ok(open),
             Thing::Folder(_) => Err(Refusal::new(Fault::Changed, name)),
@@ -288,6 +289,19 @@ impl Folder {
         }
     }
 
+    /// Whether the rules let this be sent, for something that was asked for: then nothing is left out in silence.
+    fn allows(&self, name: &str) -> Result<(), Refusal> {
+        for (part, so_far) in parts(name) {
+            let fault = match self.rule(part) {
+                Rule::Sent => continue,
+                Rule::Hidden => Fault::Hidden,
+                Rule::Refused | Rule::LeftOut => Fault::NotSent,
+            };
+            return Err(Refusal::new(fault, so_far));
+        }
+        Ok(())
+    }
+
     /// What the rules say of a name in a folder.
     fn rule(&self, part: &str) -> Rule {
         let part = folded(part);
@@ -332,13 +346,7 @@ impl Walk<'_> {
             name.parse::<FileName>()
                 .map_err(|error| Refusal::new(error, &name))?;
         }
-        for (part, so_far) in parts(&name) {
-            match self.folder.rule(part) {
-                Rule::Sent => {}
-                Rule::Hidden => return Err(Refusal::new(Fault::Hidden, so_far)),
-                Rule::Refused | Rule::LeftOut => return Err(Refusal::new(Fault::NotSent, so_far)),
-            }
-        }
+        self.folder.allows(&name)?;
         let thing = self.folder.reach(&name)?;
         self.look(&name)?;
         match thing {
