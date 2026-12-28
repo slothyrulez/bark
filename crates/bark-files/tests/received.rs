@@ -6,9 +6,9 @@ use std::io::{self, Read};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bark_files::{Fault, FileName, Folder, Found, Limits, Received, Refusal, Rules, Taking};
+use bark_files::{Fault, FileName, Folder, Found, Limits, Received, Refusal, Rules, Taking, Whole};
 use bark_proto::MessageId;
 use tempfile::TempDir;
 
@@ -55,7 +55,7 @@ fn place() -> Place {
 
 impl Place {
     fn begin(&self, files: Vec<Found>) -> Result<Taking, Refusal> {
-        self.received.begin(&self.id, files, &LIMITS, 0)
+        self.received.begin(&self.id, files, &LIMITS, 0, until())
     }
 
     fn whole(&self) -> PathBuf {
@@ -63,8 +63,22 @@ impl Place {
     }
 
     fn half(&self) -> PathBuf {
-        self.halves.join(self.id.to_string())
+        self.halves.join(self.id.to_string()).join("files")
     }
+}
+
+fn until() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(2_000_000_000)
+}
+
+/// Both steps at once.
+fn finish(taking: Taking) -> Result<PathBuf, Refusal> {
+    taking.whole().and_then(Whole::place)
+}
+
+fn halves(received: &Received) -> Vec<MessageId> {
+    let halves = received.halves().unwrap();
+    halves.into_iter().map(|half| half.id).collect()
 }
 
 fn name(text: &str) -> FileName {
@@ -132,7 +146,7 @@ fn a_message_is_there_when_all_its_files_are_and_not_before() {
     }
     assert!(missing(&taking).is_empty());
     assert!(!place.whole().exists());
-    assert_eq!(taking.finish().unwrap(), place.whole());
+    assert_eq!(finish(taking).unwrap(), place.whole());
     assert_eq!(tree(&place.whole()), offered());
     assert!(!place.half().exists());
 }
@@ -155,9 +169,11 @@ fn the_folder_of_a_message_is_told_without_links() {
     let link = place.halves.with_file_name("link");
     symlink(&place.root, &link).unwrap();
     let received = Received::open(&link, &place.halves).unwrap();
-    let mut taking = received.begin(&place.id, offer(), &LIMITS, 0).unwrap();
+    let mut taking = received
+        .begin(&place.id, offer(), &LIMITS, 0, until())
+        .unwrap();
     put_all(&mut taking);
-    assert_eq!(taking.finish().unwrap(), place.whole());
+    assert_eq!(finish(taking).unwrap(), place.whole());
 }
 
 #[test]
@@ -165,9 +181,11 @@ fn only_the_user_may_read_what_arrived() {
     let place = place();
     fs::set_permissions(&place.root, fs::Permissions::from_mode(0o755)).unwrap();
     let received = Received::open(&place.root, &place.halves).unwrap();
-    let mut taking = received.begin(&place.id, offer(), &LIMITS, 0).unwrap();
+    let mut taking = received
+        .begin(&place.id, offer(), &LIMITS, 0, until())
+        .unwrap();
     put_all(&mut taking);
-    let whole = taking.finish().unwrap();
+    let whole = finish(taking).unwrap();
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
     for folder in [
         &place.root,
@@ -188,7 +206,7 @@ fn a_message_that_is_not_whole_is_not_put_in_its_place() {
     let place = place();
     let mut taking = place.begin(offer()).unwrap();
     taking.put(&name("a"), &b"a"[..]).unwrap();
-    refused(taking.finish(), Fault::Missing, Some("b/c"));
+    refused(finish(taking), Fault::Missing, Some("b/c"));
     assert!(!place.whole().exists());
 }
 
@@ -215,7 +233,7 @@ fn another_file_than_the_one_that_was_offered_is_not_taken() {
     assert_eq!(missing(&taking), ["a", "b/c", "b/d/e"]);
     // And then the right ones.
     put_all(&mut taking);
-    taking.finish().unwrap();
+    finish(taking).unwrap();
     assert_eq!(tree(&place.whole()), offered());
 }
 
@@ -287,7 +305,7 @@ fn nothing_is_made_for_an_offer_that_is_refused() {
         bytes: 5,
         names: 100,
     };
-    let begin = |files, limits| place.received.begin(&place.id, files, limits, 0);
+    let begin = |files, limits| place.received.begin(&place.id, files, limits, 0, until());
     refused(
         begin(offer(), &small),
         Fault::TooMany { most: 2 },
@@ -313,7 +331,11 @@ fn nothing_is_made_for_an_offer_that_is_refused() {
 #[test]
 fn the_disk_keeps_some_room() {
     let place = place();
-    let begin = |leave| place.received.begin(&place.id, offer(), &LIMITS, leave);
+    let begin = |leave| {
+        place
+            .received
+            .begin(&place.id, offer(), &LIMITS, leave, until())
+    };
     refused(begin(u64::MAX), Fault::NoRoom, None);
     refused(begin(1 << 60), Fault::NoRoom, None);
     assert!(!place.half().exists());
@@ -330,16 +352,19 @@ fn it_goes_on_after_a_stop_with_what_is_whole() {
     let mut taking = place.begin(offer()).unwrap();
     put_all(&mut taking);
     drop(taking);
-    assert_eq!(place.received.halves().unwrap(), [place.id]);
+    assert_eq!(halves(&place.received), [place.id]);
     // One of the same size, one that is not whole.
     fs::write(place.half().join("a"), "x").unwrap();
     fs::write(place.half().join("b/d/e"), "b/").unwrap();
     let mut taking = place.begin(offer()).unwrap();
     assert_eq!(missing(&taking), ["a", "b/d/e"]);
     put_all(&mut taking);
-    taking.finish().unwrap();
+    finish(taking).unwrap();
     assert_eq!(tree(&place.whole()), offered());
-    assert!(place.received.halves().unwrap().is_empty());
+    // For the way back.
+    assert_eq!(halves(&place.received), [place.id]);
+    place.received.settled(&place.id).unwrap();
+    assert!(halves(&place.received).is_empty());
 }
 
 /// The user may have set the limits higher than they are at first, and the folders count for nothing.
@@ -357,7 +382,7 @@ fn it_goes_on_with_a_large_offer_too() {
     let begin = || {
         place
             .received
-            .begin(&place.id, files.clone(), &limits, 0)
+            .begin(&place.id, files.clone(), &limits, 0, until())
             .unwrap()
     };
     let mut taking = begin();
@@ -395,7 +420,7 @@ fn what_was_not_offered_does_not_arrive() {
         extra(&place.half());
         let mut taking = place.begin(offer()).unwrap();
         put_all(&mut taking);
-        taking.finish().unwrap();
+        finish(taking).unwrap();
         assert_eq!(tree(&place.whole()), offered(), "{count}");
         assert!(!place.whole().join("empty").exists());
         assert!(!place.whole().is_symlink() && !place.whole().join("b/c").is_symlink());
@@ -409,10 +434,10 @@ fn a_message_that_is_in_its_place_is_not_taken_again() {
     let place = place();
     let mut taking = place.begin(offer()).unwrap();
     put_all(&mut taking);
-    taking.finish().unwrap();
+    finish(taking).unwrap();
     let again = place.begin(offer()).unwrap();
     assert!(again.missing().next().is_none());
-    assert_eq!(again.finish().unwrap(), place.whole());
+    assert_eq!(finish(again).unwrap(), place.whole());
     assert_eq!(tree(&place.whole()), offered());
     // The session may have worked in it. Then it is not ours to judge or to delete.
     for change in ["a", "new"] {
@@ -428,15 +453,21 @@ fn the_files_of_one_message_can_be_deleted() {
     let place = place();
     let mut taking = place.begin(offer()).unwrap();
     put_all(&mut taking);
-    taking.finish().unwrap();
+    finish(taking).unwrap();
+    place.received.settled(&place.id).unwrap();
     let other = MessageId::random();
-    drop(place.received.begin(&other, offer(), &LIMITS, 0).unwrap());
+    drop(
+        place
+            .received
+            .begin(&other, offer(), &LIMITS, 0, until())
+            .unwrap(),
+    );
     let third = MessageId::random();
     place.received.remove(&third).unwrap();
-    assert_eq!(place.received.halves().unwrap(), [other]);
+    assert_eq!(halves(&place.received), [other]);
     assert!(place.whole().exists());
     place.received.remove(&other).unwrap();
-    assert!(place.received.halves().unwrap().is_empty());
+    assert!(halves(&place.received).is_empty());
     assert!(place.whole().exists());
     place.received.remove(&place.id).unwrap();
     assert!(!place.whole().exists());
@@ -451,7 +482,7 @@ fn it_can_go_on_in_another_thread() {
         put_all(&mut taking);
         taking
     });
-    assert_eq!(there.join().unwrap().finish().unwrap(), place.whole());
+    assert_eq!(finish(there.join().unwrap()).unwrap(), place.whole());
     assert_eq!(tree(&place.whole()), offered());
 }
 
@@ -469,7 +500,7 @@ fn hidden_files_and_folders_arrive_like_all_others() {
     drop(taking);
     let taking = place.begin(files()).unwrap();
     assert!(missing(&taking).is_empty(), "{:?}", missing(&taking));
-    taking.finish().unwrap();
+    finish(taking).unwrap();
     assert!(place.begin(files()).unwrap().missing().next().is_none());
 }
 
@@ -508,7 +539,7 @@ fn a_folder_goes_from_one_session_to_another() {
     refused(from(1), Fault::Different, Some("b/c"));
     fs::write(work.path().join("b/c"), "two").unwrap();
     from(1).unwrap();
-    let whole = taking.finish().unwrap();
+    let whole = finish(taking).unwrap();
     assert_eq!(tree(&whole), tree(work.path()));
 }
 
@@ -525,13 +556,13 @@ fn large() -> Vec<(Found, Vec<u8>)> {
 fn take_large(received: &Received, id: &MessageId) -> PathBuf {
     let files = large();
     let offer = files.iter().map(|(file, _)| file.clone()).collect();
-    let mut taking = received.begin(id, offer, &LIMITS, 0).unwrap();
+    let mut taking = received.begin(id, offer, &LIMITS, 0, until()).unwrap();
     for (file, text) in &files {
         if taking.missing().any(|it| it == file) {
             taking.put(&file.name, &text[..]).unwrap();
         }
     }
-    taking.finish().unwrap()
+    finish(taking).unwrap()
 }
 
 /// Not a test by itself: the program that the next one kills.
@@ -599,7 +630,7 @@ fn a_kill_at_any_moment_leaves_all_or_nothing() {
         child.kill().unwrap();
         child.wait().unwrap();
         let whole = place.root.join(id.to_string());
-        let half = place.received.halves().unwrap().contains(&id);
+        let half = place.halves.join(id.to_string()).join("files").exists();
         match (whole.exists(), half) {
             (true, false) => {
                 after += 1;
@@ -624,4 +655,141 @@ fn a_kill_at_any_moment_leaves_all_or_nothing() {
         middle > 0,
         "{before} before, {middle} in the middle, {after} after"
     );
+}
+
+#[test]
+fn a_message_that_is_whole_waits_until_it_is_put_in_its_place() {
+    let place = place();
+    let mut taking = place.begin(offer()).unwrap();
+    put_all(&mut taking);
+    let whole = taking.whole().unwrap();
+    assert_eq!(fs::read_dir(&place.root).unwrap().count(), 0);
+    assert_eq!(tree(&place.half()), offered());
+    assert_eq!(whole.place().unwrap(), place.whole());
+    assert_eq!(tree(&place.whole()), offered());
+    assert_eq!(place.received.arrived().unwrap(), [place.id]);
+    // It may also be known only after a stop.
+    place.received.back(&place.id).unwrap();
+    finish(place.begin(offer()).unwrap()).unwrap();
+    assert_eq!(tree(&place.whole()), offered());
+}
+
+/// The message could not be written down after its files were in their place.
+#[test]
+fn a_message_goes_back_with_all_its_files_and_its_time() {
+    let place = place();
+    let mut taking = place.begin(offer()).unwrap();
+    put_all(&mut taking);
+    finish(taking).unwrap();
+    place.received.back(&place.id).unwrap();
+    assert!(!place.whole().exists());
+    assert_eq!(tree(&place.half()), offered());
+    assert_eq!(place.received.halves().unwrap()[0].until, Some(until()));
+    assert!(place.received.arrived().unwrap().is_empty());
+    // Again, or for one that never was there.
+    place.received.back(&place.id).unwrap();
+    place.received.back(&MessageId::random()).unwrap();
+    assert_eq!(halves(&place.received), [place.id]);
+    assert!(place.begin(offer()).unwrap().missing().next().is_none());
+}
+
+/// It was where sessions may write. So it is not believed.
+#[test]
+fn what_was_changed_before_it_went_back_is_taken_anew() {
+    let place = place();
+    let mut taking = place.begin(offer()).unwrap();
+    put_all(&mut taking);
+    finish(taking).unwrap();
+    fs::write(place.whole().join("a"), "x").unwrap();
+    // Something may lie in the way.
+    fs::create_dir_all(place.half().join("old")).unwrap();
+    place.received.back(&place.id).unwrap();
+    let mut taking = place.begin(offer()).unwrap();
+    assert_eq!(missing(&taking), ["a"]);
+    put_all(&mut taking);
+    finish(taking).unwrap();
+    assert_eq!(tree(&place.whole()), offered());
+}
+
+#[test]
+fn a_message_takes_no_place_where_something_is() {
+    for full in [true, false] {
+        let place = place();
+        let mut taking = place.begin(offer()).unwrap();
+        put_all(&mut taking);
+        let whole = taking.whole().unwrap();
+        fs::create_dir(place.whole()).unwrap();
+        if full {
+            fs::write(place.whole().join("a"), "mine").unwrap();
+        }
+        refused(whole.place(), Fault::Taken, None);
+        assert_eq!(tree(&place.whole()).len(), usize::from(full));
+        assert_eq!(tree(&place.half()), offered());
+    }
+}
+
+#[test]
+fn half_a_message_keeps_the_time_when_it_is_over() {
+    let place = place();
+    let before = SystemTime::now() - Duration::from_secs(2);
+    let mut taking = place.begin(offer()).unwrap();
+    taking.put(&name("b/c"), &b"b/c"[..]).unwrap();
+    drop(taking);
+    let half = || place.received.halves().unwrap().pop().unwrap();
+    assert_eq!((half().id, half().until), (place.id, Some(until())));
+    assert!(half().begun > before && half().begun < before + Duration::from_secs(60));
+    // The last word counts, and what is there stays.
+    let later = until() + Duration::from_secs(5);
+    let begin = |until| place.received.begin(&place.id, offer(), &LIMITS, 0, until);
+    assert_eq!(missing(&begin(later).unwrap()), ["a", "b/d/e"]);
+    assert_eq!(half().until, Some(later));
+    drop(begin(UNIX_EPOCH - Duration::from_secs(5)).unwrap());
+    assert_eq!(half().until, Some(UNIX_EPOCH));
+}
+
+/// Then it goes by when it was begun.
+#[test]
+fn a_time_that_cannot_be_read_is_none() {
+    let place = place();
+    drop(place.begin(offer()).unwrap());
+    let file = place.half().with_file_name("until");
+    let until = || place.received.halves().unwrap().pop().unwrap().until;
+    for text in [
+        "",
+        "soon",
+        "-5",
+        "99999999999999999999",
+        "18446744073709551615",
+    ] {
+        fs::write(&file, text).unwrap();
+        assert_eq!(until(), None, "{text}");
+    }
+    // Nobody waits at a pipe.
+    fs::remove_file(&file).unwrap();
+    assert_eq!(until(), None);
+    assert!(
+        Command::new("mkfifo")
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(until(), None);
+    // And it is mended by the next one who begins.
+    drop(place.begin(offer()).unwrap());
+    assert!(until().is_some());
+}
+
+/// Else it would show only when a whole message cannot be put in its place.
+#[test]
+fn both_folders_have_to_be_on_one_disk() {
+    use std::os::unix::fs::MetadataExt as _;
+    let one = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let disk = |place: &TempDir| fs::metadata(place.path()).unwrap().dev();
+    let opened = Received::open(&one.path().join("files"), &other.path().join("half"));
+    match disk(&one) == disk(&other) {
+        true => assert!(opened.is_ok()),
+        false => refused(opened, Fault::TwoDisks, None),
+    }
 }

@@ -34,6 +34,8 @@ pub enum Fault {
     Different,
     #[error("something else is in its place already")]
     Taken,
+    #[error("the folders for files that arrive are not on one disk")]
+    TwoDisks,
     #[error("there is no room for it now")]
     NoRoom,
     #[error("it cannot be written: {0}")]

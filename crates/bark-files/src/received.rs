@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write as _};
-use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bark_proto::MessageId;
 use rustix::fs::{AtFlags, Mode, OFlags, fchmod, fstatvfs, fsync, mkdirat, openat, unlinkat};
@@ -14,9 +15,14 @@ use crate::{Fault, FileName, Folder, Found, Limits, Refusal, Rules, check};
 /// How much is read and written at once, whatever size a file has.
 const PIECE: usize = 131_072;
 
+/// The files of a message that are not in their place yet, in its folder of `half`.
+const FILES: &str = "files";
+/// Beside them, when the message is over: seconds since 1970. Here it is not in the way of any name that is offered.
+const UNTIL: &str = "until";
+
 /// The folder for all files that arrive. Each message has a folder of its own in it, by its id, and that is
-/// there only when all of its files are whole. What is not whole yet lies in another folder, `half`: whoever may read
-/// what has arrived may not see it before.
+/// there only when all of its files are whole. Until then they lie in another folder, `half`: whoever may read
+/// what has arrived may not see them before.
 ///
 /// One node uses it at a time.
 pub struct Received {
@@ -24,21 +30,34 @@ pub struct Received {
     half: PathBuf,
 }
 
+/// A message that was begun, and is not settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Half {
+    pub id: MessageId,
+    /// When the message is over. None if that cannot be read.
+    pub until: Option<SystemTime>,
+    /// When somebody last began to take it, or went on.
+    pub begun: SystemTime,
+}
+
 impl Received {
     /// Makes both folders if they are not there. Only the user may look into them. They have to be on one disk.
     pub fn open(root: &Path, half: &Path) -> Result<Self, Refusal> {
         let made = |folder: &Path| {
             let made = make_private(folder).and_then(|()| folder.canonicalize());
+            let made = made.and_then(|real| Ok((real.metadata()?.dev(), real)));
             made.map_err(|error| unwritten(&error))
         };
-        Ok(Self {
-            root: made(root)?,
-            half: made(half)?,
-        })
+        let ((disk, root), (other, half)) = (made(root)?, made(half)?);
+        match disk == other {
+            true => Ok(Self { root, half }),
+            false => Err(Fault::TwoDisks.into()),
+        }
     }
 
     /// Begins to take the files of a message, or goes on after a stop. What lies there is read and checked again.
-    /// Nothing is made for an offer that is refused. `leave_free` is how many bytes the disk keeps.
+    /// Nothing is made for an offer that is refused. `leave_free` is how many bytes the disk keeps, and `until` is
+    /// when the message is over: `halves` tells it, and nothing is deleted here because of it.
     ///
     /// Files that are in their place already are only looked at. If they are not as they were offered, somebody
     /// worked with them: that is a refusal, and they stay.
@@ -48,32 +67,31 @@ impl Received {
         files: Vec<Found>,
         limits: &Limits,
         leave_free: u64,
+        until: SystemTime,
     ) -> Result<Taking, Refusal> {
         let offered = files.iter().map(|file| (file.name.as_str(), file.bytes));
         check(offered, limits)?;
-        let (whole, half) = (self.whole(id), self.half(id));
-        if is_there(&whole)? {
-            return match looked_at(&whole, &files) {
+        let (place, half) = (self.place(id), self.half(id));
+        if is_there(&place)? {
+            return match looked_at(&place, &files) {
                 Some(there) if there.iter().all(|there| *there) => Ok(Taking {
-                    root: self.root.clone(),
-                    half: self.half.clone(),
+                    half,
                     files,
                     there,
                     at: None,
-                    whole,
+                    place,
                 }),
                 _ => Err(Fault::Taken.into()),
             };
         }
-        let there = match is_there(&half)? {
-            true => looked_at(&half, &files),
-            false => None,
-        };
-        // Whatever else is in it would arrive too, so then it begins anew.
-        let there = match there {
+        if half.is_symlink() {
+            remove(&half)?;
+        }
+        // Whatever else is with the files would arrive too, so then it begins anew.
+        let there = match looked_at(&half.join(FILES), &files) {
             Some(there) => there,
             None => {
-                remove(&half)?;
+                remove(&half.join(FILES))?;
                 vec![false; files.len()]
             }
         };
@@ -85,7 +103,10 @@ impl Received {
         {
             return Err(Fault::NoRoom.into());
         }
-        let made = make_private(&half).and_then(|()| File::open(&half));
+        let made = make_private(&half)
+            .and_then(|()| write_until(&half, until))
+            .and_then(|()| make_private(&half.join(FILES)))
+            .and_then(|()| File::open(half.join(FILES)));
         let at = made.map_err(|error| unwritten(&error))?;
         for (file, _) in missing() {
             // One that is not whole, if it is there.
@@ -96,38 +117,58 @@ impl Received {
             }
         }
         Ok(Taking {
-            root: self.root.clone(),
-            half: self.half.clone(),
+            half,
             files,
             there,
             at: Some(at),
-            whole,
+            place,
         })
     }
 
-    /// The messages that were begun and are not whole.
-    pub fn halves(&self) -> Result<Vec<MessageId>, Refusal> {
-        let read = || {
-            let mut halves = Vec::new();
-            for entry in fs::read_dir(&self.half)? {
-                let name = entry?.file_name();
-                halves.extend(
-                    name.to_str()
-                        .and_then(|name| name.parse::<MessageId>().ok()),
-                );
-            }
-            Ok(halves)
+    /// The messages whose files are in their place.
+    pub fn arrived(&self) -> Result<Vec<MessageId>, Refusal> {
+        ids(&self.root).map_err(|error| unreadable(&error))
+    }
+
+    /// The messages that were begun and are not settled.
+    pub fn halves(&self) -> Result<Vec<Half>, Refusal> {
+        let half = |id| {
+            let folder = self.half(&id);
+            Ok(Half {
+                id,
+                until: read_until(&folder),
+                begun: folder.symlink_metadata()?.modified()?,
+            })
         };
-        read().map_err(|error: io::Error| Fault::Unreadable(error.kind()).into())
+        let halves = ids(&self.half).and_then(|ids| ids.into_iter().map(half).collect());
+        halves.map_err(|error| unreadable(&error))
+    }
+
+    /// Takes the files of a message out of their place again, for one that could not be kept. They are not lost: who
+    /// begins with it once more finds them. It is no fault if there are none.
+    pub fn back(&self, id: &MessageId) -> Result<(), Refusal> {
+        let (place, half) = (self.place(id), self.half(id));
+        if !is_there(&place)? {
+            return Ok(());
+        }
+        // What was in its place was whole once, so it is worth more.
+        remove(&half.join(FILES))?;
+        let moved = make_private(&half).and_then(|()| fs::rename(place, half.join(FILES)));
+        moved.map_err(|error| unwritten(&error))
+    }
+
+    /// The message is kept, and its files do not have to go back any more.
+    pub fn settled(&self, id: &MessageId) -> Result<(), Refusal> {
+        remove(&self.half(id))
     }
 
     /// Deletes the files of a message, whole or not. It is no fault if there are none.
     pub fn remove(&self, id: &MessageId) -> Result<(), Refusal> {
         remove(&self.half(id))?;
-        remove(&self.whole(id))
+        remove(&self.place(id))
     }
 
-    fn whole(&self, id: &MessageId) -> PathBuf {
+    fn place(&self, id: &MessageId) -> PathBuf {
         self.root.join(id.to_string())
     }
 
@@ -138,14 +179,13 @@ impl Received {
 
 /// The files of one message on their way in. What was put stays when this is dropped, for the next time.
 pub struct Taking {
-    root: PathBuf,
     half: PathBuf,
     files: Vec<Found>,
     /// For each file whether it is there and whole.
     there: Vec<bool>,
     /// The folder that they are put into. None when all of it is in its place already.
     at: Option<File>,
-    whole: PathBuf,
+    place: PathBuf,
 }
 
 impl Taking {
@@ -170,20 +210,24 @@ impl Taking {
         Ok(())
     }
 
-    /// Puts the whole message in its place, all at once, and gives its folder.
-    pub fn finish(self) -> Result<PathBuf, Refusal> {
+    /// When all files are there: makes them safe on the disk. This is the slow part, and they are not in their place
+    /// after it.
+    pub fn whole(self) -> Result<Whole, Refusal> {
         if let Some(file) = self.missing().next() {
             return Err(Refusal::new(Fault::Missing, file.name.as_str()));
         }
         if let Some(at) = &self.at {
-            self.kept(at).map_err(|error| unwritten(&error))?;
+            self.keep(at).map_err(|error| unwritten(&error))?;
         }
-        Ok(self.whole)
+        Ok(Whole {
+            from: self.at.map(|_| self.half.join(FILES)),
+            place: self.place,
+        })
     }
 
-    /// First all that is in the folder is safe on the disk, and only then it is in its place. All at the end and not
-    /// one after the other: a disk that is slow at this is so for each time, and not for how much it is.
-    fn kept(&self, at: &File) -> io::Result<()> {
+    /// All at the end and not one after the other: a disk that is slow at this is so for each time, and not for how
+    /// much it is.
+    fn keep(&self, at: &File) -> io::Result<()> {
         let names = || self.files.iter().map(|file| file.name.as_str());
         let open = |name| openat(at, name, OFlags::CLOEXEC, Mode::empty());
         for name in names() {
@@ -193,11 +237,68 @@ impl Taking {
             fsync(open(folder)?)?;
         }
         fsync(at)?;
-        let id = self.whole.file_name().unwrap_or_default();
-        fs::rename(self.half.join(id), &self.whole)?;
-        fsync(File::open(&self.root)?)?;
-        Ok(fsync(File::open(&self.half)?)?)
+        for folder in self.half.ancestors().take(2) {
+            fsync(File::open(folder)?)?;
+        }
+        Ok(())
     }
+}
+
+/// All files of a message, checked and safe on the disk. They have to be put in their place soon: nobody looks at them
+/// again before.
+#[must_use]
+pub struct Whole {
+    /// None when they are in their place already.
+    from: Option<PathBuf>,
+    place: PathBuf,
+}
+
+impl Whole {
+    /// Puts them there, all at once, and gives their folder. It is quick, and does not wait for the disk: after a loss
+    /// of power they may be back in `half`, and then somebody has to begin with the message once more.
+    pub fn place(self) -> Result<PathBuf, Refusal> {
+        if let Some(from) = self.from {
+            // An empty folder would be replaced.
+            if is_there(&self.place)? {
+                return Err(Fault::Taken.into());
+            }
+            fs::rename(from, &self.place).map_err(|error| unwritten(&error))?;
+        }
+        Ok(self.place)
+    }
+}
+
+/// What is called like a message in a folder. Anything else is not ours.
+fn ids(folder: &Path) -> io::Result<Vec<MessageId>> {
+    let mut ids = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let name = entry?.file_name();
+        ids.extend(
+            name.to_str()
+                .and_then(|name| name.parse::<MessageId>().ok()),
+        );
+    }
+    Ok(ids)
+}
+
+/// Beside first: the time that is there is right until the new one is.
+fn write_until(half: &Path, until: SystemTime) -> io::Result<()> {
+    let seconds = until.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let new = half.join("until.new");
+    fs::write(&new, seconds.as_secs().to_string())?;
+    fs::rename(new, half.join(UNTIL))
+}
+
+fn read_until(half: &Path) -> Option<SystemTime> {
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let flags = flags.bits().try_into().ok()?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(half.join(UNTIL));
+    let mut text = String::new();
+    file.ok()?.take(32).read_to_string(&mut text).ok()?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(text.parse().ok()?))
 }
 
 /// Which of these files are there and whole. None if there is anything else, or nothing at all.
@@ -326,7 +427,7 @@ fn is_there(path: &Path) -> Result<bool, Refusal> {
     match path.symlink_metadata() {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(Fault::Unreadable(error.kind()).into()),
+        Err(error) => Err(unreadable(&error)),
     }
 }
 
@@ -336,6 +437,10 @@ fn remove(folder: &Path) -> Result<(), Refusal> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(unwritten(&error)),
         _ => Ok(()),
     }
+}
+
+fn unreadable(error: &io::Error) -> Refusal {
+    Fault::Unreadable(error.kind()).into()
 }
 
 fn unwritten(error: &io::Error) -> Refusal {
