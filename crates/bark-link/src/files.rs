@@ -211,22 +211,25 @@ impl Giving {
         // Else this machine might never be heard, if the other one gets a no each time before it asks.
         self.turn.asked();
         if self.streams.say(&[&[NO, why]]).await.is_ok() {
-            let _ = self.streams.says.finish();
-            let _ = timeout(PATIENCE, self.streams.inner.closed()).await;
+            // The stream has no end: who knows it gives no more room back, and then it would look as if
+            // nothing moved.
+            let inner = &self.streams.inner;
+            let _ = patient(inner, inner.closed()).await;
         }
     }
 }
 
-/// Waits as long as something moves. `None` once nothing has for `PATIENCE`: `what` did not end, and
-/// nothing that was said before is still being sent. On a slow line that takes long, and the other side
-/// cannot answer what it has not got yet.
+/// Waits as long as something moves. `None` once nothing has for `PATIENCE`: `what` did not end, and the
+/// other side has not given room back, which it does when it has read an eighth of `FILES_ROOM`. On a slow
+/// line all that was said before takes long, and nobody can answer what has not arrived yet. What this side
+/// sends says nothing, since it sends again what nobody confirms.
 async fn patient<T>(connection: &endpoint::Connection, what: impl Future<Output = T>) -> Option<T> {
     tokio::pin!(what);
     loop {
-        let sent = connection.stats().frame_tx.stream;
+        let read = connection.stats().frame_rx.max_stream_data;
         match timeout(PATIENCE, &mut what).await {
             Ok(done) => return Some(done),
-            Err(_) if connection.stats().frame_tx.stream == sent => return None,
+            Err(_) if connection.stats().frame_rx.max_stream_data == read => return None,
             Err(_) => {}
         }
     }

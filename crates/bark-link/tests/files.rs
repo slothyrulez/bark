@@ -282,6 +282,35 @@ async fn a_slow_line_only_takes_longer() {
     two.talk().await;
 }
 
+/// It has to wait behind the piece.
+#[tokio::test]
+#[ignore = "it takes 80 seconds"]
+async fn a_no_behind_a_piece_arrives_on_a_slow_line() {
+    let (mut two, network) = Two::apart().await;
+    let (mut fetching, mut giving) = two.fetch().await;
+    network.set(Weather {
+        bytes_a_second: Some(14_000),
+        // The end of what is said may be there before the rest of it.
+        mixed: Duration::from_millis(300),
+        ..Weather::GOOD
+    });
+    fetching.ask(run(0, 0, 2)).await.unwrap();
+    let give = async {
+        giving.asked().await.unwrap();
+        giving.give(&vec![7; PIECE_MAX]).await.unwrap();
+        giving.no(No::Changed).await;
+    };
+    let begun = Instant::now();
+    let fetch = async {
+        let got = fetching.piece(PIECE_MAX).await;
+        assert!(got == Ok(Ok(vec![7; PIECE_MAX])), "the piece arrives");
+        assert_eq!(fetching.piece(PIECE_MAX).await, Ok(Err(No::Changed)));
+        drop(fetching);
+    };
+    tokio::join!(fetch, give);
+    assert!(begun.elapsed() > Duration::from_secs(65), "it was slow");
+}
+
 /// It does not even try.
 #[tokio::test]
 async fn without_a_link_nothing_is_fetched() {
@@ -486,22 +515,42 @@ struct Hostile {
 
 impl Hostile {
     async fn new() -> Self {
-        let own = LinkSecret::generate();
-        let secret = SecretKey::generate();
+        let (keeper, endpoint) = Self::strangers().await;
+        let at = endpoint.bound_sockets()[0];
+        Self::linked(keeper, endpoint, at).await
+    }
+
+    /// With a network between them that can be made worse.
+    async fn apart() -> (Self, Network) {
+        let (keeper, endpoint) = Self::strangers().await;
+        let network = Network::between(keeper.address(), endpoint.bound_sockets()[0]);
+        let at = network.to_other.at();
+        (Self::linked(keeper, endpoint, at).await, network)
+    }
+
+    async fn strangers() -> (Keeper, Endpoint) {
+        // It says all the time that it is there, and never gives up by itself.
+        let lives = endpoint::QuicTransportConfig::builder()
+            .max_idle_timeout(None)
+            .keep_alive_interval(Duration::from_secs(1))
+            .build();
         let endpoint = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
-            .secret_key(secret.clone())
+            .secret_key(SecretKey::generate())
+            .transport_config(lives)
             .alpns(vec![ALPN.to_vec(), FILES.to_vec()])
             .clear_ip_transports()
             .bind_addr("127.0.0.3:0")
             .unwrap();
         let endpoint = endpoint.bind().await.unwrap();
-        let peer = secret.public().to_string().parse().unwrap();
-        let at = endpoint.bound_sockets()[0];
-        let mut keeper = Keeper::open(&own, anywhere("127.0.0.2"), [(peer, at)])
-            .await
-            .unwrap();
-        let to = own.key().to_string().parse().unwrap();
+        let own = LinkSecret::generate();
+        let keeper = Keeper::open(&own, anywhere("127.0.0.2"), []).await;
+        (keeper.unwrap(), endpoint)
+    }
+
+    async fn linked(mut keeper: Keeper, endpoint: Endpoint, at: SocketAddr) -> Self {
+        keeper.pair(endpoint.id().to_string().parse().unwrap(), at);
+        let to = keeper.key().to_string().parse().unwrap();
         let to = EndpointAddr::new(to).with_ip_addr(keeper.address());
         let accept = async {
             let connection = endpoint.accept().await.unwrap().await.unwrap();
@@ -670,6 +719,21 @@ async fn one_that_says_not_yet_again_and_again_loses_the_connection() {
     let begun = Instant::now();
     assert_eq!(soon(fetching.piece(1)).await, Err(LinkError::OtherProtocol));
     assert!(begun.elapsed() < Duration::from_secs(1), "at once");
+}
+
+/// It lets this one in and says all the time that it is there, but nothing gets through to it.
+#[tokio::test]
+#[ignore = "it takes 30 seconds"]
+async fn one_that_takes_nothing_is_given_up() {
+    let (mut hostile, network) = Hostile::apart().await;
+    let (mut fetching, _connection, _its, _ask) = hostile.give().await;
+    network.to_other.set(Weather::SILENT);
+    fetching.ask(run(0, 0, 1)).await.unwrap();
+    let got = timeout(Duration::from_secs(75), fetching.piece(1)).await;
+    assert_eq!(
+        got.expect("it does not wait for ever"),
+        Err(LinkError::Silent)
+    );
 }
 
 /// Whatever it sends, no more is read than was asked for.
