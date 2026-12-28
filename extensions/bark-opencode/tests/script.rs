@@ -22,8 +22,10 @@ impl Drop for Group {
     }
 }
 
-/// For all of them together: they take ten seconds on an idle computer. Each wait in them has a limit of its own.
+/// For all of them together: they take ten seconds on an idle computer.
 const ALL: Duration = Duration::from_secs(100);
+/// For each file and each test, in milliseconds. It is over first, so that node says which one hangs.
+const EACH: &str = "--test-timeout=80000";
 
 #[test]
 fn the_tests_of_the_two_files_pass() {
@@ -39,7 +41,9 @@ fn the_tests_of_the_two_files_pass() {
         .collect();
     assert!(!files.is_empty());
     let mut node = Command::new("node");
-    node.args(["--test", "--test-reporter=tap"]).args(files);
+    // Without the last one it waits for whatever a test that hangs has left open.
+    node.args(["--test", "--test-reporter=tap", EACH, "--test-force-exit"]);
+    node.args(files);
     node.stdin(Stdio::null()).stdout(Stdio::piped());
     let node = node.stderr(Stdio::piped()).process_group(0).spawn();
     let node = node.unwrap();
