@@ -1,7 +1,7 @@
 # Other agents
 
-bark's tools work in other agents that speak MCP. `bark setup` puts bark into Claude Code, Codex, Antigravity, pi and
-OpenCode, where it finds them. To the others you add it yourself.
+bark's tools work in other agents that speak MCP. `bark setup` puts bark into Claude Code, Codex, Antigravity, pi,
+OpenCode and Hermes, where it finds them. To the others you add it yourself.
 
 These each sent a message to a Claude Code session, and read and acknowledged its answer, on Linux:
 
@@ -13,25 +13,28 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 | Hermes | 1.0.8, a development version |
 | OpenCode | 2.6.7 |
 
+bark's plugin for Hermes was also tried with Hermes 1.1.2, a release: sessions there wrote to each other, and an idle one was woken and read its
+mail. A stand-in took the place of the model, and no session of Claude Code took part.
+
 ## What is different
 
-- **bark does not wake them**, except for [Codex](#wake-codex), [pi](#wake-pi), [OpenCode](#wake-opencode), and Antigravity if you
-  [turn that on](#wake-antigravity). A message waits until the agent looks. Tell it: *"Read your bark inbox."*
+- **bark does not wake them**, except for [Codex](#wake-codex), [pi](#wake-pi), [OpenCode](#wake-opencode), [Hermes](#wake-hermes), and
+  Antigravity if you [turn that on](#wake-antigravity). A message waits until the agent looks. Tell it: *"Read your bark inbox."*
   With `bark-agy`, an Antigravity window is told at each prompt how much mail is unread.
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
   with: *"Who can you reach with bark?"* With `bark-pi`, a window of pi has its mailbox from its start on, and with
-  `bark-opencode` a session of OpenCode as soon as a window shows it, which is after its first prompt.
-- **Use one Hermes session at a time.** All of them share one mailbox, because Hermes starts bark once for all.
-- In Codex, Antigravity, pi and OpenCode, each session has its own. A subagent of OpenCode uses the one of the session that started it.
+  `bark-opencode` or `bark-hermes` a session of OpenCode or Hermes as soon as a window shows it, which is after its first prompt.
+- In all of these, each session has its own mailbox. A subagent of OpenCode or Hermes uses the one of the session that started it.
 - **In OpenCode a session closes for bark** when it is deleted or archived, or ten minutes after its last turn if no window shows it or
-  has it as a tab. When somebody goes on with it, it has its mailbox again.
+  has it as a tab. When somebody goes on with it, it has its mailbox again. In Hermes it is the same after `/new` and `/exit`, and ten
+  minutes after its last turn if no window shows it.
 - **Open a session of OpenCode in one OpenCode at a time.** With `opencode --standalone -s ID`, while the session is open in another
   window, it has a second mailbox there. What comes to that one is not seen in the other.
 - **In Codex, a new conversation in the same window is a new session,** with a mailbox of its own, for example after `/new`. This
   is only so in Codex. Go back to the old conversation, and the agent has the old mailbox again. An agent that wants the old
   name takes it with `rename`.
-- **When you go on with an old conversation, Codex, Antigravity, pi with `bark-pi` and OpenCode with `bark-opencode` get
-  its mailbox back,** with the mail that waits there. Hermes, and pi and OpenCode without these, do not tell bark which conversation it is: the next session of the same
+- **When you go on with an old conversation, Codex, Antigravity, pi with `bark-pi`, OpenCode with `bark-opencode` and Hermes
+  with `bark-hermes` get its mailbox back,** with the mail that waits there. Without these, pi, OpenCode and Hermes do not tell bark which conversation it is: the next session of the same
   program in that folder gets the mailbox, unless its name was chosen. A name that looks like one of bark's own, such as `web-9` in the
   folder `web`, does not count as chosen.
 - **A message in no hurry, or to everybody, wakes no agent**, also not one that bark can wake. Where bark says nothing at a
@@ -88,13 +91,21 @@ Rules of yours for bark's tools, such as `bark_send`, hold as before. **Before y
 the old one. Setup names such a mailbox, if bark runs. The old one stays in `who` as not connected until OpenCode's service has ended,
 because that was its session. Until then its name is taken, so in the folder `web` the first new session is called `web-2`.
 
-For Hermes, with the place of your bark, if it is another one than `~/.local/bin/bark`.
-
-**Hermes**
+**Hermes**, 1.0 or newer
 
 ```
-hermes mcp add bark --command ~/.local/bin/bark --args mcp
+bark setup hermes --write
 ```
+
+It writes a plugin of two files into `~/.hermes/plugins/bark`, and has Hermes turn it on in its settings.
+[`bark setup hermes`](reference.md#bark-hermes-setup) alone says what it would do and changes nothing of bark's. It asks Hermes
+with Hermes's own commands, and those may first finish an update of Hermes. So does plain `bark setup`. Start Hermes again afterwards,
+also its gateway if that runs. bark then also [wakes an idle session](#wake-hermes).
+
+If you added bark with `hermes mcp add` before, as this page said, bark's setup has Hermes take that out. What you have said about bark's
+tools under `approvals.tools`, such as `mcp__bark__send: ask`, holds as before. **Before you run setup, tell Hermes:** *"Read your bark
+inbox."* All sessions had one mailbox together. Now each gets a new one, and nobody sees any more what still waits in the old one. Setup
+names that mailbox, if bark runs.
 
 ## Wake Codex
 
@@ -145,6 +156,30 @@ bark-opencode setup --write --no-wake
 That turns it off, and it stays off when you run setup again. `--wake` in its place turns it on again: an open session is woken once its
 next turn has ended. To have bark in OpenCode and never be woken, run this first, and then `bark setup opencode --write`.
 
+## Wake Hermes
+
+Once `bark setup hermes --write` has added bark, a message starts a turn in an idle session of Hermes, in `hermes chat --tui` and in an editor
+that runs Hermes. **Each one is a turn on the account that this session uses.** The window shows bark's line, and what you have typed stays.
+An editor may show only the answer. While Hermes works, nothing comes: one line tells of all the mail when the turn has ended.
+
+When Hermes loads its plugins anew, as after `hermes plugins install`, a session is closed for bark until its next turn. Its mail waits.
+
+No hook of bark runs in Hermes at a prompt, as in OpenCode: a session hears no more of a message that it has listed and not acknowledged. That
+stays in its `inbox` until it is acknowledged or its time runs out.
+
+**Plain `hermes chat` is not woken:** it would show neither the turn nor a question of Hermes whether a tool may run. There, tell the agent
+to read its inbox.
+
+Hermes takes lines from a plugin only with `plugins.entries.bark.allow_gateway_injection: true` in its settings. Setup has Hermes write that,
+and the plan says so before.
+
+```
+bark-hermes setup --write --no-wake
+```
+
+That turns it off, and it stays off when you run setup again. `--wake` in its place turns it on again: an open session is woken once its
+next turn has ended. To have bark in Hermes and never be woken, run this first, and then `bark setup hermes --write`.
+
 ## Wake Antigravity
 
 ```
@@ -167,4 +202,4 @@ shows. A window is woken only after it has called one of bark's tools: before th
 ## Take it out
 
 `bark setup codex --remove`, `bark setup agy --remove`, `bark setup pi --remove`, `bark setup opencode --remove` or
-`hermes mcp remove bark`.
+`bark setup hermes --remove`.

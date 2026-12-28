@@ -1308,6 +1308,53 @@ fn what_the_extension_for_opencode_says_is_shown_in_full() {
     holds(&report, "\nFile for the windows: missing\n");
 }
 
+/// The same for Hermes.
+#[test]
+fn what_the_extension_for_hermes_says_is_shown_in_full() {
+    let user = User::with(&["hermes"]);
+    let report = user.report();
+    has(&report, "bark-hermes, agent program: not found");
+    assert!(!report.contains("== bark-hermes"), "{report}");
+
+    let hermes = "#!/bin/sh\necho 'Hermes Agent v1.0.8+2146.g73cd2be (2026.9.24) · stable'\n";
+    process::write_program(&user.path("bin/hermes"), hermes);
+    let folder = user.path("zebra-home/.hermes/plugins/bark");
+    let stands = |code: &str, about: &str| {
+        let report = user.report();
+        has(&report, "bark-hermes, agent program: 1.0.8");
+        let expected = format!(
+            "== bark-hermes\n\nFile of the plugin: {code}\nFile about the plugin: {about}\nSettings: not looked at\nWaking: \
+            off\n\n== "
+        );
+        holds(&report, &expected);
+    };
+    stands("missing", "missing");
+    fs::create_dir_all(&folder).unwrap();
+    let bark = user.bark();
+    let link = user.path("zebra-home/bark");
+    std::os::unix::fs::symlink(&bark, &link).unwrap();
+    let about = include_str!("../../../extensions/bark-hermes/src/plugin/plugin.yaml");
+    for (bark, starts) in [
+        (bark.to_str().unwrap(), "starts this bark"),
+        (link.to_str().unwrap(), "starts this bark, by another path"),
+        ("/home/zebra/bark", "starts another bark than this one"),
+    ] {
+        let code = include_str!("../../../extensions/bark-hermes/src/plugin/__init__.py");
+        fs::write(
+            folder.join("__init__.py"),
+            code.replace("/the/path/of/bark", bark),
+        )
+        .unwrap();
+        fs::write(folder.join("plugin.yaml"), about).unwrap();
+        stands(starts, "is there");
+    }
+    fs::write(folder.join("plugin.yaml"), "zebra").unwrap();
+    stands(
+        "starts another bark than this one",
+        "another file has the name",
+    );
+}
+
 /// On a Mac, bark is started through a link, and its extensions lie next to the real file. bark is named by the
 /// link there, and on Linux by the real file: so only a Mac shows whether it looks in both places.
 #[test]

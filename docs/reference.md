@@ -149,9 +149,9 @@ server, in Antigravity one server and one hook, in pi one file. It changes nothi
   it is, and leaves a program alone that only has such a name. A name that no part has gets the list of the programs with
   such a name that lie next to bark
 
-Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity, pi, OpenCode. bark asks
+Without a name it is every agent program that bark knows, has a part for and finds: Claude Code, Codex, Antigravity, pi, OpenCode, Hermes. bark asks
 each part what it would do, and gives it ten seconds and 16 KiB for the answer. Where bark is in already, that is one line,
-and one more for Codex, pi and OpenCode: whether bark wakes their sessions. For each other one it shows the plan of its part, under the name of
+and one more for Codex, pi, OpenCode and Hermes: whether bark wakes their sessions. For each other one it shows the plan of its part, under the name of
 the agent program if there is more than one. An agent program that is not on this computer is not spoken of, unless none is:
 then setup says which ones it knows, and ends with 1.
 
@@ -848,6 +848,128 @@ Wakes nothing: bark's plugin in OpenCode does. bark asks with `bark-opencode wak
 `--bark PATH` naming itself; you do not need it. It ends with 3 when waking is off, or in a session that no window shows, and with 1
 otherwise. `bark-opencode --version` says which one this is.
 
+### `bark-hermes setup`
+
+The part for Hermes is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup hermes` starts it alone,
+with `--write` or `--remove`. It shows what bark needs in Hermes: a plugin of two files, `__init__.py` and `plugin.yaml`, in `plugins/bark` in
+Hermes's folder, and what its settings have to say for that. It changes nothing without an option.
+
+- `bark-hermes setup --write` writes the files, and has Hermes change its settings. bark then also wakes an idle session in
+  `hermes chat --tui` or in an editor, each time with a turn on your account, unless you have turned that off
+- `bark-hermes setup --write --no-wake` turns waking off, for every session of the Hermes that is kept there. It does nothing else, and
+  needs neither Hermes nor bark. It stays off when setup runs again, also after a `--remove`
+- `bark-hermes setup --write --wake` turns it on again
+- `bark-hermes setup --remove` takes the files out again, and a server `bark` in Hermes's settings, if that is one of a bark
+- `bark-hermes setup --files` shows the two files whole, as `--write` writes them, and changes nothing
+- `--bark PATH` names the bark that Hermes shall start, with its full path, if it is not the one next to `bark-hermes`.
+  `--remove` needs no bark
+
+```
+$ bark-hermes setup
+bark needs a plugin in Hermes. Nothing has changed yet.
+
+It is two files in /home/you/.hermes/plugins/bark:
+
+- `__init__.py` gives each session the tools of bark, and starts a turn when mail comes
+- `plugin.yaml` tells Hermes what that is
+
+`bark-hermes setup --files` shows them whole.
+
+Hermes then changes its settings with commands of its own, in /home/you/.hermes/config.yaml:
+
+- `hermes config set plugins.entries.bark.allow_gateway_injection true` lets bark's plugin give Hermes a line, which starts a turn
+- `hermes plugins enable bark` has Hermes load the plugin
+
+bark will then wake an idle session of Hermes when mail comes for it. Each time is a turn on your account. `bark-hermes setup --write --no-wake` turns that off, now or later, in /home/you/.hermes/bark.toml.
+```
+
+**bark itself never writes the settings of Hermes.** Hermes's own commands do, and they keep your comments and all else. Afterwards setup
+looks whether Hermes did what it was asked. **Each of these commands, also those that only look, may first finish an update of Hermes** that is
+under way, over the network. So may setup without an option.
+If that takes longer than bark waits for a plan, ask `bark setup hermes` alone: it has no such limit.
+
+**A server `bark` in the settings goes when the plugin comes.** Earlier versions of these pages told you to add one. With it, each session
+would see two barks. Setup asks Hermes to take it out with `hermes mcp remove bark`, after the plugin is in. What `approvals.tools` says about
+bark's tools holds for the plugin too: they have the same names. All sessions had one mailbox with that server, and none of them gets it
+with the plugin. If mail still waits there, the plan names the mailbox, so that you can have it read first. After `--write` a Hermes that
+still runs may read it until you start it again. Setup asks the node what waits, if one runs. In these cases it changes nothing, says why and ends with 1:
+
+- The server `bark` is not bark's: its program has another name than `bark`, or gets something else than `mcp`. Give it another name there.
+  `--remove` leaves it alone, names it and ends with 0
+- It is a bark's, but has something that would be lost, such as `env`, `trust` or `tools`. Say under `approvals.tools` what you want asked or
+  denied. Then `bark setup hermes --remove` takes the entry out, and names what it had
+- Hermes cannot read its settings, or keeps them in another place than `config.yaml` in its folder
+- There is an `__init__.py` or `plugin.yaml` that bark did not write. bark knows its own by the whole text, so one that you have changed is
+  yours, and `--remove` leaves it alone too. Files of bark for a bark in another place are replaced, and setup says so
+- One of the two is a link, and what it leads to would have to change. `--remove` takes the link away and leaves the other file
+- Hermes is older than 1.0
+
+If you turned bark off in Hermes, it stays off: setup says so and ends with 3. That is `bark` among `plugins.disabled`, or a server `bark` with
+`enabled: false`. If you have set `plugins.entries.bark.allow_gateway_injection` to `false`, bark wakes nobody, and only `--wake` changes that.
+
+Whether bark wakes a session is in `bark.toml` in Hermes's folder. Hermes does not read that file. The rules are those for
+[Codex](#bark-codex-setup): bark wakes only with a plain file, not a link, in which `wake` is the only key and is `true`, and without
+the file it wakes nobody. `--write` alone writes it only where there is none. Waking comes last: when it cannot be turned on, setup
+says that bark is in Hermes, and ends with 1. `--remove` turns waking off first, and leaves a file that says no, for when bark comes back.
+
+It goes to the folder that `HERMES_HOME` names, or to `~/.hermes`. If you have chosen a profile with `hermes profile use`, it goes to the
+folder of that one. Each profile has its own plugin and its own switch. A profile that you name only for one command, as with
+`hermes -p work`, is not the chosen one: name its folder with `HERMES_HOME=~/.hermes/profiles/work bark setup hermes --write`.
+
+Without a `hermes`, `setup` ends with 4, and with `--write` it ends with 1. `--remove` takes out the files all the same, and says if the
+settings still name bark. The numbers mean the same as for [`bark-codex setup`](#bark-codex-setup). It takes the first `hermes` in a part
+of the `PATH` that is a full path, never one that lies in the folder where you stand. `bark-hermes --version` says which one this is.
+
+### `bark-hermes state`
+
+Says which Hermes is installed, how bark's two files stand in it, and whether waking is turned on. `bark report` asks for it, with
+`--bark PATH` naming itself; you do not need it. It does not look into the settings of Hermes: that could start an update. Without Hermes it says
+`agent: not found` and nothing more. `bark-hermes --version` says which one this is.
+
+```
+$ bark-hermes state
+agent: 1.1.2
+File of the plugin: starts this bark
+File about the plugin: is there
+Settings: not looked at
+Waking: on
+```
+
+### `bark-hermes tools`
+
+Prints which tools bark has, with its instructions, as one line of JSON. bark's plugin in Hermes asks for it, with `--bark PATH`; you do
+not need it. It takes no mailbox. `bark-hermes --version` says which one this is.
+
+### `bark-hermes session`
+
+Is one session of Hermes for bark: it has the mailbox, passes on the calls of the tools, and waits for mail. bark's plugin in Hermes
+starts one for each session, with `--bark PATH` naming the bark that it starts, and speaks with it in [lines](extensions.md); you do not
+need it. It ends when its input closes. `bark-hermes --version` says which one this is.
+
+A session gets another one only when its last one has ended, for example after Hermes has loaded the plugin again. If that takes longer than
+30 seconds, the plugin ends the last one. A call takes two minutes at most, and less if you stop it. If bark has not got it by then, it is
+taken back, and the answer says that nothing was done. If bark has got it, bark is told to cancel it, and the answer says that it is not
+certain whether it was done.
+
+### `bark-hermes wait`
+
+Waits for mail for one idle session of Hermes. `bark-hermes session` starts it; you do not need it. It ends with 3 when waking is turned
+off.
+
+- `--session PID` is the process of `bark-hermes session`, which must have started it
+- `--conversation ID` is the id of the session in Hermes
+- `--gave-up` is for after three lines in a row of which nobody knows whether the session has them. It waits for no mail, and tells the
+  node that nothing wakes the session any more, until that has had a turn that bark did not start
+- `--bark PATH` names the bark that it starts as the node, if none runs
+
+When there is mail it prints one line, and the mail counts as told once it reads `taken`, as with [`bark-pi wait`](#bark-pi-wait).
+`bark-hermes --version` says which one this is.
+
+### `bark-hermes wake`
+
+Wakes nothing: bark's plugin in Hermes does. bark asks with `bark-hermes wake --ask` whether waking is turned off, with `--bark PATH`
+naming itself; you do not need it. It ends with 3 when waking is off, or in a session that is never woken, and with 1 otherwise.
+`bark-hermes --version` says which one this is.
 
 ## Tools
 
