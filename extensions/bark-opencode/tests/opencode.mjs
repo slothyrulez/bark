@@ -55,7 +55,8 @@ if (args[2] === "tools") {
     if (got.tool === "inbox" && got.input.ends) process.exit(1);
     if (got.tool === "inbox" && got.input.size) say({ answer: got.call, text: "x".repeat(got.input.size) });
     if (got.tool === "ack") say({ answer: got.call, text: "no such message", failed: true });
-    if (got.tool === "rename") process.exit(1);
+    if (got.tool === "rename" && !got.input.name) process.exit(1);
+    if (got.tool === "rename") say({ answer: got.call, text: "you are?", failed: got.input.name === "taken" });
   }).on("close", () => {
     clearInterval(timer);
     const ends = () => (has("stays") ? setTimeout(ends, 5) : log({ end: true }));

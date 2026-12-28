@@ -244,7 +244,12 @@ export default {
       its.used = Date.now();
       return new Promise((done, failed) => {
         const number = ++its.last;
-        its.calls.set(number, { done: ({ text }) => done({ content: text }), failed });
+        const answered = ({ text }) => {
+          // A name that was kept is not its name any more. Nor is one that is still on its way, which goes to the old list.
+          if (tool === "rename") its.unsaid = [];
+          done({ content: text });
+        };
+        its.calls.set(number, { done: answered, failed });
         if (!its.child) start(its, open().some(({ on }) => roots.get(on)?.id === its.id));
         write(its, { call: number, tool, input });
         signal?.addEventListener("abort", () => {
@@ -272,16 +277,17 @@ export default {
     const saysUnread = async (id, prompt) => {
       const its = sessions.get(id);
       if (!its || !(await mayRead(its).catch(() => true)) || !its.child || prompt.isGone) return;
+      const { unsaid } = its;
       const { text, once } = await new Promise((done, failed) => {
         const number = ++its.last;
         its.calls.set(number, { done, failed });
         write(its, { prompt: number });
       });
-      const keep = (lines) => its.unsaid.push(...lines.filter(isText));
+      const keep = (lines) => unsaid.push(...lines.filter(isText));
       // Too late: a session at work would make a request to its model only for that line.
       if (prompt.isGone) return void keep([once]);
       // Taken out before OpenCode has them: it may be slow, and another prompt may come meanwhile.
-      const kept = its.unsaid.splice(0);
+      const kept = unsaid.splice(0);
       const lines = [...kept, text].filter(isText);
       if (!lines.length) return;
       try {

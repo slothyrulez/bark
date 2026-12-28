@@ -172,6 +172,38 @@ test("a new name that comes too late for the prompt stands before the next one, 
   deepEqual(opencode.told.slice(2), [SAID, TYPED]);
 }, { ...OPEN, PROMPT: 150 }));
 
+test("a new name that was kept is not said after the agent has taken another one", within(async (opencode) => {
+  const web = await isLate(opencode);
+  opencode.noUnread();
+  await web.call("rename", "ses_a", { name: "api" });
+  await web.prompts("ses_a", "go on");
+  deepEqual(opencode.told, [TYPED]);
+}, { ...OPEN, PROMPT: 150 }));
+
+test("a new name that was kept is said when the agent did not get another one", within(async (opencode) => {
+  const web = await isLate(opencode);
+  opencode.noUnread();
+  await rejects(web.call("rename", "ses_a", { name: "taken" }));
+  await web.prompts("ses_a", "go on");
+  deepEqual(opencode.told, [{ ...SAID, text: NAMED }, TYPED]);
+}, { ...OPEN, PROMPT: 150 }));
+
+// While the node hangs both may be under way, and either answer can come first.
+test("a new name that comes only after the agent has taken another one is not kept", within(async (opencode) => {
+  const web = await shown(opencode);
+  opencode.once(`${NAMED}. bark: 3 unread`, NAMED);
+  opencode.is("slow");
+  await web.prompts("ses_a", "go on");
+  await web.call("rename", "ses_a", { name: "api" });
+  equal(opencode.lines().filter((it) => it.answered).length, 0);
+  await until("the answer", () => opencode.lines().some((it) => it.answered));
+  await pause(60);
+  opencode.isNot("slow");
+  opencode.noUnread();
+  await web.prompts("ses_a", "go on");
+  deepEqual(opencode.told, [TYPED, TYPED]);
+}, { ...OPEN, PROMPT: 150 }));
+
 test("a new name that comes too late is said also when bark has nothing else to say", within(async (opencode) => {
   const web = await isLate(opencode);
   opencode.noUnread();
