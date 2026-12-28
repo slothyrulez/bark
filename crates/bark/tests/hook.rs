@@ -675,6 +675,7 @@ fn a_session_hears_its_new_name_also_if_the_node_starts_again_before_that() {
 fn titled(place: &Place, what: &str, title: &str) -> Child {
     let input = json!({"session_id": "1", "session_title": title, "prompt": "SECRET"});
     let mut command = hook(place, what);
+    let command = command.env("CLAUDE_CODE_SESSION_ID", "1");
     let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(input.to_string().as_bytes()).unwrap();
@@ -744,6 +745,27 @@ fn its_file(title: &str) -> Value {
         "pid": std::process::id(), "sessionId": "1", "cwd": "/src/web", "kind": "interactive",
         "name": title, "nameSource": "user", "nameSince": 1_798_459_784_261_u64, "status": "idle",
     })
+}
+
+/// Nobody could tell then which conversation has that title.
+#[test]
+fn a_hook_that_gets_no_conversation_leaves_the_title_to_the_next_prompt() {
+    let place = Place::new();
+    let mut api = Other::new(&place);
+    let mut web = Server::ready(&place, "/src/web");
+    let mut waits = hook(&place, "wait");
+    let mut waits = waits.stdin(Stdio::piped()).spawn().unwrap();
+    let mut stdin = waits.stdin.take().unwrap();
+    writeln!(stdin, "{}", json!({"session_title": "front"})).unwrap();
+    drop(stdin);
+    api.until_web_listens();
+    // More than it takes with a conversation.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(web.name(), "web");
+    assert!(prompt(&place, "front").contains("you are front now"));
+    let to = json!({"to": "front", "text": "SECRET"});
+    api.0.works("send", to);
+    assert_eq!(end(waits).0, Some(2));
 }
 
 /// Writes that file, in one step.

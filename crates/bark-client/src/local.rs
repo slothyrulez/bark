@@ -161,6 +161,9 @@ pub enum Request {
     /// changed, and `Failed` as long as the session has no mailbox. A node that does not know this refuses it.
     Called {
         session: i32,
+        /// The title is that of this conversation, and the session may have the mailbox of another one until `Wait` says
+        /// this one. Until then the answer is `Failed` too.
+        conversation: String,
         title: String,
     },
     /// Whether the mailbox that it entered is one that its session had before, maybe with another name.

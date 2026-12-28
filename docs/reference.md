@@ -379,6 +379,10 @@ session, `sessions/<process>.json` in `~/.claude` or `CLAUDE_CONFIG_DIR`. Claude
 different one day, a session that you rename gets its name at the next prompt. A title that Claude Code made up itself is
 never used.
 
+The agent hears its new name at the next prompt. If you name the session again before that, the name in between is free at once,
+for the session that you meant for example, unless a message was sent to it or from it. Any other old name works for 7 more days.
+A title is only for the mailbox of the conversation that has it: after a `/resume` bark waits until the session is in that one.
+
 ```
 bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
 ```

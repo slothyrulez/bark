@@ -156,6 +156,7 @@ fn requests() -> Vec<Request> {
         },
         Request::Called {
             session: 42,
+            conversation: "c1".into(),
             title: "Web".into(),
         },
         Request::IsBack,

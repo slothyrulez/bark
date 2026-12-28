@@ -98,6 +98,7 @@ const ITSELF: &str = "that machine has the signing key of this one, so they cann
 
 const NOT_ITS_SESSION: &str = "the session that it names did not start it";
 const NO_SESSION_OF_ITS_OWN: &str = "no session of this process has a mailbox";
+const OTHER_CONVERSATION: &str = "the session is not known to be in that conversation";
 const SEVERAL_MAILBOXES: &str = "the sessions of this process have more than one mailbox";
 
 #[derive(Debug, thiserror::Error)]
@@ -1247,13 +1248,22 @@ impl Node {
             };
             return Ok(Reply::Titled(self.titled(&own, &title, true).await?));
         }
-        if let Request::Called { session, title } = request {
+        if let Request::Called {
+            session,
+            conversation,
+            title,
+        } = request
+        {
             let Some(process) = self.hooked_by(&peer, session) else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            let Some(own) = self.mailbox(process).cloned() else {
+            let Some(its) = self.newest_session(process) else {
                 return Ok(Reply::Failed(NO_SESSION_OF_ITS_OWN.into()));
             };
+            if its.conversation != Some(conversation) {
+                return Ok(Reply::Failed(OTHER_CONVERSATION.into()));
+            }
+            let own = its.mailbox.clone();
             self.titled(&own, &title, false).await?;
             return Ok(Reply::Noted);
         }

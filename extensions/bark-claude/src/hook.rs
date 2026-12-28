@@ -37,9 +37,16 @@ pub async fn wait(program: &Path) -> Result<ExitCode, Box<dyn std::error::Error>
     let session = session()?;
     let conversation = conversation();
     let news = wait_for_news(&folders, program, PATIENCE, session, conversation.clone());
+    let titles = async {
+        match &conversation {
+            Some(its) => title::passes_on(&folders, session, its).await,
+            // The node could not tell whose title it is. The hook before a prompt passes it on.
+            None => std::future::pending().await,
+        }
+    };
     let waited = tokio::select! {
         waited = news => waited,
-        never = title::passes_on(&folders, session, conversation) => match never {},
+        never = titles => match never {},
     };
     match waited {
         Waited::Told(told) => {

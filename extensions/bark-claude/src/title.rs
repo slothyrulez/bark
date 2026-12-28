@@ -40,11 +40,7 @@ pub async fn input() -> Option<Input> {
 
 /// Passes on what the session is called, for as long as its hook waits: others can write to it by that name before anybody
 /// has prompted it. The hook that runs before a prompt does the same, and can say so to the session.
-pub async fn passes_on(
-    folders: &Folders,
-    session: i32,
-    conversation: Option<String>,
-) -> Infallible {
+pub async fn passes_on(folders: &Folders, session: i32, conversation: &str) -> Infallible {
     let file = claude_folder().map(|it| it.join(format!("sessions/{session}.json")));
     // With `--name`, or because somebody goes on with a session that has a title: Claude Code says so to the first hook. At a
     // prompt it is the title that the other hook passes on too, and whichever comes first, that one says it.
@@ -53,11 +49,11 @@ pub async fn passes_on(
     let mut again = SOON;
     loop {
         let is_open = match &title {
-            Some(now) if title != taken => !is_taken(folders, session, now).await,
+            Some(now) if title != taken => !is_taken(folders, session, conversation, now).await,
             _ => false,
         };
         if is_open {
-            // Its server may not have its mailbox yet, or the node is not there or an older one.
+            // Its server may not have its mailbox yet, or that of another conversation, or the node is not there or an older one.
             sleep(again).await;
             again = (again * 2).min(Duration::from_secs(30));
         } else {
@@ -66,7 +62,7 @@ pub async fn passes_on(
             sleep(LOOKS).await;
         }
         let now = file.as_deref();
-        let now = now.and_then(|file| named(file, session, conversation.as_deref()));
+        let now = now.and_then(|file| named(file, session, conversation));
         title = now.or(title);
     }
 }
@@ -74,7 +70,7 @@ pub async fn passes_on(
 /// The title in the file that Claude Code keeps of each session that runs. After a `/rename` nothing else says it before the
 /// next prompt. The file is described nowhere, so whatever does not look as expected means that nothing is known. bark reads
 /// these files too, in `background.rs`, for a session that moves to the background.
-fn named(file: &Path, session: i32, conversation: Option<&str>) -> Option<String> {
+fn named(file: &Path, session: i32, conversation: &str) -> Option<String> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Session {
@@ -86,16 +82,17 @@ fn named(file: &Path, session: i32, conversation: Option<&str>) -> Option<String
     let text = read_file(file, LONGEST).ok()??;
     let its: Session = serde_json::from_slice(&text).ok()?;
     // The file of a process from before may still be there, or of the conversation from before a `/clear`.
-    let is_its = its.pid == session && Some(its.session_id.as_str()) == conversation;
+    let is_its = its.pid == session && its.session_id == conversation;
     // Not one that Claude Code made up, `auto` or `derived`: the hook before a prompt does not get those either.
     let is_chosen = ["user", "peer"].contains(&its.name_source.as_str());
     (is_its && is_chosen).then_some(its.name)
 }
 
 /// Whether the node has it now. It starts none: the hook does that, which waits for mail.
-async fn is_taken(folders: &Folders, session: i32, title: &str) -> bool {
+async fn is_taken(folders: &Folders, session: i32, conversation: &str, title: &str) -> bool {
     let called = Request::Called {
         session,
+        conversation: conversation.into(),
         title: title.into(),
     };
     let asked = async { Client::connect(folders).await?.ask(&called).await };
