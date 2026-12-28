@@ -2953,6 +2953,54 @@ fn answers_one_that_ends(node: &Running, request: &Request) -> Reply {
     serde_json::from_str(answer.unwrap_or_else(|| panic!("{output}"))).unwrap()
 }
 
+#[test]
+#[ignore = "a program for the test below"]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the other process has to outlive this one"
+)]
+fn program_that_has_ended_when_the_node_hears_of_it() {
+    let of_test = |name| std::env::var(name).expect("only the test below starts this");
+    let stream = std::os::unix::net::UnixStream::connect(of_test(SOCKET)).unwrap();
+    let asks = r#"while kill -0 "$1"; do sleep 0.01; done; echo "$2"; read -r answer; echo "$answer" > "$3"; cat"#;
+    let mut other = Command::new("sh");
+    other
+        .args(["-c", asks, "sh", &std::process::id().to_string()])
+        .args([of_test(REQUEST), of_test(ANSWER)]);
+    other.stdin(Stdio::from(OwnedFd::from(stream.try_clone().unwrap())));
+    let other = other.stdout(Stdio::from(OwnedFd::from(stream)));
+    other.stderr(Stdio::null()).spawn().unwrap();
+}
+
+const ANSWER: &str = "BARK_TEST_ANSWER";
+
+/// The node was busy or stopped meanwhile. A mailbox would be in use until this connection ends, and the next session of the
+/// conversation would get another one.
+#[tokio::test]
+async fn a_program_that_has_ended_before_the_node_hears_of_it_gets_no_mailbox() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let answer = root.path().join("answer");
+    let request = enter_for("/src/web", None, "1", false);
+    let mut program = this_program("program_that_has_ended_when_the_node_hears_of_it");
+    program
+        .env(SOCKET, node.folders.socket())
+        .env(REQUEST, serde_json::to_string(&request).unwrap())
+        .env(ANSWER, &answer);
+    assert!(program.output().unwrap().status.success());
+    let said = poll_for("the answer", || {
+        let said = std::fs::read_to_string(&answer).ok()?;
+        said.ends_with('\n').then_some(said)
+    });
+    let said: Reply = serde_json::from_str(&said).unwrap();
+    assert_eq!(
+        said,
+        Reply::Failed("the program that asks has ended".into())
+    );
+    let mut next = node.client().await;
+    assert_eq!(resume(&mut next, "/src/web", "1").await.as_str(), "web");
+}
+
 /// The window of a server that has ended.
 #[derive(Clone, Copy, PartialEq)]
 enum Window {

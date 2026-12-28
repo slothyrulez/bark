@@ -185,7 +185,7 @@ fn a_process_has_ended_when_it_is_gone_or_another_one_has_its_number() {
     assert!(earlier.has_ended());
     let mut child = Command::new("sleep").arg("60").spawn().unwrap();
     let its = process(child.id());
-    assert!(!its.has_ended());
+    assert!(!its.has_ended() && !Process::is_gone(its.pid));
     child.kill().unwrap();
     // Nobody has asked yet how it ended.
     let since = std::time::Instant::now();
@@ -193,6 +193,15 @@ fn a_process_has_ended_when_it_is_gone_or_another_one_has_its_number() {
         assert!(since.elapsed().as_secs() < 10, "it is still there");
         std::thread::yield_now();
     }
+    assert!(Process::is_gone(its.pid));
     child.wait().unwrap();
-    assert!(its.has_ended());
+    assert!(its.has_ended() && Process::is_gone(its.pid));
+}
+
+/// The system says 0 for one that it cannot name here, as from another container.
+#[test]
+fn of_what_is_no_process_nobody_knows_whether_it_is_gone() {
+    for pid in [0, -1, i32::MIN] {
+        assert!(!Process::is_gone(pid), "{pid}");
+    }
 }

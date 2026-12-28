@@ -96,6 +96,7 @@ const SILENT: Duration = Duration::from_secs(60);
 
 const ITSELF: &str = "that machine has the signing key of this one, so they cannot be told apart";
 
+const HAS_ENDED: &str = "the program that asks has ended";
 const NOT_ITS_SESSION: &str = "the session that it names did not start it";
 const NO_SESSION_OF_ITS_OWN: &str = "no session of this process has a mailbox";
 const SEVERAL_MAILBOXES: &str = "the sessions of this process have more than one mailbox";
@@ -1401,6 +1402,11 @@ impl Node {
             let conversation = conversation.filter(|it| is_conversation(it));
             let mut above = peer.pid.into_iter().flat_map(Process::upwards);
             let server = above.next();
+            // It asked while the node was busy or stopped. The mailbox would be in use until its connection ends, and that
+            // comes after the next session of its conversation.
+            if server.is_none() && peer.pid.is_some_and(Process::is_gone) {
+                return Ok(Reply::Failed(HAS_ENDED.into()));
+            }
             let process = match shares_parent {
                 true => server,
                 false => above.next(),

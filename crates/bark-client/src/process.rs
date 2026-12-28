@@ -87,30 +87,14 @@ impl Process {
 
     /// Whether the system says that it has ended. Not the contrary of `runs`: when the node cannot look, nobody
     /// knows, and that is `false`. Only for processes of the own user: `/proc` may hide those of others.
-    #[cfg(target_os = "linux")]
     pub fn has_ended(self) -> bool {
-        use rustix::io::Errno;
-        let its = std::fs::read_to_string(format!("/proc/{}/stat", self.pid));
-        match its {
-            Ok(stat) => read(self.pid, &stat).is_none_or(|(now, _)| now != self),
-            // The second one comes when it ends while somebody reads.
-            Err(why) => matches!(Errno::from_io_error(&why), Some(Errno::NOENT | Errno::SRCH)),
-        }
+        self.pid <= 0 || is_gone(self.pid, |now| now != self)
     }
 
-    /// The same. Not with `kill`: that finds one also after its end, until its parent has asked how it ended.
-    #[cfg(target_os = "macos")]
-    pub fn has_ended(self) -> bool {
-        use rustix::io::Errno;
-        use rustix::process::{Pid, getpgid};
-        match find(self.pid) {
-            Some((now, _, is_zombie)) => is_zombie || now != self,
-            // 0 and less are no process, but a group of them.
-            None if self.pid <= 0 => true,
-            None => {
-                Pid::from_raw(self.pid).is_some_and(|its| getpgid(Some(its)) == Err(Errno::SRCH))
-            }
-        }
+    /// The same for one of which only the pid is known. Of 0 and less nobody knows: the system says 0 for one that it cannot
+    /// name here, as from another container.
+    pub fn is_gone(pid: i32) -> bool {
+        pid > 0 && is_gone(pid, |_| false)
     }
 
     /// For one that has ended, whichever it was. No process has this pid.
@@ -216,6 +200,28 @@ fn this_start() -> Option<&'static str> {
 pub fn started_by(pid: i32) -> bool {
     let own = i32::try_from(std::process::id());
     own.is_ok_and(|own| Process::above(pid, own).is_some())
+}
+
+/// Whether the system says that no process has this pid, or only one that has ended or `is_another`.
+#[cfg(target_os = "linux")]
+fn is_gone(pid: i32, is_another: impl FnOnce(Process) -> bool) -> bool {
+    use rustix::io::Errno;
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => read(pid, &stat).is_none_or(|(now, _)| is_another(now)),
+        // The second one comes when it ends while somebody reads.
+        Err(why) => matches!(Errno::from_io_error(&why), Some(Errno::NOENT | Errno::SRCH)),
+    }
+}
+
+/// The same. Not with `kill`: that finds one also after its end, until its parent has asked how it ended.
+#[cfg(target_os = "macos")]
+fn is_gone(pid: i32, is_another: impl FnOnce(Process) -> bool) -> bool {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, getpgid};
+    match find(pid) {
+        Some((now, _, is_zombie)) => is_zombie || is_another(now),
+        None => Pid::from_raw(pid).is_some_and(|its| getpgid(Some(its)) == Err(Errno::SRCH)),
+    }
 }
 
 /// A process that is there, and its parent.

@@ -738,6 +738,23 @@ fn the_next_process_of_a_session_has_its_mailbox_while_the_node_hangs() {
     }
 }
 
+/// Then the node hears only after its end that it has been there.
+#[test]
+fn a_process_that_came_and_ended_while_the_node_hung_leaves_the_mailbox_to_the_next_one() {
+    let user = User::new();
+    let _api = Other::new(&user.place);
+    let node = user.place.the_node();
+    kill_process(node, Signal::STOP).unwrap();
+    let mut last = user.window(A);
+    std::thread::sleep(Duration::from_millis(300));
+    drop(last.input.take());
+    ended(&mut last.child);
+    let mut next = user.window(A);
+    std::thread::sleep(Duration::from_millis(300));
+    kill_process(node, Signal::CONT).unwrap();
+    assert_eq!(next.name(), "web");
+}
+
 /// Nobody has closed the last one, as when it hangs. The mail is for the next one, which waits for it.
 #[test]
 fn the_next_process_of_a_session_is_woken_and_not_the_last_one() {
