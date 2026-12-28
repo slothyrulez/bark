@@ -758,9 +758,10 @@ fn one_that_does_not_wait_is_started_again_after_a_pause() {
 const ctx = session("an-id", "tui");
 is("session_start", ctx);
 await pause(1_000);
+if (log().length > 3) throw new Error(`${log().length} times`);
+if (process.argv[2] === "again") await until("a second one", () => log().length > 1);
+else same(log().length, 1);
 const starts = log().length;
-if (starts > 3) throw new Error(`${starts} times`);
-same(starts > 1, process.argv[2] === "again");
 // The end of a turn is another reason to look.
 await turn(ctx);
 await until("again", () => log().length > starts);
