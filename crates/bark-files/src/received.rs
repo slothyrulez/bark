@@ -115,13 +115,9 @@ impl Received {
         };
         let missing = || files.iter().zip(&there).filter(|(_, there)| !**there);
         let need: u64 = missing().map(|(file, _)| file.bytes).sum();
-        let disk = File::open(&self.root).and_then(|root| Ok(fstatvfs(root)?));
-        let disk = disk.map_err(|error| unwritten(&error))?;
         // Also when they are empty: each needs a name, and its folders.
-        if missing().next().is_some()
-            && need.saturating_add(leave_free) > disk.f_bavail.saturating_mul(disk.f_frsize)
-        {
-            return Err(Fault::NoRoom.into());
+        if missing().next().is_some() {
+            self.has_room(need, leave_free)?;
         }
         let made = make_private(&self.half.join(from.to_string()))
             .and_then(|()| make_private(&half))
@@ -145,6 +141,16 @@ impl Received {
             place,
             hold,
         })
+    }
+
+    /// Whether the disk has room for as many bytes now, and keeps these free besides.
+    pub fn has_room(&self, bytes: u64, leave_free: u64) -> Result<(), Refusal> {
+        let disk = File::open(&self.root).and_then(|root| Ok(fstatvfs(root)?));
+        let disk = disk.map_err(|error| unwritten(&error))?;
+        match bytes.saturating_add(leave_free) > disk.f_bavail.saturating_mul(disk.f_frsize) {
+            true => Err(Fault::NoRoom.into()),
+            false => Ok(()),
+        }
     }
 
     /// The messages whose files are in their place.

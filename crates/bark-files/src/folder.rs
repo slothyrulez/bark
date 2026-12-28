@@ -5,6 +5,7 @@ use std::os::fd::AsFd as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
+use bark_proto::is_hard_to_read;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, open, openat, statat};
 use rustix::io::Errno;
 use rustix::process::getuid;
@@ -69,7 +70,8 @@ pub struct Seen {
 pub struct Walked {
     /// In the order of their names.
     pub files: Vec<Seen>,
-    /// What was not sent although its folder was: links, names that are left out, folders without a file.
+    /// What was not sent although its folder was: links, names that are left out or that some agents cannot read, folders
+    /// without a file.
     pub left_out: Vec<String>,
 }
 
@@ -362,8 +364,8 @@ impl Walk<'_> {
     fn path(&mut self, path: &str) -> Result<(), Refusal> {
         let name = self.folder.below(path)?;
         if !name.is_empty() {
-            name.parse::<FileName>()
-                .map_err(|error| Refusal::new(error, &name))?;
+            // It may be a folder. A file is looked at once more.
+            fits_a_folder(&name).map_err(|error| Refusal::new(error, &name))?;
         }
         self.folder.allows(&name)?;
         let thing = self.folder.reach(&name)?;
@@ -405,15 +407,19 @@ impl Walk<'_> {
                         self.left_out.push(whole);
                         continue;
                     }
+                    Rule::Sent if is_hard_to_read(&joined(&part, "x")) => {
+                        self.left_out.push(whole);
+                        continue;
+                    }
                     Rule::Sent => {}
                 }
                 match self.folder.open_in(&folder, &part) {
                     Ok(Thing::Folder(_)) => {
                         // As for a file in it. It may have none, and then nobody else would look at its name.
-                        let fine = whole.parse::<FileName>();
-                        fine.map_err(|error| Refusal::new(error, &whole))?;
+                        fits_a_folder(&whole).map_err(|error| Refusal::new(error, &whole))?;
                         folders.push(whole);
                     }
+                    Ok(Thing::File(..)) if is_hard_to_read(&part) => self.left_out.push(whole),
                     Ok(Thing::File(_, bytes)) => self.file(&whole, bytes)?,
                     Err(Fault::Link) if self.folder.rules.links == Links::LeaveOut => {
                         self.left_out.push(whole);
@@ -502,6 +508,14 @@ impl Walk<'_> {
                 .collect(),
             left_out: self.left_out,
         })
+    }
+}
+
+/// Whether files in a folder with this name may be sent. It may be called like a device of Windows, a file may not.
+fn fits_a_folder(name: &str) -> Result<(), FileNameError> {
+    match name.parse::<FileName>() {
+        Err(FileNameError::HardToRead) if !is_hard_to_read(&joined(name, "x")) => Ok(()),
+        other => other.map(drop),
     }
 }
 

@@ -16,7 +16,7 @@ mod text;
 
 pub use address::{Address, AddressError, SessionAddress, Wildcard};
 pub use content_type::{ContentType, ContentTypeError};
-pub use file::{FileHash, FileHashError, SentFile};
+pub use file::{FileHash, FileHashError, SentFile, is_hard_to_read};
 pub use frame::{
     ALPN, EXPIRY_MAX, End, FRAME_MAX, Frame, FrameError, FrameReader, Presence, Refusal,
     SESSIONS_MAX,

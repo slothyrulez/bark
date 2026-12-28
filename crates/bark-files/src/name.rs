@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use bark_proto::is_invisible;
+use bark_proto::{is_hard_to_read, is_invisible};
 
 /// The most bytes a name may have, with its folders.
 pub const FILE_NAME_MAX: usize = 1024;
@@ -26,6 +26,11 @@ pub enum FileNameError {
         "the name has a backslash or a character that cannot be seen, as some emoji have: rename it"
     )]
     Character,
+    #[error(
+        "some agent programs cannot read a file with such a name: a part of it ends in a dot or a space or has a ~ with a \
+         digit after it, or it ends like a device of Windows, such as .con. Rename it"
+    )]
+    HardToRead,
     #[error("the name is not UTF-8")]
     NotText,
 }
@@ -62,6 +67,9 @@ impl FromStr for FileName {
                 _ if part.chars().any(is_unseen) => return Err(FileNameError::Character),
                 _ => {}
             }
+        }
+        if is_hard_to_read(text) {
+            return Err(FileNameError::HardToRead);
         }
         Ok(Self(text.to_owned()))
     }

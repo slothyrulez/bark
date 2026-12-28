@@ -237,6 +237,24 @@ fn what_is_not_there_or_not_to_be_read_is_named() {
     set("shut", 0o700);
 }
 
+/// As what is hidden: left out of a folder, and refused when it is asked for.
+#[test]
+fn a_name_that_some_agents_cannot_read_is_left_out_of_a_folder() {
+    let place = place(&["a/b", "a/c.", "a/d~1/e", "a/f.con/g", "a/x.NUL", "h./i"]);
+    let walked = walk(place.path(), Rules::default(), &["."]).unwrap();
+    assert_eq!(names(&walked), ["a/b", "a/f.con/g"]);
+    assert_eq!(walked.left_out, ["a/c.", "a/d~1", "a/x.NUL", "h."]);
+    // A folder may be called like a device, also when it is asked for.
+    let walked = walk(place.path(), Rules::default(), &["a/f.con"]).unwrap();
+    assert_eq!(names(&walked), ["a/f.con/g"]);
+    let fault = Fault::Name(FileNameError::HardToRead);
+    for path in ["a/c.", "a/d~1", "a/d~1/e", "a/x.NUL", "h."] {
+        refuses(place.path(), Rules::default(), &[path], fault, path);
+    }
+    // Nothing else is in it.
+    refuses(place.path(), Rules::default(), &["h.", "a"], fault, "h.");
+}
+
 #[test]
 fn a_name_that_the_other_side_would_refuse_is_not_sent() {
     let place = place(&["a/b\nc", "d\\e"]);
@@ -627,6 +645,29 @@ fn opens_no_home_where_home_is_wrong() {
     println!("it was so");
 }
 
+#[track_caller]
+fn opens_none_of(this: &Path, home: &Path) {
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "opens_no_home_where_home_is_wrong",
+            "--nocapture",
+        ])
+        .env(WRONG_HOME, this)
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(said.contains("it was so"), "{home:?}: {said}");
+}
+
+/// It need not be the one that the system knows.
+#[test]
+fn a_home_of_the_users_own_choice_is_one() {
+    let home = place(&["a"]);
+    opens_none_of(home.path(), home.path());
+}
+
 /// Else whoever has a wrong one sends from the whole disk. The system knows the home folder too.
 #[test]
 #[cfg_attr(
@@ -643,18 +684,7 @@ fn a_wrong_home_does_not_open_the_right_one() {
         &file,
         not_a_folder.path(),
     ] {
-        let child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "opens_no_home_where_home_is_wrong",
-                "--nocapture",
-            ])
-            .env(WRONG_HOME, std::env::home_dir().unwrap())
-            .env("HOME", home)
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&child.stdout);
-        assert!(said.contains("it was so"), "{home:?}: {said}");
+        opens_none_of(&std::env::home_dir().unwrap(), home);
     }
 }
 

@@ -11,7 +11,6 @@ fn an_ordinary_name_stays_as_it_is() {
         "notes.txt",
         "src/main.rs",
         ".hidden",
-        "...",
         "a..b",
         "a b (1)",
         "España/año.txt",
@@ -78,6 +77,17 @@ fn a_name_holds_nothing_that_cannot_be_seen() {
             assert_eq!(refused(&text), FileNameError::Character, "{c:?}");
         }
     }
+}
+
+/// Which these are is tested where the list is.
+#[test]
+fn a_name_that_some_agents_cannot_read_is_none() {
+    for text in ["a.", "a/b~1/c", "a /b", "a/x.con"] {
+        assert_eq!(refused(text), FileNameError::HardToRead, "{text:?}");
+    }
+    assert!("x.con/y".parse::<FileName>().is_ok());
+    // What nobody sees is still refused as that.
+    assert_eq!(refused("a\u{200b}"), FileNameError::Character);
 }
 
 #[test]

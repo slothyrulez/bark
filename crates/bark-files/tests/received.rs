@@ -992,6 +992,9 @@ fn halves_can_be_asked_for_while_some_go() {
                         .unwrap(),
                 );
                 place.received.settled(&from(), &id).unwrap();
+                // Without this they would pile up until the disk is full, if they were not deleted.
+                let half = place.halves.join(from().to_string()).join(id.to_string());
+                assert!(!half.exists());
             }
         });
         let all: Vec<_> = (0..20_000).map(|_| place.received.halves()).collect();
@@ -1375,4 +1378,21 @@ fn a_half_message_that_lost_its_files_takes_no_others() {
         place.received.back(&from(), &place.id).unwrap();
         assert!(!place.whole().exists(), "{way}");
     }
+}
+
+/// Who can write to the folder of a half message could else lead bark to a file of somebody else.
+#[test]
+fn a_note_that_is_a_link_is_not_read() {
+    let place = place();
+    let mut taking = place.begin(offer()).unwrap();
+    put_all(&mut taking);
+    finish(taking).unwrap();
+    let note = place.half().with_file_name("until");
+    let outside = place.halves.with_file_name("outside");
+    fs::rename(&note, &outside).unwrap();
+    symlink(&outside, &note).unwrap();
+    assert_eq!(place.received.halves().unwrap()[0].until, None);
+    // Then nobody can say whose files these are.
+    place.received.back(&from(), &place.id).unwrap();
+    assert_eq!(tree(&place.whole()), offered());
 }
