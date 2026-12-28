@@ -302,6 +302,68 @@ test("a session that moves in a call is started there only when its last process
   deepEqual(lines.map((it) => (it.end ? "end" : "start")), ["start", "end", "start"]);
 }, { GONE: 60_000 }));
 
+const order = (opencode) =>
+  opencode.lines().filter((it) => it.end || it.start?.[2] === "session").map((it) => (it.end ? "end" : "start"));
+
+// A session whose last process does not end, and a call of it that waits for that.
+const held = async (opencode, more) => {
+  opencode.session("ses_a");
+  const web = await opencode.serve();
+  await web.ready();
+  await web.call("who", "ses_a");
+  opencode.is("stays");
+  opencode.emit("session.archived", "ses_a");
+  await pause(30);
+  return { web, waits: web.call("send", "ses_a", {}, more) };
+};
+
+for (const [what, stops] of [
+  ["that is cancelled", (_, its) => its.abort()],
+  ["of a copy that a reload ends", (web) => web.stop()],
+]) {
+  test(`a call ${what} while it waits for the last process ends at once, and does nothing later`, within(async (opencode) => {
+    const its = new AbortController();
+    const { web, waits } = await held(opencode, { signal: its.signal });
+    const ends = rejects(waits, /cancelled.*Nothing was done/);
+    await later();
+    await stops(web, its);
+    await ends;
+    deepEqual(order(opencode), ["start"]);
+    opencode.isNot("stays");
+    await until("end", () => opencode.ended() === 1);
+    await later();
+    deepEqual(order(opencode), ["start", "end"]);
+  }, { GONE: 60_000, KEPT: 60_000 }));
+}
+
+test("a last process that does not end holds a call up only for some time, and gets no other beside it", within(async (opencode) => {
+  const { web, waits } = await held(opencode);
+  await rejects(waits, /does not end.*Nothing was done/);
+  await rejects(web.call("who", "ses_a"), /does not end.*Nothing was done/);
+  deepEqual(order(opencode), ["start"]);
+  opencode.isNot("stays");
+  await until("end", () => opencode.ended() === 1);
+  deepEqual(await web.call("who", "ses_a"), { content: "you are ses_a" });
+  deepEqual(order(opencode), ["start", "end", "start"]);
+}, { GONE: 60_000, KEPT: 60_000, LEFT: 100 }));
+
+test("a process that begins to end while a call looks for its session is waited for too", within(async (opencode) => {
+  opencode.is("lingers");
+  opencode.session("ses_a");
+  const [web, api] = [await opencode.serve("web"), await opencode.serve("api")];
+  await Promise.all([web.ready(), api.ready()]);
+  await web.call("who", "ses_a");
+  let asked = 0, found;
+  // The first question is for its root.
+  opencode.finds = () => (++asked === 2 ? new Promise((ready) => { found = ready; }) : undefined);
+  const call = api.call("who", "ses_a");
+  await until("asked", () => found);
+  await web.stop();
+  found();
+  await call;
+  deepEqual(order(opencode), ["start", "end", "start"]);
+}, { GONE: 60_000, KEPT: 60_000 }));
+
 test("bark listens to no event that holds a text", within(async (opencode) => {
   await (await opencode.serve()).ready();
   const types = [...opencode.streams].flatMap((it) => it.types);

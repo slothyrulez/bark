@@ -21,6 +21,8 @@ const KEPT = 600_000;
 const PAUSE = 60_000;
 // How long bark may take to say which tools it has.
 const LIST = 10_000;
+// How long a call waits for the last process of its session. That takes up to 15 seconds to end, unless it hangs.
+const LEFT = 20_000;
 
 // Offered to the model by themselves. It finds the others with OpenCode's `execute`.
 const DIRECT = ["send", "inbox", "ack"];
@@ -39,6 +41,10 @@ const OTHER_BARK =
   "`bark setup opencode --write` in a terminal puts that right.";
 const NOT_CERTAIN = "bark has ended. It is not certain whether this was done.";
 const CANCELLED = "The call was cancelled. It is not certain whether this was done.";
+const NOT_BEGUN = "The call was cancelled. Nothing was done.";
+const STAYS =
+  "What bark ran for this session before does not end. Nothing was done. Try it again in a minute. " +
+  "If it stays so, ask your user to run `bark report`.";
 
 // The same words are in `tui.js`.
 const OBJECT = { type: "object" };
@@ -221,12 +227,16 @@ export default {
       });
       const root = await rootOf(sessionID);
       if (!isPlain(root.id)) throw new Error("bark cannot use the id of this session. Nothing was done.");
+      const since = Date.now();
       let its;
-      do {
-        await leaving.get(root.id);
+      for (;;) {
         its = await session(root.id);
-      } while (leaving.has(root.id));
-      if (over.signal.aborted || signal?.aborted) throw new Error(CANCELLED);
+        if (over.signal.aborted || signal?.aborted) throw new Error(NOT_BEGUN);
+        if (!leaving.has(root.id)) break;
+        // Never another one beside it.
+        if (Date.now() - since > LEFT) throw new Error(STAYS);
+        await Promise.race([leaving.get(root.id), pause(LOOK)]);
+      }
       its.used = Date.now();
       return new Promise((done, failed) => {
         const number = ++its.last;
