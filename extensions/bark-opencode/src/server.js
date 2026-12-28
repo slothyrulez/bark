@@ -285,7 +285,9 @@ export default {
     };
 
     // OpenCode sends the prompt when this ends, and never when it throws.
-    const beforePrompt = async ({ sessionID }) => {
+    const beforePrompt = async ({ sessionID, delivery }) => {
+      // OpenCode takes a queued one in alone. The line would be a request to the model of its own, before that.
+      if (delivery === "queue") return;
       const prompt = { isGone: false };
       await Promise.race([saysUnread(sessionID, prompt).catch(() => {}), pause(PROMPT)]);
       prompt.isGone = true;

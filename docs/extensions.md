@@ -350,7 +350,8 @@ a session that it will not wake: then others hear at once that nothing wakes it,
   not start. No mail is lost by that, and none counts as told.
 - **Never keep a prompt back for long.** Let it go after a second at the most, and keep a line that comes later for the next prompt: bark
   counts it as said, and says some things only once. Do not give it to the session at once. One that is at work may make a request to
-  its model only for that line.
+  its model only for that line. For the same reason ask nothing at a prompt that the agent program takes in alone, such as a queued
+  one in OpenCode: the next one has the line.
 - **`session` starts `bark-<agent> unread --session PID`** for a `prompt`: `bark_client::says_unread` does all of it. A plugin that never
   writes `prompt` needs no such command.
 - **`session` starts `bark-<agent> wait`** for waking, with `--session PID`, `--conversation ID` and `--gave-up`: `bark_client::waits` does

@@ -34,6 +34,17 @@ test("a session in a turn hears it too", within(async (opencode) => {
   deepEqual(opencode.told, [SAID, TYPED]);
 }, OPEN));
 
+// OpenCode takes such a prompt in by itself, after the turn that runs. A line beside it would be a request of its own before that.
+test("a prompt that is queued goes alone, and the next one has the line", within(async (opencode) => {
+  const web = await shown(opencode);
+  opencode.unread(LINE);
+  await web.prompts("ses_a", "go on", "queue");
+  deepEqual(opencode.told, [TYPED]);
+  equal(opencode.got("prompt").length, 0);
+  await web.prompts("ses_a", "go on");
+  deepEqual(opencode.told, [TYPED, SAID, TYPED]);
+}, OPEN));
+
 test("nothing is started for a session that has no process", within(async (opencode) => {
   opencode.session("ses_a");
   opencode.unread(LINE);

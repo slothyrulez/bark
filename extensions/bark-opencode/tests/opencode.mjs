@@ -271,8 +271,8 @@ export class OpenCode {
     copy.call = (name, sessionID, input = {}, more = {}) =>
       tools.get(name).execute(input, { sessionID, agent: "build", messageID: "msg_1", id: "call_1", ...more });
     /** The user sends this. OpenCode takes it in once the hook has ended, and never when that throws. */
-    copy.prompts = async (sessionID, text) => {
-      await copy.hook({ sessionID, prompt: { text } });
+    copy.prompts = async (sessionID, text, delivery = "steer") => {
+      await copy.hook({ sessionID, prompt: { text }, delivery });
       this.told.push({ sessionID, typed: text });
     };
     copy.shows = (window, on, tabs = []) => copy.rpc.does.shows({ window, on, tabs });

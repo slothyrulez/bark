@@ -148,7 +148,8 @@ behind another, and neither is `opencode run` nor an editor. If a rule denies th
 
 **Before each prompt of yours bark says what waits,** also when waking is turned off: how much is unread, and what the agent has listed and
 not acknowledged. The window shows `bark: mail` above your prompt, and no turn starts for it. For this the session must have its mailbox:
-a window has it once it shows the session, any other session after its first call of a tool of bark. Subagents hear nothing.
+a window has it once it shows the session, any other session after its first call of a tool of bark. A prompt that
+you queue goes without it, and subagents hear nothing.
 
 ```
 bark-opencode setup --write --no-wake
