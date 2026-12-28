@@ -755,7 +755,7 @@ fn a_process_that_came_and_ended_while_the_node_hung_leaves_the_mailbox_to_the_n
             "closed" => drop(last.input.take()),
             _ => last.child.kill().unwrap(),
         }
-        last.child.wait().unwrap();
+        ended(&mut last.child);
         let mut next = user.window(A);
         std::thread::sleep(Duration::from_millis(300));
         kill_process(node, Signal::CONT).unwrap();

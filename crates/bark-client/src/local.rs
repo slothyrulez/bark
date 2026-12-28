@@ -255,17 +255,16 @@ impl Request {
     }
 }
 
-/// What is above the server that asks for a mailbox, as that noted it at its start. When one of them ends, the system
-/// gives what it started another parent. The node uses of this only what has ended by the time that it looks, so nobody
-/// gains a mailbox by it.
+/// What is above the server that asks for a mailbox, as that noted it at its start: when one of them ends, the system gives
+/// what it started another parent. Which processes they are counts only once they have ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Starters {
     /// The server itself. In a container it sees other pids than a node outside, and then the node uses nothing of this.
     pub server: Process,
     /// What started the server: its session, or what several sessions share.
     pub of_server: Process,
-    /// What started the session. Said only if the session is there for this one conversation, and is closed by whoever
-    /// starts the next one for that. So the next one gets the mailbox also while this one still ends.
+    /// What started the session. **That this is here says that the session stands for its conversation:** whoever started it
+    /// closes it when it starts the next one for that. So the next one gets the mailbox also while this one still ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub of_session: Option<Process>,
 }

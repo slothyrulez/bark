@@ -162,12 +162,12 @@ fn of_two_that_run_and_that_one_program_started_the_later_one_follows() {
     // Until two of them were started at the same time, as the system says it.
     let (one, other) = loop {
         assert!(children.len() < 200, "no two at the same time");
-        let child = Command::new("sleep").arg("60").spawn().unwrap();
-        let newest = process(child.id());
-        children.push(child);
-        let mut before = children.iter().rev().skip(1).map(|it| process(it.id()));
-        if let Some(it) = before.find(|it| it.started == newest.started) {
-            break (it, newest);
+        children.push(Command::new("sleep").arg("60").spawn().unwrap());
+        if let [.., last, newest] = &children[..] {
+            let (last, newest) = (process(last.id()), process(newest.id()));
+            if last.started == newest.started {
+                break (last, newest);
+            }
         }
     };
     let (low, high) = match one.pid < other.pid {

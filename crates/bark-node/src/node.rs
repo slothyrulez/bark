@@ -242,7 +242,7 @@ fn comes(pid: Option<i32>, shares_parent: bool, starters: Option<Starters>) -> O
     }
     let parent = starters.and_then(|its| its.of_session).and_then(|said| {
         let now = above.next();
-        match said.has_ended() {
+        match now != Some(said) && said.has_ended() {
             true => Some(said),
             false => now,
         }
@@ -1461,9 +1461,11 @@ impl Node {
             self.ended_leave().await;
             let all = self.holders().await?;
             let is_own = |its: &Holder| Some(its.session) == process;
-            // What started it first counts: the system may name another one by now.
-            let mut noted = all.iter().filter(|(_, its)| is_own(its));
-            let noted = noted.find_map(|(_, its)| its.parent);
+            // What counted as its starter first stays so, whatever it says later.
+            let noted = all
+                .iter()
+                .filter(|(_, its)| is_own(its))
+                .find_map(|(_, its)| its.parent);
             let holder = came.map(|its| Holder {
                 parent: its.parent.map(|now| noted.unwrap_or(now)),
                 ..its

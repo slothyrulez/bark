@@ -566,16 +566,18 @@ fn a_session_in_the_background_enters_an_older_node_too() {
     let claude = Some("claude".parse().unwrap());
     let unknown = Reply::Failed(format!("{} (column 99)", bark_node::NOT_KNOWN));
     assert!(
-        matches!(&asked, Request::Enter { window: Some(window), agent, starters: Some(_), .. }
-            if *window == expected && *agent == claude),
+        matches!(&asked, Request::Enter {
+                window: Some(window), agent, starters: Some(_), conversation: Some(_), ..
+            } if *window == expected && *agent == claude),
         "{asked:?}"
     );
     // It leaves out the newest part first, and the node may know the rest.
     line.say(&unknown);
     let again = line.hear();
     assert!(
-        matches!(&again, Request::Enter { window: Some(window), agent, starters: None, .. }
-            if *window == expected && *agent == claude),
+        matches!(&again, Request::Enter {
+                window: Some(window), agent, starters: None, conversation: Some(_), ..
+            } if *window == expected && *agent == claude),
         "{again:?}"
     );
     line.say(&unknown);
@@ -1722,32 +1724,6 @@ fn it_says_what_started_it_and_what_started_a_session_for_one_conversation() {
         };
         assert_eq!(its.server.pid, session.child.id().cast_signed());
         assert_eq!((its.of_server, its.of_session), (test, of_session));
-    }
-}
-
-/// The node from before an update still runs. All else that the session says is still heard.
-#[test]
-fn a_node_that_does_not_know_what_started_a_session_is_asked_without_that() {
-    let (place, claude) = (Place::new(), tempfile::tempdir().unwrap());
-    let stub = Stub::new(&place);
-    let own = [("BARK_CONVERSATION", OF_PI)];
-    let mut session = by_an_extension(&place, claude.path(), &own);
-    session.initialize_as(json!({"name": "pi", "version": "1.11.0"}), "2025-11-25");
-    session.write(INBOX);
-    let mut line = Line(BufReader::new(stub.accept()));
-    for says in [true, false] {
-        let asked = line.any();
-        let Request::Enter {
-            conversation: Some(id),
-            agent: Some(_),
-            starters,
-            ..
-        } = &asked
-        else {
-            panic!("{asked:?}");
-        };
-        assert_eq!((id.as_str(), starters.is_some()), (OF_PI, says));
-        line.say_json(&json!({"failed": "not a request that this version of bark knows"}));
     }
 }
 

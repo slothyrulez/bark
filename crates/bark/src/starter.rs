@@ -1,4 +1,4 @@
-//! What the program that starts `bark mcp` says about its session, in the environment. Claude Code says it in
+//! What started `bark mcp`, and what that says about its session, in the environment. Claude Code says it in
 //! variables of its own. The extension of another agent program, which has the program start bark, says it in some
 //! of bark's.
 //!

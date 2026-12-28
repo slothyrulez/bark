@@ -94,13 +94,13 @@ impl Process {
     /// Whether the system says that it has ended. Not the contrary of `runs`: when the node cannot look, nobody
     /// knows, and that is `false`. Only for processes of the own user: `/proc` may hide those of others.
     pub fn has_ended(self) -> bool {
-        self.pid <= 0 || is_gone(self.pid, |now| now != self)
+        self.pid <= 0 || is_over(self.pid, |now| now != self)
     }
 
     /// The same for one of which only the pid is known. Of 0 and less nobody knows: the system says 0 for one that it cannot
     /// name here, as from another container.
     pub fn is_gone(pid: i32) -> bool {
-        pid > 0 && is_gone(pid, |_| false)
+        pid > 0 && is_over(pid, |_| false)
     }
 
     /// For one that has ended, whichever it was. No process has this pid.
@@ -118,8 +118,8 @@ pub struct Holder {
     /// The MCP server that had the mailbox for it. One session may start several, one after the other or side
     /// by side. `None` if that is not known.
     pub server: Option<Process>,
-    /// The parent of the session when that entered for the first time, if the session stands for its conversation. That is
-    /// the agent program, or it has ended. `None` also if it could not be read.
+    /// What started `session`, as that was when it entered for the first time, if it stands for its conversation: the agent
+    /// program, or what has ended since. `None` also if it could not be read.
     pub parent: Option<Process>,
 }
 
@@ -210,7 +210,7 @@ pub fn started_by(pid: i32) -> bool {
 
 /// Whether the system says that no process has this pid, or only one that has ended or `is_another`.
 #[cfg(target_os = "linux")]
-fn is_gone(pid: i32, is_another: impl FnOnce(Process) -> bool) -> bool {
+fn is_over(pid: i32, is_another: impl FnOnce(Process) -> bool) -> bool {
     use rustix::io::Errno;
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => read(pid, &stat).is_none_or(|(now, _)| is_another(now)),
@@ -221,7 +221,7 @@ fn is_gone(pid: i32, is_another: impl FnOnce(Process) -> bool) -> bool {
 
 /// The same. Not with `kill`: that finds one also after its end, until its parent has asked how it ended.
 #[cfg(target_os = "macos")]
-fn is_gone(pid: i32, is_another: impl FnOnce(Process) -> bool) -> bool {
+fn is_over(pid: i32, is_another: impl FnOnce(Process) -> bool) -> bool {
     use rustix::io::Errno;
     use rustix::process::{Pid, getpgid};
     match find(pid) {

@@ -2728,7 +2728,7 @@ async fn a_session_from_before_the_system_started_again_has_ended() {
 
     // As an older bark wrote it, which did not say which start it was. This is a process that runs, and
     // not the one of the clients here.
-    let own = Process::with(std::process::id().cast_signed()).unwrap();
+    let own = this_test();
     let older = format!(r#"{{"pid":{},"started":{}}}"#, own.pid, own.started);
     let with = |process: String| {
         let folders = folders.clone();
@@ -5263,6 +5263,15 @@ impl Programs {
         its.expect("it ended")
     }
 
+    /// As the server noted them at its start.
+    fn noted(&self, of_session: Option<Process>) -> Starters {
+        Starters {
+            server: self.server(),
+            of_server: self.session(),
+            of_session,
+        }
+    }
+
     /// `None` if the node has closed the connection instead. The next request goes over another one.
     fn ask(&mut self, request: &Request) -> Option<Reply> {
         let mut request = request.clone();
@@ -5272,13 +5281,8 @@ impl Programs {
         } = &mut request
             && its.server == this_test()
         {
-            // As the server noted them at its start.
             let above = self.all.iter().rev().nth(2).copied();
-            *its = Starters {
-                server: self.server(),
-                of_server: self.session(),
-                of_session: its.of_session.map(|test| above.unwrap_or(test)),
-            };
+            *its = self.noted(its.of_session.map(|test| above.unwrap_or(test)));
         }
         let request = serde_json::to_string(&request).unwrap();
         writeln!(self.input.as_mut().unwrap(), "{request}").unwrap();
@@ -5381,10 +5385,13 @@ async fn a_session_gets_the_mailbox_of_one_that_has_ended_while_its_server_runs_
     assert!(last.all[0].runs() && last.server().runs());
 }
 
-/// After a start of the node the last one may not be back yet, or it is, and its agent program has ended meanwhile.
+/// After a start of the node the last one may not be back yet, or it is, and its agent program has ended meanwhile, or only its
+/// session.
 #[tokio::test]
 async fn a_mailbox_remembers_who_started_its_session() {
-    for is_back in [false, true] {
+    const PROGRAM: usize = 0;
+    const ITS_SESSION: usize = 1;
+    for (is_back, ends) in [(false, PROGRAM), (true, PROGRAM), (true, ITS_SESSION)] {
         let root = tempfile::tempdir().unwrap();
         let folders = folders(&root);
         let node = start(&folders);
@@ -5392,14 +5399,16 @@ async fn a_mailbox_remembers_who_started_its_session() {
         assert_eq!(last.enters(&for_conversation("1")), "web");
         node.stop();
         let node = start(&folders);
-        last.kill(last.all[0]);
+        last.kill(last.all[ends]);
         if is_back {
             assert_eq!(last.ask(&Request::Who), None, "that node has ended");
             assert_eq!(last.enters(&with_before("web")), "web");
         }
         let mut next = programs(&node, SESSION);
-        assert_eq!(next.enters(&for_conversation("1")), "web", "{is_back}");
-        assert!(last.session().runs() && last.server().runs());
+        let its = next.enters(&for_conversation("1"));
+        assert_eq!(its, "web", "{is_back} {ends}");
+        assert!(last.server().runs());
+        assert_eq!(last.session().runs(), ends == PROGRAM);
     }
 }
 
@@ -5465,22 +5474,12 @@ async fn a_server_whose_starter_has_ended_keeps_its_mailbox() {
     }
 }
 
-/// The node may be another one by then.
-#[tokio::test]
-async fn a_server_that_is_back_without_its_session_gives_its_mailbox_to_the_next_one() {
-    let root = tempfile::tempdir().unwrap();
-    let folders = folders(&root);
-    let node = start(&folders);
-    let mut last = programs(&node, AGENT);
-    assert_eq!(last.enters(&for_conversation("1")), "web");
-    node.stop();
-    let node = start(&folders);
-    last.kill(last.session());
-    assert_eq!(last.ask(&Request::Who), None, "that node has ended");
-    assert_eq!(last.enters(&with_before("web")), "web");
-    let mut next = programs(&node, SESSION);
-    assert_eq!(next.enters(&for_conversation("1")), "web");
-    assert!(last.server().runs());
+fn says(mut enter: Request, its: Option<Starters>) -> Request {
+    let Request::Enter { starters, .. } = &mut enter else {
+        panic!("it does not enter");
+    };
+    *starters = its;
+    enter
 }
 
 /// What it says of the others may be true only where it is, as in a container. An older one says nothing. What the system says
@@ -5498,49 +5497,44 @@ async fn what_a_server_says_counts_only_if_it_names_itself_as_the_node_sees_it()
         of_server: Process::ENDED,
         of_session: Some(Process::ENDED),
     };
-    for says in [None, Some(elsewhere)] {
-        let conversation = format!("{}", says.is_some());
-        let mut enter = for_conversation(&conversation);
-        if let Request::Enter { starters, .. } = &mut enter {
-            *starters = says;
-        }
+    for (conversation, its) in [("1", None), ("2", Some(elsewhere))] {
         let mut last = programs(&node, AGENT);
-        let own = last.enters(&enter);
+        let own = last.enters(&says(for_conversation(conversation), its));
         let mut next = programs(&node, AGENT);
-        assert_ne!(next.enters(&for_conversation(&conversation)), own);
+        assert_ne!(next.enters(&for_conversation(conversation)), own);
         assert!(last.listed().is_empty(), "it is still there");
     }
 }
 
 /// Who says that its starter has ended can only lose its own mailbox by that. A pid that is in use again is another process.
+/// Of a starter that runs the system knows better.
 #[tokio::test]
 async fn what_a_session_says_of_its_starter_counts_only_against_it() {
-    let lies = |of: &Programs| {
-        let mut enter = for_conversation("1");
-        if let Request::Enter { starters, .. } = &mut enter {
-            let ended = Process {
-                started: of.all[0].started - 1,
-                ..of.all[0]
-            };
-            *starters = Some(Starters {
-                server: of.server(),
-                of_server: of.session(),
-                of_session: Some(ended),
-            });
-        }
-        enter
-    };
-    for is_last in [true, false] {
+    for (who, its) in [
+        ("the last one says that its own has ended", "web"),
+        ("the next one says that its own has ended", "web-2"),
+        ("the next one names that of the last one", "web-2"),
+    ] {
         let root = tempfile::tempdir().unwrap();
         let node = start(&folders(&root));
         let (mut last, mut next) = (programs(&node, AGENT), programs(&node, AGENT));
         let truth = for_conversation("1");
-        let (one, two, its) = match is_last {
-            true => (lies(&last), truth, "web"),
-            false => (truth, lies(&next), "web-2"),
+        let names = |of: &Programs, starter| says(truth.clone(), Some(of.noted(Some(starter))));
+        let ended = |of: &Programs| Process {
+            started: of.all[0].started - 1,
+            ..of.all[0]
+        };
+        let (one, two) = match who {
+            "the last one says that its own has ended" => {
+                (names(&last, ended(&last)), truth.clone())
+            }
+            "the next one says that its own has ended" => {
+                (truth.clone(), names(&next, ended(&next)))
+            }
+            _ => (truth.clone(), names(&next, last.all[0])),
         };
         assert_eq!(last.enters(&one), "web");
-        assert_eq!(next.enters(&two), its);
+        assert_eq!(next.enters(&two), its, "{who}");
     }
 }
 
