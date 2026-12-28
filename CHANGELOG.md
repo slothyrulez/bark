@@ -24,6 +24,30 @@ wait.
   the file that once more, can still be lost
 - **An empty `hooks.json` of Antigravity stops `bark setup`.** Before, bark took it for a file without hooks, though you may just be
   saving yours
+- **bark can wake an idle Antigravity window.** That is off until `bark-agy setup --write --wake` turns it on, because each time
+  is a turn on your account, and because bark then keeps a token of each open window on this computer. A message puts one line
+  into the window, always the same, which sends it to its inbox. `bark-agy setup --write --no-wake` turns it off at once and
+  deletes the tokens
+- When you go back to an older conversation in an Antigravity window, bark's hook says so with each prompt there. So the window
+  hears of the mail for that conversation at once. Before, that took a call of a bark tool. **After this update, start the
+  Antigravity windows again that are open,** also if waking stays off. Until then, after you went back to an older conversation, a
+  call from another one in that window may list the mail of the older one
+- **With nothing unread, the line before a prompt no longer sends an agent to its inbox.** For messages that it has listed and not
+  acknowledged, it now says that `inbox` lists them again if the agent does not know them. Some agents called it for nothing
+- **bark mentions such messages once, and then every ten minutes at most**, and no longer before every prompt. It does so again
+  when the agent has listed its mail, and in a new conversation once bark knows of that, mostly at the first prompt. Unread mail
+  it tells every time, as before
+- Mail that came while bark's background process started again, during the last wake for older mail, got no wake of its own. The
+  session heard of it only with the next message or call. Now it is woken for that mail too
+- When a wake did not work for now, and the next one not at all, `who` said at once that a message wakes the session. Now bark first
+  asks the extension again whether it does. If it says no, bark asks once more a minute later: the agent program may be away for a
+  moment, as during an update
+- `bark restart` says to wait first when the old node does not stop in 10 seconds: it may still be writing to a slow disk. Before,
+  the first thing it named was `kill -KILL`
+- `send`, `who` and `bark status` say that nothing wakes a session of Claude Code in an editor. Before, they said only that it runs
+- In such a session `who`, and once `send`, tells the agent that no message is announced to it, so that it does not end its turn to wait for an answer
+- **The node starts in a container whose session began outside of it.** Before, it could stop at once there
+- On a Mac, the name of a session that has ended is free at once. Before, that could wait until the program that started it had looked
 
 ## 0.3.0 — 2026-12-28
 

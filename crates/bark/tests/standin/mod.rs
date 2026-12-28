@@ -157,6 +157,18 @@ impl StandIn {
         server
     }
 
+    /// The same, started by a Claude Code in an editor, or as one: it has the variable that says so.
+    pub fn session_in_an_editor(&self, place: &Place, client: &str) -> Server {
+        let folder = place.folders.data.with_file_name("here");
+        fs::create_dir_all(&folder).unwrap();
+        let mut command = Command::new(self.bark());
+        command.arg("mcp").envs(place.environment());
+        as_another(&mut command, &folder).env("CLAUDE_CODE_ENTRYPOINT", "sdk-ts");
+        let mut server = Server::run(command);
+        server.initialize_as(json!({"name": client, "version": "0.180.0"}), "2025-11-25");
+        server
+    }
+
     /// The same with the folder of another stand-in as its `PATH`.
     pub fn session_with(&self, place: &Place, client: &str, on_path: &Self) -> Server {
         let folder = place.folders.data.with_file_name("here");

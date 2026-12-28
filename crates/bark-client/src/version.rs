@@ -20,8 +20,8 @@ pub const NOTHING_TO_DO: u8 = 3;
 /// And when its agent program is not on this computer. That is no fault of anything.
 pub const NOT_INSTALLED: u8 = 4;
 
-/// How an extension's `wake` ends when its user turned waking off, beside 0 for a session that it woke. bark
-/// then asks it no more for that session.
+/// How an extension's `wake` ends when its user turned waking off, or when what wakes the others does not run in this
+/// session, beside 0 for a session that it woke. bark then asks it no more for that session.
 pub const WAKE_OFF: u8 = 3;
 /// And when it cannot wake this session for now: it needs something from the session first, or its agent program did
 /// not answer it in time. bark asks it again later. Not for one that never wakes: bark would start it again and again.

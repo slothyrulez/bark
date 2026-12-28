@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use bark_client::EXTENSION;
+use bark_client::{EXTENSION, WAKE_OFF};
 use clap::{Parser, Subcommand};
 
 use setup::Change;
@@ -44,6 +44,13 @@ enum Command {
     },
     /// What `bark report` says about Claude Code. bark asks for it.
     State,
+    /// Say with 3 that no hook wakes this session. Anything else is a no: bark wakes no session of Claude Code with this,
+    /// because the hooks do. bark asks for it.
+    Wake {
+        /// Only ask. Without it nothing else happens either.
+        #[arg(long)]
+        ask: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -76,6 +83,10 @@ fn main() -> ExitCode {
             let lines = setup::state(&bark).join("\n");
             let said = writeln!(io::stdout(), "{lines}");
             said.map(|()| ExitCode::SUCCESS).map_err(Into::into)
+        }
+        Command::Wake { ask: _ } if hook::never_waits() => Ok(WAKE_OFF.into()),
+        Command::Wake { ask: _ } => {
+            Err("a session of Claude Code is woken by its hooks, not by this".into())
         }
     };
     result.unwrap_or_else(|error| {

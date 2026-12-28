@@ -515,7 +515,8 @@ impl Waker {
                     continue;
                 };
                 self.pause = AGAIN;
-                self.tries.mail();
+                // The line does not say which message is the newest.
+                self.tries.mail(None);
                 waiting.held = Some(line);
             }
             match self.tries.next_after(Instant::now(), self.minute) {

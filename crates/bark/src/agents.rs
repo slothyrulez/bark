@@ -19,7 +19,7 @@ pub struct Agent {
     /// that server is no session.
     pub shares_parent: bool,
     /// Whether its hooks wake a session, or something that waits as they do. Then of its extension only counts when it
-    /// says that its user turned that off.
+    /// says that its user turned that off, or that none of them waits in this session.
     pub hooks: bool,
 }
 
@@ -99,6 +99,12 @@ pub fn conversation(agent: &AgentName) -> Option<&'static str> {
 pub fn thread(agent: &AgentName) -> Option<&'static str> {
     let its = known(agent).filter(|known| known.shares_parent)?;
     its.conversation
+}
+
+/// Whether its hook says too in which conversation the session is. Only one that keeps its server when it goes on with
+/// another conversation needs that.
+pub fn hook_names(agent: &AgentName) -> bool {
+    known(agent).is_some_and(|known| known.conversation.is_some() && !known.shares_parent)
 }
 
 /// Whether the parent of its MCP server serves other sessions too.

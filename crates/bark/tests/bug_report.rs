@@ -945,6 +945,36 @@ fn what_the_extension_for_codex_says_is_shown_in_full() {
     }
 }
 
+/// The same for the line about waking when that is on.
+#[test]
+fn how_waking_stands_in_antigravity_is_shown_in_full() {
+    let user = User::with(&["agy"]);
+    process::write_program(&user.path("bin/agy"), "#!/bin/sh\necho 1.6.4\n");
+    let folder = user.path("zebra-home/.gemini/config");
+    fs::create_dir_all(&folder).unwrap();
+    let windows = user.path("zebra-windows/agy");
+    let mut makes = fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut makes, 0o700);
+    makes.recursive(true).create(&windows).unwrap();
+    let shows = |waking: &str| {
+        let line = format!("Hook: missing\nWaking: {waking}\n\n== ");
+        holds(&user.report(), &line);
+    };
+    let on = format!("wake = true\nwindows = \"{}\"\n", windows.display());
+    fs::write(folder.join("bark.toml"), on).unwrap();
+    shows("on");
+    let window = bark_node::Process::with(std::process::id().try_into().unwrap()).unwrap();
+    let file = windows.join(format!("{}-{}", window.pid, window.started));
+    fs::write(
+        file,
+        r#"{"conversation":"zebra","asked":false,"refused":3,"server":null}"#,
+    )
+    .unwrap();
+    shows("on, but a session does not take the line");
+    fs::write(folder.join("bark.toml"), "wake = \"zebra\"\n").unwrap();
+    shows("not understood");
+}
+
 /// The extension for Antigravity as Cargo built it, with an `agy` and the files of the test: bark knows its name
 /// and every word of its sentences, so nothing of them is hidden.
 #[test]
@@ -1034,7 +1064,9 @@ fn what_the_extension_for_antigravity_says_is_shown_in_full() {
         has(&report, "bark-agy, agent program: 1.6.4");
         holds(
             &report,
-            &format!("== bark-agy\n\nServer: {server_stands}\nHook: {hook_stands}\n\n== "),
+            &format!(
+                "== bark-agy\n\nServer: {server_stands}\nHook: {hook_stands}\nWaking: off\n\n== "
+            ),
         );
     }
 

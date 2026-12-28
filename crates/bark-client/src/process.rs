@@ -1,6 +1,7 @@
 //! Which Claude Code session a client belongs to. The kernel says which process is on the other side
 //! of the socket, and its parents lead to the session.
 
+use std::ffi::OsString;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,36 @@ impl Process {
         look(self.pid).is_some_and(|(now, _)| now == self)
     }
 
+    /// What it was started with, the name of the program first. Nothing when that cannot be read, as in the first
+    /// moment of a program.
+    ///
+    /// On a Mac an empty argument is missing, and for each of those a variable of its environment may stand at the
+    /// end, with its value: sysinfo counts the empty one and does not give it. Such a value may be a secret, so
+    /// nobody may show or log what this returns.
+    pub fn arguments(self) -> Option<Vec<OsString>> {
+        let arguments = arguments(self.pid)?;
+        // Read first: by now the pid may be somebody else's.
+        (self.runs() && !arguments.is_empty()).then_some(arguments)
+    }
+
+    /// Whether its input is a terminal, so that somebody may sit there. On a Mac bark cannot see that, and this
+    /// says yes.
+    pub fn reads_a_terminal(self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let input = std::fs::read_link(format!("/proc/{}/fd/0", self.pid));
+            let is_one = |name: &[u8]| {
+                ["/dev/pts/", "/dev/tty", "/dev/console"]
+                    .iter()
+                    .any(|terminal| name.starts_with(terminal.as_bytes()))
+            };
+            input.is_ok_and(|input| is_one(input.as_os_str().as_bytes()))
+        }
+        #[cfg(target_os = "macos")]
+        true
+    }
+
     /// Whether the system says that it has ended. Not the contrary of `runs`: when the node cannot look, nobody
     /// knows, and that is `false`. Only for processes of the own user: `/proc` may hide those of others.
     #[cfg(target_os = "linux")]
@@ -57,17 +88,18 @@ impl Process {
         }
     }
 
-    /// The same. One whose parent has not asked how it ended may still count as there.
+    /// The same. Not with `kill`: that finds one also after its end, until its parent has asked how it ended.
     #[cfg(target_os = "macos")]
     pub fn has_ended(self) -> bool {
         use rustix::io::Errno;
-        use rustix::process::{Pid, test_kill_process};
+        use rustix::process::{Pid, getpgid};
         match find(self.pid) {
             Some((now, _, is_zombie)) => is_zombie || now != self,
             // 0 and less are no process, but a group of them.
             None if self.pid <= 0 => true,
-            None => Pid::from_raw(self.pid)
-                .is_some_and(|its| test_kill_process(its) == Err(Errno::SRCH)),
+            None => {
+                Pid::from_raw(self.pid).is_some_and(|its| getpgid(Some(its)) == Err(Errno::SRCH))
+            }
         }
     }
 
@@ -173,6 +205,26 @@ fn read(pid: i32, stat: &str) -> Option<(Process, i32)> {
     let parent = fields.next()?.parse().ok()?;
     let started = fields.nth(17)?.parse().ok()?;
     Some((Process { pid, started }, parent))
+}
+
+#[cfg(target_os = "linux")]
+fn arguments(pid: i32) -> Option<Vec<OsString>> {
+    use std::os::unix::ffi::OsStringExt as _;
+    let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    // Each of them ends with a zero.
+    let line = line.strip_suffix(&[0])?;
+    let each = line.split(|byte| *byte == 0);
+    Some(each.map(|it| OsString::from_vec(it.into())).collect())
+}
+
+#[cfg(target_os = "macos")]
+fn arguments(pid: i32) -> Option<Vec<OsString>> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let id = Pid::from_u32(pid.try_into().ok()?);
+    let mut system = System::new().ok()?;
+    let its_arguments = ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always);
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[id]), true, its_arguments);
+    Some(system.process(id)?.cmd().to_vec())
 }
 
 /// A process that is there, and its parent.

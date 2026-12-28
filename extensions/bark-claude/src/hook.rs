@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bark_client::{
     Change, Client, ClientError, Folders, MachineName, NAMED, Reply, Request, WENT_ON, Waited,
-    unexpected, wait_for_news, went_to,
+    before_prompt, unexpected, wait_for_news, went_to,
 };
 
 use crate::PATIENCE;
@@ -19,6 +19,13 @@ const WAKE: u8 = 2;
 /// others that nobody has tried may do the same.
 fn is_interactive() -> bool {
     std::env::var_os("CLAUDE_CODE_ENTRYPOINT").is_some_and(|entry| entry == "cli")
+}
+
+/// Whether no hook waits in this session, although it may go on after an answer, as in an editor. Not of `claude -p`, which
+/// ends by itself, nor of one that does not say how it was started.
+pub fn never_waits() -> bool {
+    let entry = std::env::var_os("CLAUDE_CODE_ENTRYPOINT").unwrap_or_default();
+    !is_interactive() && !entry.is_empty() && entry != "sdk-cli"
 }
 
 /// In the background. It ends when there is mail for its session.
@@ -94,8 +101,8 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     parts.push(labels(&pairings, what));
                 }
             }
-            if !parts.is_empty() {
-                println!("bark: {}. The tool `inbox` lists them.", parts.join(", "));
+            if let Some(line) = before_prompt(&parts, unread.listed) {
+                println!("{line}");
             }
             if !unread.pairings.is_empty() {
                 // If this fails, the next prompt names them again.

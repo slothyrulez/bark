@@ -27,8 +27,19 @@ const QUIET: i64 = 2;
 const QUIET_ANNOUNCED: i64 = 3;
 
 /// Which messages a session is being told about.
-#[derive(Debug)]
-pub struct Told(Vec<i64>);
+#[derive(Debug, Default)]
+pub struct Told {
+    positions: Vec<i64>,
+    /// Of those that are to wake.
+    newest: Option<i64>,
+}
+
+impl Told {
+    /// The position of the newest message among them that is to wake. `None` if there is nothing to tell.
+    pub fn newest(&self) -> Option<i64> {
+        self.newest
+    }
+}
 
 /// How much this machine takes. The node's configuration sets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,7 +327,7 @@ impl Store {
     /// Not of all that is there now: more may have come meanwhile, or gone into its mailbox from another one. After an
     /// error they count all the same, as long as this store is open, and it writes that down when it can.
     pub async fn heard(&mut self, told: &Told) -> Result<(), StoreError> {
-        self.unmarked.extend(&told.0);
+        self.unmarked.extend(&told.positions);
         self.mark_heard().await
     }
 
@@ -340,8 +351,8 @@ impl Store {
         let ended = &mut self.ended;
         whole(&mut self.connection, async |step| {
             *ended |= expire_received(step, now).await?;
-            let (from, Told(told)) = news(step, to, &[]).await?;
-            mark(step, &told).await?;
+            let (from, told) = news(step, to, &[]).await?;
+            mark(step, &told.positions).await?;
             Ok(from)
         })
         .await
@@ -545,7 +556,7 @@ async fn news(
     to: &SessionName,
     heard: &[i64],
 ) -> Result<(Vec<Sender>, Told), StoreError> {
-    let nothing = || (Vec::new(), Told(Vec::new()));
+    let nothing = || (Vec::new(), Told::default());
     let name = to.to_string();
     // Mostly there is none, and then no message is read.
     let sql = "SELECT count(*) FROM inbox
@@ -558,19 +569,21 @@ async fn news(
         WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
         AND ended_at IS NULL AND announced IN (?2, ?3) ORDER BY position";
     let mut rows = connection.query(sql, (name, NEW, QUIET)).await?;
-    let (mut from, mut told, mut wakes) = (Vec::new(), Vec::new(), false);
+    let (mut from, mut told) = nothing();
     while let Some(row) = rows.next().await? {
         let position = row.get(0)?;
         if heard.contains(&position) {
             continue;
         }
-        wakes |= row.get::<i64>(1)? == NEW;
-        told.push(position);
+        if row.get::<i64>(1)? == NEW {
+            told.newest = Some(position);
+        }
+        told.positions.push(position);
         from.push(Sender::of(from_json(row.get(2)?)?));
     }
-    match wakes {
-        true => Ok((from, Told(told))),
-        false => Ok(nothing()),
+    match told.newest {
+        Some(_) => Ok((from, told)),
+        None => Ok(nothing()),
     }
 }
 

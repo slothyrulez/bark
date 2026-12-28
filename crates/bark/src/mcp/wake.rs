@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bark_node::{
-    AgentName, Client, NOT_KNOWN, NOT_YET, Reply, Request, Tries, Try, Unwoken, is_uuid,
+    AgentName, Client, NOT_KNOWN, NOT_YET, Reply, Request, Tries, Try, Unread, Unwoken, is_uuid,
 };
 use rmcp::model::RequestId;
 use serde_json::{Map, Value};
@@ -193,7 +193,7 @@ impl Seen {
 /// For as long as the server runs: has the extension wake the session, and tells the node when that is over.
 async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
     let is_off = wakes_while_it_can(&seen, &session, &agent).await;
-    // Of a session that hooks wake, this one knows only that its user turned that off.
+    // Of a session that hooks wake, this one knows only when nothing does: its user turned that off, or no hook waits there.
     if agents::hooks(&agent) && !is_off {
         return;
     }
@@ -210,7 +210,8 @@ async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
 }
 
 /// Until the extension does not wake, or says that waking is turned off, or it is not certain any more which
-/// conversation this is. `true` when it was asked whether it would, and said that its user turned that off.
+/// conversation this is. `true` when it was asked whether it would, and said that its user turned that off,
+/// or that nothing wakes this session.
 async fn wakes_while_it_can(
     seen: &Arc<Seen>,
     session: &Arc<Mutex<Session>>,
@@ -220,6 +221,9 @@ async fn wakes_while_it_can(
     let mut waiter = Waiter::new(seen, session);
     let mut minds_signals = false;
     let mut silences = 0;
+    // The last wake said nothing certain, so one "no" may be about the same moment: an update has taken the agent program
+    // away, say. The next one counts.
+    let mut may_pass = false;
     loop {
         called.borrow_and_update();
         let asking = seen.asking.lock().await;
@@ -237,6 +241,7 @@ async fn wakes_while_it_can(
                     return false;
                 }
                 last = waiter.tries.last().unwrap_or(last);
+                may_pass = true;
                 false
             }
             // What it needs comes from the session, and one that calls nothing does nothing.
@@ -246,6 +251,7 @@ async fn wakes_while_it_can(
                 silences >= SILENCES
             }
             Some(Woke::Off) => return true,
+            Some(Woke::No) if std::mem::take(&mut may_pass) => false,
             Some(Woke::No) | None => return false,
         };
         let pause = async {
@@ -382,8 +388,8 @@ impl Waiter {
                         false => continue,
                     }
                 }
-                node = self.mail() => {
-                    self.tries.mail();
+                (node, newest) = self.mail() => {
+                    self.tries.mail(newest);
                     Some(node)
                 }
                 _ = called.changed(), if waits_for_a_call => {
@@ -415,13 +421,20 @@ impl Waiter {
                     if matches!(woke, Woke::Silent | Woke::NotYet) {
                         continue;
                     }
+                    let was_unanswered = self.tries.goes_on();
                     self.tries.is_over();
                     // Without `Heard`, the node tells the one that comes next about this mail.
                     if let Some(mut node) = node.take() {
                         let _ = node.ask(&Request::Heard).await;
                         self.node = Some(node);
                     }
-                    return (woke != Woke::Off).then_some(Next::Mail);
+                    return match woke {
+                        Woke::Off => None,
+                        // The one before did not work either, as far as anybody knows. Who waits at the node promises that a
+                        // message wakes the session, so the extension is asked first.
+                        Woke::No if was_unanswered => Some(Next::Asks),
+                        _ => Some(Next::Mail),
+                    };
                 }
                 Try::At(at) => match self.meanwhile(seen, node.as_mut(), at).await? {
                     Meanwhile::Nothing => {}
@@ -490,44 +503,44 @@ impl Waiter {
         Some((woke, asking))
     }
 
-    /// The connection that told of it.
-    async fn mail(&mut self) -> Client {
+    /// The connection that told of it, and which message is the newest that is to wake, if it says that.
+    async fn mail(&mut self) -> (Client, Option<i64>) {
         loop {
             // Nothing but this keeps such a session in its mailbox after the node was started again.
             let mut node = match self.node.take() {
                 Some(node) => node,
                 None => watch(&self.session).await,
             };
-            if self.hears(&mut node).await {
-                return node;
+            if let Some(mail) = self.hears(&mut node).await {
+                return (node, mail.newest);
             }
             sleep(AGAIN).await;
         }
     }
 
-    /// `false` when this node is gone.
-    async fn hears(&mut self, node: &mut Client) -> bool {
+    /// What there is that the session was not told of. `None` when this node is gone.
+    async fn hears(&mut self, node: &mut Client) -> Option<Unread> {
         loop {
             if self.knows {
                 tokio::select! {
                     // The sender is in `seen`, so this does not fail.
                     _ = self.listed.changed() => self.knows = false,
-                    () = node.closed() => return false,
+                    () = node.closed() => return None,
                 }
             }
             // What it gets now tells how things were before: only a mailbox from after it changes that.
             self.entered.borrow_and_update();
-            match node.ask(&Request::WaitForMail).await {
-                Ok(Reply::Unread(_)) => return true,
+            match node.ask(&Request::WaitForNewestMail).await {
+                Ok(Reply::Unread(unread)) => return Some(unread),
                 // An older node. It is asked no more, but the one that comes after it is.
                 Ok(Reply::Failed(why)) if why.starts_with(NOT_KNOWN) => {
                     node.closed().await;
-                    return false;
+                    return None;
                 }
                 // Another session has the mailbox, or this one has none for the node: until it has one again.
                 Ok(Reply::Replaced | Reply::Failed(_))
                     if may_ask_again(node, &mut self.entered).await => {}
-                Ok(_) | Err(_) => return false,
+                Ok(_) | Err(_) => return None,
             }
         }
     }
