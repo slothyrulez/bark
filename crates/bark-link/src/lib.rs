@@ -9,6 +9,7 @@ mod key;
 mod link;
 mod pairing;
 mod transport;
+mod turns;
 mod upkeep;
 
 pub use code::{Code, CodeError};
@@ -18,4 +19,5 @@ pub use key::{LinkKey, LinkSecret};
 pub use link::{Link, LinkError};
 pub use pairing::{Ask, JoinError, Joined, PairingPort, Partner, join};
 pub use transport::holds_everywhere;
+pub use turns::Turns;
 pub use upkeep::Upkeep;

@@ -52,6 +52,8 @@ pub enum LinkError {
     Lost,
     #[error("a newer connection took its place")]
     Replaced,
+    #[error("it is not this machine's turn to fetch files")]
+    Busy,
     #[error("another machine is at that address")]
     OtherMachine,
     #[error("it does not speak bark's protocol")]
