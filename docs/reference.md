@@ -862,7 +862,7 @@ bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them. Thi
 ```
 
 What was listed before it mentions as rarely as [the hook for Claude Code](#bark-hook). It names no news of pairings: those are in `inbox`.
-A prompt waits for this one second at the most. A line that comes later is still given to the session, and starts no turn.
+A prompt waits for this one second at the most. A line that comes later is said before the next prompt.
 `--bark PATH` changes nothing here, and `bark-opencode --version` says which one this is.
 
 ### `bark-opencode wake`

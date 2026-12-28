@@ -42,7 +42,7 @@ const HEARS: Duration = Duration::from_secs(75);
 const _: () = assert!(HEARS.as_secs() >= waiter::HEARS.as_secs() + 10);
 /// The same when all of this ends.
 const LAST_WORD: Duration = Duration::from_secs(3);
-/// How long what asks at a prompt may take. The plugin lets the prompt go sooner, and gives the session a line that comes later.
+/// How long what asks at a prompt may take. The plugin lets the prompt go sooner, and says a line that comes later before the next one.
 const ASKS: Duration = Duration::from_secs(5);
 // Else it would be killed just when it has the answer, and the node says some things only once.
 const _: () = assert!(ASKS.as_secs() > unread::ANSWERS.as_secs());

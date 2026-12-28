@@ -214,7 +214,7 @@ fn a_prompt_gets_an_answer_whatever_becomes_of_the_program_that_asks() {
         ("echo; echo", nothing),
         ("echo 'bark: 1 unread'; exit 1", nothing),
         (r"printf '\377\n'", nothing),
-        ("exec sleep 10", nothing),
+        ("exec sleep 60", nothing),
         ("echo 'bark: 1 unread'", said),
     ]) {
         fs::write(session.folder.path().join("waits.unread"), does).unwrap();
@@ -234,6 +234,9 @@ fn a_call_goes_on_while_a_prompt_waits_for_its_answer() {
     fs::write(session.folder.path().join("waits.unread"), "exec sleep 10").unwrap();
     session.write(&json!({"prompt": 1}));
     session.until("waits", "asks", 1);
+    let begun = Instant::now();
     session.cancels(7);
+    let took = begun.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
     assert_eq!(session.lines.try_recv().ok(), None);
 }

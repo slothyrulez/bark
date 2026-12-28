@@ -212,7 +212,7 @@ export default {
       const now = await ctx.session.get({ sessionID: id });
       // Another call may have been faster.
       if (!sessions.has(id)) {
-        sessions.set(id, { id, calls: new Map(), last: 0, isBusy: isBusy(now), used: Date.now(), told: 0 });
+        sessions.set(id, { id, calls: new Map(), unsaid: new Set(), last: 0, isBusy: isBusy(now), used: Date.now(), told: 0 });
       }
       return sessions.get(id);
     };
@@ -268,20 +268,28 @@ export default {
 
     // What bark has to say stands before the prompt, and starts no turn. A subagent hears nothing: only sessions that the user started
     // are here. Without a process the session has no mailbox, and none is started for this.
-    const saysUnread = async (id) => {
+    const saysUnread = async (id, prompt) => {
       const its = sessions.get(id);
-      if (!its?.child || !(await mayRead(its).catch(() => true)) || !its.child) return;
+      if (!its?.child || !(await mayRead(its).catch(() => true)) || !its.child || prompt.isGone) return;
       const { content } = await new Promise((done, failed) => {
         const number = ++its.last;
         its.calls.set(number, { done, failed });
         write(its, { prompt: number });
       });
-      if (isText(content)) await ctx.session.synthetic({ sessionID: id, text: content, description: "bark: mail", resume: false });
+      if (isText(content)) its.unsaid.add(content);
+      // Then it waits for the next prompt: a session at work would make a request to its model only for that line.
+      if (prompt.isGone || !its.unsaid.size) return;
+      const lines = [...its.unsaid];
+      await ctx.session.synthetic({ sessionID: id, text: lines.join("\n"), description: "bark: mail", resume: false });
+      for (const line of lines) its.unsaid.delete(line);
     };
 
-    // OpenCode sends the prompt when this ends, and never when it throws. A line that comes later is still given to the session:
-    // bark says some things only once.
-    const beforePrompt = ({ sessionID }) => Promise.race([saysUnread(sessionID).catch(() => {}), pause(PROMPT)]);
+    // OpenCode sends the prompt when this ends, and never when it throws.
+    const beforePrompt = async ({ sessionID }) => {
+      const prompt = { isGone: false };
+      await Promise.race([saysUnread(sessionID, prompt).catch(() => {}), pause(PROMPT)]);
+      prompt.isGone = true;
+    };
 
     const look = async () => {
       const all = open();

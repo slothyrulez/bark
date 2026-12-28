@@ -1,7 +1,7 @@
 // What bark says before a prompt of the user in OpenCode, and that it never keeps one back. Run with `node --test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { OPEN, shown, until, within } from "./opencode.mjs";
+import { OPEN, pause, shown, until, within } from "./opencode.mjs";
 
 const { deepEqual, equal, ok } = assert;
 
@@ -100,16 +100,54 @@ for (const [what, goesWrong] of Object.entries(WRONG)) {
   }, { ...OPEN, PROMPT: 150 }));
 }
 
-// bark counts it as said by then, and a new name it says only once.
-test("a line that comes too late for the prompt is not lost, and starts no turn", within(async (opencode) => {
+// bark counts it as said by then, and a new name it says only once. Given to a session at work, it would cost a request of its own.
+const isLate = async (opencode) => {
   const web = await shown(opencode);
-  opencode.unread(LINE);
+  opencode.unread("bark: you are web now");
   opencode.is("slow");
   await web.prompts("ses_a", "go on");
+  await until("the answer", () => opencode.lines().some((it) => it.answered));
+  await pause(60);
   deepEqual(opencode.told, [TYPED]);
-  await until("the line", () => opencode.told.length === 2);
-  deepEqual(opencode.told, [TYPED, SAID]);
-}, { ...OPEN, PROMPT: 60 }));
+  opencode.told.length = 0;
+  opencode.isNot("slow");
+  return web;
+};
+
+test("a line that comes too late for the prompt stands before the next one, once", within(async (opencode) => {
+  const web = await isLate(opencode);
+  opencode.unread(LINE);
+  await web.prompts("ses_a", "go on");
+  deepEqual(opencode.told, [{ ...SAID, text: `bark: you are web now\n${LINE}` }, TYPED]);
+  await web.prompts("ses_a", "go on");
+  deepEqual(opencode.told.slice(2), [SAID, TYPED]);
+}, { ...OPEN, PROMPT: 150 }));
+
+test("a line that comes too late is not said twice in one, and is said when bark has nothing new", within(async (opencode) => {
+  const web = await isLate(opencode);
+  await web.prompts("ses_a", "go on");
+  deepEqual(opencode.told, [{ ...SAID, text: "bark: you are web now" }, TYPED]);
+  opencode.told.length = 0;
+  opencode.is("slow");
+  await web.prompts("ses_a", "go on");
+  await until("the answer", () => opencode.lines().filter((it) => it.answered).length === 3);
+  await pause(60);
+  opencode.isNot("slow");
+  opencode.noUnread();
+  await web.prompts("ses_a", "go on");
+  deepEqual(opencode.told, [TYPED, { ...SAID, text: "bark: you are web now" }, TYPED]);
+}, { ...OPEN, PROMPT: 150 }));
+
+test("a line that OpenCode refused is said at the next prompt", within(async (opencode) => {
+  const web = await shown(opencode);
+  opencode.unread(LINE);
+  opencode.breaks = true;
+  await web.prompts("ses_a", "go on");
+  opencode.breaks = false;
+  opencode.noUnread();
+  await web.prompts("ses_a", "go on");
+  deepEqual(opencode.told, [TYPED, SAID, TYPED]);
+}, OPEN));
 
 test("an OpenCode without the hook has all the rest", within(async (opencode) => {
   opencode.isOld = true;
