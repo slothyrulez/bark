@@ -21,8 +21,6 @@ const KEPT = 600_000;
 const PAUSE = 60_000;
 // How long bark may take to say which tools it has.
 const LIST = 10_000;
-// How long a call waits for the last process of its session. That takes up to 15 seconds to end, unless it hangs.
-const LEFT = 20_000;
 
 // Offered to the model by themselves. It finds the others with OpenCode's `execute`.
 const DIRECT = ["send", "inbox", "ack"];
@@ -44,20 +42,15 @@ const CANCELLED = "The call was cancelled. It is not certain whether this was do
 // After these, a tool may have a sentence of its own.
 const UNSURE = [NOT_CERTAIN, CANCELLED];
 const NOT_BEGUN = "The call was cancelled. Nothing was done.";
-const STAYS =
-  "What bark ran for this session before does not end. Nothing was done. Try it again in a minute. " +
-  "If it stays so, ask your user to run `bark report`.";
 
 // The same words are in `tui.js`.
 const OBJECT = { type: "object" };
 const WINDOWS = { id: "bark", methods: { shows: { input: OBJECT, output: OBJECT } }, events: {} };
 
 // What each copy has to know of the others, also of those that a reload has ended.
-const { windows, leaving } = (globalThis[Symbol.for("bark.opencode.1")] ??= {
+const { windows } = (globalThis[Symbol.for("bark.opencode.1")] ??= {
   // What the windows have said last. Each copy hears only some of them.
   windows: new Map(),
-  // The sessions whose process is ending. With another one beside it, the session would get another mailbox.
-  leaving: new Map(),
 });
 
 const isText = (it) => typeof it === "string";
@@ -126,12 +119,8 @@ export default {
 
     const end = (its) => {
       sessions.delete(its.id);
-      const { id, child } = its;
-      if (child) {
-        const left = new Promise((ready) => child.once("close", ready)).then(() => leaving.delete(id));
-        leaving.set(id, left);
-        child.stdin.end();
-      }
+      // It may take a while to end. bark gives the mailbox to the next one of the session all the same.
+      its.child?.stdin.end();
       its.child = undefined;
       fail(its, NOT_CERTAIN);
     };
@@ -229,16 +218,8 @@ export default {
       });
       const root = await rootOf(sessionID);
       if (!isPlain(root.id)) throw new Error("bark cannot use the id of this session. Nothing was done.");
-      const since = Date.now();
-      let its;
-      for (;;) {
-        its = await session(root.id);
-        if (over.signal.aborted || signal?.aborted) throw new Error(NOT_BEGUN);
-        if (!leaving.has(root.id)) break;
-        // Never another one beside it.
-        if (Date.now() - since > LEFT) throw new Error(STAYS);
-        await Promise.race([leaving.get(root.id), pause(LOOK)]);
-      }
+      const its = await session(root.id);
+      if (over.signal.aborted || signal?.aborted) throw new Error(NOT_BEGUN);
       its.used = Date.now();
       return new Promise((done, failed) => {
         const number = ++its.last;
@@ -285,7 +266,7 @@ export default {
           end(its);
           continue;
         }
-        if (!its.child && !leaving.has(its.id) && shown.has(its.id) && Date.now() - (its.started ?? 0) > PAUSE) start(its, true);
+        if (!its.child && shown.has(its.id) && Date.now() - (its.started ?? 0) > PAUSE) start(its, true);
         const waits = isWoken(its, shown) && !its.isBusy && !its.isOff && Date.now() - its.told > PAUSE;
         // Not before it has heard of its last line, also when that turn is over: it would say the same mail again.
         if (!its.child || its.tells === its.child || waits === its.waits) continue;
