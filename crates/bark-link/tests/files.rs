@@ -17,6 +17,8 @@ use tokio::time::{sleep, timeout};
 
 const FILES: &[u8] = b"bark-files/1";
 const SOON: Duration = DEADLINE;
+/// So much a hostile machine says that it has.
+const ROOM: u32 = 64 * 1024 * 1024;
 /// Nothing more happens after this long.
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -525,14 +527,17 @@ impl Hostile {
         let (keeper, endpoint) = Self::strangers().await;
         let network = Network::between(keeper.address(), endpoint.bound_sockets()[0]);
         let at = network.to_other.at();
-        (Self::linked(keeper, endpoint, at).await, network)
+        let mut hostile = Self::linked(keeper, endpoint, at).await;
+        hostile.to = EndpointAddr::new(hostile.to.id).with_ip_addr(network.to_one.at());
+        (hostile, network)
     }
 
     async fn strangers() -> (Keeper, Endpoint) {
-        // It says all the time that it is there, and never gives up by itself.
+        // It says all the time that it is there, never gives up by itself, and has room for everything.
         let lives = endpoint::QuicTransportConfig::builder()
             .max_idle_timeout(None)
             .keep_alive_interval(Duration::from_secs(1))
+            .stream_receive_window(ROOM.into())
             .build();
         let endpoint = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
@@ -736,11 +741,11 @@ async fn one_that_takes_nothing_is_given_up() {
     );
 }
 
-/// What nobody has confirmed lies in memory.
+/// What nobody has confirmed lies in memory, however much room the other side says that it has.
 #[tokio::test]
 async fn no_more_than_1_mib_waits_for_a_machine_that_confirms_nothing() {
-    let (mut two, network) = Two::apart().await;
-    let (_fetching, mut giving) = two.fetch().await;
+    let (mut hostile, network) = Hostile::apart().await;
+    let (_connection, _ask, _answer, mut giving) = hostile.fetch().await;
     network.set(Weather::SILENT);
     let mut given = 0;
     while timeout(QUIET, giving.give(&[7; 65_535])).await.is_ok() {
