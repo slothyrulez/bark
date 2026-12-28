@@ -561,6 +561,28 @@ fn each_session_in_the_process_of_pi_hears_only_of_its_own_mail() {
     assert_eq!(window.unread(), unread(1));
 }
 
+/// The second one may come while the window waits.
+#[test]
+fn no_mail_of_another_session_in_the_process_of_pi_wakes_the_window() {
+    let mut window = Window::new();
+    let waiter = window.listens();
+    let mut second = opens(&window.place, &[BARK, "mcp"], "second");
+    assert_eq!(second.name(), "web-2");
+    let mail = json!({"to": "web-2", "text": "SECRET"});
+    window.api.0.works("send", mail);
+    let silent = waiter.lines.recv_timeout(Duration::from_secs(1));
+    assert_eq!(silent, Err(RecvTimeoutError::Timeout));
+    window.api.send("SECRET");
+    assert_eq!(waiter.line(), ONE);
+    waiter.taken();
+    // Each still has its own, also after the window has waited.
+    assert!(window.unread().is_some());
+    let own = std::process::id();
+    assert!(window.unread_for(own, "second", 0).is_some());
+    second.works("inbox", json!({}));
+    window.server.works("inbox", json!({}));
+}
+
 /// To ask at a prompt is what a hook does, and the node notes that hooks run where one asks. Here they still wake nobody.
 #[test]
 fn others_hear_the_same_of_a_window_that_gave_up_after_a_prompt() {

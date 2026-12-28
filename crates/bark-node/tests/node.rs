@@ -3365,6 +3365,78 @@ async fn of_two_sessions_in_one_process_each_hears_at_a_prompt_of_its_own_mail()
     assert_eq!(at_prompt_of(&node, "1").await, nothing);
 }
 
+/// The hook of a session, which says which conversation that has, waits. Nothing has come for it so far.
+async fn still_waits(node: &Running, conversation: &str) -> tokio::task::JoinHandle<Reply> {
+    let mut hook = node.client().await;
+    let waits = waits(conversation);
+    let hook = tokio::spawn(async move { hook.ask(&waits).await.unwrap() });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!hook.is_finished(), "{:?}", hook.await);
+    hook
+}
+
+/// Each time would be a turn on somebody's account, and the agent would find nothing.
+#[tokio::test]
+async fn no_mail_of_another_session_in_the_process_wakes_one() {
+    // The first one waits when both are there, or before the second one comes, or before it is there itself.
+    for before in ["none", "2", "1"] {
+        let root = tempfile::tempdir().unwrap();
+        let node = start(&folders(&root));
+        let (mut api, _) = node.session("/src/api").await;
+        let (mut one, mut two) = (node.client().await, node.client().await);
+        let mut hook = None;
+        if before == "1" {
+            hook = Some(still_waits(&node, "1").await);
+        }
+        assert_eq!(resume(&mut one, "/src/web", "1").await.as_str(), "web");
+        if before == "2" {
+            hook = Some(still_waits(&node, "1").await);
+        }
+        let name = resume(&mut two, "/src/web", "2").await;
+        assert_eq!(name.as_str(), "web-2", "{before}");
+        let hook = match hook {
+            Some(hook) => hook,
+            None => still_waits(&node, "1").await,
+        };
+        until(&mut api, "web", Presence::Listening).await;
+        until(&mut api, "web-2", Presence::Running).await;
+        send(&mut api, "web-2", "for the second", None).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!hook.is_finished(), "{before}: {:?}", hook.await);
+        send(&mut api, "web", "for the first", None).await;
+        send(&mut api, "web", "for the first", None).await;
+        let heard = timeout(DEADLINE, hook).await.unwrap().unwrap();
+        assert!(
+            matches!(&heard, Reply::Unread(its) if its.from.len() == 1),
+            "{heard:?}"
+        );
+        assert_eq!(at_prompt_of(&node, "1").await, mail(&[("api", 2)]));
+        assert_eq!(at_prompt_of(&node, "2").await, mail(&[("api", 1)]));
+    }
+}
+
+/// What does not wait says it too, such as the hook of Antigravity.
+#[tokio::test]
+async fn a_hook_that_names_its_conversation_changes_no_other_session_in_the_process() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut one, mut two) = (node.client().await, node.client().await);
+    resume(&mut one, "/src/web", "1").await;
+    resume(&mut two, "/src/web", "2").await;
+    let is_in = Request::InConversation {
+        session: session(),
+        conversation: "1".into(),
+    };
+    assert_eq!(node.client().await.ask(&is_in).await.unwrap(), Reply::Noted);
+    send(&mut api, "web-2", "for the second", None).await;
+    assert_eq!(at_prompt_of(&node, "2").await, mail(&[("api", 1)]));
+    assert_eq!(
+        at_prompt_of(&node, "1").await,
+        Reply::Unread(Unread::default())
+    );
+}
+
 /// The one that it is for would never hear it.
 #[tokio::test]
 async fn no_other_session_in_the_process_hears_the_new_name_of_one() {

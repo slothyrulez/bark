@@ -193,6 +193,9 @@ struct Session {
     conversation: Option<String>,
     /// Whether a hook has named that too.
     is_confirmed: bool,
+    /// Whether its own server has said that conversation. What only a hook has said may be about another session of the
+    /// process, which has not entered yet.
+    says_itself: bool,
     /// When its hook has mentioned last what was listed before, in each conversation. One that is not in here has to hear of
     /// that at its next prompt.
     reminded: HashMap<Option<String>, Instant>,
@@ -203,24 +206,15 @@ impl Session {
         self.holder.map(|its| its.session)
     }
 
+    /// Whether it is one of this process, and has this conversation, if one is named.
+    fn is(&self, of: Process, conversation: Option<&str>) -> bool {
+        let is_its = conversation.is_none() || conversation == self.conversation.as_deref();
+        self.process() == Some(of) && is_its
+    }
+
     /// On the other side of its connection.
     fn server(&self) -> Option<Process> {
         self.holder.and_then(|its| its.server)
-    }
-}
-
-/// Who asks for a session, which is not on the same connection.
-struct Asks {
-    /// Of the session. It may have several.
-    process: Process,
-    /// Which one of them, if it says so.
-    conversation: Option<String>,
-}
-
-impl Asks {
-    fn is_from(&self, session: &Session) -> bool {
-        session.process() == Some(self.process)
-            && (self.conversation.is_none() || self.conversation == session.conversation)
     }
 }
 
@@ -663,8 +657,8 @@ impl Node {
         if let Some(old) = self.waiting.insert(Woken::Hook(process), waiting) {
             let _ = old.reply.send(Reply::Replaced);
         }
-        if let Some(session) = self.newest(process)
-            && let Some(conversation) = conversation
+        if let Some(conversation) = conversation
+            && let Some(session) = self.hooked_in(process, Some(&conversation))
         {
             self.names(session, conversation, true).await;
         }
@@ -886,6 +880,7 @@ impl Node {
             // After a `/clear` the agent knows nothing of what its hook has named.
             its.named.clear();
             its.conversation = Some(conversation.clone());
+            its.says_itself = false;
         }
         let (own, mailbox) = (its.holder, its.mailbox.clone());
         let went = match is_new {
@@ -1032,9 +1027,9 @@ impl Node {
     }
 
     /// Whether the session that asks has to hear it. It hears it once.
-    fn hears_that_it_went_on(&mut self, asks: &Asks) -> bool {
+    fn hears_that_it_went_on(&mut self, process: Process, conversation: Option<&str>) -> bool {
         let mut sessions = self.sessions.values_mut();
-        sessions.any(|its| asks.is_from(its) && std::mem::take(&mut its.went_on))
+        sessions.any(|its| its.is(process, conversation) && std::mem::take(&mut its.went_on))
     }
 
     /// The name of this mailbox, if its session does not know it yet. It hears it once.
@@ -1067,22 +1062,30 @@ impl Node {
 
     /// Its newest connection, because an MCP server may be started again.
     fn newest(&self, of: Process) -> Option<u64> {
-        let asks = Asks {
-            process: of,
-            conversation: None,
-        };
-        self.newest_that(&asks).map(|(number, _)| number)
+        self.newest_that(of, None)
     }
 
-    fn newest_that(&self, asks: &Asks) -> Option<(u64, &Session)> {
-        let its = self.sessions.iter().filter(|(_, its)| asks.is_from(its));
-        its.map(|(number, its)| (*number, its))
-            .max_by_key(|its| its.0)
+    /// The same of those that have this conversation, if one is named: a process may have several sessions.
+    fn newest_that(&self, of: Process, conversation: Option<&str>) -> Option<u64> {
+        let its = self.sessions.iter();
+        let its = its.filter(|(_, session)| session.is(of, conversation));
+        its.map(|(number, _)| *number).max()
+    }
+
+    /// The session whose hook says this. If none has that conversation yet, the newest one goes on with it.
+    fn hooked_in(&self, process: Process, conversation: Option<&str>) -> Option<u64> {
+        let has_it = self.newest_that(process, conversation);
+        has_it.or_else(|| self.newest(process))
     }
 
     fn mailbox_of(&self, woken: Woken) -> Option<&SessionName> {
         match woken {
-            Woken::Hook(process) => self.mailbox(process),
+            Woken::Hook(process) => {
+                let hook = self.waiting.get(&woken);
+                let conversation = hook.and_then(|hook| hook.conversation.as_deref());
+                let session = self.hooked_in(process, conversation)?;
+                self.sessions.get(&session).map(|its| &its.mailbox)
+            }
             Woken::Server(session) => self.sessions.get(&session).map(|its| &its.mailbox),
         }
     }
@@ -1230,7 +1233,7 @@ impl Node {
             };
             self.reported(process, false);
             if is_conversation(&conversation)
-                && let Some(session) = self.newest(process)
+                && let Some(session) = self.hooked_in(process, Some(&conversation))
             {
                 self.names(session, conversation, true).await;
             }
@@ -1247,14 +1250,13 @@ impl Node {
             };
             self.reported(process, false);
             // What is said once stays for the one that it is for.
-            let asks = Asks {
-                process,
-                conversation,
-            };
-            let Some((session, its)) = self.newest_that(&asks) else {
+            let conversation = conversation.as_deref();
+            let session = self.newest_that(process, conversation);
+            let Some((session, its)) = session.and_then(|it| self.sessions.get_key_value(&it))
+            else {
                 return Ok(Reply::Unread(Unread::default()));
             };
-            let mailbox = its.mailbox.clone();
+            let (session, mailbox) = (*session, its.mailbox.clone());
             let unread = self.store.unread(&mailbox).await?;
             let pairings = self
                 .not_named_yet(number, session, unread.pairings)
@@ -1267,7 +1269,7 @@ impl Node {
                 notices: unread.notices,
                 listed: if reminds { unread.listed } else { 0 },
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
-                went_on: self.hears_that_it_went_on(&asks),
+                went_on: self.hears_that_it_went_on(process, conversation),
                 went_to: self.has_to_hear(&mailbox).await?,
                 newest: None,
             }));
@@ -1394,6 +1396,14 @@ impl Node {
             let hook = process.and_then(|process| self.waiting.get(&Woken::Hook(process)));
             let hook = hook.filter(|hook| !hook.reply.is_closed());
             let by_hook = hook.and_then(|hook| hook.conversation.clone());
+            // Unless it is the hook of another session in the same process, which is here already.
+            let by_hook = by_hook.filter(|its| {
+                let mut sessions = self.sessions.values();
+                !sessions.any(|other| {
+                    other.says_itself && process.is_some_and(|process| other.is(process, Some(its)))
+                })
+            });
+            let said = conversation.clone();
             let conversation = match before {
                 None => by_hook.clone().or(conversation),
                 Some(_) => conversation,
@@ -1474,6 +1484,7 @@ impl Node {
                 true => own.contains(&name),
                 false => its_own.is_some() && its_own == mailbox,
             };
+            let says_itself = conversation.is_some() && conversation == said;
             let session = Session {
                 mailbox: name.clone(),
                 holder,
@@ -1482,6 +1493,7 @@ impl Node {
                 named: Vec::new(),
                 conversation,
                 is_confirmed: false,
+                says_itself,
                 reminded: HashMap::new(),
             };
             self.sessions.insert(number, session);
@@ -1592,7 +1604,13 @@ impl Node {
             }
             Request::Conversation(conversation) => {
                 let went = match is_conversation(&conversation) {
-                    true => self.names(number, conversation, false).await,
+                    true => {
+                        let went = self.names(number, conversation, false).await;
+                        if let Some(session) = self.sessions.get_mut(&number) {
+                            session.says_itself = true;
+                        }
+                        went
+                    }
                     false => None,
                 };
                 // Whoever says its conversation itself has no hook that would tell it.
