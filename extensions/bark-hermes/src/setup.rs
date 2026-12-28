@@ -10,11 +10,11 @@ use std::time::Duration;
 use bark_client::own::{Lies, Texts, not_written};
 use bark_client::plugin::{Plugin, PluginFile, PluginPlan};
 use bark_client::setup::{
-    AGAIN, Asks, Blocker, Change, LONGEST, NOTHING, beside, checked, named_or_beside,
+    AGAIN, Asks, Blocker, Change, LONGEST, NOTHING, Removal, beside, checked, named_or_beside,
     shared_with_mail,
 };
-use bark_client::switch::{Agent, Removed, Switch, Waking};
-use bark_client::{NOT_INSTALLED, NOTHING_TO_DO, ask, shown, state_fits};
+use bark_client::switch::{Agent, Switch, Waking};
+use bark_client::{NOT_INSTALLED, NOTHING_TO_DO, shown, state_fits, version_of};
 
 use crate::hermes::{self, Failed, Hermes, LINES, Server, Settings, folder, found};
 
@@ -132,12 +132,10 @@ fn agent() -> String {
     let mut hermes = Command::new(hermes);
     // From a folder that is no project.
     hermes.current_dir("/").arg("--version");
-    match ask(&mut hermes, AGENT, MOST) {
-        Ok(answer) => hermes::version(answer.lines())
-            .unwrap_or("says nothing")
-            .into(),
-        Err(why) => why.word().into(),
-    }
+    let version = version_of(&mut hermes, AGENT, MOST, |said| {
+        hermes::version(said.lines())
+    });
+    version.unwrap_or_else(|why| why.word.into())
 }
 
 /// What of Hermes's folder bark reads and writes itself.
@@ -206,30 +204,13 @@ fn not_barks(file: &str) -> Blocker {
 /// Takes out what is bark's, each part on its own: nothing is worse half done. The switch goes first: nobody shall have to
 /// mend something else before bark stops waking. What somebody else has under one of the names stays, and is said.
 fn remove(files: &Files) -> Result<(String, u8), String> {
-    // What of bark is out, and what is not or may not be, and why.
-    let mut out = Vec::new();
-    let mut left = Vec::new();
-    // What is to say when all went well.
-    let mut said = String::new();
-    let mut has_changed = false;
     // What Hermes said of what failed, which comes last.
     let mut words = String::new();
     let stays = |why: Failed, left: &mut Vec<String>, words: &mut String| {
         left.push(why.what);
         *words += &why.said;
     };
-
-    // What is to say of a no to waking, only where there is something else to say.
-    let mut no = String::new();
-    match files.switch.remove() {
-        Ok(Removed::Nothing) => {}
-        Ok(Removed::Said(text)) => {
-            said = text;
-            has_changed = true;
-        }
-        Ok(Removed::No(text)) => no = text,
-        Err(error) => left.push(error.to_string()),
-    }
+    let mut its = Removal::of(&files.switch);
 
     let hermes = found().map(|program| Hermes {
         program,
@@ -244,7 +225,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
                 why.what,
                 files.settings()
             );
-            stays(Failed { what, ..why }, &mut left, &mut words);
+            stays(Failed { what, ..why }, &mut its.left, &mut words);
             None
         }
     });
@@ -257,12 +238,12 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         match files.plugin.lies(file) {
             Err(why) => {
                 is_foreign = true;
-                left.push(format!("{why}, so bark cannot tell whether it is bark's"));
+                its.cannot_tell(&why);
             }
             Ok(Lies::Nothing) => {}
             Ok(Lies::Foreign) => {
                 is_foreign = true;
-                said += &not_written(&path).stays();
+                its.said += &not_written(&path).stays();
             }
             Ok(Lies::Own { is_link, .. }) => own.push((path, is_link)),
         }
@@ -291,7 +272,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
                 .map(|now| is_still_named = now.is_enabled),
         };
         if let Err(why) = taken {
-            stays(why, &mut left, &mut words);
+            stays(why, &mut its.left, &mut words);
         }
     }
     // Whether nothing of it stays.
@@ -302,16 +283,16 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         match fs::remove_file(&path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 is_out = false;
-                left.push(format!("cannot take out {file}: {error}"));
+                its.left.push(format!("cannot take out {file}: {error}"));
             }
             _ if is_link => {
-                said += &format!("{file} was a link. The file that it led to is still there.\n");
+                its.was_link(&path);
             }
             _ => {}
         }
     }
     if is_out {
-        out.push("The plugin is out");
+        its.out.push("The plugin is out");
         // They stay where something else is in them.
         let kept = files.plugin.folder.join("__pycache__");
         if !kept.is_symlink() && is_of_python(&kept) {
@@ -326,7 +307,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         .and_then(|(hermes, it)| Some((hermes, it.server.as_ref()?)));
     match server {
         None => {}
-        Some((_, Server::Foreign)) => said += &not_barks(&files.settings()).stays(),
+        Some((_, Server::Foreign)) => its.said += &not_barks(&files.settings()).stays(),
         Some((hermes, Server::Barks(entry))) => {
             let file = files.settings();
             let takes_out = || -> Result<(), Failed> {
@@ -341,13 +322,13 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
                 }
             };
             match takes_out() {
-                Err(why) => stays(why, &mut left, &mut words),
+                Err(why) => stays(why, &mut its.left, &mut words),
                 Ok(()) => {
-                    out.push("The server is out");
+                    its.out.push("The server is out");
                     // Somebody set that, and it is gone with the entry.
                     let had = entry.more();
                     let had = had.map(|more| format!(" It had {more}, which bark does not write."));
-                    said += &format!(
+                    its.said += &format!(
                         "The server `bark` is gone from {file}.{}\n",
                         had.unwrap_or_default()
                     );
@@ -356,18 +337,12 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         }
     }
 
-    if !left.is_empty() {
-        let out = match out.as_slice() {
-            [] if has_changed => String::new(),
-            [] => ". Nothing changed".into(),
-            out => format!(". {}", out.join(". ")),
-        };
-        let said = match said.trim_end() {
-            "" => String::new(),
-            said => format!(". {}", said.replace('\n', " ")),
-        };
-        return Err(format!("{}{out}{said}{words}", left.join(". ")));
+    if let Some(why) = its.failed() {
+        return Err(why + &words);
     }
+    let Removal {
+        out, mut said, no, ..
+    } = its;
     if is_still_named {
         // What is left may be a plugin of theirs.
         let passes = match is_foreign {
@@ -724,14 +699,13 @@ impl Plan {
             true => "bark is already in Hermes.\n".to_owned(),
             false => format!("bark is in Hermes now. {ONCE_STARTED}"),
         };
+        const IN_PART: &str =
+            ". Only a part of bark is in Hermes: run `bark setup hermes --write` again";
         let failed = |why: Failed, has_changed: bool| match has_changed {
             false => why.and(NOTHING),
-            true => {
-                why.and(". Only a part of bark is in Hermes: run `bark setup hermes --write` again")
-            }
+            true => why.and(IN_PART),
         };
-        let put = self.plugin.carry_out();
-        said += &put.map_err(|stopped| failed(stopped.why.into(), stopped.has_changed))?;
+        said += &self.plugin.carry_out(IN_PART)?;
         let mut has_changed = !self.plugin.is_there();
         let waits = self.still_waits("had");
         for (number, step) in steps.iter().enumerate() {

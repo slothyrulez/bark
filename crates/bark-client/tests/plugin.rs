@@ -5,8 +5,11 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 
 use bark_client::own::{Lies, Texts};
-use bark_client::plugin::{Plugin, PluginFile, PluginPlan, Stopped};
+use bark_client::plugin::{Plugin, PluginFile, PluginPlan};
+use bark_client::setup::NOTHING;
 use tempfile::TempDir;
+
+const IN_PART: &str = ". Only a part is in";
 
 static FILES: [PluginFile; 2] = [
     PluginFile {
@@ -51,7 +54,7 @@ fn what_is_missing_is_written_for_its_user_alone_and_then_nothing_is_to_do() {
     assert_eq!(first.shown(), shown);
     assert!(!plugin.folder.exists());
 
-    assert_eq!(first.carry_out(), Ok(String::new()));
+    assert_eq!(first.carry_out(IN_PART), Ok(String::new()));
     assert_eq!(read(&plugin), [CODE, "about\n"]);
     let code = fs::metadata(plugin.folder.join("code.js")).unwrap();
     assert_eq!(code.permissions().mode() & 0o777, 0o600);
@@ -85,7 +88,7 @@ fn a_file_of_another_bark_and_one_with_an_older_text_are_replaced() {
     assert_eq!(plan.shown(), shown);
     let said = "It took the place of a file of bark that started another bark.\nIt took the place of a file of bark that \
         had an older text.\n";
-    assert_eq!(plan.carry_out(), Ok(said.into()));
+    assert_eq!(plan.carry_out(IN_PART), Ok(said.into()));
     assert_eq!(read(&plugin), [CODE, "about\n"]);
 }
 
@@ -93,7 +96,7 @@ fn a_file_of_another_bark_and_one_with_an_older_text_are_replaced() {
 #[test]
 fn only_what_is_not_right_is_written() {
     let (above, plugin) = plugin();
-    plan(&plugin).carry_out().unwrap();
+    plan(&plugin).carry_out(IN_PART).unwrap();
     let (about, kept) = (plugin.folder.join("about.txt"), above.path().join("kept"));
     fs::rename(&about, &kept).unwrap();
     symlink(&kept, &about).unwrap();
@@ -101,7 +104,7 @@ fn only_what_is_not_right_is_written() {
         .plan("/other/bark")
         .unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(other.can_be_done(), Ok(()));
-    other.carry_out().unwrap();
+    other.carry_out(IN_PART).unwrap();
     assert_eq!(read(&plugin), ["start(\"/other/bark\");\n", "about\n"]);
     assert!(about.is_symlink());
 }
@@ -164,11 +167,10 @@ fn it_says_whether_a_file_was_written_before_one_that_cannot_be() {
         let plan = plan(&plugin);
         // Since the plan was made.
         fs::create_dir_all(plugin.folder.join(blocked)).unwrap();
-        let Err(Stopped { why, has_changed }) = plan.carry_out() else {
-            panic!("{blocked}");
-        };
+        let why = plan.carry_out(IN_PART).unwrap_err();
         assert!(why.contains(blocked), "{why}");
-        assert_eq!(has_changed, was_written, "{blocked}");
+        let then = if was_written { IN_PART } else { NOTHING };
+        assert!(why.ends_with(then), "{why}");
         assert_eq!(plugin.folder.join("code.js").is_file(), was_written);
     }
 }

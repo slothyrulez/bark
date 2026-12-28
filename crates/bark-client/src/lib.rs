@@ -23,8 +23,8 @@ mod waiter;
 mod words;
 
 pub use ask::{
-    ASK_SLACK, Answer, STATE_PATIENCE, STATE_READS, STATE_WITHIN, Unanswered, WAKE_PATIENCE,
-    WOULD_WAKE_PATIENCE, ask, ask_while, state_fits, tell,
+    ASK_SLACK, Answer, NoVersion, STATE_PATIENCE, STATE_READS, STATE_WITHIN, Unanswered,
+    WAKE_PATIENCE, WOULD_WAKE_PATIENCE, ask, ask_while, state_fits, tell, version_of,
 };
 pub use client::{Client, ClientError, launch};
 pub use files::{NoTable, NotRead, read_file, same_file, same_program, table};

@@ -10,7 +10,8 @@ use std::time::Duration;
 use rustix::fs::{Access, access};
 use tokio::time::timeout;
 
-use crate::own::Lies;
+use crate::own::{Lies, Texts, not_written};
+use crate::switch::{Removed, Switch};
 use crate::{Client, Folders, Load, NotRead, Reply, Request, read_file, same_program, shown};
 
 /// What an error ends with when it came before the first change.
@@ -75,6 +76,40 @@ impl fmt::Display for Unread {
     }
 }
 
+/// The text of a file of the agent program with this name, if it is at most so long, or `None` where there is no file.
+pub fn read(file: &Path, most: u64, agent: &str) -> Result<Option<Vec<u8>>, Unread> {
+    let named = shown::path(file);
+    read_file(file, most).map_err(|error| match error {
+        NotRead::TooLong => Unread {
+            why: format!("{named} is too long for a file of {agent}"),
+            too_long: true,
+        },
+        NotRead::NotAFile => format!("{named} is not a file").into(),
+        // Of a file that is not there it says so in another way. So this is a link.
+        NotRead::Failed(error) if error.kind() == io::ErrorKind::NotFound => {
+            format!("{named} is a link to nothing").into()
+        }
+        NotRead::Failed(error) => format!("{named} cannot be read: {error}").into(),
+    })
+}
+
+/// What an entry does that starts another bark, and what it did, once it is gone.
+pub(crate) const OTHER_BARK: (&str, &str) = ("starts another bark", "started another bark");
+
+/// The same of an entry that starts the bark with this path, if that is not this one.
+pub fn other_bark(path: &str, bark: &str) -> Option<(&'static str, &'static str)> {
+    if path == bark {
+        None
+    } else if Path::new(path).is_absolute() {
+        Some(OTHER_BARK)
+    } else {
+        Some((
+            "starts a bark without a full path",
+            "started a bark without a full path",
+        ))
+    }
+}
+
 /// Something that stops a change, and that somebody has to see to.
 pub struct Blocker {
     pub what: String,
@@ -95,6 +130,99 @@ impl Blocker {
 
     pub fn refusal(&self) -> String {
         format!("{}{NOTHING}: {}", self.what, self.then)
+    }
+}
+
+/// What becomes of bark while `--remove` takes it out. Each part goes on its own: nothing is worse half done.
+pub struct Removal {
+    /// What of bark is out.
+    pub out: Vec<&'static str>,
+    /// What is not or may not be, and why.
+    pub left: Vec<String>,
+    /// What is to say when all went well.
+    pub said: String,
+    /// What is to say of a no to waking, only where there is something else to say.
+    pub no: String,
+    /// Something is or may be another way now, also when nothing is out.
+    pub has_changed: bool,
+}
+
+impl Removal {
+    /// The switch goes first: nobody shall have to mend something else before bark stops waking.
+    pub fn of(switch: &Switch) -> Self {
+        let mut its = Self {
+            out: Vec::new(),
+            left: Vec::new(),
+            said: String::new(),
+            no: String::new(),
+            has_changed: false,
+        };
+        match switch.remove() {
+            Ok(Removed::Nothing) => {}
+            Ok(Removed::Said(text)) => {
+                its.said = text;
+                its.has_changed = true;
+            }
+            Ok(Removed::No(text)) => its.no = text,
+            Err(error) => its.left.push(error.to_string()),
+        }
+        its
+    }
+
+    /// Takes a file of bark's own out, and says whether it did. What somebody else has there stays.
+    pub fn take(&mut self, texts: &Texts, file: &Path) -> bool {
+        let is_link = match texts.lies(file) {
+            Err(why) => {
+                self.cannot_tell(&why);
+                return false;
+            }
+            Ok(Lies::Nothing) => return false,
+            Ok(Lies::Foreign) => {
+                self.said += &not_written(file).stays();
+                return false;
+            }
+            Ok(Lies::Own { is_link, .. }) => is_link,
+        };
+        // The link, where it is one, and not what it leads to.
+        if let Err(error) = fs::remove_file(file) {
+            let file = shown::path(file);
+            self.left.push(format!("cannot take out {file}: {error}"));
+            return false;
+        }
+        if is_link {
+            self.was_link(file);
+        }
+        true
+    }
+
+    /// Of a file in the place of one of bark's.
+    pub fn cannot_tell(&mut self, why: &Unread) {
+        let why = format!("{why}, so bark cannot tell whether it is bark's");
+        self.left.push(why);
+    }
+
+    pub fn was_link(&mut self, file: &Path) {
+        self.said += &format!(
+            "{} was a link. The file that it led to is still there.\n",
+            shown::path(file)
+        );
+    }
+
+    /// The error, if something is left.
+    pub fn failed(&self) -> Option<String> {
+        if self.left.is_empty() {
+            return None;
+        }
+        let out = match self.out.as_slice() {
+            [] if self.has_changed => String::new(),
+            [] => ". Nothing changed".into(),
+            out => format!(". {}", out.join(". ")),
+        };
+        let said = match self.said.trim_end() {
+            "" => String::new(),
+            said => format!(". {}", said.replace('\n', " ")),
+        };
+        Some(format!("{}{out}{said}", self.left.join(". ")))
     }
 }
 
@@ -265,6 +393,17 @@ pub fn can_write_beside(file: &Path) -> Result<(), Blocker> {
     };
     let then = format!("{first}{AGAIN}");
     Err(Blocker { what, then })
+}
+
+/// Whether this user can put something else into this file, which is written under another name first.
+pub fn can_write(file: &Path) -> Result<(), Blocker> {
+    match access(file, Access::WRITE_OK) {
+        Ok(()) => Ok(()),
+        Err(_) => Err(Blocker {
+            what: format!("cannot write {}", shown::path(file)),
+            then: format!("give yourself the right to write it{AGAIN}"),
+        }),
+    }
 }
 
 /// So often in all it begins with a file that others write at the same time.

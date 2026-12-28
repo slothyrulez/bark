@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use crate::own::{FileStep, Lies, Texts};
-use crate::setup::{Unread, can_write_beside, put};
+use crate::setup::{NOTHING, Unread, can_write_beside};
 use crate::shown;
 
 pub struct PluginFile {
@@ -42,7 +42,7 @@ impl Plugin {
     pub fn plan(&self, bark: &str) -> Result<PluginPlan, Unread> {
         let step = |file: &'static PluginFile| -> Result<_, Unread> {
             let path = self.path(file);
-            let step = FileStep::of(&path, self.lies(file)?, bark);
+            let step = file.texts.step(&path, bark)?;
             Ok((file, path, step))
         };
         Ok(PluginPlan {
@@ -56,14 +56,6 @@ impl Plugin {
 pub struct PluginPlan {
     bark: String,
     steps: Vec<(&'static PluginFile, PathBuf, FileStep)>,
-}
-
-/// One of the files could not be written.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Stopped {
-    pub why: String,
-    /// One before it was.
-    pub has_changed: bool,
 }
 
 impl PluginPlan {
@@ -102,19 +94,16 @@ impl PluginPlan {
         self.steps.iter().map(line).collect()
     }
 
-    /// Writes what is not there, and says of what it took the place.
-    pub fn carry_out(&self) -> Result<String, Stopped> {
+    /// Writes what is not there, and says of what it took the place. An error ends with `in_part` when a file before it was
+    /// written.
+    pub fn carry_out(&self, in_part: &str) -> Result<String, String> {
         let mut said = String::new();
-        let mut has_changed = false;
+        let mut then = NOTHING;
         for (file, path, step) in &self.steps {
-            if matches!(step, FileStep::Keep) {
-                continue;
-            }
-            let put = put(path, &file.texts.render(&self.bark), 0o600);
-            put.map_err(|why| Stopped { why, has_changed })?;
-            has_changed = true;
-            if let FileStep::Replace(_, was) = step {
-                said += &format!("It took the place of a file of bark that {was}.\n");
+            let did = step.carry_out(path, &file.texts.render(&self.bark));
+            said += &did.map_err(|why| format!("{why}{then}"))?;
+            if !matches!(step, FileStep::Keep) {
+                then = in_part;
             }
         }
         Ok(said)

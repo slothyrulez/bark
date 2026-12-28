@@ -3,23 +3,19 @@
 //! hear which session it is for. `mcp.json` is pi's and its user's, so pi itself takes that entry out, and whatever
 //! is odd in there stops bark.
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use bark_client::own::{FileStep, Lies, not_written};
+use bark_client::own::{FileStep, Lies};
 use bark_client::setup::{
-    AGAIN, Asks, Blocker, Change, LONGEST, NOTHING, Unread, beside, can_write_beside, checked,
-    full, is_bark, key, keys, put,
+    AGAIN, Asks, Blocker, Change, LONGEST, NOTHING, Removal, Unread, beside, can_write,
+    can_write_beside, checked, full, is_bark, key, keys, other_bark, read,
 };
-use bark_client::switch::{Agent, Removed, Switch, Waking};
+use bark_client::switch::{Agent, Switch, Waking};
 use bark_client::{
-    NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, ask, is_version, on_path, read_file, shown,
-    state_fits,
+    NOT_INSTALLED, NOTHING_TO_DO, STATE_READS, is_version, on_path, shown, state_fits, version_of,
 };
-use rustix::fs::{Access, access};
 use serde_json::{Value, json};
 
 use crate::loads::{Loads, loads};
@@ -137,12 +133,10 @@ fn agent() -> String {
     let Ok(mut pi) = pi() else {
         return NOT_FOUND.into();
     };
-    let said = match ask(pi.arg("--version"), AGENT, MOST) {
-        Ok(answer) => answer,
-        Err(why) => return why.word().into(),
-    };
-    let version = said.lines().find(|line| is_version(line));
-    version.map_or_else(|| "says nothing".into(), str::to_owned)
+    let version = version_of(pi.arg("--version"), AGENT, MOST, |said| {
+        said.lines().find(|line| is_version(line))
+    });
+    version.unwrap_or_else(|why| why.word.into())
 }
 
 /// Takes out what is bark's, each part on its own: a session without the file has bark by the entry or not at all, so
@@ -150,88 +144,48 @@ fn agent() -> String {
 /// waking. What somebody else has under one of the names stays, and is said.
 fn remove(files: &Files) -> Result<(String, u8), String> {
     let has_pi = found().is_some();
-    // What of bark is out, and what is not or may not be, and why.
-    let mut out = Vec::new();
-    let mut left = Vec::new();
-    // What is to say when all went well.
-    let mut said = String::new();
-    // Also when pi has run: then bark does not know what else it did.
-    let mut may_have_changed = false;
-
-    // What is to say of a no to waking, only where there is something else to say.
-    let mut no = String::new();
-    match files.switch.remove() {
-        Ok(Removed::Nothing) => {}
-        Ok(Removed::Said(text)) => {
-            said = text;
-            may_have_changed = true;
-        }
-        Ok(Removed::No(text)) => no = text,
-        Err(error) => left.push(error.to_string()),
-    }
+    let mut its = Removal::of(&files.switch);
 
     let servers = shown::path(&files.servers);
     match Server::read(&files.servers, LONGEST) {
-        Err(why) => left.push(format!(
+        Err(why) => its.left.push(format!(
             "{why}, so bark cannot tell whether its server is in it"
         )),
         Ok(Server::Missing) => {}
-        Ok(Server::Foreign(why)) => said += &not_barks(&files.servers, why).stays(),
-        Ok(Server::Bark(_)) if !has_pi => left.push(format!(
+        Ok(Server::Foreign(why)) => its.said += &not_barks(&files.servers, why).stays(),
+        Ok(Server::Bark(_)) if !has_pi => its.left.push(format!(
             "`pi` is not on the PATH, and only pi takes a server out: the one of bark is still in {servers}. Take it \
             out there by hand, or run this again where there is a `pi`"
         )),
         Ok(Server::Bark(entry)) => {
             let (lead, server) = through_pi(&files.servers);
-            may_have_changed = true;
+            its.has_changed = true;
             match server {
                 Ok(Server::Missing | Server::Foreign(_)) => {
-                    out.push("The server is out");
+                    its.out.push("The server is out");
                     // Somebody set that, and it is gone with the entry. The keys, never what they hold.
                     if let Some(more) = entry.more() {
-                        said += &format!("The server had {more}, which bark does not write.\n");
+                        its.said += &format!("The server had {more}, which bark does not write.\n");
                     }
                 }
                 Ok(Server::Bark(_)) => {
-                    left.push(format!("{lead}The server of bark is still in {servers}"));
+                    its.left.push(format!("{lead}The server of bark is still in {servers}"));
                 }
-                Err(why) => left.push(format!(
+                Err(why) => its.left.push(format!(
                     "{lead}{why}, so bark cannot tell whether its server is still in it"
                 )),
             }
         }
     }
 
-    let file = shown::path(&files.script);
-    match TEXTS.lies(&files.script) {
-        Err(why) => left.push(format!("{why}, so bark cannot tell whether it is bark's")),
-        Ok(Lies::Nothing) => {}
-        Ok(Lies::Foreign) => said += &not_written(&files.script).stays(),
-        // The link, where it is one, and not what it leads to.
-        Ok(Lies::Own { is_link, .. }) => match fs::remove_file(&files.script) {
-            Err(error) => left.push(format!("cannot take out {file}: {error}")),
-            Ok(()) => {
-                out.push("The file is out");
-                if is_link {
-                    said +=
-                        &format!("{file} was a link. The file that it led to is still there.\n");
-                }
-            }
-        },
+    if its.take(&TEXTS, &files.script) {
+        its.out.push("The file is out");
     }
 
-    if !left.is_empty() {
-        let out = match out.as_slice() {
-            [] if may_have_changed => String::new(),
-            [] => ". Nothing changed".into(),
-            out => format!(". {}", out.join(". ")),
-        };
-        let said = match said.trim_end() {
-            "" => String::new(),
-            said => format!(". {}", said.replace('\n', " ")),
-        };
-        return Err(format!("{}{out}{said}", left.join(". ")));
+    if let Some(why) = its.failed() {
+        return Err(why);
     }
+    let Removal { out, said, no, .. } = its;
     if !out.is_empty() {
         let gone = "bark is no longer in pi. A window that is open now keeps it until `/reload`, `/new` or its end.";
         return Ok((format!("{gone}\n{said}{no}"), 0));
@@ -327,17 +281,10 @@ impl Plan {
                     ),
                     then: format!("`bark setup pi --remove` takes it out{AGAIN}"),
                 }),
-                None if entry.command == bark => ServerStep::Goes(None),
-                None if Path::new(&entry.command).is_absolute() => {
-                    ServerStep::Goes(Some(("starts another bark", "started another bark")))
-                }
-                None => ServerStep::Goes(Some((
-                    "starts a bark without a full path",
-                    "started a bark without a full path",
-                ))),
+                None => ServerStep::Goes(other_bark(&entry.command, &bark)),
             },
         };
-        let script = FileStep::of(&files.script, TEXTS.lies(&files.script)?, &bark);
+        let script = TEXTS.step(&files.script, &bark)?;
         let loads = loads(&files.script, LONGEST);
         Ok(Self {
             files,
@@ -391,14 +338,8 @@ impl Plan {
             can_write_beside(&self.files.script).map_err(|blocker| blocker.refusal())?;
         }
         // pi writes that one in its place.
-        if matches!(self.server, ServerStep::Goes(_))
-            && access(&self.files.servers, Access::WRITE_OK).is_err()
-        {
-            let blocker = Blocker {
-                what: format!("cannot write {}", shown::path(&self.files.servers)),
-                then: format!("give yourself the right to write it{AGAIN}"),
-            };
-            return Err(blocker.refusal());
+        if matches!(self.server, ServerStep::Goes(_)) {
+            can_write(&self.files.servers).map_err(|blocker| blocker.refusal())?;
         }
         Ok(())
     }
@@ -434,7 +375,7 @@ impl Plan {
         self.can_be_done()?;
         if self.is_in() {
             let plan = "bark is in pi, and nobody has said yet whether it may wake a window. Nothing has changed yet.";
-            return Ok((format!("{plan}\n\n{}", self.will_wake()), 0));
+            return Ok((format!("{plan}\n\n{}", self.files.switch.after_a_yes()), 0));
         }
         let file = shown::path(&self.files.script);
         let (needs, mut plan) = match self.script {
@@ -465,17 +406,9 @@ impl Plan {
         }
         let plan = format!(
             "bark needs {needs} in pi. Nothing has changed yet.\n\n{plan}\n{}",
-            self.will_wake()
+            self.files.switch.after_a_yes()
         );
         Ok((plan, 0))
-    }
-
-    fn will_wake(&self) -> String {
-        let switch = &self.files.switch;
-        match switch.stays_off() {
-            true => waking(switch, false),
-            false => switch.will_wake(),
-        }
     }
 
     /// The file first. Until pi has taken the entry out, a session that starts has bark by the entry, and after that
@@ -508,13 +441,9 @@ impl Plan {
             false => "bark is in pi now. A window that is open now gets it with `/reload`.\n",
         }
         .to_owned();
-        if !matches!(self.script, FileStep::Keep) {
-            put(&self.files.script, &TEXTS.render(&self.bark), 0o600)
-                .map_err(|why| format!("{why}{NOTHING}"))?;
-        }
-        if let FileStep::Replace(_, was) = self.script {
-            said += &format!("It took the place of a file of bark that {was}.\n");
-        }
+        let script = &self.files.script;
+        let did = self.script.carry_out(script, &TEXTS.render(&self.bark));
+        said += &did.map_err(|why| format!("{why}{NOTHING}"))?;
         if let ServerStep::Goes(other) = self.server {
             let servers = shown::path(&self.files.servers);
             let (lead, server) = through_pi(&self.files.servers);
@@ -565,7 +494,7 @@ impl Plan {
         match TEXTS.lies(&self.files.script) {
             Err(why) => return Some(why.to_string()),
             Ok(Lies::Nothing) => return Some(format!("{file} is not there any more")),
-            Ok(Lies::Own { its, .. }) if its.is_now && !its.starts_another(&self.bark) => {}
+            Ok(Lies::Own { its, .. }) if its.is_right_for(&self.bark) => {}
             Ok(_) => return Some(format!("{file} is not as bark wrote it any more")),
         }
         match loads(&self.files.script, LONGEST) {
@@ -596,22 +525,8 @@ impl Server {
     /// The error is what is the matter with the file.
     fn read(file: &Path, most: u64) -> Result<Self, Unread> {
         let named = shown::path(file);
-        let text = match read_file(file, most) {
-            Ok(None) => return Ok(Self::Missing),
-            Ok(Some(text)) => text,
-            Err(NotRead::TooLong) => {
-                return Err(Unread {
-                    why: format!("{named} is too long for a file of pi"),
-                    too_long: true,
-                });
-            }
-            Err(NotRead::NotAFile) => return Err(format!("{named} is not a file").into()),
-            Err(NotRead::Failed(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(format!("{named} is a link to nothing").into());
-            }
-            Err(NotRead::Failed(error)) => {
-                return Err(format!("{named} cannot be read: {error}").into());
-            }
+        let Some(text) = read(file, most, "pi")? else {
+            return Ok(Self::Missing);
         };
         // pi takes this mark at the start away.
         let text = text.strip_prefix("\u{feff}".as_bytes()).unwrap_or(&text);

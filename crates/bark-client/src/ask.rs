@@ -100,6 +100,35 @@ impl Unanswered {
     }
 }
 
+/// Why an agent program that was found names no version.
+pub struct NoVersion {
+    /// For `state`.
+    pub word: &'static str,
+    /// What it printed, if it printed anything.
+    pub said: String,
+}
+
+/// The version of an agent program for `state`. `command` asks for it, and `find` takes it from the line that the program has
+/// for it, as a whole: a number somewhere in what it prints may be anything.
+pub fn version_of(
+    command: &mut Command,
+    patience: Duration,
+    most: usize,
+    find: impl FnOnce(&Answer) -> Option<&str>,
+) -> Result<String, NoVersion> {
+    let answer = ask(command, patience, most).map_err(|why| NoVersion {
+        word: why.word(),
+        said: String::new(),
+    })?;
+    match find(&answer) {
+        Some(version) => Ok(version.into()),
+        None => Err(NoVersion {
+            word: "says nothing",
+            said: answer.said,
+        }),
+    }
+}
+
 /// Runs the program and gives what it printed. It gets no input, and at most `most` bytes are kept of each of its
 /// two outputs. When it has ended, or when `patience` is over, it is killed, and with it what it started and left
 /// in its group: a child may hold its output open. A child that moved to a group of its own stays. So the answer

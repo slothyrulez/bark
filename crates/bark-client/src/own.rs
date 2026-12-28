@@ -4,7 +4,7 @@
 use std::io;
 use std::path::Path;
 
-use crate::setup::{AGAIN, Blocker, Unread, is_bark};
+use crate::setup::{AGAIN, Blocker, OTHER_BARK, Unread, is_bark, put};
 use crate::{NotRead, read_file, shown};
 
 /// What stands in a text for the path of bark.
@@ -23,8 +23,13 @@ pub struct Script {
 
 impl Script {
     /// By the text of the path. One that starts none is right for every bark.
-    pub fn starts_another(&self, bark: &str) -> bool {
+    fn starts_another(&self, bark: &str) -> bool {
         self.bark.as_deref().is_some_and(|its| its != bark)
+    }
+
+    /// Nothing is to do about it for this bark.
+    pub fn is_right_for(&self, bark: &str) -> bool {
+        self.is_now && !self.starts_another(bark)
     }
 }
 
@@ -42,7 +47,7 @@ impl Texts {
     }
 
     /// `None` for whatever no bark has written, also if only a sign of it is another one.
-    pub fn parse(&self, file: &[u8]) -> Option<Script> {
+    fn parse(&self, file: &[u8]) -> Option<Script> {
         let file = std::str::from_utf8(file).ok()?;
         self.0.iter().enumerate().find_map(|(number, text)| {
             let is_now = number == 0;
@@ -78,6 +83,30 @@ impl Texts {
         let its = self.parse(&text);
         Ok(its.map_or(Lies::Foreign, |its| Lies::Own { its, is_link }))
     }
+
+    /// What is to do about this file for this bark.
+    pub fn step(&self, file: &Path, bark: &str) -> Result<FileStep, Unread> {
+        let (its, is_link) = match self.lies(file)? {
+            Lies::Nothing => return Ok(FileStep::Add),
+            Lies::Foreign => return Ok(FileStep::Blocked(not_written(file))),
+            Lies::Own { its, is_link } => (its, is_link),
+        };
+        Ok(if its.is_right_for(bark) {
+            FileStep::Keep
+        } else if is_link {
+            // What it leads to may be in a repository of its user, and a file in the place of the link would come
+            // apart from it.
+            FileStep::Blocked(Blocker {
+                what: format!("{} is a link", shown::path(file)),
+                then: format!("take it away{AGAIN}"),
+            })
+        } else if its.starts_another(bark) {
+            let (now, was) = OTHER_BARK;
+            FileStep::Replace(now, was)
+        } else {
+            FileStep::Replace("has an older text", "had an older text")
+        })
+    }
 }
 
 fn rendered(text: &str, bark: &str) -> String {
@@ -107,23 +136,18 @@ pub enum FileStep {
 }
 
 impl FileStep {
-    /// `lies` is what is in its place now.
-    pub fn of(file: &Path, lies: Lies, bark: &str) -> Self {
-        match lies {
-            Lies::Nothing => Self::Add,
-            Lies::Foreign => Self::Blocked(not_written(file)),
-            Lies::Own { its, .. } if its.is_now && !its.starts_another(bark) => Self::Keep,
-            // What it leads to may be in a repository of its user, and a file in the place of the link would come
-            // apart from it.
-            Lies::Own { is_link: true, .. } => Self::Blocked(Blocker {
-                what: format!("{} is a link", shown::path(file)),
-                then: format!("take it away{AGAIN}"),
-            }),
-            Lies::Own { its, .. } if its.starts_another(bark) => {
-                Self::Replace("starts another bark", "started another bark")
-            }
-            Lies::Own { .. } => Self::Replace("has an older text", "had an older text"),
+    /// Writes the file, if that is to do, and says of what it took the place.
+    pub fn carry_out(&self, file: &Path, text: &str) -> Result<String, String> {
+        if matches!(self, Self::Keep) {
+            return Ok(String::new());
         }
+        put(file, text, 0o600)?;
+        Ok(match self {
+            Self::Replace(_, was) => {
+                format!("It took the place of a file of bark that {was}.\n")
+            }
+            _ => String::new(),
+        })
     }
 }
 

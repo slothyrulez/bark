@@ -176,6 +176,14 @@ impl Switch {
         )
     }
 
+    /// What a yes to the plan means for waking. A no from before stays.
+    pub fn after_a_yes(&self) -> String {
+        match self.stays_off() {
+            true => self.means(&self.stands()),
+            false => self.will_wake(),
+        }
+    }
+
     /// Turns it off, whatever else is wrong with the agent program or with bark, and says how it stands then.
     pub fn turn_off(&self) -> Result<String> {
         let is_ours = self.is_turned_off()?;

@@ -2,12 +2,11 @@
 //! files are JSON in which comments and a comma after the last value are allowed. bark reads such a one, and changes only
 //! plain JSON: it takes one entry out by its place in the text, so that everything else stays as its user wrote it.
 
-use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use bark_client::setup::{Unread, is_bark, key, keys};
-use bark_client::{NotRead, read_file, shown};
+use bark_client::setup::{Unread, is_bark, key, keys, read};
+use bark_client::shown;
 use serde_json::{Map, Value};
 
 /// The files in its folder, in the order in which they count: what the second says comes after the first.
@@ -49,23 +48,8 @@ pub struct Entry {
 impl Settings {
     /// `None` where there is no such file. The error is what is the matter with it.
     pub fn read(file: &Path, most: u64) -> Result<Option<Self>, Unread> {
-        let named = shown::path(file);
-        let text = match read_file(file, most) {
-            Ok(None) => return Ok(None),
-            Ok(Some(text)) => text,
-            Err(NotRead::TooLong) => {
-                return Err(Unread {
-                    why: format!("{named} is too long for a file of OpenCode"),
-                    too_long: true,
-                });
-            }
-            Err(NotRead::NotAFile) => return Err(format!("{named} is not a file").into()),
-            Err(NotRead::Failed(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(format!("{named} is a link to nothing").into());
-            }
-            Err(NotRead::Failed(error)) => {
-                return Err(format!("{named} cannot be read: {error}").into());
-            }
+        let Some(text) = read(file, most, "OpenCode")? else {
+            return Ok(None);
         };
         Self::of(file, text).map(Some)
     }

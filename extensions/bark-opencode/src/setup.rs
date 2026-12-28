@@ -11,17 +11,17 @@ use std::process::Command;
 use std::slice;
 use std::time::Duration;
 
-use bark_client::own::{Lies, Texts, not_written};
+use bark_client::own::Texts;
 use bark_client::plugin::{Plugin, PluginFile, PluginPlan};
 use bark_client::setup::{
-    AGAIN, Asks, Blocker, Change, LONGEST, NOTHING, Unread, beside, can_write_beside, change,
-    checked, full, named_or_beside, shared_with_mail,
+    AGAIN, Asks, Blocker, Change, LONGEST, NOTHING, Removal, Unread, beside, can_write,
+    can_write_beside, change, checked, full, named_or_beside, other_bark, shared_with_mail,
 };
-use bark_client::switch::{Agent, Removed, Switch, Waking};
+use bark_client::switch::{Agent, Switch, Waking};
 use bark_client::{
-    NOT_INSTALLED, NOTHING_TO_DO, STATE_READS, ask, is_version, on_path, shown, state_fits,
+    NOT_INSTALLED, NOTHING_TO_DO, NoVersion, STATE_READS, is_version, on_path, shown, state_fits,
+    version_of,
 };
-use rustix::fs::{Access, access};
 
 use crate::settings::{FILES, Server, Settings, WINDOW, folder as folder_of};
 
@@ -124,7 +124,7 @@ fn not_installed() -> (String, u8) {
 /// settings have besides them. Only sentences from here and the number of the version. It never fails, and waits for
 /// nothing but the one answer of `opencode`.
 pub fn state(bark: Option<&Path>) -> String {
-    let agent = version().unwrap_or_else(|(why, _)| why.into());
+    let agent = version().unwrap_or_else(|why| why.word.into());
     // Every machine gets every extension, so this is the usual case. What an OpenCode left behind says nothing.
     if agent == NOT_FOUND {
         return format!("agent: {agent}\n");
@@ -190,23 +190,20 @@ fn without_name(line: &str) -> &str {
 
 /// The version that `opencode --version` prints, or why there is none, and then what it printed. Only a line that is a version
 /// as a whole counts, also behind the name of the program: a number somewhere in what it prints may be anything.
-fn version() -> Result<String, (&'static str, String)> {
+fn version() -> Result<String, NoVersion> {
     let Some(opencode) = found() else {
-        return Err((NOT_FOUND, String::new()));
+        return Err(NoVersion {
+            word: NOT_FOUND,
+            said: String::new(),
+        });
     };
     let mut opencode = Command::new(opencode);
     // From a folder that is no project.
     opencode.current_dir("/").arg("--version");
-    let answer = match ask(&mut opencode, AGENT, MOST) {
-        Ok(answer) => answer,
-        Err(why) => return Err((why.word(), String::new())),
-    };
-    let version = answer
-        .lines()
-        .map(without_name)
-        .find(|line| is_version(line));
-    let version = version.map(str::to_owned);
-    version.ok_or(("says nothing", answer.said))
+    version_of(&mut opencode, AGENT, MOST, |answer| {
+        let mut lines = answer.lines().map(without_name);
+        lines.find(|line| is_version(line))
+    })
 }
 
 /// One before 2.0 does not load such a plugin, and a server that works must not go for it. So this also stops at one of which
@@ -220,7 +217,7 @@ fn may_be_too_old() -> Option<Blocker> {
             then: format!("update OpenCode{AGAIN}"),
         })
     };
-    let (why, printed) = match version() {
+    let NoVersion { word, said } = match version() {
         Ok(version) => return too_old(&version),
         Err(why) => why,
     };
@@ -229,13 +226,13 @@ fn may_be_too_old() -> Option<Blocker> {
         let numbers = line.split(['-', '+']).next();
         numbers.is_some_and(is_version) && !line.contains(char::is_whitespace)
     };
-    let line = printed.lines().map(without_name);
+    let line = said.lines().map(without_name);
     if let Some(early) = line.map(str::trim).find(is_early) {
         return too_old(early);
     }
-    let why = match printed.lines().map(str::trim).find(|it| !it.is_empty()) {
+    let why = match said.lines().map(str::trim).find(|it| !it.is_empty()) {
         Some(line) => format!("names no version: {}", shown::said(line, false)),
-        None => why.into(),
+        None => word.into(),
     };
     Some(Blocker {
         what: format!("{needs} `opencode --version` {why}"),
@@ -246,50 +243,14 @@ fn may_be_too_old() -> Option<Blocker> {
 /// Takes out what is bark's, each part on its own: nothing is worse half done. The switch goes first: nobody shall have to
 /// mend something else before bark stops waking. What somebody else has under one of the names stays, and is said.
 fn remove(files: &Files) -> Result<(String, u8), String> {
-    // What of bark is out, and what is not or may not be, and why.
-    let mut out = Vec::new();
-    let mut left = Vec::new();
-    // What is to say when all went well.
-    let mut said = String::new();
-    let mut has_changed = false;
-
-    // What is to say of a no to waking, only where there is something else to say.
-    let mut no = String::new();
-    match files.switch.remove() {
-        Ok(Removed::Nothing) => {}
-        Ok(Removed::Said(text)) => {
-            said = text;
-            has_changed = true;
-        }
-        Ok(Removed::No(text)) => no = text,
-        Err(error) => left.push(error.to_string()),
-    }
+    let mut its = Removal::of(&files.switch);
 
     let mut plugin = false;
     for file in &PLUGIN {
-        let path = files.plugin.path(file);
-        let lies = files.plugin.lies(file);
-        let file = shown::path(&path);
-        match lies {
-            Err(why) => left.push(format!("{why}, so bark cannot tell whether it is bark's")),
-            Ok(Lies::Nothing) => {}
-            Ok(Lies::Foreign) => said += &not_written(&path).stays(),
-            // The link, where it is one, and not what it leads to.
-            Ok(Lies::Own { is_link, .. }) => match fs::remove_file(&path) {
-                Err(error) => left.push(format!("cannot take out {file}: {error}")),
-                Ok(()) => {
-                    plugin = true;
-                    if is_link {
-                        said += &format!(
-                            "{file} was a link. The file that it led to is still there.\n"
-                        );
-                    }
-                }
-            },
-        }
+        plugin |= its.take(&file.texts, &files.plugin.path(file));
     }
     if plugin {
-        out.push("The plugin is out");
+        its.out.push("The plugin is out");
         // bark made it. It stays where something else is in it.
         let _ = fs::remove_dir(&files.plugin.folder);
     }
@@ -301,7 +262,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
             Ok(None) => continue,
             Ok(Some(settings)) => settings,
             Err(why) => {
-                left.push(format!(
+                its.left.push(format!(
                     "{why}, so bark cannot tell whether its server is in it"
                 ));
                 continue;
@@ -311,7 +272,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
             settings.servers().partition(|server| server.entry.is_ok());
         for other in others {
             if let Err(why) = other.entry {
-                said += &not_barks(&path, other.path, why).stays();
+                its.said += &not_barks(&path, other.path, why).stays();
             }
         }
         if own.is_empty() {
@@ -330,14 +291,14 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
             }
         };
         match gone.and_then(|_| Cut::carry_out(&path, cut)) {
-            Err(why) => left.push(why),
+            Err(why) => its.left.push(why),
             Ok(None) => {}
             Ok(Some(copy)) => {
                 server = true;
                 // Somebody set that, and it is gone with the entry. The keys, never what they hold.
-                let more = own.iter().find_map(|its| its.entry.as_ref().ok()?.more());
+                let more = own.iter().find_map(|own| own.entry.as_ref().ok()?.more());
                 let had = more.map(|more| format!(" It had {more}, which bark does not write."));
-                said += &format!(
+                its.said += &format!(
                     "The server `bark` is gone from {}.{} The file from before is {copy}.\n",
                     shown::path(&path),
                     had.unwrap_or_default()
@@ -346,21 +307,13 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         }
     }
     if server {
-        out.push("The server is out");
+        its.out.push("The server is out");
     }
 
-    if !left.is_empty() {
-        let out = match out.as_slice() {
-            [] if has_changed => String::new(),
-            [] => ". Nothing changed".into(),
-            out => format!(". {}", out.join(". ")),
-        };
-        let said = match said.trim_end() {
-            "" => String::new(),
-            said => format!(". {}", said.replace('\n', " ")),
-        };
-        return Err(format!("{}{out}{said}", left.join(". ")));
+    if let Some(why) = its.failed() {
+        return Err(why);
     }
+    let Removal { out, said, no, .. } = its;
     if !out.is_empty() {
         let gone = "bark is no longer in OpenCode. A window that is open now is without it in a few seconds.";
         return Ok((format!("{gone}\n{said}{no}"), 0));
@@ -484,12 +437,7 @@ impl Cut {
     }
 
     fn can_be_done(&self) -> Result<(), Blocker> {
-        if access(&self.file, Access::WRITE_OK).is_err() {
-            return Err(Blocker {
-                what: format!("cannot write {}", shown::path(&self.file)),
-                then: format!("give yourself the right to write it{AGAIN}"),
-            });
-        }
+        can_write(&self.file)?;
         can_write_beside(&self.file)
     }
 
@@ -615,7 +563,6 @@ impl Plan {
     /// Whether anything is in the way, as far as that is seen without writing: of more than one thing the first. It is
     /// asked before the first change, and when the plan is only shown.
     fn can_be_done(&self) -> Result<(), String> {
-        let refuses = |blocker: &Blocker| blocker.refusal();
         if let Some(blocker) = may_be_too_old() {
             return Err(blocker.refusal());
         }
@@ -623,7 +570,7 @@ impl Plan {
             ServerStep::Blocked(blocker) => return Err(blocker.refusal()),
             ServerStep::Go(cuts) => {
                 for (cut, _) in cuts {
-                    cut.can_be_done().as_ref().map_err(refuses)?;
+                    cut.can_be_done().map_err(|blocker| blocker.refusal())?;
                 }
             }
         }
@@ -648,7 +595,7 @@ impl Plan {
         self.can_be_done()?;
         if self.is_in() {
             let plan = "bark is in OpenCode, and nobody has said yet whether it may wake a session. Nothing has changed yet.";
-            return Ok((format!("{plan}\n\n{}", self.will_wake()), 0));
+            return Ok((format!("{plan}\n\n{}", self.files.switch.after_a_yes()), 0));
         }
         let (needs, mut plan) = match self.plugin.is_there() {
             true => (
@@ -679,7 +626,7 @@ impl Plan {
         }
         let plan = format!(
             "bark needs {needs} in OpenCode. Nothing has changed yet.\n\n{plan}\n{}",
-            self.will_wake()
+            self.files.switch.after_a_yes()
         );
         Ok((plan, 0))
     }
@@ -692,14 +639,6 @@ impl Plan {
             "It is two files in {folder}, which OpenCode loads by itself:\n\n{}\n`bark-opencode setup --files` shows them whole.\n",
             self.plugin.shown()
         )
-    }
-
-    fn will_wake(&self) -> String {
-        let switch = &self.files.switch;
-        match switch.stays_off() {
-            true => waking(switch, false),
-            false => switch.will_wake(),
-        }
     }
 
     /// The plugin first, so that there is no moment in which a session has no bark. Waking comes last, when bark is in. It
@@ -732,15 +671,9 @@ impl Plan {
             }
         }
         .to_owned();
-        said += &self.plugin.carry_out().map_err(|stopped| {
-            let why = stopped.why;
-            match stopped.has_changed {
-                false => format!("{why}{NOTHING}"),
-                true => format!(
-                    "{why}. Only a part of the plugin is in: run `bark setup opencode --write` again"
-                ),
-            }
-        })?;
+        said += &self.plugin.carry_out(
+            ". Only a part of the plugin is in: run `bark setup opencode --write` again",
+        )?;
         if let ServerStep::Go(cuts) = &self.servers {
             let waits = still_waits(cuts, "had");
             for (cut, other) in cuts {
@@ -821,14 +754,7 @@ impl ServerStep {
                         then: format!("`bark setup opencode --remove` takes it out{AGAIN}"),
                     });
                 }
-                if !Path::new(&entry.command).is_absolute() {
-                    other = Some((
-                        "starts a bark without a full path",
-                        "started a bark without a full path",
-                    ));
-                } else if entry.command != bark {
-                    other = Some(("starts another bark", "started another bark"));
-                }
+                other = other_bark(&entry.command, bark).or(other);
             }
             if own.is_empty() {
                 continue;
