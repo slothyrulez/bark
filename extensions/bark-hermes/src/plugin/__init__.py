@@ -106,6 +106,7 @@ def _program():
 def _is_stopped():
     """Whether the user has stopped the call that runs in this thread."""
     try:
+        # From the inside of Hermes, as it is in 1.0.8. `ctx` has `tool_interrupted` for it only in what comes after that.
         from tools.context import is_interrupted
 
         return bool(is_interrupted())
@@ -128,6 +129,8 @@ class Turn:
     """What only a turn knows of its session. Its context stays good for asking who looks at the session."""
 
     def __init__(self, ctx, id):
+        # `ctx` does not have the key. Hermes 1.0.8 names this among what a plugin may import. Without it nothing could be
+        # woken: then this raises, Hermes says so in its log, and `who` says that nothing wakes the session.
         from gateway.session_context import get_session_env
 
         self.id = id
@@ -195,9 +198,7 @@ class Bark:
     # What Hermes says.
 
     def turn_begins(self, session_id="", turn_id="", is_first_turn=False, user_message="", **_):
-        from hermes_cli.plugin_session import in_delegated_child
-
-        if in_delegated_child():
+        if self.ctx.in_delegated_child():
             return
         turn = Turn(self.ctx, turn_id)
         is_seen = bool(self.ctx.session_viewers())

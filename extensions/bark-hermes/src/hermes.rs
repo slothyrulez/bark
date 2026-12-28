@@ -114,6 +114,7 @@ impl Hermes {
         let args = ["config", "get", "mcp_servers.bark", "--json"];
         let ran = self.ran(&args)?;
         let aside = String::from_utf8_lossy(&ran.stderr);
+        // Measured with Hermes 1.0.8. With other words this is a failure like any other: setup says them and changes nothing.
         let is_none = aside.lines().next_back() == Some("Config key not set: mcp_servers.bark");
         if !ran.status.success() && is_none {
             return Ok(None);

@@ -92,12 +92,10 @@ _module("gateway")
 _module(
     "gateway.session_context", get_session_env=lambda name, default="": _key.get() if name == "HERMES_SESSION_KEY" else default
 )
-_module("hermes_cli")
 # Set while the user has stopped what runs.
 stopped = threading.Event()
 _module("tools")
 _module("tools.context", is_interrupted=stopped.is_set)
-_module("hermes_cli.plugin_session", in_delegated_child=_child.get)
 
 
 def until(what, check, limit=10):
@@ -171,6 +169,9 @@ class Hermes:
 
     def on_unload(self, callback):
         self.unloads.append(callback)
+
+    def in_delegated_child(self):
+        return _child.get()
 
     def session_viewers(self):
         turn = _turn.get()
