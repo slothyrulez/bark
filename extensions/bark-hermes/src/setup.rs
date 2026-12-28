@@ -155,12 +155,9 @@ fn agent() -> String {
     // From a folder that is no project.
     hermes.current_dir("/").arg("--version");
     match ask(&mut hermes, AGENT, MOST) {
-        Ok(answer) => {
-            let said: Vec<_> = answer.lines().collect();
-            hermes::version(&said.join("\n"))
-                .unwrap_or("says nothing")
-                .into()
-        }
+        Ok(answer) => hermes::version(answer.lines())
+            .unwrap_or("says nothing")
+            .into(),
         Err(Unanswered::Missing | Unanswered::Unstarted) => "does not start".into(),
         Err(Unanswered::Silent) => "does not answer".into(),
     }

@@ -75,8 +75,8 @@ pub fn found() -> Option<PathBuf> {
 
 /// The version in what `hermes --version` prints: `Hermes Agent v1.0.8+2146.g73cd2be (2026.9.24) · …`. Only a line that begins
 /// so counts, as a number somewhere may be anything.
-pub fn version(said: &str) -> Option<&str> {
-    said.lines().find_map(|line| {
+pub fn version<'a>(mut said: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    said.find_map(|line| {
         let version = line.strip_prefix("Hermes Agent v")?;
         let version = version.split([' ', '+']).next()?;
         is_version(version).then_some(version)
@@ -123,8 +123,8 @@ impl Hermes {
 
     pub fn version(&self) -> Result<String, Failed> {
         let said = self.does(&["--version"])?;
-        let version =
-            version(&said).ok_or_else(|| "`hermes --version` names no version".to_owned())?;
+        let version = version(said.lines())
+            .ok_or_else(|| "`hermes --version` names no version".to_owned())?;
         Ok(version.into())
     }
 
