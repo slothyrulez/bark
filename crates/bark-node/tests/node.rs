@@ -3902,8 +3902,8 @@ async fn the_mailbox_of_a_session_that_closed_before_the_update_can_be_taken_ove
     assert_eq!(texts(&inbox(&mut new).await), ["web"]);
 }
 
-/// Of two that want it only the first one gets it, and it keeps it: also from the session that had it, which comes
-/// back with its old name and its conversation.
+/// Of two that want it only the first one gets it, and it keeps it, also while it is away: the session that had it comes back
+/// with its conversation and gets another one.
 #[tokio::test]
 async fn a_mailbox_of_nobody_known_is_taken_over_once_and_for_good() {
     let root = tempfile::tempdir().unwrap();
@@ -3929,8 +3929,18 @@ async fn a_mailbox_of_nobody_known_is_taken_over_once_and_for_good() {
         send(&mut api, "web", "old", None).await.state,
         Sent::Delivered
     );
+    // All clients here are one process. So only another agent program makes it another window.
+    let enter = |conversation: &str, agent: &str| Request::Enter {
+        folder: "/src/web".into(),
+        before: None,
+        conversation: Some(conversation.into()),
+        window: None,
+        agent: Some(agent.parse().unwrap()),
+        shares_parent: false,
+    };
     let mut first = node.client().await;
-    assert_eq!(resume(&mut first, "/src/web", "2").await.as_str(), "web-2");
+    let entered = first.ask(&enter("2", "claude")).await.unwrap();
+    assert_eq!(entered, Reply::Entered("web-2".parse().unwrap()));
     let mut second = node.client().await;
     assert_eq!(resume(&mut second, "/src/web", "3").await.as_str(), "web-3");
     let takes = Request::Rename(web.clone());
@@ -3943,17 +3953,23 @@ async fn a_mailbox_of_nobody_known_is_taken_over_once_and_for_good() {
         assert_eq!(renamed, Reply::Renamed(expected), "{who}");
     }
 
+    assert_eq!(texts(&inbox(&mut second).await), [""; 0]);
+
+    // While the first one is there, nobody else gets it anyway.
+    drop(first);
+    stands(&node, "web", Presence::Away).await;
     let mut late = node.client().await;
-    let name = comes_back(&mut late, "/src/web", Some("web"), "1").await;
-    assert_ne!(name, web);
+    let entered = late.ask(&enter("1", "codex")).await.unwrap();
+    assert_eq!(entered, Reply::Entered("web-4".parse().unwrap()));
+    let mut first = node.client().await;
+    let entered = first.ask(&enter("2", "claude")).await.unwrap();
+    assert_eq!(entered, Reply::Entered(web));
     assert_eq!(
         send(&mut api, "web", "new", None).await.state,
         Sent::Delivered
     );
     assert_eq!(texts(&inbox(&mut first).await), ["old", "new"]);
-    for other in [&mut second, &mut late] {
-        assert_eq!(texts(&inbox(other).await), [""; 0]);
-    }
+    assert_eq!(texts(&inbox(&mut late).await), [""; 0]);
 }
 
 /// Mail waits for whoever goes on with the session, and an answer for who asked. When that is over, the mailbox
