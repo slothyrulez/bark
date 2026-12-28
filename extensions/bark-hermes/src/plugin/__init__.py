@@ -280,7 +280,7 @@ class Bark:
         words = NOT_CERTAIN
         try:
             # It may have been ended before it began. The last one of the conversation may still run: bark gives the mailbox to this one
-            # all the same.
+            # all the same, as it was started later.
             if its.child is child:
                 words = self._run(its, child, folder, environment)
         finally:
@@ -321,10 +321,14 @@ class Bark:
         try:
             while (next := child.lines.get()) is not None:
                 call, line = next
-                if call:
-                    with self.lock:
+                with self.lock:
+                    # After its end it hears nothing more, also not its first line, without which it asks for no mailbox. If it was
+                    # slow to start, the next one may be there already, and bark would take this one for the newer of the two.
+                    if its.child is not child:
+                        continue
+                    if call:
                         # It was taken back.
-                        if its.child is not child or call not in its.calls:
+                        if call not in its.calls:
                             continue
                         child.got.add(call)
                 input.write(line)

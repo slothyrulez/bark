@@ -360,6 +360,9 @@ a session that it will not wake: then others hear at once that nothing wakes it,
   has loaded your plugin anew meanwhile. It may take some seconds to end when the node is slow, and the new one has the mailbox at once,
   with the mail in it. If the last one is asked something after that, it says that another session has its mailbox now.
   When two agent programs that run have the same session, each keeps a mailbox of its own.
+- **Start them one after the other.** Of two that your plugin has started, the one that was started later has the mailbox. If you start them in
+  threads, one may start only after you gave it up and started the next one. Then close its input without a line: `session` asks for a mailbox
+  only after your first line.
 - **Write no half of a character.** `JSON.stringify` writes one as `\ud83d`, bark cannot read such a line, and nobody answers the call.
   `toWellFormed()` helps.
 - **When `session` ends by itself**, nobody knows whether the calls without an answer were done. Say so to the agent, with the `if_unsure`

@@ -597,6 +597,37 @@ class Ends(unittest.TestCase):
                 # And each of them ends by itself.
                 until("the ends", lambda: hermes.ended() == 3)
 
+    # It was started after the next one then, and would take the mailbox from that with its first line.
+    def test_a_process_that_starts_only_after_its_end_hears_no_line(self):
+        for how in ["finalized", "loaded anew"]:
+            with self.subTest(how), Hermes().load().ready() as hermes:
+                may, start, late = threading.Event(), subprocess.Popen, []
+                self.addCleanup(may.set)
+
+                def starts(*its, **more):
+                    if late:
+                        return start(*its, **more)
+                    late.append(None)
+                    may.wait()
+                    late[0] = start(*its, **more)
+                    return late[0]
+
+                with patch("subprocess.Popen", starts):
+                    hermes.open("a")
+                    hermes.turn("a").begin()
+                    until("the first one", lambda: late)
+                    if how == "finalized":
+                        hermes.finalize("a")
+                    else:
+                        hermes.unload()
+                        hermes.load().ready()
+                    self.assertEqual(hermes.turn("a").call("who"), "you are a")
+                    may.set()
+                    until("its end", lambda: hermes.ended() == 1)
+                heard = [it["got"] for it in hermes.lines() if "got" in it and it["pid"] == late[0].pid]
+                self.assertEqual(heard, [])
+                self.assertEqual(hermes.turn("a").call("who"), "you are a")
+
     def test_one_that_a_window_shows_stays(self):
         with Hermes(KEPT=0.1).load().ready() as hermes:
             hermes.open("a")
