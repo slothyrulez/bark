@@ -21,6 +21,13 @@ fn is_interactive() -> bool {
     std::env::var_os("CLAUDE_CODE_ENTRYPOINT").is_some_and(|entry| entry == "cli")
 }
 
+/// Whether no hook waits in this session, although it may go on after an answer, as in an editor. Not of `claude -p`, which
+/// ends by itself, nor of one that does not say how it was started.
+pub fn never_waits() -> bool {
+    let entry = std::env::var_os("CLAUDE_CODE_ENTRYPOINT").unwrap_or_default();
+    !is_interactive() && !entry.is_empty() && entry != "sdk-cli"
+}
+
 /// In the background. It ends when there is mail for its session.
 #[tokio::main(flavor = "current_thread")]
 pub async fn wait(program: &Path) -> Result<ExitCode, Box<dyn std::error::Error>> {

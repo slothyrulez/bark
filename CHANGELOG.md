@@ -28,6 +28,10 @@ wait.
   moment, as during an update
 - `bark restart` says to wait first when the old node does not stop in 10 seconds: it may still be writing to a slow disk. Before,
   the first thing it named was `kill -KILL`
+- `send`, `who` and `bark status` say that nothing wakes a session of Claude Code in an editor. Before, they said only that it runs
+- In such a session `who`, and once `send`, tells the agent that no message is announced to it, so that it does not end its turn to wait for an answer
+- **The node starts in a container whose session began outside of it.** Before, it could stop at once there
+- On a Mac, the name of a session that has ended is free at once. Before, that could wait until the program that started it had looked
 
 ## 0.3.0 — 2026-12-28
 

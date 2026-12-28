@@ -187,7 +187,7 @@ impl Seen {
 /// For as long as the server runs: has the extension wake the session, and tells the node when that is over.
 async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
     let is_off = wakes_while_it_can(&seen, &session, &agent).await;
-    // Of a session that hooks wake, this one knows only that its user turned that off.
+    // Of a session that hooks wake, this one knows only when nothing does: its user turned that off, or no hook waits there.
     if agents::hooks(&agent) && !is_off {
         return;
     }
@@ -204,7 +204,8 @@ async fn wait(seen: Arc<Seen>, session: Arc<Mutex<Session>>, agent: AgentName) {
 }
 
 /// Until the extension does not wake, or says that waking is turned off, or it is not certain any more which
-/// conversation this is. `true` when it was asked whether it would, and said that its user turned that off.
+/// conversation this is. `true` when it was asked whether it would, and said that its user turned that off,
+/// or that nothing wakes this session.
 async fn wakes_while_it_can(
     seen: &Arc<Seen>,
     session: &Arc<Mutex<Session>>,
