@@ -94,6 +94,7 @@ impl User {
         command
             .env("PATH", format!("{}:/usr/bin:/bin", self.text("bin")))
             .env("HOME", self.root.path())
+            .env("BARK_RUNTIME_DIR", self.path("run"))
             .env_remove("AGY_CLI_DISABLE_AUTO_UPDATE");
         command
     }
@@ -123,7 +124,7 @@ fn said(command: &mut Command) -> String {
 }
 
 fn stands(server: &str, hook: &str) -> String {
-    format!("agent: 1.6.4\nServer: {server}\nHook: {hook}\n")
+    format!("agent: 1.6.4\nServer: {server}\nHook: {hook}\nWaking: off\n")
 }
 
 const AS_MADE: &str = "as `bark setup agy` makes it";
@@ -363,7 +364,7 @@ fn an_antigravity_that_says_no_version_or_hangs_holds_up_nothing() {
         ),
     ] {
         user.agy(version);
-        let expected = format!("agent: {agent}\nServer: missing\nHook: missing\n");
+        let expected = format!("agent: {agent}\nServer: missing\nHook: missing\nWaking: off\n");
         assert_eq!(user.state(), expected, "{version}");
     }
     // The files say how bark stands there, also when Antigravity says nothing. It is asked once.
@@ -371,7 +372,8 @@ fn an_antigravity_that_says_no_version_or_hangs_holds_up_nothing() {
     user.agy("exec sleep 60");
     user.hooks(&User::hook(&user.text("bin/bark-agy")));
     let before = Instant::now();
-    let expected = format!("agent: does not answer\nServer: missing\nHook: {AS_MADE}\n");
+    let expected =
+        format!("agent: does not answer\nServer: missing\nHook: {AS_MADE}\nWaking: off\n");
     assert_eq!(user.state(), expected);
     // bark ends an extension that takes longer than this for `state`. Antigravity was given all the time that
     // it gets, and an answer may come later than that by `ASK_SLACK`: both together must be over before.
@@ -385,7 +387,8 @@ fn an_antigravity_that_says_no_version_or_hangs_holds_up_nothing() {
         &user.path("bin/agy"),
         &format!("#!{}\n", user.text("bin/none")),
     );
-    let expected = format!("agent: does not start\nServer: missing\nHook: {AS_MADE}\n");
+    let expected =
+        format!("agent: does not start\nServer: missing\nHook: {AS_MADE}\nWaking: off\n");
     assert_eq!(user.state(), expected);
     // And one written for a program that is not there. `agy` itself was found, so it is not "not found", and
     // the files still say how bark stands.

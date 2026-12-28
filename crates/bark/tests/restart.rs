@@ -149,7 +149,9 @@ async fn it_does_not_kill_a_node_that_does_not_stop() {
     let (worked, said) = restart(&place);
     assert!(!worked, "{said}");
     assert!(said.contains("has not stopped yet"), "{said}");
-    // What helps if it never does.
-    assert!(said.contains("kill -KILL"), "{said}");
+    // What helps if it never does. It may be writing, so waiting comes first.
+    let at = |words: &str| said.find(words).unwrap_or_else(|| panic!("{said}"));
+    assert!(at("It may still be writing") < at("Wait a few minutes"));
+    assert!(at("Wait a few minutes") < at(&format!("kill -KILL {}", node.as_raw_nonzero())));
     assert_eq!(place.the_node(), node);
 }

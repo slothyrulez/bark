@@ -208,10 +208,12 @@ struct Session {
 }
 
 impl Session {
-    /// Its call says that it is from this conversation. It may change while the session runs.
-    fn is_in(&mut self, conversation: String) {
+    /// Its call says that it is from this conversation. It may change while the session runs. Where a hook says it too, the
+    /// node may have heard of another one since the last call, so it hears it before each: a call must not get the mail of
+    /// another conversation.
+    fn is_in(&mut self, conversation: String, hook_names: bool) {
         let conversation = Some(conversation);
-        if self.conversation.now != conversation {
+        if hook_names || self.conversation.now != conversation {
             self.conversation.now = conversation;
             self.conversation.is_new = true;
         }

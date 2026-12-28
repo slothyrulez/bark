@@ -294,7 +294,7 @@ impl Server {
         let asked = {
             let mut session = self.session.lock().await;
             if let Some(conversation) = self.conversation(context) {
-                session.is_in(conversation);
+                session.is_in(conversation, self.hook_names());
             }
             session.call(request, || context.ct.is_cancelled()).await
         };
@@ -332,6 +332,12 @@ impl Server {
     fn conversation(&self, context: &RequestContext<RoleServer>) -> Option<String> {
         let name = agents::conversation(self.agent.get()?.as_ref()?)?;
         context.meta.get(name)?.as_str().map(str::to_owned)
+    }
+
+    /// Whether a hook of the agent program says that too.
+    fn hook_names(&self) -> bool {
+        let agent = self.agent.get().and_then(Option::as_ref);
+        agent.is_some_and(agents::hook_names)
     }
 
     fn result(&self, answer: Answer) -> CallToolResult {

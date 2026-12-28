@@ -3622,7 +3622,7 @@ fn asks_for_mail(stub: &Stub, line: &mut Line) -> Line {
         others: vec![],
     });
     let mut second = Line(BufReader::new(stub.accept()));
-    assert_eq!(second.hear(), Request::WaitForMail);
+    assert_eq!(second.hear(), Request::WaitForNewestMail);
     second
 }
 
@@ -3657,7 +3657,10 @@ fn an_older_node_is_asked_for_the_mail_once_and_the_node_after_it_again() {
     let extension = StandIn::new("codex");
     let stub = Stub::new(&place);
     let (_here, line, mut second) = waits_for_mail(&stub, &extension, &place);
-    second.say(&Reply::Failed(format!("{NOT_KNOWN} (column 15)")));
+    let refused = Reply::Failed(format!("{NOT_KNOWN} (column 15)"));
+    second.say(&refused);
+    assert_eq!(second.hear(), Request::WaitForMail);
+    second.say(&refused);
     assert!(is_quiet(&mut second));
     drop((line, second));
     let (mut line, before) = stub.enter("here");
@@ -3667,6 +3670,20 @@ fn an_older_node_is_asked_for_the_mail_once_and_the_node_after_it_again() {
     has_heard(&mut second);
     assert_eq!(extension.asked()[1], extension.got("wake", Some(THREAD)));
     assert_eq!(extension.versions(), 1);
+}
+
+/// As that of 0.3.0. It knows how to wait for mail, but not to say which message is the newest.
+#[test]
+fn a_node_that_does_not_say_which_message_is_the_newest_wakes_the_session_too() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let stub = Stub::new(&place);
+    let (_here, _line, mut second) = waits_for_mail(&stub, &extension, &place);
+    second.say(&Reply::Failed(format!("{NOT_KNOWN} (column 22)")));
+    assert_eq!(second.hear(), Request::WaitForMail);
+    second.say(&mail());
+    has_heard(&mut second);
+    assert_eq!(extension.asked()[1], extension.got("wake", Some(THREAD)));
 }
 
 /// A node that refuses for another reason: the session has no mailbox for it, say. It is not asked again and
@@ -3704,7 +3721,7 @@ fn a_session_that_has_a_mailbox_again_asks_for_its_mail_at_once() {
     line.say(&Reply::Renamed(Renamed::Done));
     answer(&mut here);
     let entered = Instant::now();
-    assert_eq!(second.hear(), Request::WaitForMail);
+    assert_eq!(second.hear(), Request::WaitForNewestMail);
     assert!(entered.elapsed() < TURN, "{:?}", entered.elapsed());
 
     // The node is gone meanwhile: the session comes back by itself, as soon as from any other wait.
@@ -3743,7 +3760,7 @@ fn what_the_node_tells_after_a_list_wakes_the_session_again() {
         newer: vec![],
     });
     answer(&mut here);
-    assert_eq!(second.hear(), Request::WaitForMail);
+    assert_eq!(second.hear(), Request::WaitForNewestMail);
     second.say(&mail());
     has_heard(&mut second);
     assert_eq!(extension.asked().len(), 3);
