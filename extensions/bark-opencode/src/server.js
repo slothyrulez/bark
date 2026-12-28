@@ -271,7 +271,7 @@ export default {
     // once is kept for the next prompt. The rest is asked anew then: the agent may have dealt with it.
     const saysUnread = async (id, prompt) => {
       const its = sessions.get(id);
-      if (!its?.child || !(await mayRead(its).catch(() => true)) || !its.child || prompt.isGone) return;
+      if (!its || !(await mayRead(its).catch(() => true)) || !its.child || prompt.isGone) return;
       const { text, once } = await new Promise((done, failed) => {
         const number = ++its.last;
         its.calls.set(number, { done, failed });

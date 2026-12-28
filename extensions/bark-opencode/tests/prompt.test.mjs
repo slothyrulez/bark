@@ -1,10 +1,15 @@
 // What bark says before a prompt of the user in OpenCode, and that it never keeps one back. Run with `node --test`.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { OPEN, pause, shown, until, within } from "./opencode.mjs";
 
-const { deepEqual, equal, ok } = assert;
+const { deepEqual, equal, match, ok, rejects } = assert;
 
+const never = new Promise(() => {});
+const breaks = () => {
+  throw new Error("breaks");
+};
 const LINE = "bark: 1 unread";
 const TYPED = { sessionID: "ses_a", typed: "go on" };
 // Without `resume: false` OpenCode would start a turn with it.
@@ -54,6 +59,41 @@ test("nothing is started for a session that has no process", within(async (openc
   deepEqual([opencode.told, opencode.started()], [[TYPED], []]);
 }, OPEN));
 
+test("a prompt does not wait for a process that has ended", within(async (opencode) => {
+  const web = await shown(opencode);
+  await rejects(web.call("rename", "ses_a"));
+  const begun = Date.now();
+  await web.prompts("ses_a", "go on");
+  ok(Date.now() - begun < 2_000);
+  deepEqual(opencode.told, [TYPED]);
+}, { ...OPEN, PAUSE: 60_000 }));
+
+// The others have times of their own.
+test("a prompt waits for a second at the most", () => {
+  const its = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
+  match(its, /^const PROMPT = 1_000;$/m);
+});
+
+test("the line is there also when OpenCode does not say what the agent may do", within(async (opencode) => {
+  const web = await shown(opencode);
+  await until("waits", () => opencode.got("wait").length);
+  opencode.unread(LINE);
+  opencode.finds = breaks;
+  await web.prompts("ses_a", "go on");
+  deepEqual(opencode.told, [SAID, TYPED]);
+}, OPEN));
+
+// bark would count what it says then as said, and the prompt is gone.
+test("bark is not asked any more once the prompt is gone", within(async (opencode) => {
+  const web = await shown(opencode);
+  await until("waits", () => opencode.got("wait").length);
+  opencode.unread(LINE);
+  opencode.rulesCome = pause(300);
+  await web.prompts("ses_a", "go on");
+  await pause(400);
+  deepEqual([opencode.told, opencode.got("prompt")], [[TYPED], []]);
+}, { ...OPEN, PROMPT: 150 }));
+
 test("a subagent hears nothing", within(async (opencode) => {
   const web = await shown(opencode);
   opencode.session("ses_child", "web", { parentID: "ses_a" });
@@ -83,10 +123,6 @@ test("with two folders only the one of the session says it", within(async (openc
   deepEqual(opencode.told, [TYPED, SAID, TYPED]);
 }, OPEN));
 
-const never = new Promise(() => {});
-const breaks = () => {
-  throw new Error("breaks");
-};
 const WRONG = {
   "the process says nothing": (it) => it.is("mute"),
   "the process ends": (it) => it.is("dumb"),
