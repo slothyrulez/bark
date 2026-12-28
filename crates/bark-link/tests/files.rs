@@ -1,0 +1,573 @@
+//! The connection for files, beside the link: between two real keepers, and with a hostile machine.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use bark_link::{
+    Connection, Event, Fetching, Giving, Keeper, LinkError, LinkSecret, No, PIECE_MAX, Run,
+};
+use bark_proto::{ALPN, Frame, MessageId};
+use bark_testkit::wait::DEADLINE;
+use iroh::endpoint::{self, RecvStream, SendStream, presets};
+use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
+use tokio::time::{sleep, timeout};
+
+const FILES: &[u8] = b"bark-files/1";
+const SOON: Duration = DEADLINE;
+/// Nothing more happens after this long.
+const QUIET: Duration = Duration::from_millis(300);
+
+fn anywhere(ip: &str) -> SocketAddr {
+    SocketAddr::new(ip.parse().unwrap(), 0)
+}
+
+fn run(file: u32, first: u32, pieces: u32) -> Run {
+    Run {
+        file,
+        first,
+        pieces,
+    }
+}
+
+/// What a keeper says next that has to do with files. Its connections stay open.
+async fn asked(keeper: &mut Keeper, links: &mut Vec<Connection>) -> Giving {
+    let giving = async {
+        loop {
+            match keeper.next().await.expect("it is open") {
+                Event::Asked(giving) => break giving,
+                Event::Connected(connection) => links.push(connection),
+                Event::Apart { why, .. } => println!("{why}"),
+            }
+        }
+    };
+    timeout(SOON, giving).await.expect("somebody asks")
+}
+
+/// Lets it work for a moment.
+async fn rest(keeper: &mut Keeper, links: &mut Vec<Connection>) {
+    let working = async {
+        loop {
+            match keeper.next().await.expect("it is open") {
+                Event::Connected(connection) => links.push(connection),
+                Event::Apart { why, .. } => println!("{why}"),
+                Event::Asked(giving) => panic!("{giving:?}"),
+            }
+        }
+    };
+    let _ = timeout(QUIET, working).await;
+}
+
+/// Two paired machines with a link.
+struct Two {
+    one: Keeper,
+    other: Keeper,
+    links: [Vec<Connection>; 2],
+}
+
+impl Two {
+    async fn new() -> Self {
+        let secrets = [LinkSecret::generate(), LinkSecret::generate()];
+        let one = Keeper::open(&secrets[0], anywhere("127.0.0.2"), []).await;
+        let other = Keeper::open(&secrets[1], anywhere("127.0.0.3"), []).await;
+        let (one, other) = (one.unwrap(), other.unwrap());
+        one.pair(other.key(), other.address());
+        other.pair(one.key(), one.address());
+        let links = [Vec::new(), Vec::new()];
+        let mut two = Self { one, other, links };
+        let linked = async {
+            while !two.one.is_connected(&two.other.key()) || !two.other.is_connected(&two.one.key())
+            {
+                two.rest().await;
+            }
+            two.rest().await;
+        };
+        timeout(SOON, linked).await.expect("they find each other");
+        two
+    }
+
+    async fn rest(&mut self) {
+        let [one, other] = &mut self.links;
+        tokio::join!(rest(&mut self.one, one), rest(&mut self.other, other));
+    }
+
+    /// The first one fetches from the other.
+    async fn fetch(&mut self) -> (Fetching, Giving) {
+        let message = MessageId::random();
+        let fetching = self.one.fetch(self.other.key(), message);
+        let [_, other] = &mut self.links;
+        let giving = asked(&mut self.other, other);
+        let (fetching, giving) = soon(async { tokio::join!(fetching, giving) }).await;
+        let fetching = fetching.expect("it is let in");
+        assert_eq!(giving.message(), message);
+        assert_eq!(giving.peer(), self.one.key());
+        (fetching, giving)
+    }
+
+    /// Says something over the newest link, both ways.
+    async fn talk(&mut self) {
+        let id = MessageId::random();
+        let said = Frame::Confirmed { id };
+        let [one, other] = &mut self.links;
+        let (one, other) = (one.last_mut().unwrap(), other.last_mut().unwrap());
+        for frame in [one.send(&said).await, other.send(&said).await] {
+            frame.unwrap();
+        }
+        let got = soon(async { tokio::join!(one.receive(), other.receive()) }).await;
+        assert_eq!(got, (Ok(said.clone()), Ok(said)));
+    }
+}
+
+async fn soon<T>(what: impl Future<Output = T>) -> T {
+    timeout(SOON, what).await.expect("in time")
+}
+
+#[tokio::test]
+async fn questions_and_pieces_arrive_in_their_order() {
+    let mut two = Two::new().await;
+    let (mut fetching, mut giving) = two.fetch().await;
+    let runs: Vec<_> = (0..16).map(|it| run(it, it * 7, 2)).collect();
+    for run in &runs {
+        soon(fetching.ask(*run)).await.unwrap();
+    }
+    let size = |file: u32, piece: u32| 1 + (file * 1000 + piece) as usize;
+    let give = async {
+        for expected in &runs {
+            let run = giving.asked().await.unwrap().unwrap();
+            assert_eq!(run, *expected);
+            giving.not_yet().await.unwrap();
+            for piece in run.first..run.first + run.pieces {
+                let bytes = vec![piece as u8; size(run.file, piece)];
+                giving.give(&bytes).await.unwrap();
+            }
+        }
+        assert_eq!(giving.asked().await, Ok(None), "the other side is done");
+    };
+    let fetch = async {
+        for run in &runs {
+            for piece in run.first..run.first + run.pieces {
+                let length = size(run.file, piece);
+                let bytes = fetching.piece(length).await.unwrap().unwrap();
+                assert_eq!(bytes, vec![piece as u8; length]);
+            }
+        }
+        fetching.done();
+    };
+    soon(async { tokio::join!(give, fetch) }).await;
+}
+
+#[tokio::test]
+async fn the_largest_piece_arrives() {
+    let mut two = Two::new().await;
+    let (mut fetching, mut giving) = two.fetch().await;
+    soon(fetching.ask(run(0, 0, 1))).await.unwrap();
+    let bytes: Vec<u8> = (0..PIECE_MAX).map(|it| (it % 251) as u8).collect();
+    let give = async {
+        giving.asked().await.unwrap();
+        giving.give(&bytes).await.unwrap();
+    };
+    let (got, ()) = soon(async { tokio::join!(fetching.piece(PIECE_MAX), give) }).await;
+    assert!(got.unwrap().unwrap() == bytes);
+}
+
+#[tokio::test]
+async fn a_no_arrives_with_its_reason() {
+    for no in [No::NotForYou, No::Changed, No::Over] {
+        let mut two = Two::new().await;
+        let (mut fetching, giving) = two.fetch().await;
+        soon(fetching.ask(run(0, 0, 1))).await.unwrap();
+        let hears = async move { fetching.piece(10).await };
+        let (got, ()) = soon(async { tokio::join!(hears, giving.no(no)) }).await;
+        assert_eq!(got, Ok(Err(no)));
+    }
+}
+
+/// It does not even try.
+#[tokio::test]
+async fn without_a_link_nothing_is_fetched() {
+    let secrets = [LinkSecret::generate(), LinkSecret::generate()];
+    let one = Keeper::open(&secrets[0], anywhere("127.0.0.2"), []).await;
+    let one = one.unwrap();
+    let nobody = std::net::UdpSocket::bind("127.0.0.3:0").unwrap();
+    nobody.set_nonblocking(true).unwrap();
+    let (peer, message) = (secrets[1].key(), MessageId::random());
+    let refused = soon(one.fetch(peer, message)).await;
+    assert_eq!(refused.unwrap_err(), LinkError::NotPaired);
+    one.pair(peer, nobody.local_addr().unwrap());
+    let refused = timeout(QUIET, one.fetch(peer, message)).await;
+    assert_eq!(refused.expect("at once").unwrap_err(), LinkError::Lost);
+    assert!(nobody.recv(&mut [0; 2000]).is_err(), "nothing was sent");
+}
+
+#[tokio::test]
+async fn the_link_stays_as_it_is_while_files_are_fetched() {
+    let mut two = Two::new().await;
+    let links = two.links.each_ref().map(Vec::len);
+    let (fetching, giving) = two.fetch().await;
+    two.talk().await;
+    drop((fetching, giving));
+    two.rest().await;
+    two.talk().await;
+    assert_eq!(two.links.each_ref().map(Vec::len), links);
+}
+
+async fn is_over(mut fetching: Fetching, mut giving: Giving) {
+    let ends = async { tokio::join!(fetching.piece(1), giving.asked()) };
+    let (fetched, asked) = soon(ends).await;
+    assert!(fetched.is_err(), "{fetched:?}");
+    assert!(asked.is_err(), "{asked:?}");
+}
+
+#[tokio::test]
+async fn it_ends_with_the_link() {
+    for side in [0, 1] {
+        let mut two = Two::new().await;
+        let (fetching, giving) = two.fetch().await;
+        two.links[side].clear();
+        is_over(fetching, giving).await;
+    }
+}
+
+#[tokio::test]
+async fn it_ends_when_a_side_starts_over_or_the_pairing_ends() {
+    let ends: [fn(&Two); 4] = [
+        |two| two.one.start_over(),
+        |two| two.other.start_over(),
+        |two| two.one.unpair(&two.other.key()),
+        |two| two.other.unpair(&two.one.key()),
+    ];
+    for end in ends {
+        let mut two = Two::new().await;
+        let (fetching, giving) = two.fetch().await;
+        end(&two);
+        is_over(fetching, giving).await;
+    }
+}
+
+#[tokio::test]
+async fn it_ends_when_a_machine_gets_another_address() {
+    let mut two = Two::new().await;
+    let (fetching, giving) = two.fetch().await;
+    two.one.pair(two.other.key(), anywhere("127.0.0.9"));
+    is_over(fetching, giving).await;
+}
+
+/// Who gives is not let in, but its turn comes.
+#[tokio::test]
+async fn one_that_gives_fetches_when_the_other_is_done() {
+    let mut two = Two::new().await;
+    let (mut fetching, mut giving) = two.fetch().await;
+    soon(fetching.ask(run(0, 0, 1))).await.unwrap();
+    soon(giving.asked()).await.unwrap();
+    let back = two.other.fetch(two.one.key(), MessageId::random());
+    let back = tokio::spawn(back);
+    two.rest().await;
+    assert!(!back.is_finished(), "one at a time");
+    soon(giving.give(b"x")).await.unwrap();
+    assert_eq!(soon(fetching.piece(1)).await, Ok(Ok(vec![b'x'])));
+    fetching.done();
+    let [one, _] = &mut two.links;
+    let (back, _giving) = soon(async { tokio::join!(back, asked(&mut two.one, one)) }).await;
+    assert!(back.unwrap().is_ok());
+}
+
+/// Gives one byte for each question, as long as it is open.
+async fn serve(mut keeper: Keeper) {
+    let mut links = Vec::new();
+    while let Some(event) = keeper.next().await {
+        match event {
+            Event::Connected(connection) => links.push(connection),
+            Event::Apart { why, .. } => println!("{why}"),
+            Event::Asked(mut giving) => drop(tokio::spawn(async move {
+                while let Ok(Some(_)) = giving.asked().await {
+                    giving.give(b"x").await.unwrap();
+                }
+            })),
+        }
+    }
+}
+
+/// Fetches the files of ten messages. `running` counts the transfers of both sides.
+fn fetch_ten(
+    from: &Keeper,
+    to: &Keeper,
+    running: Arc<AtomicUsize>,
+) -> impl Future<Output = ()> + use<> {
+    let fetches: Vec<_> = (0..10)
+        .map(|_| from.fetch(to.key(), MessageId::random()))
+        .collect();
+    async move {
+        for fetch in fetches {
+            let mut fetching = fetch.await.expect("its turn comes");
+            assert_eq!(running.fetch_add(1, Ordering::SeqCst), 0, "one at a time");
+            for piece in 0..3 {
+                fetching.ask(run(0, piece, 1)).await.unwrap();
+                assert_eq!(fetching.piece(1).await, Ok(Ok(b"x".to_vec())));
+            }
+            running.fetch_sub(1, Ordering::SeqCst);
+            fetching.done();
+        }
+    }
+}
+
+#[tokio::test]
+async fn two_that_both_want_much_take_turns() {
+    let two = Two::new().await;
+    let running = Arc::new(AtomicUsize::new(0));
+    let one = fetch_ten(&two.one, &two.other, running.clone());
+    let other = fetch_ten(&two.other, &two.one, running);
+    let Two {
+        one: first,
+        other: second,
+        links: _links,
+    } = two;
+    tokio::select! {
+        _ = soon(async { tokio::join!(one, other) }) => {}
+        _ = async { tokio::join!(serve(first), serve(second)) } => panic!("they stay open"),
+    }
+}
+
+/// The other side still has the old connection, and does not wait until it notices.
+#[tokio::test]
+async fn a_machine_that_restarted_fetches_again() {
+    let mut hostile = Hostile::new().await;
+    let (old, _ask, _answer, mut giving) = hostile.fetch().await;
+    let (_new, mut ask, _answer, mut again) = hostile.fetch().await;
+    assert!(soon(giving.asked()).await.is_err());
+    assert!(old.close_reason().is_some());
+    ask.write_all(&[0; 12]).await.unwrap();
+    assert_eq!(soon(again.asked()).await, Ok(Some(run(0, 0, 0))));
+}
+
+#[tokio::test]
+async fn a_fetch_that_nobody_waits_for_any_more_holds_nothing_up() {
+    let mut two = Two::new().await;
+    for wait in [0, 1, 5, 20] {
+        let fetch = two.one.fetch(two.other.key(), MessageId::random());
+        let _ = timeout(Duration::from_millis(wait), fetch).await;
+        // Whatever it had begun.
+        let events = async { while two.other.next().await.is_some() {} };
+        let _ = timeout(QUIET, events).await;
+    }
+    two.fetch().await;
+}
+
+/// A paired machine that does what it likes, with a link that it leaves alone.
+struct Hostile {
+    keeper: Keeper,
+    links: Vec<Connection>,
+    endpoint: Endpoint,
+    to: EndpointAddr,
+    _link: endpoint::Connection,
+    _streams: (SendStream, RecvStream),
+}
+
+impl Hostile {
+    async fn new() -> Self {
+        let own = LinkSecret::generate();
+        let secret = SecretKey::generate();
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .secret_key(secret.clone())
+            .alpns(vec![ALPN.to_vec(), FILES.to_vec()])
+            .clear_ip_transports()
+            .bind_addr("127.0.0.3:0")
+            .unwrap();
+        let endpoint = endpoint.bind().await.unwrap();
+        let peer = secret.public().to_string().parse().unwrap();
+        let at = endpoint.bound_sockets()[0];
+        let mut keeper = Keeper::open(&own, anywhere("127.0.0.2"), [(peer, at)])
+            .await
+            .unwrap();
+        let to = own.key().to_string().parse().unwrap();
+        let to = EndpointAddr::new(to).with_ip_addr(keeper.address());
+        let accept = async {
+            let connection = endpoint.accept().await.unwrap().await.unwrap();
+            let mut said = connection.open_uni().await.unwrap();
+            said.write_all(b"!").await.unwrap();
+            let heard = connection.accept_uni().await.unwrap();
+            (connection, (said, heard))
+        };
+        let mut links = Vec::new();
+        let (link, streams) = soon(async {
+            tokio::select! {
+                accepted = accept => accepted,
+                () = async { loop { rest(&mut keeper, &mut links).await } } => unreachable!(),
+            }
+        })
+        .await;
+        while links.is_empty() {
+            rest(&mut keeper, &mut links).await;
+        }
+        Self {
+            keeper,
+            links,
+            endpoint,
+            to,
+            _link: link,
+            _streams: streams,
+        }
+    }
+
+    async fn dial(&self) -> endpoint::Connection {
+        let connection = self.endpoint.connect(self.to.clone(), FILES);
+        soon(connection).await.unwrap()
+    }
+
+    /// It fetches, and has said for which message.
+    async fn fetch(&mut self) -> (endpoint::Connection, SendStream, RecvStream, Giving) {
+        let connection = self.dial().await;
+        let (mut ask, mut answer) = soon(connection.open_bi()).await.unwrap();
+        ask.write_all(MessageId::random().as_bytes()).await.unwrap();
+        let giving = asked(&mut self.keeper, &mut self.links).await;
+        soon(answer.read_exact(&mut [0])).await.unwrap();
+        (connection, ask, answer, giving)
+    }
+
+    /// It gives.
+    async fn give(&mut self) -> (Fetching, endpoint::Connection, SendStream, RecvStream) {
+        let peer = self.endpoint.id().to_string().parse().unwrap();
+        let fetching = self.keeper.fetch(peer, MessageId::random());
+        let accept = async {
+            let connection = self.endpoint.accept().await.unwrap().await.unwrap();
+            let (mut answer, mut ask) = connection.accept_bi().await.unwrap();
+            ask.read_exact(&mut [0; 16]).await.unwrap();
+            answer.write_all(b"!").await.unwrap();
+            (connection, answer, ask)
+        };
+        let (fetching, (connection, answer, ask)) =
+            soon(async { tokio::join!(fetching, accept) }).await;
+        (fetching.unwrap(), connection, answer, ask)
+    }
+}
+
+#[tokio::test]
+async fn a_question_that_is_cut_short_is_none() {
+    let mut hostile = Hostile::new().await;
+    for length in [0, 1, 11, 13] {
+        let (_connection, mut ask, _answer, mut giving) = hostile.fetch().await;
+        ask.write_all(&vec![0xff; length]).await.unwrap();
+        ask.finish().unwrap();
+        if length > 12 {
+            let whole = soon(giving.asked()).await;
+            assert_eq!(whole, Ok(Some(run(u32::MAX, u32::MAX, u32::MAX))));
+        }
+        let cut = soon(giving.asked()).await;
+        assert!(cut.is_err(), "{length}: {cut:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_message_id_that_is_none_reaches_nobody() {
+    let mut hostile = Hostile::new().await;
+    for id in [&[0; 16][..], &[0xff; 16], &[1; 5]] {
+        let connection = hostile.dial().await;
+        let (mut ask, _answer) = soon(connection.open_bi()).await.unwrap();
+        ask.write_all(id).await.unwrap();
+        ask.finish().unwrap();
+        let closed = async {
+            tokio::select! {
+                why = connection.closed() => why,
+                () = async { loop { rest(&mut hostile.keeper, &mut hostile.links).await } } => unreachable!(),
+            }
+        };
+        soon(closed).await;
+    }
+    hostile.fetch().await;
+}
+
+/// It asks and asks, and takes no answer. What it asks waits at its own side.
+#[tokio::test]
+async fn questions_without_an_end_take_up_nothing() {
+    let mut hostile = Hostile::new().await;
+    let (_connection, mut ask, _answer, mut giving) = hostile.fetch().await;
+    let mut asked = 0_usize;
+    let asking = async {
+        loop {
+            ask.write_all(&[0; 12 * 1000]).await.unwrap();
+            asked += 1000;
+        }
+    };
+    let _ = timeout(Duration::from_secs(2), asking).await;
+    assert!(asked < 50_000, "{asked}");
+    assert_eq!(soon(giving.asked()).await, Ok(Some(run(0, 0, 0))));
+}
+
+#[tokio::test]
+async fn other_streams_are_not_let_in() {
+    let mut hostile = Hostile::new().await;
+    let (connection, _ask, _answer, _giving) = hostile.fetch().await;
+    let second = timeout(QUIET, connection.open_bi()).await;
+    assert!(second.is_err(), "only one stream");
+}
+
+#[tokio::test]
+async fn an_answer_that_is_none_ends_it() {
+    // An unknown kind, a no without a known reason, and pieces that end too soon.
+    for answer in [&b"x"[..], b"n", b"nx", b"p", b"p123456789", b"w", b"wwwx"] {
+        // A new one for each, because a transfer that broke makes the next one wait.
+        let mut hostile = Hostile::new().await;
+        let (mut fetching, _connection, mut its, _ask) = hostile.give().await;
+        its.write_all(answer).await.unwrap();
+        its.finish().unwrap();
+        let got = soon(fetching.piece(10)).await;
+        assert!(got.is_err(), "{answer:?}: {got:?}");
+        assert!(
+            soon(fetching.piece(1)).await.is_err(),
+            "nothing comes after it"
+        );
+    }
+}
+
+/// Whatever it sends, no more is read than was asked for.
+#[tokio::test]
+async fn bytes_beyond_a_piece_are_no_part_of_it() {
+    let mut hostile = Hostile::new().await;
+    let (mut fetching, _connection, mut its, _ask) = hostile.give().await;
+    its.write_all(b"p0123456789beyond").await.unwrap();
+    assert_eq!(
+        soon(fetching.piece(10)).await,
+        Ok(Ok(b"0123456789".to_vec()))
+    );
+    assert!(soon(fetching.piece(6)).await.is_err());
+}
+
+/// Each takes the place of the one before, and the link goes on.
+#[tokio::test]
+async fn many_connections_for_files_are_one_at_a_time() {
+    let mut hostile = Hostile::new().await;
+    let mut open = Vec::new();
+    for _ in 0..50 {
+        let (connection, _, _, giving) = hostile.fetch().await;
+        drop(giving);
+        open.push(connection);
+        sleep(Duration::from_millis(1)).await;
+    }
+    let is_open = |it: &&endpoint::Connection| it.close_reason().is_none();
+    soon(async {
+        while open.iter().filter(is_open).count() > 1 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let id = MessageId::random();
+    let link = hostile.links.last_mut().unwrap();
+    soon(link.send(&Frame::Confirmed { id })).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_machine_without_a_link_gets_no_files() {
+    let mut hostile = Hostile::new().await;
+    hostile.links.clear();
+    let peer = hostile.endpoint.id().to_string().parse().unwrap();
+    while hostile.keeper.is_connected(&peer) {
+        sleep(Duration::from_millis(10)).await;
+    }
+    let connection = hostile.dial().await;
+    let closed = soon(connection.closed()).await;
+    let endpoint::ConnectionError::ApplicationClosed(closed) = closed else {
+        panic!("{closed:?}");
+    };
+    assert_eq!(closed.error_code, 4_u32.into(), "busy");
+}

@@ -75,6 +75,7 @@ impl Two {
                 match event.expect("it is open") {
                     Event::Connected(connection) => held[side] = Some(connection),
                     Event::Apart { why, .. } => println!("{side}: {why}"),
+                    Event::Asked(giving) => panic!("nobody fetches files: {giving:?}"),
                 }
             }
         };
@@ -291,7 +292,7 @@ async fn it_dials_only_as_long_as_they_are_paired() {
 async fn it_says_why_there_is_no_connection_and_dials_again_when_nudged() {
     let secret = SecretKey::from_bytes(&[7; 32]);
     let key: LinkKey = secret.public().to_string().parse().unwrap();
-    let newer = stranger(secret, b"bark/5").await;
+    let newer = stranger(secret, b"bark/6").await;
     let at = newer.bound_sockets()[0];
     let answers = tokio::spawn(async move {
         while let Some(incoming) = newer.accept().await {

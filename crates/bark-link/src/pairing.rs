@@ -262,7 +262,7 @@ async fn bind(
     let open = |why: String| LinkError::Open { at, why };
     let below = Transport::listen(at, senders).await;
     let (below, address) = below.map_err(|error| open(error.to_string()))?;
-    let endpoint = endpoint(secret, below, PAIRING_ALPN).bind().await;
+    let endpoint = endpoint(secret, below, &[PAIRING_ALPN]).bind().await;
     Ok((endpoint.map_err(|error| open(error.to_string()))?, address))
 }
 

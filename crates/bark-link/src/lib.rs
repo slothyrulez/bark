@@ -4,6 +4,7 @@
 
 mod code;
 mod connection;
+mod files;
 mod keeper;
 mod key;
 mod link;
@@ -14,6 +15,7 @@ mod upkeep;
 
 pub use code::{Code, CodeError};
 pub use connection::{Connection, Receiver, Sender};
+pub use files::{Fetching, Giving, No, PIECE_MAX, Run};
 pub use keeper::{Event, Keeper};
 pub use key::{LinkKey, LinkSecret};
 pub use link::{Link, LinkError};
