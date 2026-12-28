@@ -11,6 +11,8 @@ pub struct Limits {
     pub bytes: u64,
     /// Bytes in the names of all files together. They go with the message, beside its text.
     pub names: usize,
+    /// All that the files lie in, at any depth. A short name can go through many.
+    pub folders: usize,
 }
 
 impl Default for Limits {
@@ -19,6 +21,7 @@ impl Default for Limits {
             files: 1000,
             bytes: 1024 * 1024 * 1024,
             names: 128 * 1024,
+            folders: 2000,
         }
     }
 }
@@ -36,7 +39,7 @@ pub fn check<'a>(
         let refused = |fault: Fault| Refusal::new(fault, text);
         count.add(text, bytes, limits).map_err(refused)?;
         let name = text.parse().map_err(|error| Refusal::new(error, text))?;
-        together.add(&name).map_err(refused)?;
+        together.add(&name, limits).map_err(refused)?;
         names.push(name);
     }
     if names.is_empty() {
@@ -79,13 +82,18 @@ pub(crate) struct Together {
 }
 
 impl Together {
-    pub(crate) fn add(&mut self, name: &FileName) -> Result<(), Fault> {
+    pub(crate) fn add(&mut self, name: &FileName, limits: &Limits) -> Result<(), Fault> {
         let name = folded(name.as_str());
         if self.folders.contains(&name) || above(&name).any(|folder| self.files.contains(folder)) {
             return Err(Fault::Same);
         }
         for folder in above(&name) {
             if !self.folders.contains(folder) {
+                if self.folders.len() >= limits.folders {
+                    return Err(Fault::TooManyFolders {
+                        most: limits.folders,
+                    });
+                }
                 self.folders.insert(folder.to_owned());
             }
         }

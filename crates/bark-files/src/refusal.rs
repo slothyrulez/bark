@@ -34,6 +34,8 @@ pub enum Fault {
     Different,
     #[error("something else is in its place already")]
     Taken,
+    #[error("somebody takes the files of this message already")]
+    Busy,
     #[error("the folders for files that arrive are not on one disk")]
     TwoDisks,
     #[error("there is no room for it now")]
@@ -48,6 +50,8 @@ pub enum Fault {
     TooMany { most: usize },
     #[error("the names of the files have more than {most} bytes in all")]
     LongNames { most: usize },
+    #[error("more than {most} folders")]
+    TooManyFolders { most: usize },
     #[error("more than {most} files and folders to look at")]
     TooMuchToWalk { most: usize },
     #[error("more than {most} bytes in all")]

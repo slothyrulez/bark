@@ -10,12 +10,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bark_files::{Fault, FileName, Folder, Found, Limits, Received, Refusal, Rules, Taking, Whole};
 use bark_proto::MessageId;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tempfile::TempDir;
 
 const LIMITS: Limits = Limits {
     files: 100,
     bytes: 100_000_000,
     names: 10_000,
+    folders: 100,
 };
 
 fn found(name: &str, text: &[u8]) -> Found {
@@ -304,6 +306,7 @@ fn nothing_is_made_for_an_offer_that_is_refused() {
         files: 2,
         bytes: 5,
         names: 100,
+        folders: 100,
     };
     let begin = |files, limits| place.received.begin(&place.id, files, limits, 0, until());
     refused(
@@ -339,6 +342,12 @@ fn the_disk_keeps_some_room() {
     refused(begin(u64::MAX), Fault::NoRoom, None);
     refused(begin(1 << 60), Fault::NoRoom, None);
     assert!(!place.half().exists());
+    // Folders and names need some too.
+    let empty = || vec![found("a/b", b"")];
+    let begun = place
+        .received
+        .begin(&place.id, empty(), &LIMITS, u64::MAX, until());
+    refused(begun, Fault::NoRoom, None);
     // What is there already needs no room.
     let mut taking = begin(0).unwrap();
     put_all(&mut taking);
@@ -378,6 +387,7 @@ fn it_goes_on_with_a_large_offer_too() {
         files: 1_100,
         bytes: 0,
         names: 100_000,
+        folders: 10_000,
     };
     let begin = || {
         place
@@ -792,4 +802,149 @@ fn both_folders_have_to_be_on_one_disk() {
         true => assert!(opened.is_ok()),
         false => refused(opened, Fault::TwoDisks, None),
     }
+}
+
+/// The second one would write into the folder that the first one has put in its place.
+#[test]
+fn only_one_takes_the_files_of_a_message_at_a_time() {
+    let place = place();
+    let busy = || {
+        refused(place.begin(offer()), Fault::Busy, None);
+        refused(place.received.back(&place.id), Fault::Busy, None);
+        refused(place.received.settled(&place.id), Fault::Busy, None);
+        refused(place.received.remove(&place.id), Fault::Busy, None);
+    };
+    let mut taking = place.begin(offer()).unwrap();
+    busy();
+    let other = MessageId::random();
+    drop(
+        place
+            .received
+            .begin(&other, offer(), &LIMITS, 0, until())
+            .unwrap(),
+    );
+    place.received.remove(&other).unwrap();
+    put_all(&mut taking);
+    let whole = taking.whole().unwrap();
+    busy();
+    whole.place().unwrap();
+    place.received.back(&place.id).unwrap();
+    // Also when it ends without a result.
+    drop(place.begin(offer()).unwrap());
+    refused(place.begin(Vec::new()), Fault::Nothing, None);
+    drop(place.begin(offer()).unwrap());
+    place.received.remove(&place.id).unwrap();
+    assert!(halves(&place.received).is_empty());
+}
+
+type Change<'a> = &'a dyn Fn(&Path);
+
+/// Hours may be between the check of the first file and the end of the last one.
+#[test]
+fn what_changed_before_the_end_does_not_arrive() {
+    let changes: [(Change, Fault, Option<&str>); 5] = [
+        (
+            &|half| fs::write(half.join("a"), "x").unwrap(),
+            Fault::Different,
+            Some("a"),
+        ),
+        (
+            &|half| fs::write(half.join("b/c"), "longer").unwrap(),
+            Fault::Different,
+            Some("b/c"),
+        ),
+        (
+            &|half| fs::remove_file(half.join("a")).unwrap(),
+            Fault::Different,
+            Some("a"),
+        ),
+        (
+            &|half| fs::write(half.join("new"), "").unwrap(),
+            Fault::Changed,
+            None,
+        ),
+        // It would hold up whoever opens it.
+        (
+            &|half| {
+                fs::remove_file(half.join("a")).unwrap();
+                let made = Command::new("mkfifo").arg(half.join("a")).status();
+                assert!(made.unwrap().success());
+            },
+            Fault::Changed,
+            None,
+        ),
+    ];
+    for (change, fault, at) in changes {
+        let place = place();
+        let mut taking = place.begin(offer()).unwrap();
+        put_all(&mut taking);
+        change(&place.half());
+        refused(taking.whole().map(drop), fault, at);
+        assert!(!place.whole().exists());
+        let mut taking = place.begin(offer()).unwrap();
+        put_all(&mut taking);
+        finish(taking).unwrap();
+        assert_eq!(tree(&place.whole()), offered());
+    }
+}
+
+/// Not a test by itself: it runs where no file may get longer than 512,000 bytes.
+#[test]
+fn takes_where_a_file_cannot_get_long() {
+    if std::env::var(SHORT).is_err() {
+        return;
+    }
+    let place = place();
+    let text = vec![7; 1_500_000];
+    let mut taking = place
+        .begin(vec![found("a", b"a"), found("long", &text)])
+        .unwrap();
+    taking.put(&name("a"), &b"a"[..]).unwrap();
+    let fault = Fault::Unwritable(io::ErrorKind::FileTooLarge);
+    refused(taking.put(&name("long"), &text[..]), fault, Some("long"));
+    assert_eq!(
+        tree(&place.half()),
+        BTreeMap::from([("a".to_owned(), b"a".to_vec())])
+    );
+    assert_eq!(missing(&taking), ["long"]);
+    println!("it was so");
+}
+
+/// A Mac gives a program 256 open files.
+#[test]
+fn the_deepest_offer_can_be_deleted_with_few_open_files() {
+    let place = place();
+    let deep = |last: &str| "d/".repeat(63) + last;
+    let mut taking = place.begin(vec![found(&deep("a"), b"a")]).unwrap();
+    taking.put(&name(&deep("a")), &b"a"[..]).unwrap();
+    drop(taking);
+    // Each test has a process of its own.
+    let few = Rlimit {
+        current: Some(100),
+        ..getrlimit(Resource::Nofile)
+    };
+    setrlimit(Resource::Nofile, few).unwrap();
+    // Another offer deletes what is there, and so does the end.
+    drop(place.begin(offer()).unwrap());
+    assert!(tree(&place.half()).is_empty());
+    place.received.remove(&place.id).unwrap();
+    assert!(halves(&place.received).is_empty());
+}
+
+const SHORT: &str = "BARK_FILES_SHORT";
+
+/// As when the disk is full: the system says no in the middle of a file.
+#[test]
+fn a_file_that_cannot_be_written_to_its_end_leaves_nothing() {
+    let child = Command::new("bash")
+        .args(["-c", "trap '' XFSZ; ulimit -f 500; exec \"$0\" --exact takes_where_a_file_cannot_get_long --nocapture"])
+        .arg(std::env::current_exe().unwrap())
+        .env(SHORT, "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && said.contains("it was so"),
+        "{said}"
+    );
 }

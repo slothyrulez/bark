@@ -3,6 +3,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bark_proto::MessageId;
@@ -28,7 +29,11 @@ const UNTIL: &str = "until";
 pub struct Received {
     root: PathBuf,
     half: PathBuf,
+    held: Held,
 }
+
+/// The messages that somebody works with. Nobody else may touch their files meanwhile.
+type Held = Arc<Mutex<BTreeSet<MessageId>>>;
 
 /// A message that was begun, and is not settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +55,11 @@ impl Received {
         };
         let ((disk, root), (other, half)) = (made(root)?, made(half)?);
         match disk == other {
-            true => Ok(Self { root, half }),
+            true => Ok(Self {
+                root,
+                half,
+                held: Held::default(),
+            }),
             false => Err(Fault::TwoDisks.into()),
         }
     }
@@ -71,15 +80,17 @@ impl Received {
     ) -> Result<Taking, Refusal> {
         let offered = files.iter().map(|file| (file.name.as_str(), file.bytes));
         check(offered, limits)?;
+        let hold = self.hold(id)?;
         let (place, half) = (self.place(id), self.half(id));
         if is_there(&place)? {
             return match looked_at(&place, &files) {
                 Some(there) if there.iter().all(|there| *there) => Ok(Taking {
-                    half,
+                    at: File::open(&place).map_err(|error| unreadable(&error))?,
+                    from: None,
                     files,
                     there,
-                    at: None,
                     place,
+                    hold,
                 }),
                 _ => Err(Fault::Taken.into()),
             };
@@ -99,7 +110,9 @@ impl Received {
         let need: u64 = missing().map(|(file, _)| file.bytes).sum();
         let disk = File::open(&self.root).and_then(|root| Ok(fstatvfs(root)?));
         let disk = disk.map_err(|error| unwritten(&error))?;
-        if need > 0 && need.saturating_add(leave_free) > disk.f_bavail.saturating_mul(disk.f_frsize)
+        // Also when they are empty: each needs a name, and its folders.
+        if missing().next().is_some()
+            && need.saturating_add(leave_free) > disk.f_bavail.saturating_mul(disk.f_frsize)
         {
             return Err(Fault::NoRoom.into());
         }
@@ -117,11 +130,12 @@ impl Received {
             }
         }
         Ok(Taking {
-            half,
+            at,
+            from: Some(half.join(FILES)),
             files,
             there,
-            at: Some(at),
             place,
+            hold,
         })
     }
 
@@ -147,6 +161,7 @@ impl Received {
     /// Takes the files of a message out of their place again, for one that could not be kept. They are not lost: who
     /// begins with it once more finds them. It is no fault if there are none.
     pub fn back(&self, id: &MessageId) -> Result<(), Refusal> {
+        let _hold = self.hold(id)?;
         let (place, half) = (self.place(id), self.half(id));
         if !is_there(&place)? {
             return Ok(());
@@ -159,13 +174,26 @@ impl Received {
 
     /// The message is kept, and its files do not have to go back any more.
     pub fn settled(&self, id: &MessageId) -> Result<(), Refusal> {
+        let _hold = self.hold(id)?;
         remove(&self.half(id))
     }
 
     /// Deletes the files of a message, whole or not. It is no fault if there are none.
     pub fn remove(&self, id: &MessageId) -> Result<(), Refusal> {
+        let _hold = self.hold(id)?;
         remove(&self.half(id))?;
         remove(&self.place(id))
+    }
+
+    fn hold(&self, id: &MessageId) -> Result<Hold, Refusal> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        match held.insert(*id) {
+            true => Ok(Hold {
+                held: self.held.clone(),
+                id: *id,
+            }),
+            false => Err(Fault::Busy.into()),
+        }
     }
 
     fn place(&self, id: &MessageId) -> PathBuf {
@@ -177,15 +205,29 @@ impl Received {
     }
 }
 
+struct Hold {
+    held: Held,
+    id: MessageId,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.remove(&self.id);
+    }
+}
+
 /// The files of one message on their way in. What was put stays when this is dropped, for the next time.
 pub struct Taking {
-    half: PathBuf,
+    /// The folder that they are put into.
+    at: File,
+    /// Its path. None when all of it is in its place already.
+    from: Option<PathBuf>,
     files: Vec<Found>,
     /// For each file whether it is there and whole.
     there: Vec<bool>,
-    /// The folder that they are put into. None when all of it is in its place already.
-    at: Option<File>,
     place: PathBuf,
+    hold: Hold,
 }
 
 impl Taking {
@@ -202,42 +244,53 @@ impl Taking {
         let mut names = self.files.iter().map(|file| &file.name);
         let count = names.position(|it| it == name);
         let count = count.ok_or_else(|| refused(Fault::Missing))?;
-        let Some(at) = self.at.as_ref().filter(|_| !self.there[count]) else {
+        if self.there[count] {
             return Err(refused(Fault::Taken));
-        };
-        write(at, &self.files[count], from).map_err(refused)?;
+        }
+        write(&self.at, &self.files[count], from).map_err(refused)?;
         self.there[count] = true;
         Ok(())
     }
 
-    /// When all files are there: makes them safe on the disk. This is the slow part, and they are not in their place
-    /// after it.
+    /// When all files are there: reads and checks them once more, and makes them safe on the disk. This is the slow
+    /// part, and they are not in their place after it.
     pub fn whole(self) -> Result<Whole, Refusal> {
         if let Some(file) = self.missing().next() {
             return Err(Refusal::new(Fault::Missing, file.name.as_str()));
         }
-        if let Some(at) = &self.at {
-            self.keep(at).map_err(|error| unwritten(&error))?;
+        // Hours may have gone by, and the first files were checked at the beginning.
+        let lies = self.from.as_ref().unwrap_or(&self.place);
+        let there = looked_at(lies, &self.files).ok_or(Fault::Changed)?;
+        if let Some((file, _)) = self.files.iter().zip(there).find(|(_, there)| !there) {
+            return Err(Refusal::new(Fault::Different, file.name.as_str()));
         }
+        self.keep(lies).map_err(|error| unwritten(&error))?;
         Ok(Whole {
-            from: self.at.map(|_| self.half.join(FILES)),
+            from: self.from,
             place: self.place,
+            _hold: self.hold,
         })
     }
 
     /// All at the end and not one after the other: a disk that is slow at this is so for each time, and not for how
     /// much it is.
-    fn keep(&self, at: &File) -> io::Result<()> {
+    fn keep(&self, lies: &Path) -> io::Result<()> {
         let names = || self.files.iter().map(|file| file.name.as_str());
-        let open = |name| openat(at, name, OFlags::CLOEXEC, Mode::empty());
+        // Whatever is there by now, it holds up nobody.
+        let open = |name, only| {
+            let flags = [OFlags::CLOEXEC, OFlags::NOFOLLOW, OFlags::NONBLOCK, only];
+            openat(&self.at, name, flags.into_iter().collect(), Mode::empty())
+        };
         for name in names() {
-            File::from(open(name)?).sync_all()?;
+            File::from(open(name, OFlags::empty())?).sync_all()?;
         }
         for folder in names().flat_map(above).collect::<BTreeSet<_>>() {
-            fsync(open(folder)?)?;
+            fsync(open(folder, OFlags::DIRECTORY)?)?;
         }
-        fsync(at)?;
-        for folder in self.half.ancestors().take(2) {
+        fsync(&self.at)?;
+        // `half/<message>` and `half`, or `files` when they are in their place.
+        let above = if self.from.is_some() { 2 } else { 1 };
+        for folder in lies.ancestors().skip(1).take(above) {
             fsync(File::open(folder)?)?;
         }
         Ok(())
@@ -251,6 +304,7 @@ pub struct Whole {
     /// None when they are in their place already.
     from: Option<PathBuf>,
     place: PathBuf,
+    _hold: Hold,
 }
 
 impl Whole {
@@ -309,6 +363,7 @@ fn looked_at(place: &Path, files: &[Found]) -> Option<Vec<bool>> {
             files: files.len(),
             bytes: u64::MAX,
             names: usize::MAX,
+            folders: usize::MAX,
         },
         entries: usize::MAX,
         // This and the home folder are for those who send.

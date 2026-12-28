@@ -7,6 +7,9 @@ use bark_proto::is_invisible;
 pub const FILE_NAME_MAX: usize = 1024;
 /// The most bytes between two slashes: no file system of Linux or a Mac takes more.
 pub const PART_MAX: usize = 255;
+/// The file and the folders that it lies in. Whoever deletes them holds each of them open, and a Mac gives a program
+/// 256 open files.
+pub const DEPTH_MAX: usize = 64;
 
 /// Why a text is not the name of a file. It says nothing of the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -15,6 +18,8 @@ pub enum FileNameError {
     Empty,
     #[error("a name has at most {FILE_NAME_MAX} bytes, and at most {PART_MAX} between two slashes")]
     TooLong,
+    #[error("a name has at most {DEPTH_MAX} parts with a slash between them")]
+    TooDeep,
     #[error("the name leads out of its folder")]
     Leads,
     #[error(
@@ -45,6 +50,9 @@ impl FromStr for FileName {
         }
         if text.starts_with('/') {
             return Err(FileNameError::Leads);
+        }
+        if text.split('/').count() > DEPTH_MAX {
+            return Err(FileNameError::TooDeep);
         }
         for part in text.split('/') {
             match part {

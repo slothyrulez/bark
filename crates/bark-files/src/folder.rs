@@ -389,7 +389,12 @@ impl Walk<'_> {
                     Rule::Sent => {}
                 }
                 match self.folder.open_in(&folder, &part) {
-                    Ok(Thing::Folder(_)) => folders.push(whole),
+                    Ok(Thing::Folder(_)) => {
+                        // As for a file in it. It may have none, and then nobody else would look at its name.
+                        let fine = whole.parse::<FileName>();
+                        fine.map_err(|error| Refusal::new(error, &whole))?;
+                        folders.push(whole);
+                    }
                     Ok(Thing::File(_, bytes)) => self.file(&whole, bytes)?,
                     Err(Fault::Link) if self.folder.rules.links == Links::LeaveOut => {
                         self.left_out.push(whole);
@@ -467,7 +472,7 @@ impl Walk<'_> {
         let mut together = Together::default();
         for name in self.files.keys() {
             together
-                .add(name)
+                .add(name, &self.folder.rules.limits)
                 .map_err(|fault| Refusal::new(fault, name.as_str()))?;
         }
         Ok(Walked {

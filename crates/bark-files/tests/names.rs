@@ -1,4 +1,4 @@
-use bark_files::{FILE_NAME_MAX, FileName, FileNameError, PART_MAX};
+use bark_files::{DEPTH_MAX, FILE_NAME_MAX, FileName, FileNameError, PART_MAX};
 
 fn refused(text: &str) -> FileNameError {
     text.parse::<FileName>().unwrap_err()
@@ -91,7 +91,7 @@ fn a_name_has_an_end() {
         FileNameError::TooLong
     );
 
-    let long = "ab/".repeat(FILE_NAME_MAX / 3) + "c";
+    let long = format!("{}/", "a".repeat(31)).repeat(31) + &"c".repeat(32);
     assert_eq!(long.len(), FILE_NAME_MAX);
     assert!(long.parse::<FileName>().is_ok());
     assert_eq!(refused(&format!("{long}c")), FileNameError::TooLong);
@@ -101,4 +101,14 @@ fn a_name_has_an_end() {
 fn a_name_is_not_in_what_is_printed_for_debugging() {
     let name: FileName = "secret/plan.txt".parse().unwrap();
     assert_eq!(format!("{name:?}"), "FileName(15 bytes)");
+}
+
+#[test]
+fn a_name_is_not_deeper_than_it_can_be_deleted() {
+    assert!(format!("{}a", "b/".repeat(63)).parse::<FileName>().is_ok());
+    assert_eq!(
+        refused(&format!("{}a", "b/".repeat(64))),
+        FileNameError::TooDeep
+    );
+    assert_eq!(DEPTH_MAX, 64);
 }

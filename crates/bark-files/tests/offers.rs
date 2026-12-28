@@ -6,6 +6,7 @@ const LIMITS: Limits = Limits {
     files: 3,
     bytes: 100,
     names: 5_000,
+    folders: 100,
 };
 
 fn refused(files: &[(&str, u64)]) -> Refusal {
@@ -125,4 +126,25 @@ fn the_names_together_have_a_limit() {
     assert_eq!(refusal.fault(), Fault::LongNames { most: 9 });
     assert_eq!(refusal.at(), Some("fgh"));
     assert_eq!(Limits::default().names, 131_072);
+}
+
+/// Each folder has to be made, also for files without a byte.
+#[test]
+fn the_folders_together_have_a_limit() {
+    let limits = Limits {
+        folders: 3,
+        ..Limits::default()
+    };
+    let check = |names: &[&str]| check(names.iter().map(|name| (*name, 0)), &limits);
+    // Each counts once, whatever is in it.
+    assert!(check(&["a/b/1", "a/b/2", "a/3", "c/4", "5"]).is_ok());
+    let refusal = check(&["a/b/1", "a/b/2", "c/3", "d/4"]).unwrap_err();
+    assert_eq!(refusal.fault(), Fault::TooManyFolders { most: 3 });
+    assert_eq!(refusal.at(), Some("d/4"));
+    let deep = format!("{}x", "a/".repeat(60));
+    assert_eq!(
+        check(&[&deep]).unwrap_err().fault(),
+        Fault::TooManyFolders { most: 3 }
+    );
+    assert_eq!(Limits::default().folders, 2000);
 }

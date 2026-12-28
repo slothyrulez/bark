@@ -275,6 +275,7 @@ fn the_limits_count_all_paths_together() {
             files,
             bytes,
             names: 100,
+            folders: 100,
         },
         ..Rules::default()
     };
@@ -458,6 +459,25 @@ fn a_hidden_folder_that_cannot_be_read_refuses_nothing() {
 }
 
 #[test]
+fn more_folders_than_the_other_side_takes_are_refused() {
+    let place = place(&["a/b/1", "a/c/2"]);
+    let rules = Rules {
+        limits: Limits {
+            folders: 2,
+            ..Limits::default()
+        },
+        ..Rules::default()
+    };
+    refuses(
+        place.path(),
+        rules,
+        &["a"],
+        Fault::TooManyFolders { most: 2 },
+        "a/c/2",
+    );
+}
+
+#[test]
 fn a_folder_with_names_that_are_too_long_together_is_refused() {
     let place = place(&["a/bcd", "a/efg"]);
     let rules = Rules {
@@ -601,7 +621,7 @@ fn a_session_without_a_folder_sends_nothing() {
 #[test]
 fn a_deep_folder_does_not_use_up_the_open_files() {
     let place = tempfile::tempdir().unwrap();
-    let deep = "d/".repeat(150) + "file";
+    let deep = "d/".repeat(63) + "file";
     fs::create_dir_all(place.path().join(&deep).parent().unwrap()).unwrap();
     fs::write(place.path().join(&deep), "").unwrap();
     // Each test has a process of its own.
@@ -615,6 +635,31 @@ fn a_deep_folder_does_not_use_up_the_open_files() {
     let listed = folder.list(&["."]);
     setrlimit(Resource::Nofile, before).unwrap();
     assert_eq!(listed.unwrap().files[0].name.as_str(), deep);
+}
+
+/// They are told as text, and each is found from the top again. Without an end they would fill the memory.
+#[test]
+fn a_folder_that_is_too_deep_or_long_is_refused_also_without_a_file() {
+    let place = place(&["a", &"d/".repeat(65)]);
+    let deep = "d/".repeat(64) + "d";
+    refuses(
+        place.path(),
+        Rules::default(),
+        &["."],
+        Fault::Name(FileNameError::TooDeep),
+        &deep,
+    );
+    let long = [&"l".repeat(250); 5]
+        .map(|part| format!("{part}/"))
+        .concat();
+    let place = self::place(&["a", &long]);
+    refuses(
+        place.path(),
+        Rules::default(),
+        &["."],
+        Fault::Name(FileNameError::TooLong),
+        long.trim_end_matches('/'),
+    );
 }
 
 #[test]
