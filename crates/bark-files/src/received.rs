@@ -35,7 +35,7 @@ pub struct Received {
 }
 
 /// The messages that somebody works with. Nobody else may touch their files meanwhile.
-type Held = Arc<Mutex<HashSet<(MachineKey, MessageId)>>>;
+type Held = Arc<Mutex<HashSet<(Option<MachineKey>, MessageId)>>>;
 
 /// A message that was begun, and is not settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,9 +84,12 @@ impl Received {
     ) -> Result<Taking, Refusal> {
         let offered = files.iter().map(|file| (file.name.as_str(), file.bytes));
         check(offered, limits)?;
-        let hold = self.hold(from, id)?;
+        let hold = self.hold(Some(from), id)?;
         let (place, half) = (self.place(id), self.half(from, id));
         if is_there(&place)? {
+            if !self.is_from(from, id)? {
+                return Err(Fault::Taken.into());
+            }
             return match looked_at(&place, &files) {
                 Some(there) if there.iter().all(|there| *there) => Ok(Taking {
                     at: File::open(&place).map_err(|error| unreadable(&error))?,
@@ -99,8 +102,7 @@ impl Received {
                 _ => Err(Fault::Taken.into()),
             };
         }
-        // It follows no link, and `is_dir` alone would.
-        if half.is_symlink() || !half.is_dir() {
+        if !is_folder(&half) {
             remove(&half)?;
         }
         // Whatever else is with the files would arrive too, so then it begins anew.
@@ -171,7 +173,11 @@ impl Received {
         let halves = || {
             let mut halves = Vec::new();
             for from in called::<MachineKey>(&self.half)? {
-                let ids = called(&self.half.join(from.to_string()))?;
+                let folder = self.half.join(from.to_string());
+                if !is_folder(&folder) {
+                    continue;
+                }
+                let ids = called(&folder)?;
                 halves.extend(ids.into_iter().filter_map(|id| half(from, id)));
             }
             halves.into_iter().collect::<io::Result<Vec<Half>>>()
@@ -180,25 +186,20 @@ impl Received {
     }
 
     /// Takes the files of a message out of their place again, for one that could not be kept. They are not lost: who
-    /// begins with it once more finds them. It is no fault if there are none.
+    /// begins with it once more finds them. It is no fault if there are none, and those of another machine stay.
     pub fn back(&self, from: &MachineKey, id: &MessageId) -> Result<(), Refusal> {
-        let _hold = self.hold(from, id)?;
+        let _hold = self.hold(Some(from), id)?;
         let (place, half) = (self.place(id), self.half(from, id));
-        if !is_there(&place)? {
+        if !is_there(&place)? || !self.is_from(from, id)? {
             return Ok(());
         }
-        // What was in its place was whole once, so it is worth more.
-        remove(&half.join(FILES))?;
-        let moved = make_private(&self.half.join(from.to_string()))
-            .and_then(|()| make_private(&half))
-            .and_then(|()| fs::rename(place, half.join(FILES)));
-        moved.map_err(|error| unwritten(&error))
+        fs::rename(place, half.join(FILES)).map_err(|error| unwritten(&error))
     }
 
     /// The message is kept, and its files do not have to go back any more. It waits for the disk: from here on they are
     /// in their place also after a loss of power.
     pub fn settled(&self, from: &MachineKey, id: &MessageId) -> Result<(), Refusal> {
-        let _hold = self.hold(from, id)?;
+        let _hold = self.hold(Some(from), id)?;
         let kept = File::open(&self.root).and_then(|root| Ok(fsync(root)?));
         kept.map_err(|error| unwritten(&error))?;
         remove(&self.half(from, id))
@@ -206,29 +207,51 @@ impl Received {
 
     /// Deletes what is half of a message, or what waits to be put in its place. It is no fault if there is nothing.
     pub fn forget(&self, from: &MachineKey, id: &MessageId) -> Result<(), Refusal> {
-        let _hold = self.hold(from, id)?;
+        let _hold = self.hold(Some(from), id)?;
         remove(&self.half(from, id))
     }
 
     /// Deletes the files of a message that are in their place. It is no fault if there are none.
     pub fn remove(&self, id: &MessageId) -> Result<(), Refusal> {
-        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if held.iter().any(|(_, held)| held == id) {
-            return Err(Fault::Busy.into());
-        }
-        drop(held);
+        let _hold = self.hold(None, id)?;
         remove(&self.place(id))
     }
 
-    fn hold(&self, from: &MachineKey, id: &MessageId) -> Result<Hold, Refusal> {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        match held.insert((*from, *id)) {
-            true => Ok(Hold {
-                held: self.held.clone(),
-                it: (*from, *id),
-            }),
-            false => Err(Fault::Busy.into()),
+    /// Without a machine it is the message of every one.
+    fn hold(&self, from: Option<&MachineKey>, id: &MessageId) -> Result<Hold, Refusal> {
+        if let Some(from) = from {
+            // Where the messages of a machine lie nothing else is of use, and a link would lead elsewhere.
+            let folder = self.half.join(from.to_string());
+            // Never a folder: another message may just have made it.
+            if folder.symlink_metadata().is_ok_and(|it| !it.is_dir()) {
+                match fs::remove_file(&folder) {
+                    Err(error) if !is_folder(&folder) && is_there(&folder)? => {
+                        return Err(unwritten(&error));
+                    }
+                    _ => {}
+                }
+            }
         }
+        let it = (from.copied(), *id);
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let meets = |(by, held): &(Option<MachineKey>, MessageId)| {
+            held == id && (by.is_none() || from.is_none() || *by == it.0)
+        };
+        if held.iter().any(meets) {
+            return Err(Fault::Busy.into());
+        }
+        held.insert(it);
+        Ok(Hold {
+            held: self.held.clone(),
+            it,
+        })
+    }
+
+    /// Whether what is in its place came from this machine and is not settled. Then the time when it is over is still
+    /// there, without the files.
+    fn is_from(&self, from: &MachineKey, id: &MessageId) -> Result<bool, Refusal> {
+        let half = self.half(from, id);
+        Ok(is_folder(&half) && !is_there(&half.join(FILES))?)
     }
 
     fn place(&self, id: &MessageId) -> PathBuf {
@@ -242,7 +265,7 @@ impl Received {
 
 struct Hold {
     held: Held,
-    it: (MachineKey, MessageId),
+    it: (Option<MachineKey>, MessageId),
 }
 
 impl Drop for Hold {
@@ -523,6 +546,11 @@ fn is_there(path: &Path) -> Result<bool, Refusal> {
 
 fn remove(path: &Path) -> Result<(), Refusal> {
     delete(path).map_err(|error| unwritten(&error))
+}
+
+/// It follows no link, and `Path::is_dir` would.
+fn is_folder(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|it| it.is_dir())
 }
 
 /// Whatever it is. It follows no link, and it is no fault if there is nothing.

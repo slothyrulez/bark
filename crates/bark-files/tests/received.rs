@@ -731,8 +731,6 @@ fn what_was_changed_before_it_went_back_is_taken_anew() {
     put_all(&mut taking);
     finish(taking).unwrap();
     fs::write(place.whole().join("a"), "x").unwrap();
-    // Something may lie in the way.
-    fs::create_dir_all(place.half().join("old")).unwrap();
     place.received.back(&from(), &place.id).unwrap();
     let mut taking = place.begin(offer()).unwrap();
     assert_eq!(missing(&taking), ["a"]);
@@ -1154,4 +1152,137 @@ fn all_is_safe_on_the_disk_before_it_is_in_its_place() {
     ends(&again, &files);
     ends(&again, &["/files"]);
     ends(&synced("STEP-settled", "STEP-end"), &["/files"]);
+}
+
+/// Whose files are in their place can be seen, so nobody gives back or shares what came from another machine.
+#[test]
+fn the_files_of_another_machine_stay_in_their_place() {
+    let place = place();
+    let other = SigningKey::from_bytes(&[2; 32]).machine_key();
+    let begin = |files| {
+        place
+            .received
+            .begin(&other, &place.id, files, &LIMITS, 0, until())
+    };
+    let theirs = || vec![found("a", b"theirs")];
+    let mut second = begin(theirs()).unwrap();
+    second.put(&name("a"), &b"theirs"[..]).unwrap();
+    drop(second);
+    place.received.back(&other, &place.id).unwrap();
+    let mut taking = place.begin(offer()).unwrap();
+    put_all(&mut taking);
+    finish(taking).unwrap();
+
+    place.received.back(&other, &place.id).unwrap();
+    assert_eq!(tree(&place.whole()), offered());
+    refused(begin(offer()), Fault::Taken, None);
+    // What the second one had is still there.
+    place.received.back(&from(), &place.id).unwrap();
+    assert!(place.whole().symlink_metadata().is_err());
+    assert_eq!(missing(&begin(theirs()).unwrap()), [""; 0]);
+    assert_eq!(missing(&place.begin(offer()).unwrap()), [""; 0]);
+
+    // Once it is settled, nothing goes back any more, and it is only the store that knows whose it is.
+    finish(place.begin(offer()).unwrap()).unwrap();
+    place.received.settled(&from(), &place.id).unwrap();
+    for machine in [from(), other] {
+        place.received.back(&machine, &place.id).unwrap();
+        assert_eq!(tree(&place.whole()), offered());
+    }
+}
+
+/// Else who begins with it meanwhile finds a part of the files, and that is a refusal for good.
+#[test]
+fn nobody_begins_while_the_files_are_deleted() {
+    let place = place();
+    let begins = || match place.begin(offer()) {
+        Ok(mut taking) => {
+            put_all(&mut taking);
+            taking.whole().and_then(|whole| whole.place()).map(drop)
+        }
+        Err(error) => Err(error),
+    };
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = place.received.remove(&place.id);
+            }
+        });
+        let all: Vec<_> = (0..3_000).map(|_| begins()).collect();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        let faults = all.iter().filter_map(|it| it.as_ref().err());
+        let other: Vec<_> = faults
+            .map(Refusal::fault)
+            .filter(|it| *it != Fault::Busy)
+            .collect();
+        assert_eq!(other, []);
+        assert!(all.iter().any(Result::is_ok));
+    });
+}
+
+/// The same one level higher: it stops neither this machine nor the others.
+#[test]
+fn what_lies_where_a_machine_should_be_is_no_hindrance() {
+    let place = place();
+    let outside = place.halves.with_file_name("outside");
+    let theirs = outside.join(place.id.to_string());
+    let at = place.halves.join(from().to_string());
+    let other = SigningKey::from_bytes(&[2; 32]).machine_key();
+    drop(
+        place
+            .received
+            .begin(&other, &place.id, offer(), &LIMITS, 0, until())
+            .unwrap(),
+    );
+    let ways: [Change; 2] = [&|at| fs::write(at, "").unwrap(), &|at| {
+        symlink(&outside, at).unwrap()
+    }];
+    for (count, way) in ways.iter().enumerate() {
+        for forget in [false, true] {
+            fs::create_dir_all(&theirs).unwrap();
+            way(&at);
+            let halves = place.received.halves().unwrap();
+            assert_eq!(
+                halves.iter().map(|half| half.from).collect::<Vec<_>>(),
+                [other],
+                "{count}"
+            );
+            if forget {
+                place.received.back(&from(), &place.id).unwrap();
+                place.received.settled(&from(), &place.id).unwrap();
+                place.received.forget(&from(), &place.id).unwrap();
+            }
+            let mut taking = place.begin(offer()).unwrap();
+            put_all(&mut taking);
+            finish(taking).unwrap();
+            assert!(theirs.is_dir() && tree(&theirs).is_empty(), "{count}");
+            place.received.settled(&from(), &place.id).unwrap();
+            place.received.remove(&place.id).unwrap();
+            fs::remove_dir(&at).unwrap();
+        }
+    }
+}
+
+/// The first message of a machine makes its folder, and another one may be about to look at it.
+#[test]
+fn many_first_messages_of_a_machine_can_come_at_once() {
+    for _ in 0..300 {
+        let place = place();
+        std::thread::scope(|scope| {
+            let begins = || {
+                let id = MessageId::random();
+                let mut taking =
+                    place
+                        .received
+                        .begin(&from(), &id, offer(), &LIMITS, 0, until())?;
+                put_all(&mut taking);
+                taking.whole()?.place()
+            };
+            let all = [0; 4].map(|_| scope.spawn(begins));
+            for one in all {
+                one.join().unwrap().unwrap();
+            }
+        });
+    }
 }
