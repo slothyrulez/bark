@@ -177,7 +177,7 @@ impl Place {
             window: None,
             agent: None,
             shares_parent: false,
-            stands_for_conversation: false,
+            starters: None,
         };
         let reply = ask(&mut client, &request).await;
         assert!(matches!(reply, Reply::Entered(_)), "{reply:?}");

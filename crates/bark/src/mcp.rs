@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bark_node::{
     AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
-    Unwoken, named_now, unexpected, went_to,
+    Starters, Unwoken, named_now, unexpected, went_to,
 };
 use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
@@ -58,6 +58,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         folders: folders.clone(),
         program: std::env::current_exe()?,
         folder: starter::folder()?,
+        starters: starter::starters(),
         name: None,
         moved: None,
         conversation: Conversation::default(),
@@ -192,6 +193,8 @@ struct Session {
     program: PathBuf,
     /// Where the session works.
     folder: PathBuf,
+    /// As they were when this began.
+    starters: Option<Starters>,
     /// The mailbox it had last, to get the same one back.
     name: Option<SessionName>,
     /// It came back to another mailbox, and the agent does not know yet.
@@ -363,7 +366,7 @@ impl Session {
             conversation: first.or_else(starter::conversation),
             window,
             shares_parent: agent.as_ref().is_some_and(agents::shares_parent),
-            stands_for_conversation: starter::stands_for_conversation(),
+            starters: self.starters,
             agent,
         };
         let name = match client.ask(&enter).await? {

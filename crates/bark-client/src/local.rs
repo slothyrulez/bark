@@ -47,11 +47,9 @@ pub enum Request {
         /// this connection. A node that does not know this refuses it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shares_parent: bool,
-        /// The session is only there for this conversation, and whoever started it closes it when it starts the
-        /// next one for that. So the next one gets the mailbox also while this one still ends. A node that does not
-        /// know this refuses it.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        stands_for_conversation: bool,
+        /// `None` if it could not read them. A node that does not know this refuses it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        starters: Option<Starters>,
     },
     /// All of it is done, or nothing. Asked again with the same ids, it sends nothing again.
     Send {
@@ -228,13 +226,13 @@ impl Request {
             return Some(older);
         }
         if let Self::Enter {
-            stands_for_conversation,
+            starters,
             shares_parent,
             agent,
             window,
             ..
         } = &mut older
-            && (std::mem::take(stands_for_conversation)
+            && (starters.take().is_some()
                 || std::mem::take(shares_parent)
                 || agent.take().is_some()
                 || window.take().is_some())
@@ -255,6 +253,21 @@ impl Request {
             Self::Invite(_) | Self::Invited | Self::Join { .. } | Self::Unpair(_)
         )
     }
+}
+
+/// What is above the server that asks for a mailbox, as that noted it at its start. When one of them ends, the system
+/// gives what it started another parent. The node uses of this only what has ended by the time that it looks, so nobody
+/// gains a mailbox by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Starters {
+    /// The server itself. In a container it sees other pids than a node outside, and then the node uses nothing of this.
+    pub server: Process,
+    /// What started the server: its session, or what several sessions share.
+    pub of_server: Process,
+    /// What started the session. Said only if the session is there for this one conversation, and is closed by whoever
+    /// starts the next one for that. So the next one gets the mailbox also while this one still ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of_session: Option<Process>,
 }
 
 /// Why nothing wakes a session.

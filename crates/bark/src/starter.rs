@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use bark_node::Process;
+use bark_node::{Process, Starters};
 
 use crate::{background, claude};
 
@@ -16,8 +16,8 @@ use crate::{background, claude};
 const CONVERSATION: &str = "BARK_CONVERSATION";
 /// `true` in a window in which somebody sits.
 const WINDOW: &str = "BARK_WINDOW";
-/// `true` below a `bark-<agent> session`, which stands for one conversation.
-const STANDS_FOR_CONVERSATION: &str = "BARK_STANDS_FOR_CONVERSATION";
+/// What started the `bark-<agent> session` above this, which is there for one conversation.
+const SESSION_STARTER: &str = "BARK_SESSION_STARTER";
 /// `false` for a session that its extension will not wake.
 const WAKES: &str = "BARK_WAKES";
 
@@ -36,11 +36,20 @@ pub fn conversation() -> Option<String> {
     claude::conversation()
 }
 
-/// Whether this server is only there for the one conversation that is named.
-pub fn stands_for_conversation() -> bool {
-    is_named()
-        && conversation().is_some()
-        && std::env::var_os(STANDS_FOR_CONVERSATION).is_some_and(|word| word == "true")
+/// What is above this server. To ask at once: any of it may end.
+pub fn starters() -> Option<Starters> {
+    let [server, of_server] = Process::this_and_its_starter()?;
+    Some(Starters {
+        server,
+        of_server,
+        of_session: of_session(),
+    })
+}
+
+fn of_session() -> Option<Process> {
+    let is_for_one = is_named() && conversation().is_some();
+    let its = std::env::var(SESSION_STARTER).ok().filter(|_| is_for_one)?;
+    serde_json::from_str(&its).ok()
 }
 
 /// Whether somebody uses this session, and not a script.

@@ -120,6 +120,10 @@ fn a_session_follows_one_of_the_same_parent_or_one_that_has_ended_or_whose_paren
     let runs = own();
     let other = Process::parent(runs.pid).unwrap();
     let gone = Process::ENDED;
+    let earlier = Process {
+        started: runs.started - 1,
+        ..runs
+    };
     let of = |session, parent| Holder {
         session,
         server: None,
@@ -131,6 +135,10 @@ fn a_session_follows_one_of_the_same_parent_or_one_that_has_ended_or_whose_paren
         (of(runs, Some(other)), next(Some(runs)), false),
         (of(runs, Some(gone)), next(Some(runs)), true),
         (of(gone, Some(other)), next(Some(runs)), true),
+        // Then nobody is there who could lose anything, whichever of the two was started first.
+        (of(runs, Some(gone)), of(earlier, Some(runs)), true),
+        (of(gone, Some(other)), of(earlier, Some(runs)), true),
+        (of(runs, Some(other)), of(earlier, Some(other)), false),
         // Who started one of them could not be read, or it does not stand for a conversation.
         (of(gone, None), next(Some(runs)), false),
         (of(gone, Some(gone)), next(None), false),
@@ -143,27 +151,43 @@ fn a_session_follows_one_of_the_same_parent_or_one_that_has_ended_or_whose_paren
 /// It may be long until it asks for its mailbox. By then the next one may have it. On a Mac start times are whole seconds,
 /// so of two with the same one the higher id is the later one: the system counts upwards.
 #[test]
-fn a_session_that_was_started_before_another_one_does_not_follow_it() {
-    let at = |(started, pid)| Holder {
-        session: Process { pid, started },
+fn of_two_that_run_and_that_one_program_started_the_later_one_follows() {
+    let of = |session| Holder {
+        session,
         server: None,
         parent: Some(own()),
     };
-    for (last, next, follows) in [
-        ((70, 7), (71, 8), true),
-        ((71, 8), (70, 7), false),
-        ((70, 7), (70, 8), true),
-        ((70, 8), (70, 7), false),
-        // The ids began anew.
-        ((70, 8), (71, 7), true),
-        ((71, 7), (70, 8), false),
-    ] {
-        assert_eq!(
-            at(last).is_followed_by(at(next)),
-            follows,
-            "{last:?} {next:?}"
-        );
+    let parent = Process::parent(own().pid).unwrap();
+    let mut children = Vec::new();
+    // Until two of them were started at the same time, as the system says it.
+    let (one, other) = loop {
+        assert!(children.len() < 200, "no two at the same time");
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let newest = process(child.id());
+        children.push(child);
+        let mut before = children.iter().rev().skip(1).map(|it| process(it.id()));
+        if let Some(it) = before.find(|it| it.started == newest.started) {
+            break (it, newest);
+        }
+    };
+    let (low, high) = match one.pid < other.pid {
+        true => (one, other),
+        false => (other, one),
+    };
+    assert!(parent.started < low.started);
+    let follows = |last, next| of(last).is_followed_by(of(next));
+    let seen = [
+        follows(parent, low),
+        follows(low, parent),
+        follows(low, high),
+        follows(high, low),
+        follows(low, low),
+    ];
+    for mut child in children {
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
+    assert_eq!(seen, [true, false, true, false, true]);
 }
 
 #[test]

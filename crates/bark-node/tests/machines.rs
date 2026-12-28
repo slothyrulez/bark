@@ -359,7 +359,7 @@ async fn a_session_cannot_pair() {
         window: None,
         agent: None,
         shares_parent: false,
-        stands_for_conversation: false,
+        starters: None,
     };
     ask(&mut session, enter).await;
     let label = || "desk".parse().unwrap();
@@ -650,7 +650,7 @@ async fn every_session_hears_of_a_new_pairing_once() {
         window: None,
         agent: None,
         shares_parent: false,
-        stands_for_conversation: false,
+        starters: None,
     };
     ask(&mut session, enter).await;
     let before = std::time::SystemTime::now();
@@ -687,7 +687,7 @@ impl Computer {
             window: None,
             agent: None,
             shares_parent: false,
-            stands_for_conversation: false,
+            starters: None,
         };
         match ask(&mut client, request).await {
             Reply::Entered(_) => client,

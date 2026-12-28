@@ -738,21 +738,29 @@ fn the_next_process_of_a_session_has_its_mailbox_while_the_node_hangs() {
     }
 }
 
-/// Then the node hears only after its end that it has been there.
+/// Then the node hears of it only after its end, or after the end of what started it. Something of it may still run.
 #[test]
 fn a_process_that_came_and_ended_while_the_node_hung_leaves_the_mailbox_to_the_next_one() {
-    let user = User::new();
-    let _api = Other::new(&user.place);
-    let node = user.place.the_node();
-    kill_process(node, Signal::STOP).unwrap();
-    let mut last = user.window(A);
-    std::thread::sleep(Duration::from_millis(300));
-    drop(last.input.take());
-    ended(&mut last.child);
-    let mut next = user.window(A);
-    std::thread::sleep(Duration::from_millis(300));
-    kill_process(node, Signal::CONT).unwrap();
-    assert_eq!(next.name(), "web");
+    for how in ["closed", "killed", "its OpenCode was killed"] {
+        let user = User::new();
+        let _api = Other::new(&user.place);
+        let node = user.place.the_node();
+        kill_process(node, Signal::STOP).unwrap();
+        let mut last = match how {
+            "its OpenCode was killed" => user.window_of_another_opencode(A),
+            _ => user.window(A),
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        match how {
+            "closed" => drop(last.input.take()),
+            _ => last.child.kill().unwrap(),
+        }
+        last.child.wait().unwrap();
+        let mut next = user.window(A);
+        std::thread::sleep(Duration::from_millis(300));
+        kill_process(node, Signal::CONT).unwrap();
+        assert_eq!(next.name(), "web", "{how}");
+    }
 }
 
 /// Nobody has closed the last one, as when it hangs. The mail is for the next one, which waits for it.

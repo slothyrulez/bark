@@ -20,6 +20,12 @@ impl Process {
         look(pid).map(|(process, _)| process)
     }
 
+    /// This process, and what started it, as long as that runs: when it ends, the system gives this one another parent.
+    pub fn this_and_its_starter() -> Option<[Self; 2]> {
+        let mut above = Self::upwards(i32::try_from(std::process::id()).ok()?);
+        Some([above.next()?, above.next()?])
+    }
+
     /// Claude Code starts the MCP server itself.
     pub fn parent(of: i32) -> Option<Self> {
         let (_, parent) = look(of)?;
@@ -107,13 +113,13 @@ impl Process {
 /// Who had a mailbox last, as it is kept for longer than the system may run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Holder {
-    /// The process that lasts as long as the session.
+    /// The process that lasts as long as the session. The server itself, if what started that has ended.
     pub session: Process,
     /// The MCP server that had the mailbox for it. One session may start several, one after the other or side
     /// by side. `None` if that is not known.
     pub server: Option<Process>,
     /// The parent of the session when that entered for the first time, if the session stands for its conversation. That is
-    /// the agent program. `None` also if it could not be read.
+    /// the agent program, or it has ended. `None` also if it could not be read.
     pub parent: Option<Process>,
 }
 
@@ -135,7 +141,7 @@ impl Holder {
         // One may enter long after it was started, when there is a newer one already. A Mac says only the second, and the
         // system counts its ids upwards.
         let began = |its: Self| (its.session.started, its.session.pid);
-        began(self) <= began(next) && (its == parent || self.session.has_ended() || its.has_ended())
+        (its == parent && began(self) <= began(next)) || self.session.has_ended() || its.has_ended()
     }
 
     pub fn stored(self) -> String {

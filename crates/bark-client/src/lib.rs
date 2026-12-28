@@ -31,7 +31,7 @@ pub use files::{NoTable, NotRead, read_file, same_file, same_program, table};
 pub use folders::{Exposed, FolderError, Folders, open_private, runtime_in};
 pub use local::{
     ALREADY_RUNNING, Elsewhere, History, LinkState, Machine, Missed, NOT_KNOWN, Outcome,
-    PairingCode, Reply, Request, Status, Unread, Unwoken, admit, check, line,
+    PairingCode, Reply, Request, Starters, Status, Unread, Unwoken, admit, check, line,
 };
 pub use process::{Holder, Process, started_by};
 pub use program::on_path;

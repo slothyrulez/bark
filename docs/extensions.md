@@ -322,11 +322,13 @@ bark's repository all of this is in `bark_client`: `session::session`, `session:
 
 The plugin starts it in the folder of the session, with the two variables above, and with pipes for its input and output. When the plugin
 closes the input, or is gone, all of it ends. The plugin has to start it itself, in the process that lasts as long as the agent program, and
-not through a shell or a helper that runs on: bark compares who started the last one and the next one of a session. Each side writes one JSON object in each line, and passes over keys and lines that it does not know.
+not through a shell or a helper that runs on: bark compares who started the last one and the next one of a session. Each side writes one
+JSON object in each line, and passes over keys and lines that it does not know.
 
 **The first line of both is `{"version":1}`.** Who reads another version there does nothing and ends. The plugin may add `"wakes":false` for
 a session that it will not wake: then others hear at once that nothing wakes it, until the first `{"wait":true}`. bark's server has it in `BARK_WAKES`.
-`session` also sets `BARK_STANDS_FOR_CONVERSATION` for it, which says that this server is there for that one session alone. Set it for no other server.
+`session` also sets `BARK_SESSION_STARTER` for it: the process that started `session`, as `{"pid":42,"started":1234}`. It says that this
+server is there for that one session alone. Set it for no other server.
 
 | The plugin writes | What it means |
 |---|---|

@@ -34,8 +34,9 @@ use crate::machines::{self, Machines};
 use crate::sleep::{Clocks, Sleep};
 use crate::{
     Config, ConfigError, Elsewhere, Exposed, FolderError, Folders, History, Holder, KeyError,
-    LinkState, Machine, Missed, NOT_KNOWN, Outcome, PairingCode, Process, Reply, Request, Status,
-    Unread, Unwoken, before_now, check, line, link_secret, open_private, signing_key, store_key,
+    LinkState, Machine, Missed, NOT_KNOWN, Outcome, PairingCode, Process, Reply, Request, Starters,
+    Status, Unread, Unwoken, before_now, check, line, link_secret, open_private, signing_key,
+    store_key,
 };
 
 /// The most messages in one answer to `Request::Log`.
@@ -215,6 +216,42 @@ const CONVERSATION_MAX: usize = 100;
 
 fn is_conversation(text: &str) -> bool {
     (1..=CONVERSATION_MAX).contains(&text.len())
+}
+
+/// Who asks for a mailbox. When a process ends, the system gives what that has started another parent, which may run on
+/// for ever. So of what has ended by now the word of the server counts, which it noted at its start. Of what runs only
+/// that of the system.
+fn comes(pid: Option<i32>, shares_parent: bool, starters: Option<Starters>) -> Option<Holder> {
+    let mut above = Process::upwards(pid?);
+    let server = above.next()?;
+    let session = match shares_parent {
+        true => Some(server),
+        false => above.next(),
+    };
+    let starters = starters.filter(|its| its.server == server);
+    // Asked after the system: any of them may end at any time.
+    if let Some(its) = starters
+        && its.of_server.has_ended()
+    {
+        // No session of its own is left above it. So the mailbox is in use until this ends, and not longer.
+        return Some(Holder {
+            session: server,
+            server: Some(server),
+            parent: its.of_session.and(Some(its.of_server)),
+        });
+    }
+    let parent = starters.and_then(|its| its.of_session).and_then(|said| {
+        let now = above.next();
+        match said.has_ended() {
+            true => Some(said),
+            false => now,
+        }
+    });
+    Some(Holder {
+        session: session?,
+        server: Some(server),
+        parent,
+    })
 }
 
 /// The mailboxes of sessions that run, other than the one that asks. After a start of the node they come
@@ -645,9 +682,8 @@ impl Node {
     /// 1. Both say that they stand for their conversation. Who does not has no `parent` here.
     /// 2. It had no mailbox `before`. The last one names its mailbox when it comes back, so the two cannot take it in turns.
     /// 3. Folder and conversation lead to that mailbox, and the last one is still with that conversation.
-    /// 4. One program started both, or the last one has ended, or who started that has. So two agent programs that run the
-    ///    same conversation keep a mailbox each.
-    /// 5. It was not started before the last one.
+    /// 4. The last one has ended, or what started it has. Or one program started both, and this one not before the last one. So
+    ///    two agent programs that run the same conversation keep a mailbox each.
     async fn takes_from_the_last_one(
         &self,
         folder: &Path,
@@ -1393,24 +1429,20 @@ impl Node {
                 window,
                 agent,
                 shares_parent,
-                stands_for_conversation,
+                starters,
             } = request
             else {
                 return Ok(Reply::Failed("enter a mailbox first".into()));
             };
             let folder = Path::new(&folder);
             let conversation = conversation.filter(|it| is_conversation(it));
-            let mut above = peer.pid.into_iter().flat_map(Process::upwards);
-            let server = above.next();
+            let came = comes(peer.pid, shares_parent, starters);
             // It asked while the node was busy or stopped. The mailbox would be in use until its connection ends, and that
             // comes after the next session of its conversation.
-            if server.is_none() && peer.pid.is_some_and(Process::is_gone) {
+            if came.is_none() && peer.pid.is_some_and(Process::is_gone) {
                 return Ok(Reply::Failed(HAS_ENDED.into()));
             }
-            let process = match shares_parent {
-                true => server,
-                false => above.next(),
-            };
+            let process = came.map(|its| its.session);
             // Its hook may have been there first, and knows better.
             let hook = process.and_then(|process| self.waiting.get(&Woken::Hook(process)));
             let hook = hook.filter(|hook| !hook.reply.is_closed());
@@ -1428,18 +1460,13 @@ impl Node {
             };
             self.ended_leave().await;
             let all = self.holders().await?;
-            // When its parent ends, the system gives the session another one. So what was noted first counts.
             let is_own = |its: &Holder| Some(its.session) == process;
+            // What started it first counts: the system may name another one by now.
             let mut noted = all.iter().filter(|(_, its)| is_own(its));
-            let holder = process.map(|session| Holder {
-                session,
-                server,
-                parent: match stands_for_conversation {
-                    true => noted
-                        .find_map(|(_, its)| its.parent)
-                        .or_else(|| above.next()),
-                    false => None,
-                },
+            let noted = noted.find_map(|(_, its)| its.parent);
+            let holder = came.map(|its| Holder {
+                parent: its.parent.map(|now| noted.unwrap_or(now)),
+                ..its
             });
             let written = holder.map(Holder::stored);
             let mut held = held(&all, holder);

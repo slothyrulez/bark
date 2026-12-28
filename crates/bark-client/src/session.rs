@@ -19,7 +19,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep_until, timeout};
 
 use crate::waiter::{self, TAKEN, words};
-use crate::{NOT_YET, Tries, Try, WAKE_OFF};
+use crate::{NOT_YET, Process, Tries, Try, WAKE_OFF};
 
 /// Of the lines. It is the first word of both sides, and who reads another one does nothing.
 pub const VERSION: u32 = 1;
@@ -32,9 +32,9 @@ const START: &str = "start";
 const WAKES: &str = "BARK_WAKES";
 const CONVERSATION: &str = "BARK_CONVERSATION";
 const WINDOW: &str = "BARK_WINDOW";
-/// `true` for bark's server below this: the node may give it the mailbox of the last process of the conversation, which may
-/// still be ending.
-const STANDS_FOR_CONVERSATION: &str = "BARK_STANDS_FOR_CONVERSATION";
+/// What started this, for bark's server below it. The node may give that the mailbox of the last process of the
+/// conversation, which may still be ending.
+const SESSION_STARTER: &str = "BARK_SESSION_STARTER";
 
 /// How long what it started may take to end by itself.
 const ENDS: Duration = Duration::from_secs(12);
@@ -66,9 +66,7 @@ pub async fn tools(bark: &Path, prefix: Option<&str>) -> Result<String, Box<dyn 
     let mut command = Command::new(bark);
     // An empty one: this may run in a session of another agent program, which has one.
     command.env(CONVERSATION, "");
-    command
-        .env_remove(WINDOW)
-        .env_remove(STANDS_FOR_CONVERSATION);
+    command.env_remove(WINDOW).env_remove(SESSION_STARTER);
     let mut server = Server::start(command, "bark").await?;
     let instructions = loop {
         if let Said::Started(instructions) = server.next().await? {
@@ -113,6 +111,8 @@ pub async fn session_with(
     waits: &Path,
     minute: Duration,
 ) -> Result<(), Box<dyn Error>> {
+    // First of all, as that may end at any time.
+    let starter = Process::this_and_its_starter().map(|[_, starter]| starter);
     let mut plugin = words();
     say(&json!({"version": VERSION}))?;
     let Some(first) = plugin.recv().await else {
@@ -124,7 +124,11 @@ pub async fn session_with(
     }
     let wakes = first.get("wakes") != Some(&json!(false));
     let mut command = Command::new(bark);
-    command.env(STANDS_FOR_CONVERSATION, "true");
+    // Without it the mailbox changes hands only once this has ended.
+    match starter.and_then(|its| serde_json::to_string(&its).ok()) {
+        Some(its) => command.env(SESSION_STARTER, its),
+        None => command.env_remove(SESSION_STARTER),
+    };
     command.env(WAKES, if wakes { "true" } else { "false" });
     let mut server = Server::start(command, client).await?;
     let mut waker = Waker::new(bark, waits, minute);
