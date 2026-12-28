@@ -308,10 +308,10 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
         program,
         folder: files.folder.clone(),
     });
-    let settings = hermes.as_ref().map(Hermes::settings);
-    let settings = match settings {
-        Some(Ok(settings)) => Some(settings),
-        Some(Err(why)) => {
+    // Hermes, once it has said what its settings hold.
+    let asked = hermes.as_ref().and_then(|hermes| match hermes.settings() {
+        Ok(settings) => Some((hermes, settings)),
+        Err(why) => {
             left.push(format!(
                 "{}, so bark cannot tell whether {} has a server `bark`",
                 why.what,
@@ -320,8 +320,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
             words += &why.said;
             None
         }
-        None => None,
-    };
+    });
 
     // The files, of which bark knows its own. What else is under the name of the plugin is somebody's.
     let mut own = Vec::new();
@@ -343,11 +342,11 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     }
     let is_shared = files.has_more();
     let is_link = files.plugin().is_symlink() || own.iter().any(|(_, is_link)| *is_link);
-    let mut is_still_named = settings.as_ref().is_some_and(|it| it.is_enabled);
+    let mut is_still_named = asked.as_ref().is_some_and(|(_, it)| it.is_enabled);
     let has_name = |settings: &Settings| {
         settings.is_enabled || settings.is_disabled || settings.takes_lines.is_some()
     };
-    if let (Some(hermes), Some(settings)) = (&hermes, &settings)
+    if let Some((hermes, settings)) = &asked
         && has_name(settings)
         && !is_foreign
     {
@@ -369,14 +368,14 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
             words += &why.said;
         }
     }
-    let had_plugin = !own.is_empty();
-    let mut is_in = false;
+    // Whether nothing of it stays.
+    let mut is_out = !own.is_empty();
     for (path, is_link) in own {
         let file = shown::path(&path);
         // The link, where it is one, and not what it leads to.
         match fs::remove_file(&path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                is_in = true;
+                is_out = false;
                 left.push(format!("cannot take out {file}: {error}"));
             }
             _ if is_link => {
@@ -385,7 +384,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
             _ => {}
         }
     }
-    if had_plugin && !is_in {
+    if is_out {
         out.push("The plugin is out");
         // They stay where something else is in them.
         let kept = files.plugin().join("__pycache__");
@@ -396,12 +395,15 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     }
 
     let is_barks = |settings: &Settings| matches!(settings.server, Some(Server::Barks(_)));
-    match settings.as_ref().and_then(|it| it.server.as_ref()) {
+    let server = asked
+        .as_ref()
+        .and_then(|(hermes, it)| Some((hermes, it.server.as_ref()?)));
+    match server {
         None => {}
-        Some(Server::Foreign) => said += &not_barks(&files.settings()).stays(),
-        Some(Server::Barks(entry)) => {
+        Some((_, Server::Foreign)) => said += &not_barks(&files.settings()).stays(),
+        Some((hermes, Server::Barks(entry))) => {
             let file = files.settings();
-            let gone = hermes.as_ref().map_or(Ok(()), |hermes| -> Result<(), Failed> {
+            let takes_out = || -> Result<(), Failed> {
                 hermes.does(&["mcp", "remove", "bark"])?;
                 // It also ends well when it did nothing.
                 match is_barks(&hermes.settings()?) {
@@ -411,8 +413,8 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
                     .into()),
                     false => Ok(()),
                 }
-            });
-            match gone {
+            };
+            match takes_out() {
                 Err(why) => {
                     left.push(why.what);
                     words += &why.said;
@@ -454,8 +456,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
             files.settings()
         );
     }
-    let is_there = hermes.is_some();
-    if !is_there && names_bark(&files.folder) {
+    if hermes.is_none() && names_bark(&files.folder) {
         said += &format!(
             "{} still names bark, and only Hermes changes that file. Take it out by hand if it shall go.\n",
             files.settings()
@@ -466,7 +467,7 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
             "bark is no longer in Hermes. One that runs may keep it until it is started again.";
         return Ok((format!("{gone}\n{said}{no}"), 0));
     }
-    if is_there {
+    if hermes.is_some() {
         return Ok((format!("bark is not in Hermes.\n{said}{no}"), 0));
     }
     // bark does not show what is said with a 4.
