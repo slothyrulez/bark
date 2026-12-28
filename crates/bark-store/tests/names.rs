@@ -11,7 +11,8 @@ use bark_proto::{
     Text, Verified,
 };
 use bark_store::{
-    Acked, Comer, Limits, Part, Receipt, Received, Renamed, Store, StoreError, StoreKey, title_name,
+    Acked, Anew, Comer, Limits, Part, Receipt, Received, Renamed, Store, StoreError, StoreKey,
+    title_name,
 };
 use tempfile::TempDir;
 
@@ -1631,6 +1632,21 @@ async fn a_title_that_says_the_name_of_the_mailbox_hides_nothing_that_is_to_hear
             .is_some();
         assert_eq!(is_to_hear, !hears);
     }
+}
+
+/// Its session is still in the mailbox that it had, so nobody may say that it went to another one.
+#[tokio::test]
+async fn a_session_whose_mailbox_got_an_old_name_back_hears_that_this_is_from_its_title() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    node.entitle("web", "front").await;
+    node.entitle_as("front", "back", false).await;
+    let named = node.entitle_as("back", "front", false).await;
+    assert_eq!(named.as_deref(), Some("front"));
+    let front = name("front");
+    let why = node.store.named_anew(&front).await.unwrap();
+    assert_eq!(why, Some(Anew::Titled));
+    assert_eq!(node.store.named_anew(&front).await.unwrap(), None, "once");
 }
 
 /// The user may have named the wrong session, and named it back before anybody prompted it.

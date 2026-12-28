@@ -2370,7 +2370,10 @@ async fn has_now(node: &Running, conversation: &str) {
 /// What the hook at a prompt tells the agent about its name.
 async fn went_to(node: &Running) -> Option<String> {
     match at_prompt(node).await {
-        Reply::Unread(unread) => unread.went_to.map(|name| name.to_string()),
+        Reply::Unread(unread) => {
+            assert_eq!(unread.titled, None, "it would hear its name twice");
+            unread.went_to.map(|name| name.to_string())
+        }
         other => panic!("{other:?}"),
     }
 }
