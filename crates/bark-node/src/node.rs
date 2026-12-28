@@ -15,8 +15,8 @@ use bark_proto::{
     Verified,
 };
 use bark_store::{
-    Break, Checked, Comer, Held, Here, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
-    Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Told, Unended,
+    Anew, Break, Checked, Comer, Held, Here, Load, Notices, Paired, Pairing, PairingNews, Part,
+    Partner, Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Told, Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -1026,15 +1026,6 @@ impl Node {
         sessions.any(|its| its.process() == Some(process) && std::mem::take(&mut its.went_on))
     }
 
-    /// The name of this mailbox, if its session does not know it yet. It hears it once.
-    async fn has_to_hear(
-        &mut self,
-        mailbox: &SessionName,
-    ) -> Result<Option<SessionName>, StoreError> {
-        let is_new = self.store.is_named_anew(mailbox).await?;
-        Ok(is_new.then(|| mailbox.clone()))
-    }
-
     /// The hook on this connection names each pairing once, and says `Heard` when it has done so.
     fn not_named_yet(
         &mut self,
@@ -1234,13 +1225,16 @@ impl Node {
             // Not every hook names pairings. For one that does not, they are news at each prompt.
             let has_a_line = !unread.from.is_empty() || unread.notices > 0;
             let reminds = unread.listed > 0 && self.reminds(process, has_a_line);
+            // It hears that once.
+            let anew = self.store.named_anew(&mailbox).await?;
             return Ok(Reply::Unread(Unread {
                 from: self.named(unread.from).await?,
                 notices: unread.notices,
                 listed: if reminds { unread.listed } else { 0 },
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
                 went_on: self.hears_that_it_went_on(process),
-                went_to: self.has_to_hear(&mailbox).await?,
+                went_to: (anew == Some(Anew::Moved)).then(|| mailbox.clone()),
+                titled: (anew == Some(Anew::Titled)).then_some(mailbox),
                 newest: None,
             }));
         }
@@ -1581,7 +1575,7 @@ impl Node {
                 };
                 // Whoever says its conversation itself has no hook that would tell it.
                 let went = match went {
-                    None => self.has_to_hear(&name).await?,
+                    None => self.store.named_anew(&name).await?.map(|_| name),
                     went => went,
                 };
                 Ok(went.map_or(Reply::Noted, Reply::Entered))

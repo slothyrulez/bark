@@ -787,6 +787,28 @@ fn a_session_that_is_named_while_it_is_idle_has_that_name_soon() {
     assert_eq!(end(waits).0, Some(2));
 }
 
+/// The hook before a prompt may get no title, or one that nothing can be named after. The conversation is the same one.
+#[test]
+fn a_session_hears_a_new_name_also_at_a_prompt_that_brings_no_title() {
+    for title in [None, Some("日本")] {
+        let place = Place::new();
+        let mut api = Other::new(&place);
+        let mut web = Server::ready(&place, "/src/web");
+        assert_eq!(web.name(), "web");
+        writes(&place, &its_file("Alpha").to_string());
+        let mut waits = waits_in(&place, "1");
+        until_known(&mut api, "alpha");
+        let says = || match title {
+            Some(title) => prompt(&place, title),
+            None => said(process::run(&mut hook(&place, "unread"))).1,
+        };
+        assert_eq!(says(), "bark: you are alpha now.\n", "{title:?}");
+        assert_eq!(says(), "", "once");
+        waits.kill().unwrap();
+        waits.wait().unwrap();
+    }
+}
+
 /// Nobody describes that file, so it may look different after an update of Claude Code. And bark uses no name that Claude
 /// Code made up: the hook before a prompt would not get it either.
 #[test]

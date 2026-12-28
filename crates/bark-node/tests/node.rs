@@ -2374,6 +2374,17 @@ async fn went_to(node: &Running) -> Option<String> {
     }
 }
 
+/// The same, if the name is from the title of the session.
+async fn titled(node: &Running) -> Option<String> {
+    match at_prompt(node).await {
+        Reply::Unread(unread) => {
+            assert_eq!(unread.went_to, None, "it did not go anywhere");
+            unread.titled.map(|name| name.to_string())
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 fn called(title: &str) -> Request {
     Request::Called {
         session: session(),
@@ -2396,8 +2407,8 @@ async fn a_session_that_got_the_name_of_its_title_while_idle_hears_it_at_the_nex
         assert_eq!(hook.ask(&called("Front")).await.unwrap(), Reply::Noted);
         assert_eq!(others(&mut api).await, ["front"]);
     }
-    assert_eq!(went_to(&node).await.as_deref(), Some("front"));
-    assert_eq!(went_to(&node).await, None, "once");
+    assert_eq!(titled(&node).await.as_deref(), Some("front"));
+    assert_eq!(titled(&node).await, None, "once");
     // The hook at a prompt knows the title too, and then can say where the name is from.
     assert_eq!(hook.ask(&called("Back")).await.unwrap(), Reply::Noted);
     let title = Request::Titled {
@@ -2407,15 +2418,15 @@ async fn a_session_that_got_the_name_of_its_title_while_idle_hears_it_at_the_nex
     let said = Reply::Titled(Some("back".parse().unwrap()));
     assert_eq!(hook.ask(&title).await.unwrap(), said);
     assert_eq!(hook.ask(&title).await.unwrap(), Reply::Titled(None), "once");
-    assert_eq!(went_to(&node).await, None);
+    assert_eq!(titled(&node).await, None);
     // One that has a name already is not taken over, and one that was chosen stays.
     assert_eq!(hook.ask(&called("api")).await.unwrap(), Reply::Noted);
-    assert_eq!(went_to(&node).await.as_deref(), Some("api-2"));
+    assert_eq!(titled(&node).await.as_deref(), Some("api-2"));
     let mine = Request::Rename("mine".parse().unwrap());
     web.ask(&mine).await.unwrap();
     assert_eq!(hook.ask(&called("Front")).await.unwrap(), Reply::Noted);
     assert_eq!(others(&mut api).await, ["mine"]);
-    assert_eq!(went_to(&node).await, None);
+    assert_eq!(titled(&node).await, None);
 }
 
 /// Every mailbox but the one of this client, by name.

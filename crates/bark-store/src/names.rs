@@ -277,7 +277,7 @@ impl Store {
     ///
     /// What it leaves waits for the conversation from before. If no hook has ever named that one, nobody comes
     /// back with it, and everything goes along. `ended` stands for a process that does not run. `hears` if whoever
-    /// asks tells the session. Otherwise `is_named_anew` does.
+    /// asks tells the session. Otherwise `named_anew` does.
     pub async fn goes_on(
         &mut self,
         own: &SessionName,
@@ -501,7 +501,7 @@ impl Store {
     /// come back for its mail.
     ///
     /// `hears` if whoever asks tells the session. Then the answer is also a name that did not change now, if the
-    /// session has not heard it yet. Otherwise `is_named_anew` tells it.
+    /// session has not heard it yet. Otherwise `named_anew` tells it.
     pub async fn entitle(
         &mut self,
         own: &SessionName,

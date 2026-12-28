@@ -10,28 +10,42 @@ use std::time::Duration;
 use bark_proto::{MachineKey, MessageId, SessionName};
 use turso::Connection;
 
-use crate::names::{MOVED, free_name, leads_nowhere, may_have, name_of, renaming};
+use crate::names::{
+    HEARD, MOVED, TAKEN_BACK, TRIED, free_name, leads_nowhere, may_have, name_of, renaming,
+};
 use crate::outbox::NOTICES;
 use crate::store::whole;
 use crate::values::{first, parsed, unreadable};
 use crate::{Store, StoreError};
 
+/// Why a session has to hear the name of its mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Anew {
+    /// It goes on in another mailbox than it knows, or that opened with another name.
+    Moved,
+    /// Its mailbox got the name of its title.
+    Titled,
+}
+
 /// What a mailbox takes along when it closes, and brings back as it was. Two more change if its name does.
 const REST: &str = "folder, used_at, pairings_seen, conversation, process, agent";
 
 impl Store {
-    /// Whether the session of this mailbox has to hear its name: it is another one than the session knows. It is
-    /// said once, also if the node started again since.
-    pub async fn is_named_anew(&mut self, name: &SessionName) -> Result<bool, StoreError> {
+    /// Whether the session of this mailbox has to hear its name, and why: it is another one than the session knows. It
+    /// is said once, also if the node started again since.
+    pub async fn named_anew(&mut self, name: &SessionName) -> Result<Option<Anew>, StoreError> {
         // Each prompt asks this, and mostly there is nothing to write.
-        let sql = "SELECT position FROM mailboxes WHERE name = ?1 AND unheard <> 0";
+        let sql = "SELECT unheard FROM mailboxes WHERE name = ?1";
         let its = self.connection.query(sql, (name.to_string(),)).await?;
-        let Some(position) = first(its).await? else {
-            return Ok(false);
+        let why = match first(its).await? {
+            None | Some(HEARD) => return Ok(None),
+            Some(TRIED | TAKEN_BACK) => Anew::Titled,
+            Some(_) => Anew::Moved,
         };
-        let sql = "UPDATE mailboxes SET unheard = 0 WHERE position = ?1";
-        self.connection.execute(sql, (position,)).await?;
-        Ok(true)
+        let sql = "UPDATE mailboxes SET unheard = ?2 WHERE name = ?1";
+        let row = (name.to_string(), HEARD);
+        self.connection.execute(sql, row).await?;
+        Ok(Some(why))
     }
 
     /// The mailbox in which this message from machine `by` lies.

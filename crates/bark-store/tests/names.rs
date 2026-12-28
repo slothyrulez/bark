@@ -1567,23 +1567,33 @@ async fn a_session_hears_once_that_its_title_named_its_mailbox() {
     assert_eq!(named.as_deref(), Some("front"));
     // Once more, by the next one that cannot say it either.
     assert_eq!(node.entitle_as("front", "Front!", false).await, None);
-    assert!(node.store.is_named_anew(&front).await.unwrap());
-    assert!(!node.store.is_named_anew(&front).await.unwrap(), "once");
+    assert!(node.store.named_anew(&front).await.unwrap().is_some());
+    assert!(
+        !node.store.named_anew(&front).await.unwrap().is_some(),
+        "once"
+    );
     // Whoever can say it gets it as if the title were new.
     node.entitle_as("front", "back", false).await;
     let said = node.entitle("back", "back").await;
     assert_eq!(said.as_deref(), Some("back"));
     assert_eq!(node.entitle("back", "back").await, None, "once");
-    assert!(!node.store.is_named_anew(&name("back")).await.unwrap());
+    assert!(
+        !node
+            .store
+            .named_anew(&name("back"))
+            .await
+            .unwrap()
+            .is_some()
+    );
     // One that is said at once is not to hear, and neither is one that did not change.
     assert_eq!(
         node.entitle("back", "front").await.as_deref(),
         Some("front")
     );
-    assert!(!node.store.is_named_anew(&front).await.unwrap());
+    assert!(!node.store.named_anew(&front).await.unwrap().is_some());
     assert_eq!(node.enter("/src/api").await, "api");
     assert_eq!(node.entitle_as("api", "api", false).await, None);
-    assert!(!node.store.is_named_anew(&name("api")).await.unwrap());
+    assert!(!node.store.named_anew(&name("api")).await.unwrap().is_some());
 }
 
 /// Its mailbox opened under another name, and then its title says just that one.
@@ -1597,7 +1607,12 @@ async fn a_title_that_says_the_name_of_the_mailbox_hides_nothing_that_is_to_hear
         assert_eq!(node.resume("/src/web", "one").await, "web-2");
         let said = node.entitle_as("web-2", "web 2", hears).await;
         assert_eq!(said.as_deref(), hears.then_some("web-2"));
-        let is_to_hear = node.store.is_named_anew(&name("web-2")).await.unwrap();
+        let is_to_hear = node
+            .store
+            .named_anew(&name("web-2"))
+            .await
+            .unwrap()
+            .is_some();
         assert_eq!(is_to_hear, !hears);
     }
 }
@@ -1642,7 +1657,13 @@ async fn a_name_that_others_may_know_leads_on() {
         let mut node = Node::new().await;
         node.enter("/src/web").await;
         node.entitle_as("web", "front", false).await;
-        assert!(node.store.is_named_anew(&name("front")).await.unwrap());
+        assert!(
+            node.store
+                .named_anew(&name("front"))
+                .await
+                .unwrap()
+                .is_some()
+        );
         if !is_heard_first {
             node.entitle_as("front", "back", false).await;
             node.entitle_as("back", "front", false).await;
@@ -1957,7 +1978,14 @@ async fn a_session_does_not_hear_the_new_name_of_the_mailbox_of_another() {
     assert_eq!(node.resume("/src/web", "one").await, "web");
     assert_eq!(node.enter("/src/web").await, "web-2");
     assert_eq!(node.store.leads_to(&name("web-2")).await.unwrap(), its);
-    assert!(!node.store.is_named_anew(&name("web-2")).await.unwrap());
+    assert!(
+        !node
+            .store
+            .named_anew(&name("web-2"))
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 /// After a start of the node no session is connected, and most of them run.
@@ -2075,7 +2103,10 @@ async fn a_session_that_goes_on_gets_its_name_back_from_the_new_mailbox_that_it_
         assert_eq!(went.unwrap(), Some(web.clone()), "used: {is_used}");
         assert_eq!(node.names().await, ["web"]);
         assert_eq!(node.store.leads_to(&web).await.unwrap(), its);
-        assert!(!node.store.is_named_anew(&web).await.unwrap(), "the same");
+        assert!(
+            !node.store.named_anew(&web).await.unwrap().is_some(),
+            "the same"
+        );
         assert_eq!(node.waiting("web").await, expected);
         let steps = node.store.history().await.unwrap();
         assert!(steps.iter().all(|it| it.kind != "renamed"), "{steps:?}");
@@ -2270,7 +2301,10 @@ async fn a_session_hears_once_that_its_mailbox_opened_under_another_name() {
     assert!(node.ends("web").await);
     assert_eq!(node.resume("/src/web", "one").await, "web");
     let web = name("web");
-    assert!(!node.store.is_named_anew(&web).await.unwrap(), "the same");
+    assert!(
+        !node.store.named_anew(&web).await.unwrap().is_some(),
+        "the same"
+    );
     assert!(node.ends("web").await);
     node.resume("/src/web", "two").await;
     let to = node.answered(2, "web", question).await;
@@ -2280,8 +2314,11 @@ async fn a_session_hears_once_that_its_mailbox_opened_under_another_name() {
     node.store.ack(&web_2, &other(), answer).await.unwrap();
     assert!(node.closes("web-2").await);
     assert_eq!(node.resume("/src/web", "one").await, "web-2");
-    assert!(node.store.is_named_anew(&web_2).await.unwrap());
-    assert!(!node.store.is_named_anew(&web_2).await.unwrap(), "once");
+    assert!(node.store.named_anew(&web_2).await.unwrap().is_some());
+    assert!(
+        !node.store.named_anew(&web_2).await.unwrap().is_some(),
+        "once"
+    );
 }
 
 /// Whoever chose the name, or was told it in an answer, has nothing to hear.
@@ -2304,7 +2341,7 @@ async fn a_session_that_took_a_name_itself_does_not_hear_it() {
             assert_eq!(node.rename("web-2", "front").await, Renamed::Done);
             "front"
         };
-        assert!(!node.store.is_named_anew(&name(now)).await.unwrap());
+        assert!(!node.store.named_anew(&name(now)).await.unwrap().is_some());
     }
 }
 

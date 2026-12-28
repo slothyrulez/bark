@@ -452,6 +452,7 @@ fn replies() -> Vec<Reply> {
             pairings: vec![(Change::Paired, label())],
             went_on: true,
             went_to: Some(name("web")),
+            titled: Some(name("web")),
             newest: Some(7),
         }),
         Reply::Replaced,
