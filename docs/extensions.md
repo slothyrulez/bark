@@ -341,7 +341,8 @@ a session that it will not wake: then others hear at once that nothing wakes it,
   all of it.
 - **Say `{"wait":false,"turn":true}` at the begin of each turn that bark did not start,** also when nothing waits, as in the minute
   after a `failed`: the count begins anew with it. Leave `turn` out for a turn that came from a line, or may have, and when there is
-  no turn, as when no window shows the session any more. Else the count would begin anew with nobody there, and never end.
+  no turn, as when no window shows the session any more. Else the count would begin anew with nobody there, and never end. The plugin
+  for OpenCode cannot tell who began a turn, so it says it of each one that begins while it waits.
 - **`{"wait":true}` straight after a line, without a word about that,** counts as a `failed`.
 - **Start the same session again only when its last process has ended.** With both alive the second one gets another mailbox, and mail
   that comes there stays there.
