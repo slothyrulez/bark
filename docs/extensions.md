@@ -1,7 +1,7 @@
 # Extensions
 
 bark passes messages. What it has to know about one agent program, such as Claude Code or Codex, is in a program of its own: an
-extension. `bark-claude`, `bark-codex`, `bark-agy`, `bark-pi` and `bark-opencode` come with bark. This page says what bark expects of one, for whoever
+extension. `bark-claude`, `bark-codex`, `bark-agy`, `bark-pi`, `bark-opencode` and `bark-hermes` come with bark. This page says what bark expects of one, for whoever
 writes another.
 
 ## Where it lies and what it is called
@@ -311,7 +311,7 @@ that it found, so say the file and the place.
 
 Some agent programs have one process for all their sessions, and start each server once for all of them or for each folder. There a
 plugin of bark's in that process can start a program for each session, which stands for the session: `bark-<agent> session`. It starts
-`bark mcp` below itself, so the session has a mailbox of its own, and it waits for mail. `bark-opencode` does it so. In
+`bark mcp` below itself, so the session has a mailbox of its own, and it waits for mail. `bark-opencode` and `bark-hermes` do it so. In
 bark's repository all of this is in `bark_client`: `session::session`, `session::tools` and `waits`.
 
 The plugin starts it in the folder of the session, with the two variables above, and with pipes for its input and output. When the plugin
@@ -348,9 +348,9 @@ a session that it will not wake: then others hear at once that nothing wakes it,
   no turn, as when no window shows the session any more. Else the count would begin anew with nobody there, and never end. The plugin
   for OpenCode cannot tell who began a turn, so it says it of each one that begins while it waits.
 - **`{"wait":true}` straight after a line, without a word about that,** counts as a `failed`.
-- **Start the same session again only when its last process has ended.** With both alive the second one gets another mailbox, and mail
-  that comes there stays there. It may take some seconds to end, when the node is slow. If the agent program loads your plugin again
-  meanwhile, the new copy has to know that.
+- **Start the same session again only when its last process has ended,** also when the agent program has loaded your plugin anew
+  meanwhile: the new copy has to know that. With both alive the second one gets another mailbox, and mail that comes there stays
+  there. It may take some seconds to end, when the node is slow.
 - **Write no half of a character.** `JSON.stringify` writes one as `\ud83d`, bark cannot read such a line, and nobody answers the call.
   `toWellFormed()` helps.
 - **When `session` ends by itself**, nobody knows whether the calls without an answer were done. Say so to the agent, and start it again,
