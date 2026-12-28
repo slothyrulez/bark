@@ -647,7 +647,8 @@ fn a_session_hears_its_new_name_also_if_the_node_starts_again_before_that() {
     has_now(&place, "web-2", "two");
     one.end();
     poll_until("the session of web is gone", || {
-        !two.works("who", json!({})).contains("Running: web")
+        !two.works("who", json!({}))
+            .contains("Running, sees a message later: web.")
     });
     has_now(&place, "web", "one");
     place.kill();
