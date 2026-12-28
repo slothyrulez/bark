@@ -314,22 +314,7 @@ impl Server {
             if let Some(conversation) = self.conversation(context) {
                 session.is_in(conversation, self.hook_names());
             }
-            let answer = session.call(request, || context.ct.is_cancelled());
-            // Any other request is done at once. Files are copied for a while, and must not go out after a stop.
-            let stops = async {
-                match request {
-                    Request::SendFiles { .. } => context.ct.cancelled().await,
-                    _ => std::future::pending().await,
-                }
-            };
-            let answer = tokio::select! {
-                answer = answer => Some(answer),
-                () = stops => None,
-            };
-            match answer {
-                Some(answer) => answer,
-                None => Err(session.hangs_up().await),
-            }
+            session.call(request, context).await
         };
         // Only now: mail that came before this list must not wake the session after it.
         if let Ok(Reply::Inbox { .. }) = asked {
@@ -582,22 +567,7 @@ impl Server {
         // Before it is known whether it was sent: that may stay uncertain, and then an answer still comes.
         let ids: Vec<_> = to.iter().map(|(_, id)| *id).collect();
         self.own.note(ids.clone(), start);
-        let mut asked = self.try_ask(&request, context).await;
-        let mut not_sent = None;
-        if let Ok(Reply::SentFiles {
-            outcomes,
-            answered,
-            too_deep,
-            left_out,
-        }) = asked
-        {
-            not_sent = files::left_out(&left_out);
-            asked = Ok(Reply::Sent {
-                outcomes,
-                answered,
-                too_deep,
-            });
-        }
+        let asked = self.try_ask(&request, context).await;
         if !matches!(asked, Ok(Reply::Sent { .. })) {
             let is_undone = asked.as_ref().is_err_and(|why| why.is_undone);
             self.own.settle(if is_undone { &ids } else { &[] });
@@ -607,6 +577,7 @@ impl Server {
                 mut outcomes,
                 answered,
                 too_deep,
+                left_out,
             }) => {
                 // What wakes nobody has words of its own.
                 let wakes = !send.no_hurry && !too_deep;
@@ -635,8 +606,8 @@ impl Server {
                     too_deep,
                     send.no_hurry,
                 )
-                .map(|said| match not_sent {
-                    Some(not_sent) => format!("{said}\n{not_sent}"),
+                .map(|said| match left_out {
+                    Some(it) => format!("{said}\n{}", files::left_out(&it)),
                     None => said,
                 })
             }
@@ -765,7 +736,8 @@ impl ServerHandler for Server {
     }
 }
 
-/// The only way in which a tool says something. Names, paths and texts in it may come from anybody.
+/// The only way in which a tool says something. Names, paths and texts in it may come from anybody. `rmcp` itself answers
+/// arguments of a wrong form, and repeats only those, which the agent has just written.
 fn shown(text: &str) -> ContentBlock {
     ContentBlock::text(without_tags(text))
 }

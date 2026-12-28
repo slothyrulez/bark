@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bark_node::{Config, FileLimits, FileName, FolderId, Folders, FromFolder, LeftOut, Message};
+use bark_node::{
+    Config, FileLimits, FileName, FolderId, Folders, FromFolder, LeftOut, Message, place_of,
+};
 use rmcp::model::Tool;
 use serde::Serialize;
 use serde_json::Value;
@@ -76,10 +78,7 @@ impl Files {
     }
 
     pub fn limits(&self) -> FileLimits {
-        FileLimits {
-            bytes: self.config.files_max_bytes,
-            ..FileLimits::default()
-        }
+        self.config.file_limits()
     }
 
     pub fn of_message(&self, message: &Message) -> Option<OneFiles> {
@@ -89,7 +88,7 @@ impl Files {
         // A rule that lets an agent read them is about the path without links.
         let folder = self.folder.canonicalize();
         let folder = folder.unwrap_or_else(|_| self.folder.clone());
-        let folder = folder.join(message.id.to_string());
+        let folder = place_of(&folder, &message.id);
         if !folder.is_dir() {
             return Some(OneFiles {
                 list: Vec::new(),
@@ -154,19 +153,18 @@ pub fn describe(send: &mut Tool, limits: &FileLimits) {
 }
 
 /// What did not go along, for the agent that sent it. The node has cleaned the names.
-pub fn left_out(left_out: &LeftOut) -> Option<String> {
+pub fn left_out(left_out: &LeftOut) -> String {
     let LeftOut { names, more } = left_out;
     let names = names.join(", ");
     let names = match (names.is_empty(), more) {
-        (true, 0) => return None,
         (true, more) => format!("{more} files or folders"),
         (false, 0) => names,
         (false, more) => format!("{names} and {more} more"),
     };
-    Some(format!(
+    format!(
         "Not sent: {names}. Left out is what begins with a dot, what some agents cannot read by its name, such as a name \
          that ends in a dot, and a folder without a file."
-    ))
+    )
 }
 
 fn size(bytes: u64) -> String {

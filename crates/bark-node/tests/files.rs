@@ -83,6 +83,11 @@ impl Place {
 
     /// With a clock that is ahead.
     fn start_after(&self, ahead: Duration) -> Running {
+        self.start_with(ahead, || {})
+    }
+
+    /// Does this once the node has started, before it runs.
+    fn start_with(&self, ahead: Duration, then: impl FnOnce() + Send + 'static) -> Running {
         let (stop, stopped) = oneshot::channel();
         let (ready, is_ready) = std::sync::mpsc::channel();
         let its = self.folders.clone();
@@ -92,6 +97,7 @@ impl Place {
                 let node = Node::start(&its, None).await.unwrap();
                 let node = node.settled_after(Duration::ZERO, Duration::ZERO);
                 let node = node.clock(move || SystemTime::now() + ahead);
+                then();
                 ready.send(()).unwrap();
                 node.run(async { drop(stopped.await) }).await;
             });
@@ -203,9 +209,9 @@ fn request(to: &[(&str, MessageId)], files: FromFolder) -> Request {
 
 async fn sends(client: &mut Client, request: &Request) -> (Vec<Outcome>, LeftOut) {
     match client.ask(request).await.unwrap() {
-        Reply::SentFiles {
+        Reply::Sent {
             outcomes, left_out, ..
-        } => (outcomes, left_out),
+        } => (outcomes, left_out.unwrap_or_default()),
         other => panic!("{other:?}"),
     }
 }
@@ -376,7 +382,7 @@ async fn an_answer_ends_the_question_only_when_its_files_are_there() {
     rejected(&mut api, &answer("gone")).await;
     assert_eq!(inbox(&mut api).await.len(), 1);
     match api.ask(&answer("docs")).await.unwrap() {
-        Reply::SentFiles { answered, .. } => assert_eq!(answered, Some(Acked::Now)),
+        Reply::Sent { answered, .. } => assert_eq!(answered, Some(Acked::Now)),
         other => panic!("{other:?}"),
     }
     assert!(inbox(&mut api).await.is_empty());
@@ -465,6 +471,15 @@ async fn others_are_answered_while_files_are_copied() {
     assert!(answers > 5, "{answers}");
 }
 
+/// Sends it, and hears no answer: ready when something is copied.
+async fn begins(client: &mut Client, request: &Request, half: &Path) {
+    let begins = soon("it begins", || !tree(half).is_empty());
+    tokio::select! {
+        sent = client.ask(request) => panic!("{sent:?}"),
+        () = begins => {}
+    }
+}
+
 #[tokio::test]
 async fn who_leaves_meanwhile_has_sent_nothing() {
     let place = Place::new("");
@@ -473,14 +488,7 @@ async fn who_leaves_meanwhile_has_sent_nothing() {
     let (mut api, mut web) = (node.session("api").await, node.session("web").await);
     let request = request(&[("web", MessageId::random())], place.files(&["large"]));
     let half = place.folders.data.join("half");
-    {
-        let mut sending = std::pin::pin!(api.ask(&request));
-        let begins = soon("it begins", || !tree(&half).is_empty());
-        tokio::select! {
-            sent = &mut sending => panic!("{sent:?}"),
-            () = begins => {}
-        }
-    }
+    begins(&mut api, &request, &half).await;
     drop(api);
     place.nothing_stays().await;
     assert!(inbox(&mut web).await.is_empty());
@@ -495,14 +503,7 @@ async fn a_node_that_ends_meanwhile_leaves_nothing() {
     let (mut api, _web) = (node.session("api").await, node.session("web").await);
     let request = request(&[("web", MessageId::random())], place.files(&["large"]));
     let half = place.folders.data.join("half");
-    {
-        let mut sending = std::pin::pin!(api.ask(&request));
-        let begins = soon("it begins", || !tree(&half).is_empty());
-        tokio::select! {
-            sent = &mut sending => panic!("{sent:?}"),
-            () = begins => {}
-        }
-    }
+    begins(&mut api, &request, &half).await;
     drop(node);
     let node = place.start();
     assert_eq!(place.all(), [""; 0]);
@@ -564,6 +565,48 @@ async fn files_stay_seven_days_after_their_message_has_ended() {
     assert!(waits.exists());
 }
 
+/// Takes the file `a` of a message, as the node does, and does not settle it.
+fn makes(received: &Received, by: &MachineKey, id: &MessageId, is_placed: bool) {
+    let found = Found {
+        name: "a".parse().unwrap(),
+        bytes: 3,
+        hash: *blake3::hash(b"one").as_bytes(),
+    };
+    let until = SystemTime::now() + DAY;
+    let files = vec![found.clone()];
+    let mut taking = received
+        .begin(by, id, files, &Limits::default(), 0, until)
+        .unwrap();
+    taking.put(&found.name, io::Cursor::new(b"one")).unwrap();
+    let whole = taking.whole().unwrap();
+    if is_placed {
+        whole.place().unwrap();
+    }
+}
+
+/// Such as when the folders could not be read at the start.
+#[tokio::test]
+async fn files_that_no_start_has_put_back_are_put_back_later() {
+    let place = Place::new("");
+    let id = MessageId::random();
+    let own: MachineKey;
+    {
+        let node = place.start();
+        let (mut api, mut web) = (node.session("api").await, node.session("web").await);
+        sends(&mut api, &request(&[("web", id)], place.files(&["a"]))).await;
+        own = inbox(&mut web).await[0].message.from_machine;
+    }
+    let received = place.received();
+    let node = place.start_with(Duration::ZERO, move || {
+        received.remove(&id).unwrap();
+        makes(&received, &own, &id, false);
+    });
+    let half = place.folders.data.join("half");
+    soon("it is settled", || tree(&half).is_empty()).await;
+    assert_eq!(tree(&place.arrived(id)), ["a"]);
+    drop(node);
+}
+
 /// Each of the states that a kill can leave.
 #[tokio::test]
 async fn after_a_kill_a_message_has_its_files_or_neither_is_there() {
@@ -580,23 +623,7 @@ async fn after_a_kill_a_message_has_its_files_or_neither_is_there() {
         ack(&mut web, ids[2]).await;
     }
     let received = place.received();
-    let found = || Found {
-        name: "a".parse().unwrap(),
-        bytes: 3,
-        hash: *blake3::hash(b"one").as_bytes(),
-    };
-    let make = |by: &MachineKey, id: &MessageId, is_placed: bool| {
-        let until = SystemTime::now() + DAY;
-        let limits = Limits::default();
-        let mut taking = received
-            .begin(by, id, vec![found()], &limits, 0, until)
-            .unwrap();
-        taking.put(&found().name, io::Cursor::new(b"one")).unwrap();
-        let whole = taking.whole().unwrap();
-        if is_placed {
-            whole.place().unwrap();
-        }
-    };
+    let make = |by: &MachineKey, id: &MessageId, is_placed| makes(&received, by, id, is_placed);
     for id in ids {
         received.remove(&id).unwrap();
     }
@@ -809,7 +836,7 @@ async fn nothing_from_outside_goes_along_whatever_is_swapped() {
             let id = MessageId::random();
             let asked = request(&[("web", id)], files.clone());
             match api.ask(&asked).await.unwrap() {
-                Reply::SentFiles { .. } => {
+                Reply::Sent { .. } => {
                     sent += 1;
                     for name in tree(&place.arrived(id)) {
                         let text = fs::read(place.arrived(id).join(&name)).unwrap();

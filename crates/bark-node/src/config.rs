@@ -61,7 +61,7 @@ impl Default for Config {
             message_max_bytes: TEXT_MAX,
             mailbox_max_messages: const { NonZeroU32::new(1000).unwrap() },
             forward_hops_max: 8,
-            files_max_bytes: 1 << 30,
+            files_max_bytes: bark_files::Limits::default().bytes,
             files_leave_free: 2 << 30,
             files_kept: Duration::from_secs(7 * 24 * 60 * 60),
         }
@@ -96,6 +96,14 @@ impl Config {
         Limits {
             message_bytes: self.message_max_bytes,
             mailbox_messages: self.mailbox_max_messages.get(),
+        }
+    }
+
+    /// What the files of one message may be.
+    pub fn file_limits(&self) -> bark_files::Limits {
+        bark_files::Limits {
+            bytes: self.files_max_bytes,
+            ..bark_files::Limits::default()
         }
     }
 }

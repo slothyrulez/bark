@@ -35,9 +35,8 @@ use crate::machines::{self, Machines};
 use crate::sleep::{Clocks, Sleep};
 use crate::{
     Config, ConfigError, Elsewhere, Exposed, FolderError, Folders, History, Holder, KeyError,
-    LeftOut, LinkState, Machine, Missed, NOT_KNOWN, Outcome, PairingCode, Process, Reply, Request,
-    Status, Unread, Unwoken, before_now, check, line, link_secret, open_private, signing_key,
-    store_key,
+    LinkState, Machine, Missed, NOT_KNOWN, Outcome, PairingCode, Process, Reply, Request, Status,
+    Unread, Unwoken, before_now, check, line, link_secret, open_private, signing_key, store_key,
 };
 
 /// The most messages in one answer to `Request::Log`.
@@ -304,12 +303,17 @@ pub struct Sending {
 
 /// What is known of it before anything is done.
 struct Looked {
-    /// It was sent before: the client did not hear the answer.
-    is_known: bool,
+    /// Those that were sent before: the client did not hear the answer.
     sent: HashSet<MessageId>,
     held: Option<Message>,
     /// Where each name leads.
     found: Vec<Option<(Target, MachineKey)>>,
+}
+
+impl Looked {
+    fn is_known(&self) -> bool {
+        !self.sent.is_empty()
+    }
 }
 
 impl Node {
@@ -1734,31 +1738,24 @@ impl Node {
                 return Ok(Err(wrong));
             }
         }
-        Ok(Ok(Looked {
-            is_known,
-            sent,
-            held,
-            found,
-        }))
+        Ok(Ok(Looked { sent, held, found }))
     }
 
-    /// `copies` are the files that go with it.
+    /// `files` are the copies that go with it.
     async fn send(
         &mut self,
         name: &SessionName,
         to: Vec<(SessionAddress, MessageId)>,
         what: Sending,
-        copies: Option<Copies>,
+        mut files: Option<Copies>,
     ) -> Result<Reply, StoreError> {
-        let Looked {
-            is_known: known,
-            sent,
-            held,
-            found,
-        } = match self.look(name, &to, &what).await? {
+        let looked = match self.look(name, &to, &what).await? {
             Ok(looked) => looked,
             Err(why) => return Ok(Reply::Rejected(why)),
         };
+        let known = looked.is_known();
+        let Looked { sent, held, found } = looked;
+        let left_out = files.as_mut().and_then(|it| it.left_out.take());
         let own = self.key.machine_key();
         let Sending {
             text,
@@ -1767,7 +1764,6 @@ impl Node {
             no_hurry,
             ..
         } = what;
-        let mut with_files = copies;
         let mut depth = None;
         if let Some(id) = in_reply_to {
             for author in self.store.authors(name, id).await? {
@@ -1817,14 +1813,14 @@ impl Node {
                     content_type: content_type.clone(),
                     text: text.clone(),
                 };
-                match (&held, &with_files) {
+                match (&held, &files) {
                     (Some(held), _) => self.key.forward(draft, held.clone()),
                     (None, Some(its)) => self.key.sign_with_files(draft, its.files.clone()),
                     (None, None) => self.key.sign(draft),
                 }
             };
             let messages: Vec<_> = copies.into_iter().map(sign).collect();
-            if let Some(files) = &mut with_files {
+            if let Some(files) = &mut files {
                 let ids = messages.iter().map(|it| it.message().id);
                 if let Err(why) = files.place(ids) {
                     return Ok(Reply::Rejected(why));
@@ -1852,6 +1848,7 @@ impl Node {
             outcomes,
             answered,
             too_deep: depth > DEPTH_MAX,
+            left_out,
         })
     }
 
@@ -1884,25 +1881,22 @@ impl Node {
         if send.from.paths.is_empty() {
             return rejected("it names no file");
         }
-        let is_known = match self.look(&name, &send.to, &send.what).await? {
-            Ok(looked) => looked.is_known,
+        match self.look(&name, &send.to, &send.what).await? {
+            Ok(looked) if looked.is_known() => {
+                let sent = self.send(&name, send.to.clone(), send.what.clone(), None);
+                return Ok(Some(sent.await?));
+            }
+            Ok(_) => {}
             Err(why) => return rejected(&why),
-        };
+        }
         let own = self.key.machine_key();
         for id in send.ids() {
             // Its files would be put where those of the other one are.
-            if !is_known && self.store.kept(&own, &own, id).await? != Kept::No {
+            if self.store.kept(&own, &own, id).await? != Kept::No {
                 return rejected(&StoreError::IdUsed.to_string());
             }
         }
-        Ok(match is_known {
-            true => {
-                let what = send.what.clone();
-                let sent = self.send(&name, send.to.clone(), what, None).await?;
-                Some(with_left_out(sent, LeftOut::default()))
-            }
-            false => None,
-        })
+        Ok(None)
     }
 
     async fn is_done(&mut self, done: Done) {
@@ -1934,16 +1928,12 @@ impl Node {
             // Nobody waits for it any more.
             (None, _) => None,
             (Some(_), Err(why)) => Some(Reply::Rejected(why)),
-            (Some(name), Ok(mut copies)) => {
-                let left_out = std::mem::take(&mut copies.left_out);
+            (Some(name), Ok(copies)) => {
                 let sent = self.send(&name, to, what, Some(copies)).await;
-                Some(match sent {
-                    Ok(sent) => with_left_out(sent, left_out),
-                    Err(error) => {
-                        log(&error.to_string());
-                        Reply::Failed(error.to_string())
-                    }
-                })
+                Some(sent.unwrap_or_else(|error| {
+                    log(&error.to_string());
+                    Reply::Failed(error.to_string())
+                }))
             }
         };
         // Whatever was said, it counts what the store has.
@@ -1959,7 +1949,7 @@ impl Node {
         let mut all = Vec::new();
         for id in ids {
             match self.store.kept(&own, &own, id).await {
-                Ok(kept) => all.push((id, kept != Kept::No)),
+                Ok(kept) => all.push((id, kept)),
                 Err(error) => log(&error.to_string()),
             }
         }
@@ -2897,22 +2887,6 @@ fn too_many(count: usize) -> Option<String> {
              some of them instead, but a message to names wakes them"
         )
     })
-}
-
-fn with_left_out(sent: Reply, left_out: LeftOut) -> Reply {
-    match sent {
-        Reply::Sent {
-            outcomes,
-            answered,
-            too_deep,
-        } => Reply::SentFiles {
-            outcomes,
-            answered,
-            too_deep,
-            left_out,
-        },
-        other => other,
-    }
 }
 
 /// Where the copies of a message go. Two names may lead to one mailbox here.

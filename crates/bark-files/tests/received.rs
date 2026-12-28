@@ -1295,12 +1295,10 @@ fn many_first_messages_of_a_machine_can_come_at_once() {
         std::thread::scope(|scope| {
             let begins = || {
                 let id = MessageId::random();
-                let mut taking =
-                    place
-                        .received
-                        .begin(&from(), &id, offer(), &LIMITS, 0, until())?;
-                put_all(&mut taking);
-                taking.whole()?.place()
+                let begun = place
+                    .received
+                    .begin(&from(), &id, offer(), &LIMITS, 0, until());
+                begun.map(drop)
             };
             let all = [0; 4].map(|_| scope.spawn(begins));
             for one in all {

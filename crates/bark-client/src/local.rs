@@ -385,13 +385,9 @@ pub enum Reply {
         /// session's MCP server may be older than the node.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         too_deep: bool,
-    },
-    /// The answer to `SendFiles`, with the same as in `Sent`.
-    SentFiles {
-        outcomes: Vec<Outcome>,
-        answered: Option<Acked>,
-        too_deep: bool,
-        left_out: LeftOut,
+        /// Only for `SendFiles`, and only if something did not go along: an older session does not know it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left_out: Option<LeftOut>,
     },
     /// The answer to `ToAll`.
     ToAll {

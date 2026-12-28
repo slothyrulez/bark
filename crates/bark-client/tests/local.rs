@@ -426,20 +426,22 @@ fn replies() -> Vec<Reply> {
             outcomes,
             answered: Some(Acked::Now),
             too_deep: true,
+            left_out: None,
         },
         Reply::Sent {
             outcomes: Vec::new(),
             answered: None,
             too_deep: false,
+            left_out: None,
         },
-        Reply::SentFiles {
+        Reply::Sent {
             outcomes: vec![outcome(Sent::Delivered, None)],
             answered: None,
             too_deep: false,
-            left_out: LeftOut {
+            left_out: Some(LeftOut {
                 names: vec!["src/.env".into()],
                 more: 2,
-            },
+            }),
         },
         Reply::ToAll {
             copies: vec![("api@nook".parse().unwrap(), outcome(Sent::Queued, None))],
@@ -547,7 +549,6 @@ fn replies() -> Vec<Reply> {
             | Reply::Who { .. }
             | Reply::Elsewhere(_)
             | Reply::Sent { .. }
-            | Reply::SentFiles { .. }
             | Reply::ToAll { .. }
             | Reply::Broadcast(_)
             | Reply::Inbox { .. }

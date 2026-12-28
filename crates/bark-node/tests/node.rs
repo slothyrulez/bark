@@ -143,6 +143,7 @@ async fn send(client: &mut Client, to: &str, text: &str, answers: Option<Message
             outcomes,
             answered,
             too_deep,
+            ..
         } => Answer {
             id,
             too_deep,
@@ -1785,6 +1786,7 @@ async fn after_20_replies_in_a_row_a_message_arrives_but_wakes_nobody() {
                 outcomes,
                 answered,
                 too_deep,
+                ..
             } => {
                 assert_eq!(outcomes[0].state, Sent::Delivered);
                 assert_eq!(answered, Some(expected));

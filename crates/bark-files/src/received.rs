@@ -12,7 +12,7 @@ use rustix::fs::{AtFlags, Mode, OFlags, fchmod, fstatvfs, fsync, mkdirat, openat
 use rustix::io::Errno;
 
 use crate::folder::{above, parts};
-use crate::{Fault, FileName, Folder, Found, Limits, Refusal, Rules, check};
+use crate::{Fault, FileName, Folder, Found, Limits, Links, Refusal, Rules, check};
 
 /// How much is read and written at once, whatever size a file has.
 const PIECE: usize = 131_072;
@@ -32,6 +32,11 @@ pub struct Received {
     root: PathBuf,
     half: PathBuf,
     held: Held,
+}
+
+/// Where the files of a message lie, below the folder for all that arrive.
+pub fn place_of(root: &Path, id: &MessageId) -> PathBuf {
+    root.join(id.to_string())
 }
 
 /// The messages that somebody works with. Nobody else may touch their files meanwhile.
@@ -153,6 +158,11 @@ impl Received {
         }
     }
 
+    /// Whether the files of a message are in their place.
+    pub fn has(&self, id: &MessageId) -> Result<bool, Refusal> {
+        is_there(&self.place(id))
+    }
+
     /// The messages whose files are in their place.
     pub fn arrived(&self) -> Result<Vec<MessageId>, Refusal> {
         called(&self.root).map_err(|error| unreadable(&error))
@@ -263,7 +273,7 @@ impl Received {
     }
 
     fn place(&self, id: &MessageId) -> PathBuf {
-        self.root.join(id.to_string())
+        place_of(&self.root, id)
     }
 
     fn half(&self, from: &MachineKey, id: &MessageId) -> PathBuf {
@@ -344,8 +354,8 @@ impl Taking {
         let names = || self.files.iter().map(|file| file.name.as_str());
         // Whatever is there by now, it holds up nobody.
         let open = |name, only| {
-            let flags = [OFlags::CLOEXEC, OFlags::NOFOLLOW, OFlags::NONBLOCK, only];
-            openat(&self.at, name, flags.into_iter().collect(), Mode::empty())
+            let flags = OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK | only;
+            openat(&self.at, name, flags, Mode::empty())
         };
         for name in names() {
             File::from(open(name, OFlags::empty())?).sync_all()?;
@@ -463,10 +473,13 @@ fn looked_at(place: &Path, files: &[Found]) -> Option<Vec<bool>> {
             folders: usize::MAX,
         },
         entries: usize::MAX,
-        // This and the home folder are for those who send.
+        // This and all below are for those who send.
         hidden: true,
+        own: Vec::new(),
         too_wide: Vec::new(),
-        ..Rules::default()
+        refused: Vec::new(),
+        left_out: Vec::new(),
+        links: Links::Refuse,
     };
     if place.is_symlink() {
         return None;
@@ -499,39 +512,19 @@ fn write(at: &File, file: &Found, from: impl Read) -> Result<(), Fault> {
     let failed = |error: Errno| unwritable(&error.into());
     let name = file.name.as_str();
     let mut folder = at.try_clone().map_err(|error| unwritable(&error))?;
-    let mut last = name;
-    for (part, so_far) in parts(name) {
-        last = part;
-        if so_far == name {
-            break;
-        }
+    let (folders, last) = name.rsplit_once('/').unwrap_or(("", name));
+    for (part, _) in parts(folders) {
         match mkdirat(&folder, part, Mode::RWXU) {
             Ok(()) | Err(Errno::EXIST) => {}
             Err(error) => return Err(failed(error)),
         }
-        let flags = [
-            OFlags::RDONLY,
-            OFlags::DIRECTORY,
-            OFlags::NOFOLLOW,
-            OFlags::CLOEXEC,
-        ];
-        let flags = flags.into_iter().collect();
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         folder = openat(&folder, part, flags, Mode::empty())
             .map_err(failed)?
             .into();
     }
-    let flags = [
-        OFlags::WRONLY,
-        OFlags::CREATE,
-        OFlags::EXCL,
-        OFlags::CLOEXEC,
-    ];
-    let new = openat(
-        &folder,
-        last,
-        flags.into_iter().collect(),
-        Mode::from_raw_mode(0o600),
-    );
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+    let new = openat(&folder, last, flags, Mode::from_raw_mode(0o600));
     let new = new.map_err(|error| match error {
         Errno::EXIST => Fault::Taken,
         _ => failed(error),

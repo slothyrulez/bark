@@ -118,6 +118,15 @@ pub struct Verified(Message);
 
 impl SigningKey {
     pub fn sign(&self, draft: Draft) -> Verified {
+        self.signed(self.unsigned(draft))
+    }
+
+    fn signed(&self, mut message: Message) -> Verified {
+        message.signature = self.sign_bytes(&message.signed_bytes());
+        Verified(message)
+    }
+
+    fn unsigned(&self, draft: Draft) -> Message {
         let Draft {
             id,
             from,
@@ -131,7 +140,7 @@ impl SigningKey {
             content_type,
             text,
         } = draft;
-        let mut message = Message {
+        Message {
             id,
             from,
             from_machine: self.machine_key(),
@@ -147,27 +156,22 @@ impl SigningKey {
             files: Vec::new(),
             signature: [0; 64].into(),
             forward: None,
-        };
-        message.signature = self.sign_bytes(&message.signed_bytes());
-        Verified(message)
+        }
     }
 }
 
 impl SigningKey {
     /// A new message that files go with.
     pub fn sign_with_files(&self, draft: Draft, files: Vec<SentFile>) -> Verified {
-        let mut message = self.sign(draft).into_message();
-        message.files = files;
-        message.signature = self.sign_bytes(&message.signed_bytes());
-        Verified(message)
+        let message = self.unsigned(draft);
+        self.signed(Message { files, ..message })
     }
 
     /// A new message that holds one that was written to its author, with that one's signature.
     pub fn forward(&self, draft: Draft, held: Message) -> Verified {
-        let mut message = self.sign(draft).into_message();
-        message.forward = Some(Box::new(held));
-        message.signature = self.sign_bytes(&message.signed_bytes());
-        Verified(message)
+        let forward = Some(Box::new(held));
+        let message = self.unsigned(draft);
+        self.signed(Message { forward, ..message })
     }
 }
 

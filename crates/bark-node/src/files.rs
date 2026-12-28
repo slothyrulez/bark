@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use bark_files::{Fault, Folder, FolderId, Found, Received, Refusal, Rules, Seen, Whole};
+use bark_files::{Fault, Folder, FolderId, Found, Received, Refusal, Rules, Whole};
 use bark_proto::{MachineKey, Message, MessageId, SentFile, SessionAddress};
 use bark_store::{Kept, Store, StoreError};
 use tokio::sync::oneshot;
@@ -21,7 +21,7 @@ use tokio::time::timeout;
 
 use crate::log::log;
 use crate::node::Sending;
-use crate::shown::said as as_text;
+use crate::shown::{path, said as as_text};
 use crate::{Config, Folders, FromFolder, LeftOut, Reply};
 
 /// Of names that an agent is shown, in one answer.
@@ -56,7 +56,7 @@ impl ToSend {
 /// The files of a message that is not sent yet, once for each that it goes to.
 pub struct Copies {
     pub files: Vec<SentFile>,
-    pub left_out: LeftOut,
+    pub left_out: Option<LeftOut>,
     whole: HashMap<MessageId, Whole>,
 }
 
@@ -74,8 +74,8 @@ impl Copies {
 
 enum Job {
     Copy(Box<ToSend>, SystemTime),
-    /// Each with whether the store keeps the message.
-    Settle(Vec<(MessageId, bool)>),
+    /// Each with what the store has of the message.
+    Settle(Vec<(MessageId, Kept)>),
     Look,
     Delete(Vec<MessageId>),
 }
@@ -93,20 +93,19 @@ pub enum Done {
 }
 
 pub struct Files {
-    worker: Result<Worker, Fault>,
+    worker: Result<Arc<Worker>, Fault>,
     waiting: VecDeque<Job>,
     running: Option<JoinHandle<Done>>,
 }
 
 /// What each job needs.
-#[derive(Clone)]
 struct Worker {
-    received: Arc<Received>,
+    received: Received,
     own: MachineKey,
     rules: Rules,
     leave_free: u64,
     /// The node ends.
-    stops: Arc<AtomicBool>,
+    stops: AtomicBool,
 }
 
 impl Files {
@@ -118,7 +117,8 @@ impl Files {
         own: MachineKey,
         store: &Store,
     ) -> Result<Self, StoreError> {
-        let mut rules = Rules {
+        let rules = Rules {
+            limits: config.file_limits(),
             own: vec![
                 folders.config.clone(),
                 folders.data.clone(),
@@ -126,18 +126,17 @@ impl Files {
             ],
             ..Rules::default()
         };
-        rules.limits.bytes = config.files_max_bytes;
         let received = Received::open(&folders.files(), &folders.half_files());
         let worker = match received {
             Ok(received) => {
                 repair(&received, &own, store).await?;
-                Ok(Worker {
-                    received: Arc::new(received),
+                Ok(Arc::new(Worker {
+                    received,
                     own,
                     rules,
                     leave_free: config.files_leave_free,
-                    stops: Arc::default(),
-                })
+                    stops: AtomicBool::new(false),
+                }))
             }
             Err(why) => {
                 log(&format!("no message can have files: {why}"));
@@ -163,7 +162,7 @@ impl Files {
     }
 
     /// Before all others: until then nobody else can take the files of these.
-    pub fn settle(&mut self, messages: Vec<(MessageId, bool)>) {
+    pub fn settle(&mut self, messages: Vec<(MessageId, Kept)>) {
         if !messages.is_empty() {
             self.waiting.push_front(Job::Settle(messages));
             self.go_on();
@@ -197,7 +196,7 @@ impl Files {
         if self.running.is_none()
             && let Some(job) = self.waiting.pop_front()
         {
-            let worker = worker.clone();
+            let worker = Arc::clone(worker);
             self.running = Some(tokio::task::spawn_blocking(move || worker.does(job)));
         }
     }
@@ -238,12 +237,8 @@ impl Worker {
                 return Done::Copied(send, copies.map_err(|why| why.0));
             }
             Job::Settle(messages) => {
-                for (id, is_kept) in messages {
-                    let settled = match is_kept {
-                        true => self.received.settled(&self.own, &id),
-                        false => dropped(&self.received, &self.own, &id),
-                    };
-                    tell(settled);
+                for (id, kept) in messages {
+                    tell(settle(&self.received, &self.own, &id, &kept));
                 }
             }
             Job::Look => match self.seen() {
@@ -277,19 +272,11 @@ impl Worker {
         self.received
             .has_room(bytes.saturating_mul(copies), self.leave_free)?;
         let mut found = Vec::new();
-        for Seen { name, bytes } in &walked.files {
+        for seen in &walked.files {
             if !goes_on() {
                 return Err(STOPPED.into());
             }
-            let hash = folder.hash(&Seen {
-                name: name.clone(),
-                bytes: *bytes,
-            })?;
-            found.push(Found {
-                name: name.clone(),
-                bytes: *bytes,
-                hash,
-            });
+            found.push(folder.found(seen)?);
         }
         let mut whole = HashMap::new();
         for id in &ids {
@@ -367,25 +354,31 @@ async fn repair(received: &Received, own: &MachineKey, store: &Store) -> Result<
         tell(Err(why));
         Vec::new()
     });
-    let arrived = received.arrived().unwrap_or_else(|why| {
-        tell(Err(why));
-        Vec::new()
-    });
     for half in halves.iter().filter(|half| half.from == *own) {
-        let id = &half.id;
-        tell(match store.kept(own, own, *id).await? {
-            Kept::No => dropped(received, own, id),
-            Kept::Ended => received.settled(own, id),
-            // They were whole when they were put there.
-            Kept::Waits(_) if arrived.contains(id) => received.settled(own, id),
-            Kept::Waits(files) => {
-                // The power was lost before the disk had that. Whatever comes of it, the message is there.
-                tell(put_back(received, own, id, &files));
-                received.settled(own, id)
-            }
-        });
+        let kept = store.kept(own, own, half.id).await?;
+        tell(settle(received, own, &half.id, &kept));
     }
     Ok(())
+}
+
+/// Ends what is half of a message, by what the store has of it.
+fn settle(
+    received: &Received,
+    own: &MachineKey,
+    id: &MessageId,
+    kept: &Kept,
+) -> Result<(), Refusal> {
+    match kept {
+        Kept::No => {
+            received.back(own, id)?;
+            return received.forget(own, id);
+        }
+        // The power was lost before the disk had that they were put there. Whatever comes of it, the message is there.
+        Kept::Waits(files) if !received.has(id)? => tell(put_back(received, own, id, files)),
+        // They were whole when they were put there.
+        Kept::Waits(_) | Kept::Ended => {}
+    }
+    received.settled(own, id)
 }
 
 fn put_back(
@@ -412,12 +405,6 @@ fn put_back(
     taking.whole()?.place().map(drop)
 }
 
-/// The store does not keep the message.
-fn dropped(received: &Received, own: &MachineKey, id: &MessageId) -> Result<(), Refusal> {
-    received.back(own, id)?;
-    received.forget(own, id)
-}
-
 fn tell(done: Result<(), Refusal>) {
     if let Err(why) = done {
         log(&format!("the files of a message: {why}"));
@@ -441,17 +428,17 @@ fn said(why: &Refusal) -> String {
     }
 }
 
-/// As many as an agent is shown.
-fn few(names: &[String]) -> LeftOut {
+/// As many as an agent is shown. None if there are none.
+fn few(names: &[String]) -> Option<LeftOut> {
     let mut bytes = 0_usize;
-    let shown = names.iter().take(NAMES).map(|name| as_text(name, true));
+    let shown = names.iter().take(NAMES).map(|name| path(Path::new(name)));
     let shown = shown.take_while(|name| {
         bytes = bytes.saturating_add(name.len());
         bytes <= NAMES_BYTES
     });
     let names_shown: Vec<_> = shown.collect();
-    LeftOut {
+    (!names.is_empty()).then(|| LeftOut {
         more: names.len() - names_shown.len(),
         names: names_shown,
-    }
+    })
 }

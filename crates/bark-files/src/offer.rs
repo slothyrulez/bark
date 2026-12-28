@@ -76,13 +76,13 @@ impl Count {
 
 /// The names in one folder, as a file system sees them for which large and small letters are the same.
 #[derive(Default)]
-pub(crate) struct Together {
+struct Together {
     files: HashSet<String>,
     folders: HashSet<String>,
 }
 
 impl Together {
-    pub(crate) fn add(&mut self, name: &FileName, limits: &Limits) -> Result<(), Fault> {
+    fn add(&mut self, name: &FileName, limits: &Limits) -> Result<(), Fault> {
         let name = folded(name.as_str());
         if self.folders.contains(&name) || above(&name).any(|folder| self.files.contains(folder)) {
             return Err(Fault::Same);

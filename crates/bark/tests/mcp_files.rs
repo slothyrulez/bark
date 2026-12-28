@@ -302,7 +302,7 @@ async fn whenever_the_node_is_killed_a_message_has_all_of_its_files_or_is_not_th
             _ => usual * 85 / 100 + usual * (round % 40) / 160,
         };
         let sent = timeout(at, api.ask(&asked(id))).await;
-        let is_answered = matches!(sent, Ok(Ok(Reply::SentFiles { .. })));
+        let is_answered = matches!(sent, Ok(Ok(Reply::Sent { .. })));
         node.kill().unwrap();
         node.wait().unwrap();
         if round % 2 == 0 {
@@ -335,10 +335,7 @@ async fn whenever_the_node_is_killed_a_message_has_all_of_its_files_or_is_not_th
         assert!(!has_a_file(&place.folders.data.join("half")), "{what}");
         // Asked again, as by a client that heard nothing.
         let again = ask(&mut api, &asked(id)).await;
-        assert!(
-            matches!(again, Reply::SentFiles { .. }),
-            "{what}: {again:?}"
-        );
+        assert!(matches!(again, Reply::Sent { .. }), "{what}: {again:?}");
         assert_eq!(inbox(&mut web).await, [id], "{what}");
         ack_all(&mut web).await;
         fs::remove_dir_all(folder).unwrap();

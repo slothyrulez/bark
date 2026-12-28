@@ -10,7 +10,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, open, openat, statat};
 use rustix::io::Errno;
 use rustix::process::getuid;
 
-use crate::offer::{Count, Together, folded};
+use crate::offer::{Count, check, folded};
 use crate::{Fault, FileName, FileNameError, Limits, Refusal};
 
 /// What happens with a link inside a folder that is sent.
@@ -127,8 +127,7 @@ impl Folder {
     pub fn open(path: &Path, mut rules: Rules) -> Result<Self, Refusal> {
         let failed = |error: io::Error| Refusal::from(fault(&error));
         let real = path.canonicalize().map_err(failed)?;
-        let flags = [OFlags::NOFOLLOW, OFlags::DIRECTORY, OFlags::CLOEXEC];
-        let flags = flags.into_iter().collect();
+        let flags = OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let root = match open(&real, flags, Mode::empty()) {
             Ok(root) => File::from(root),
             Err(Errno::NOTDIR) => return Err(Fault::Special.into()),
@@ -218,18 +217,21 @@ impl Folder {
         }
     }
 
+    /// One of them, with the hash of what is in it now.
+    pub fn found(&self, file: &Seen) -> Result<Found, Refusal> {
+        Ok(Found {
+            hash: self.hash(file)?,
+            name: file.name.clone(),
+            bytes: file.bytes,
+        })
+    }
+
     /// Finds the files and reads each.
     pub fn list(&self, paths: &[impl AsRef<str>]) -> Result<Listed, Refusal> {
         let Walked { files, left_out } = self.walk(paths)?;
-        let files = files.into_iter().map(|seen| {
-            Ok(Found {
-                hash: self.hash(&seen)?,
-                name: seen.name,
-                bytes: seen.bytes,
-            })
-        });
+        let files = files.iter().map(|seen| self.found(seen));
         Ok(Listed {
-            files: files.collect::<Result<_, Refusal>>()?,
+            files: files.collect::<Result<_, _>>()?,
             left_out,
         })
     }
@@ -283,15 +285,8 @@ impl Folder {
             _ => return Err(Fault::Special),
         };
         // It may be another thing by now. A pipe must not hold it up, and a link is not followed.
-        let flags = [
-            OFlags::RDONLY,
-            OFlags::NOFOLLOW,
-            OFlags::NONBLOCK,
-            OFlags::NOCTTY,
-            OFlags::CLOEXEC,
-            only,
-        ];
-        let flags = flags.into_iter().collect();
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+        let flags = flags | OFlags::CLOEXEC | only;
         let open = match openat(folder, name, flags, Mode::empty()) {
             Ok(open) => File::from(open),
             Err(Errno::LOOP | Errno::NOTDIR | Errno::NXIO) => return Err(Fault::Changed),
@@ -488,18 +483,14 @@ impl Walk<'_> {
     }
 
     fn end(mut self) -> Result<Walked, Refusal> {
-        if self.files.is_empty() {
-            return Err(Fault::Nothing.into());
-        }
+        // As the other side will do it.
+        let files = self
+            .files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), *bytes));
+        check(files, &self.folder.rules.limits)?;
         self.left_out.sort_unstable();
         self.left_out.dedup();
-        // As the other side will do it.
-        let mut together = Together::default();
-        for name in self.files.keys() {
-            together
-                .add(name, &self.folder.rules.limits)
-                .map_err(|fault| Refusal::new(fault, name.as_str()))?;
-        }
         Ok(Walked {
             files: self
                 .files

@@ -15,7 +15,7 @@ mod node;
 mod sleep;
 
 pub use address::has_address;
-pub use bark_files::{FileName, FolderId, Limits as FileLimits};
+pub use bark_files::{FileName, FolderId, Limits as FileLimits, place_of};
 pub use config::{Config, ConfigError};
 pub use key::{KeyError, link_secret, signing_key, store_key};
 pub use log::log_to_file;

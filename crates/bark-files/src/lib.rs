@@ -15,5 +15,5 @@ mod refusal;
 pub use folder::{Folder, FolderId, Found, Links, Listed, Rules, Seen, Walked};
 pub use name::{DEPTH_MAX, FILE_NAME_MAX, FileName, FileNameError, PART_MAX};
 pub use offer::{Limits, check};
-pub use received::{Half, Received, Taking, Whole};
+pub use received::{Half, Received, Taking, Whole, place_of};
 pub use refusal::{Fault, Refusal};

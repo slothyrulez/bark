@@ -10,6 +10,8 @@ use bark_node::{
     AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
     Unwoken, named_now, unexpected, went_to,
 };
+use rmcp::RoleServer;
+use rmcp::service::RequestContext;
 use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
@@ -226,15 +228,29 @@ impl Session {
     async fn call(
         &mut self,
         request: &Request,
-        cancelled: impl Fn() -> bool,
+        context: &RequestContext<RoleServer>,
     ) -> Result<Reply, Failure> {
-        if cancelled() {
+        if context.ct.is_cancelled() {
             return Err(Failure::Cancelled);
         }
         if let Some(to) = self.moved.take() {
             return Err(Failure::Moved { to, asked: false });
         }
-        self.ask(request, cancelled).await
+        // Any other request is done at once. Files are copied for a while, and must not go out after a stop.
+        let stops = async {
+            match request {
+                Request::SendFiles { .. } => context.ct.cancelled().await,
+                _ => std::future::pending().await,
+            }
+        };
+        let answer = tokio::select! {
+            answer = self.ask(request, || context.ct.is_cancelled()) => Some(answer),
+            () = stops => None,
+        };
+        match answer {
+            Some(answer) => answer,
+            None => Err(self.hangs_up().await),
+        }
     }
 
     /// After a call that was cut short, which has closed the connection: so the node drops what it was doing. The session
