@@ -3,7 +3,9 @@
 //! the settings of such a program: its sessions may read that folder. It is the only permission that bark writes anywhere, so
 //! it is one text to the letter, and nothing else among the permissions is touched.
 
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
@@ -19,14 +21,17 @@ pub const DOES: &str = "It lets sessions read files that other agents sent them,
 /// What comes of it that there is no rule, or that another one goes before it.
 const ASKS: &str = "A session may stop and ask you before it reads a file that another agent sent.";
 
-/// What a setup says in place of the rule. That never stands in the way of the rest of bark.
+/// So many lines of the user's settings are shown, and then only how many more there are.
+const SHOWN: usize = 5;
+
+/// What a setup says in place of the rule. That never stands in the way of the rest of bark. Not that there is none: one that
+/// may be bark's can be there all the same.
 pub fn no_rule(why: &str) -> String {
-    format!("bark has no rule for the files that other agents send: {why}. {ASKS}\n")
+    format!("bark adds no rule for the files that other agents send: {why}. {ASKS}\n")
 }
 
 /// The same for permissions that are not in the form that is known.
-pub fn odd(file: &Path) -> String {
-    let file = shown::path(file);
+fn odd(file: &str) -> String {
     no_rule(&format!(
         "the `permissions` in {file} are not an object in which `allow` is a list"
     ))
@@ -72,186 +77,246 @@ impl Reads {
         Self::ALL.into_iter().find(|it| it.word() == said)
     }
 
-    pub fn in_settings(rule: &Result<ReadRule, String>, settings: &Object) -> Self {
-        let found = rule.as_ref().ok().and_then(|rule| rule.look(settings));
+    /// `can_add` is only asked where the rule is missing.
+    pub fn of_found(found: &Found, can_add: impl FnOnce() -> bool) -> Self {
         match found {
-            Some(Found {
-                before: None,
-                is_there: true,
-                ..
-            }) => Self::Free,
-            Some(Found {
-                before: None,
-                is_there: false,
-                ..
-            }) => Self::NoRule,
+            Found {
+                refused: Some(_), ..
+            }
+            | Found {
+                before: Some(_), ..
+            } => Self::Asks,
+            Found { is_there: true, .. } => Self::Free,
+            _ if can_add() => Self::NoRule,
             _ => Self::Asks,
         }
     }
 }
 
-/// The one rule of bark's.
+/// The one rule of bark's. Which text that is does not depend on whether bark gives it today: one that is there must be found
+/// and taken out also where a new one would be refused.
 pub struct ReadRule {
     form: &'static Form,
-    /// As the variables of the environment name it, and where it really is.
-    folders: [PathBuf; 2],
-    text: String,
+    /// As the variables of the environment name it, and where it really is. None if that is not known.
+    folders: Vec<PathBuf>,
+    text: Option<String>,
+    /// Why there can be none, as a whole sentence.
+    refused: Option<String>,
+}
+
+/// Why bark's rule does not go in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// Whatever the settings hold. With the sentence about it.
+    Always(String),
+    /// These permissions are not in the form that is known.
+    Odd,
+}
+
+/// What may go before bark's rule, with the key that it stands under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Goes {
+    /// A rule of somebody else that may be about the same folder.
+    Before(&'static str),
+    /// What is there is no list of rules, so nobody knows.
+    Unknown(&'static str),
 }
 
 /// How the settings of an agent program stand to that rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub is_there: bool,
-    /// The key of a rule of somebody else that goes before bark's and may be about the same folder.
-    pub before: Option<&'static str>,
-    /// Rules that a bark with another data folder wrote. They stay, and are named.
-    pub older: Vec<String>,
+    pub refused: Option<Refused>,
+    pub before: Option<Goes>,
+    /// Rules that bark may have written for another data folder. They stay, and are named.
+    pub others: Vec<String>,
 }
 
 impl Found {
-    /// No session is asked, as far as these settings say.
-    pub fn is_enough(&self) -> bool {
-        self.is_there && self.before.is_none()
-    }
-
     /// What is to say of it. `file` is the one with the settings.
     pub fn notes(&self, file: &Path) -> String {
-        let file = shown::path(file);
-        let mut notes = String::new();
-        if let Some(key) = self.before {
-            notes += &format!(
-                "A rule of yours under `{key}` in {file} goes before the one of bark, and may be about the same folder. {ASKS}\n"
-            );
-        }
-        notes + &self.left(&file)
+        let named = shown::path(file);
+        let note = match (&self.refused, self.before) {
+            (Some(Refused::Always(why)), _) => why.clone(),
+            (Some(Refused::Odd), _) => odd(&named),
+            (None, Some(Goes::Before(key))) => format!(
+                "A rule of yours under `{key}` in {named} goes before the one of bark, and may be about the same folder. {ASKS}\n"
+            ),
+            (None, Some(Goes::Unknown(key))) => format!(
+                "What is under `{key}` in {named} is not a list of rules, so bark cannot tell what goes before its own. {ASKS}\n"
+            ),
+            (None, None) => String::new(),
+        };
+        note + &self.stays(file)
     }
 
     /// The same for `--remove`.
     pub fn stays(&self, file: &Path) -> String {
-        self.left(&shown::path(file))
-    }
-
-    fn left(&self, file: &str) -> String {
-        let older = self.older.iter().map(|rule| {
+        let file = shown::path(file);
+        let shown = self.others.iter().take(SHOWN).map(|rule| {
             let rule = shown::said(rule, true);
             format!(
-                "This rule in {file} is for another folder of a bark, and is left alone: {rule}\n"
+                "This rule in {file} may be an older one of bark's, for another data folder. It stays: take it out by hand if it \
+                is. {rule}\n"
             )
         });
-        older.collect()
+        let shown: String = shown.collect();
+        match self.others.len().saturating_sub(SHOWN) {
+            0 => shown,
+            more => shown + &format!("There are {more} more such rules in it.\n"),
+        }
     }
 
     /// For a report, after `Rule for received files: `: only words from here.
     pub fn word(&self) -> &'static str {
-        match (self.is_there, self.before) {
-            (false, _) => "missing",
-            (true, None) => "there",
-            (true, Some(_)) => "there, but another rule goes before it",
+        match (&self.refused, self.is_there, self.before) {
+            (Some(Refused::Odd), ..) | (None, _, Some(Goes::Unknown(_))) => "not understood",
+            (Some(Refused::Always(_)), false, _) => "none, for this path",
+            (Some(Refused::Always(_)), true, _) => "there, for a path that gets none now",
+            (None, false, _) => "missing",
+            (None, true, None) => "there",
+            (None, true, Some(Goes::Before(_))) => "there, but another rule goes before it",
         }
     }
 }
 
 impl ReadRule {
-    /// For the folder of the bark that runs with this environment. The error is a sentence about why there can be none.
-    pub fn of(form: &'static Form) -> Result<Self, String> {
-        let data = Folders::data(|name| std::env::var_os(name));
-        let data = data.map_err(|why| no_rule(&format!("its data folder is not known ({why})")))?;
-        Self::for_data(form, &data)
+    /// For the folder of the bark that runs with this environment.
+    pub fn of(form: &'static Form) -> Self {
+        match Folders::data(|name| std::env::var_os(name)) {
+            Ok(data) => Self::for_data(form, &data),
+            Err(why) => Self {
+                form,
+                folders: Vec::new(),
+                text: None,
+                refused: Some(no_rule(&format!("its data folder is not known ({why})"))),
+            },
+        }
     }
 
-    pub fn for_data(form: &'static Form, data: &Path) -> Result<Self, String> {
+    pub fn for_data(form: &'static Form, data: &Path) -> Self {
         let named = Folders::received_in(data);
         // The one that `inbox` names. An agent program may go by the real place alone.
-        let real = real(&named);
+        let real = Folders::received_in(&real(data));
+        let path = real.to_str();
         let shows = shown::path(&real);
-        // A link there may lead anywhere. Not to the database and the key of bark, whatever else lies there.
-        if self::real(data).starts_with(&real) {
-            let named = shown::path(&named);
-            return Err(no_rule(&format!(
-                "{named} leads to {shows}, and more than such files lies there"
-            )));
-        }
-        let path = real
-            .to_str()
-            .ok_or_else(|| no_rule(&format!("{shows} is not UTF-8")))?;
-        if let Some(what) = (form.cannot)(path) {
-            let agent = form.agent;
-            return Err(no_rule(&format!(
-                "{shows} has {what}, which no rule of {agent} can name"
-            )));
-        }
-        let text = text(form, path);
-        Ok(Self {
+        let why = match (is_plain(&real), path) {
+            (Err(what), _) => Some(format!("{shows} {what}")),
+            (Ok(()), None) => Some(format!("{shows} is not UTF-8")),
+            (Ok(()), Some(path)) => (form.cannot)(path).map(|what| {
+                let agent = form.agent;
+                format!("{shows} has {what}, which no rule of {agent} can name")
+            }),
+        };
+        Self {
             form,
-            folders: [named, real],
-            text,
-        })
+            text: path.map(|path| text(form, path)),
+            refused: why.map(|why| no_rule(&why)),
+            folders: vec![named, real],
+        }
     }
 
     /// As it stands in the settings.
     pub fn text(&self) -> &str {
-        &self.text
+        self.text.as_deref().unwrap_or_default()
     }
 
-    /// The entry as it is shown, for whoever would write it by hand.
-    pub fn entry(&self) -> String {
+    /// Whether bark gives no such rule now, so that one of its own that is there has to go.
+    pub fn is_refused(&self) -> bool {
+        self.refused.is_some()
+    }
+
+    /// What setup would do with the settings in this file, once it is known that something is to do.
+    pub fn plan(&self, file: &Path) -> String {
+        let file = shown::path(file);
         let entry = json!({"permissions": {"allow": [self.text]}});
-        shown::json(&format!("{entry:#}"))
-    }
-
-    /// `None` if the permissions are not in the form that is known.
-    pub fn look(&self, settings: &Object) -> Option<Found> {
-        let Some(permissions) = settings.get("permissions") else {
-            return Some(self.found(&[], None));
-        };
-        let permissions = permissions.as_object()?;
-        let allow = match permissions.get("allow") {
-            None => &[][..],
-            Some(allow) => allow.as_array()?,
-        };
-        let before = ["deny", "ask"].into_iter().find(|key| {
-            let rules = permissions.get(*key).and_then(Value::as_array);
-            let mut rules = rules.into_iter().flatten().filter_map(Value::as_str);
-            rules.any(|rule| {
-                self.folders
-                    .iter()
-                    .any(|folder| (self.form.about)(rule, folder))
-            })
-        });
-        Some(self.found(allow, before))
-    }
-
-    fn found(&self, allow: &[Value], before: Option<&'static str>) -> Found {
-        let rules = || allow.iter().filter_map(Value::as_str);
-        let (start, end) = self.form.around;
-        // Only the usual place says that it is of a bark.
-        let older = |rule: &&str| {
-            let path = rule.strip_prefix(start).and_then(|it| it.strip_suffix(end));
-            *rule != self.text && path.is_some_and(|path| path.ends_with("/bark/files"))
-        };
-        Found {
-            is_there: rules().any(|rule| rule == self.text),
-            before,
-            older: rules().filter(older).map(str::to_owned).collect(),
+        let entry = shown::json(&format!("{entry:#}"));
+        match self.is_refused() {
+            true => {
+                format!("The rule that would go from {file}, where bark put it:\n\n{entry}\n")
+            }
+            false => format!("The rule, in {file}:\n\n{entry}\n\n{DOES}"),
         }
     }
 
-    /// Puts it at the end of what is allowed, and says whether it was not there. `None`, and nothing done, if the permissions are
-    /// not in the form that is known.
-    pub fn put(&self, settings: &mut Object) -> Option<bool> {
-        if self.look(settings)?.is_there {
-            return Some(false);
+    pub fn look(&self, settings: &Object) -> Found {
+        let nothing = Object::new();
+        let (permissions, is_odd) = match settings.get("permissions") {
+            None => (&nothing, false),
+            Some(Value::Object(permissions)) => (permissions, false),
+            Some(_) => (&nothing, true),
+        };
+        let (allow, is_odd) = match permissions.get("allow") {
+            None => (&[][..], is_odd),
+            Some(Value::Array(allow)) => (&allow[..], is_odd),
+            Some(_) => (&[][..], true),
+        };
+        let allow = || allow.iter().filter_map(Value::as_str);
+        let refused = self.refused.clone().map(Refused::Always);
+        Found {
+            is_there: allow().any(|rule| self.is(rule)),
+            refused: refused.or_else(|| is_odd.then_some(Refused::Odd)),
+            before: self.before(permissions),
+            others: allow()
+                .filter(|rule| !self.is(rule) && may_be_barks(self.form, rule))
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+
+    fn is(&self, rule: &str) -> bool {
+        self.text.as_deref() == Some(rule)
+    }
+
+    /// What is known goes before what is not.
+    fn before(&self, permissions: &Object) -> Option<Goes> {
+        let is_about = |rule: &str| {
+            let mut folders = self.folders.iter();
+            folders.any(|folder| (self.form.about)(rule, folder))
+        };
+        let lists = || {
+            let keys = ["deny", "ask"].into_iter();
+            keys.filter_map(|key| Some((key, permissions.get(key)?)))
+        };
+        let before = lists().find(|(_, list)| {
+            let rules = list.as_array().into_iter().flatten();
+            rules.filter_map(Value::as_str).any(is_about)
+        });
+        let is_known = |list: &Value| {
+            let rules = list.as_array();
+            rules.is_some_and(|rules| rules.iter().all(Value::is_string))
+        };
+        let unknown = || lists().find(|(_, list)| !is_known(list));
+        let before = before.map(|(key, _)| Goes::Before(key));
+        before.or_else(|| unknown().map(|(key, _)| Goes::Unknown(key)))
+    }
+
+    /// Has the rule at the end of what is allowed, or not at all where bark gives none now. Says whether that changed anything.
+    /// Permissions that are not in the form that is known stay as they are.
+    pub fn put(&self, settings: &mut Object) -> bool {
+        if self.is_refused() {
+            return self.take(settings);
+        }
+        let found = self.look(settings);
+        if found.is_there || found.refused.is_some() {
+            return false;
         }
         let permissions = settings.entry("permissions").or_insert_with(|| json!({}));
-        let allow = permissions.as_object_mut()?.entry("allow");
-        let allow = allow.or_insert_with(|| json!([])).as_array_mut()?;
-        allow.push(self.text.clone().into());
-        Some(true)
+        let Some(permissions) = permissions.as_object_mut() else {
+            return false;
+        };
+        let allow = permissions.entry("allow").or_insert_with(|| json!([]));
+        let Some(allow) = allow.as_array_mut() else {
+            return false;
+        };
+        allow.push(self.text().into());
+        true
     }
 
-    /// Takes it out, with what is empty then, and says whether it was there.
+    /// Takes it out, with what is empty then, and says whether it was there. Nothing else in the permissions is in the way of
+    /// that.
     pub fn take(&self, settings: &mut Object) -> bool {
-        if !self.look(settings).is_some_and(|found| found.is_there) {
+        if !self.look(settings).is_there {
             return false;
         }
         let Some(permissions) = settings
@@ -263,7 +328,7 @@ impl ReadRule {
         let Some(allow) = permissions.get_mut("allow").and_then(Value::as_array_mut) else {
             return false;
         };
-        allow.retain(|rule| *rule != self.text);
+        allow.retain(|rule| rule.as_str() != self.text.as_deref());
         if allow.is_empty() {
             without(permissions, "allow");
         }
@@ -272,6 +337,32 @@ impl ReadRule {
         }
         true
     }
+}
+
+/// A rule only for a folder of bark's own, or for one that is not there yet. A link there may lead anywhere, now or later: to
+/// the database, to the keys, to all that somebody has.
+fn is_plain(folder: &Path) -> Result<(), &'static str> {
+    match fs::symlink_metadata(folder) {
+        Ok(it) if it.is_dir() => Ok(()),
+        Ok(it) if it.is_symlink() => Err("is a link, which may lead anywhere"),
+        Ok(_) => Err("is not a folder"),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("cannot be looked at"),
+    }
+}
+
+/// Whether this is to the letter how bark writes its rule, for the received files of any data folder.
+fn may_be_barks(form: &Form, rule: &str) -> bool {
+    let (start, end) = form.around;
+    let Some(path) = rule.strip_prefix(start).and_then(|it| it.strip_suffix(end)) else {
+        return false;
+    };
+    let mut plain = path.to_owned();
+    for letter in form.escaped {
+        plain = plain.replace(&format!("\\{letter}"), &letter.to_string());
+    }
+    let is_received = Path::new(&plain).ends_with("files");
+    plain.starts_with('/') && is_received && text(form, &plain) == rule
 }
 
 fn text(form: &Form, path: &str) -> String {
@@ -294,25 +385,36 @@ fn without(map: &mut Object, key: &str) {
 
 /// Whether one of the two lies in the other, for a rule about all from `begins` on. It may name a link.
 pub fn meets(begins: &Path, folder: &Path, ignores_case: bool) -> bool {
+    lies_in(folder, begins, ignores_case) || lies_in(begins, folder, ignores_case)
+}
+
+/// Whether the first is the second or lies in it, by the paths as they are or by where they really are.
+pub fn lies_in(inner: &Path, outer: &Path, ignores_case: bool) -> bool {
     let compared = |path: &Path| match ignores_case {
         true => PathBuf::from(path.to_string_lossy().to_lowercase()),
         false => path.to_path_buf(),
     };
-    let folder = compared(folder);
-    let begins = [compared(begins), compared(&real(begins))];
-    let mut begins = begins.iter();
-    begins.any(|begins| folder.starts_with(begins) || begins.starts_with(&folder))
+    let both = |path: &Path| [compared(path), compared(&real(path))];
+    let outer = both(outer);
+    let mut inner = both(inner).into_iter();
+    inner.any(|inner| outer.iter().any(|outer| inner.starts_with(outer)))
 }
 
-/// Where a folder really is, or will be: what is there of its path without links, and then the rest.
+/// Where a folder really is, or will be: what is there of its path without links, and then the rest. The same before the folder
+/// is there and after, however its path was written.
 fn real(folder: &Path) -> PathBuf {
     for there in folder.ancestors() {
-        if let (Ok(real), Ok(rest)) = (there.canonicalize(), folder.strip_prefix(there)) {
-            // Not `join` with nothing: that ends with a `/`.
-            return match rest.as_os_str().is_empty() {
-                true => real,
-                false => real.join(rest),
-            };
+        if let (Ok(mut real), Ok(rest)) = (there.canonicalize(), folder.strip_prefix(there)) {
+            for part in rest.components() {
+                match part {
+                    Component::Normal(name) => real.push(name),
+                    Component::ParentDir => {
+                        real.pop();
+                    }
+                    _ => {}
+                }
+            }
+            return real;
         }
     }
     folder.to_path_buf()

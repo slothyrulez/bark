@@ -3225,8 +3225,20 @@ fn remove_names_the_command_that_the_user_allowed_for_waking() {
         allows(&other);
         assert_eq!(home.works(&["--remove"]), NOT, "{other}");
     }
+    // Where nobody could look, nobody says that nothing of bark is left.
+    let cannot_tell = || {
+        let said = home.works(&["--remove"]);
+        let first = "bark has no server and no hook in Antigravity.\n";
+        assert!(said.starts_with(first), "{said}");
+        assert!(said.contains("so bark cannot tell whether"), "{said}");
+        assert!(!said.contains("still allows"), "{said}");
+    };
     fs::write(&settings, "broken").unwrap();
-    assert_eq!(home.works(&["--remove"]), NOT);
+    cannot_tell();
+    fs::remove_file(&settings).unwrap();
+    fs::create_dir(&settings).unwrap();
+    cannot_tell();
+    fs::remove_dir(&settings).unwrap();
     // Also without an Antigravity and with nothing else to take out. bark shows nothing of what comes with a 4.
     fs::remove_file(home.path("bin/agy")).unwrap();
     let ran = run(&mut home.command(&["--remove"]));
@@ -3758,6 +3770,12 @@ impl Home {
         serde_json::from_slice::<Value>(&text).unwrap()["permissions"].take()
     }
 
+    /// What `bark status` hears.
+    fn reads(&self) -> String {
+        let mut command = self.program(&self.path("bin/bark-agy"));
+        said(&run(command.arg("reads")))
+    }
+
     fn copy_of_settings(&self) -> PathBuf {
         self.path(".gemini/antigravity-cli/settings.json.before-bark")
     }
@@ -3819,7 +3837,7 @@ fn remove_takes_the_rule_out_also_where_nothing_else_of_bark_is() {
     home.sets(&with);
     let file = home.settings().display().to_string();
     let out = format!(
-        "bark's rule for received files is out of {file}. Nothing else of bark was there.\n"
+        "bark's rule for received files is out of {file}. No server and no hook of bark was there.\n"
     );
     assert_eq!(home.works(&["--remove"]), out);
     assert_eq!(
@@ -3861,7 +3879,7 @@ fn settings_that_are_not_as_expected_stay_and_the_rest_goes_in_without_the_rule(
         fs::write(home.settings(), text).unwrap();
         let why = why.replace("FILE", home.settings().to_str().unwrap());
         let note =
-            format!("bark has no rule for the files that other agents send: {why}. {MAY_ASK}\n");
+            format!("bark adds no rule for the files that other agents send: {why}. {MAY_ASK}\n");
         let plan = home.shows();
         assert!(
             plan.starts_with("bark needs a server and a hook in"),
@@ -3870,7 +3888,15 @@ fn settings_that_are_not_as_expected_stay_and_the_rest_goes_in_without_the_rule(
         assert!(plan.ends_with(&format!("\n{note}\n{NOT_WOKEN}")), "{plan}");
         assert_eq!(home.works(&["--write"]), unwoken(&format!("{NOW}{note}")));
         assert_eq!(home.has_all(), unwoken(&format!("{ALREADY}{note}")));
-        assert_eq!(home.works(&["--remove"]), GONE);
+        // Nobody says that all of bark is out where nobody could look.
+        let gone = if text.starts_with("{ //") {
+            let first = "bark's server and hook are out of Antigravity.";
+            let gone = GONE.replacen("bark is no longer in Antigravity.", first, 1);
+            format!("{gone}{why}, so bark cannot tell whether a rule of bark's is in it.\n")
+        } else {
+            GONE.to_owned()
+        };
+        assert_eq!(home.works(&["--remove"]), gone);
         assert_eq!(fs::read_to_string(home.settings()).unwrap(), text);
     }
 }
@@ -3884,8 +3910,10 @@ fn a_folder_of_the_settings_that_cannot_be_written_stops_nothing_else() {
     let said = home.works(&["--write"]);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
     let note = format!(
-        "bark has no rule for the files that other agents send: cannot write into the folder {}. {MAY_ASK}\n",
-        folder.display()
+        "bark adds no rule for the files that other agents send: cannot write into the folder {}. {MAY_ASK}\nTo add it by hand, \
+        put this into `allow` of `permissions` there: '{}'\n",
+        folder.display(),
+        home.rule()
     );
     assert_eq!(said, unwoken(&format!("{NOW}{note}")));
 }
@@ -3902,8 +3930,25 @@ fn a_rule_of_the_user_that_goes_before_it_is_named_by_its_key() {
         ("read_file(/)".into(), true),
         (format!("read_file({root})"), true),
         (format!("read_file({root}/.local/share/bark/files/)"), true),
-        (format!("read_file({root}/.local/share/bark/fil)"), false),
         (format!("read_file({root}/.LOCAL)"), false),
+        (
+            format!("read_file({root}/.local/share/bark/files-old)"),
+            false,
+        ),
+        ("read_file(/etc)".into(), false),
+        (format!("read_file({root}/other/../.local)"), true),
+        // These do nothing in Antigravity.
+        (format!("read_file({root}/.local/share/bark/fil)"), false),
+        (format!("read_file({root}/.local/share/bark/*)"), false),
+        ("read_file()".into(), false),
+        ("read_file(.)".into(), false),
+        (format!("read_file( {root} )"), false),
+        ("Read_File(*)".into(), false),
+        // A file in the folder may have this very name.
+        (
+            format!("read_file({root}/.local/share/bark/files/**)"),
+            true,
+        ),
         ("read_file".into(), false),
         ("read_file(~)".into(), false),
         ("*".into(), false),
@@ -3942,7 +3987,13 @@ fn the_rule_goes_in_through_a_link_to_the_settings() {
 fn what_antigravity_writes_into_the_settings_meanwhile_stays() {
     let home = Home::new();
     home.sets(&json!({}));
-    let text = r#"{"permissions": {"allow": ["command(cat)"]}}"#;
+    let text = r#"{
+  "permissions": {
+    "allow": [
+      "command(cat)"
+    ]
+  }
+}"#;
     let mut command = home.command(&["--write"]);
     command.env(
         "AGY_THEN",
@@ -3972,14 +4023,143 @@ fn when_the_rule_fails_after_the_rest_it_says_how_far_it_came() {
     assert_eq!(home.works(&["--write"]), unwoken(RULE_IN));
 }
 
+/// bark writes the whole file, and all else in it is Antigravity's or the user's.
+#[test]
+fn settings_that_would_not_come_back_to_the_letter_get_no_rule_and_keep_the_one_they_have() {
+    for theirs in [
+        "{\n  \"n\": 123456789012345678901234567890\n}\n",
+        "{\n  \"n\": 1.10\n}\n",
+        "{\n  \"n\": 1,\n  \"n\": 2\n}\n",
+        "{\n  \"n\": [1, 2]\n}\n",
+        "{\"n\": 1}\n",
+        "{\r\n  \"n\": 1\r\n}\r\n",
+        "{\n  \"n\": \"\\u0041\"\n}\n",
+    ] {
+        let home = Home::new();
+        fs::write(home.settings(), theirs).unwrap();
+        let file = home.settings().display().to_string();
+        let why = format!(
+            "bark would change more in {file} than its rule, as it does not write JSON in the way that is there"
+        );
+        let rule = home.rule();
+        let note = format!(
+            "bark adds no rule for the files that other agents send: {why}. {MAY_ASK}\nTo add it by hand, put this into `allow` of \
+            `permissions` there: '{rule}'\n"
+        );
+        assert_eq!(home.works(&["--write"]), unwoken(&format!("{NOW}{note}")));
+        assert_eq!(home.reads(), "asks\n");
+        assert_eq!(fs::read_to_string(home.settings()).unwrap(), theirs);
+
+        // Whoever has added it by hand takes it out by hand, too.
+        let entry = format!("\"permissions\": {{\"allow\": [\"{rule}\"]}}, \"n\"");
+        let with = theirs.replacen("\"n\"", &entry, 1);
+        fs::write(home.settings(), &with).unwrap();
+        assert_eq!(home.has_all(), unwoken(ALREADY));
+        assert_eq!(home.reads(), "free\n");
+        assert_eq!(
+            home.fails(&["--remove"]),
+            format!(
+                "bark: {why}. All else of bark is out. The rule of bark's stays in {file}: take \
+                it out there by hand. '{rule}'\n"
+            )
+        );
+        assert_eq!(fs::read_to_string(home.settings()).unwrap(), with);
+    }
+}
+
+/// With the indent and the last line that somebody gave them.
+#[test]
+fn write_and_then_remove_leave_the_settings_as_they_were_to_the_byte() {
+    for indent in ["    ", "\t", " ", "  "] {
+        for end in ["", "\n"] {
+            let home = Home::new();
+            let theirs = format!(
+                "{{\n{indent}\"z\": 0.5,\n{indent}\"permissions\": {{\n{indent}{indent}\"allow\": [\n{indent}{indent}{indent}\"é\"\n\
+                {indent}{indent}]\n{indent}}},\n{indent}\"a\": {{}}\n}}{end}"
+            );
+            fs::write(home.settings(), &theirs).unwrap();
+            home.works(&["--write"]);
+            assert_eq!(home.permissions(), json!({"allow": ["é", home.rule()]}));
+            home.works(&["--remove"]);
+            assert_eq!(fs::read_to_string(home.settings()).unwrap(), theirs);
+        }
+    }
+}
+
+/// The rule was for a folder of bark's own. What a link there leads to, nobody said yes to.
+#[test]
+fn a_rule_that_is_there_goes_when_its_folder_is_a_link_now() {
+    let with_link = || {
+        let home = Home::new();
+        home.works(&["--write"]);
+        fs::create_dir_all(home.path(".config/bark")).unwrap();
+        fs::create_dir_all(home.path(".local/share/bark")).unwrap();
+        let files = home.path(".local/share/bark/files");
+        symlink(home.path(".config/bark"), files).unwrap();
+        home
+    };
+    let home = with_link();
+    let file = home.settings().display().to_string();
+    let why = format!(
+        "bark adds no rule for the files that other agents send: {} is a link, which may lead anywhere. {MAY_ASK}\n",
+        home.path(".local/share/bark/files").display()
+    );
+    let entry = json!({"permissions": {"allow": [home.rule()]}});
+    let plan = format!(
+        "bark has a rule in Antigravity that has to go. Nothing has changed yet.\n\nThe rule that would go from {file}, where \
+        bark put it:\n\n{entry:#}\n\n{why}\n{NOT_WOKEN}"
+    );
+    assert_eq!(home.shows(), plan);
+    assert_eq!(home.reads(), "asks\n");
+    let out = format!(
+        "The one that was in {file} is out now. Windows that are open now may go by it until they end.\n"
+    );
+    assert_eq!(
+        home.works(&["--write"]),
+        unwoken(&format!("{ALREADY}{why}{out}"))
+    );
+    assert_eq!(fs::read_to_string(home.settings()).unwrap(), "{}\n");
+    assert_eq!(home.has_all(), unwoken(&format!("{ALREADY}{why}")));
+    // Those were no settings from before bark.
+    assert!(!home.copy_of_settings().exists());
+
+    let home = with_link();
+    assert_eq!(home.works(&["--remove"]), GONE);
+    assert_eq!(fs::read_to_string(home.settings()).unwrap(), "{}\n");
+}
+
+/// Whoever moved bark's data has one that no bark knows again.
+#[test]
+fn what_may_be_an_older_rule_of_barks_is_named_and_stays() {
+    let home = Home::new();
+    home.works(&["--write"]);
+    let old = "read_file(/old/bark/files)";
+    let left = json!({"permissions": {"allow": [old]}});
+    home.sets(&json!({"permissions": {"allow": [old, home.rule()]}}));
+    let stays = format!(
+        "This rule in {} may be an older one of bark's, for another data folder. It stays: take it out by hand if it is. '{old}'\n",
+        home.settings().display()
+    );
+    assert_eq!(home.has_all(), unwoken(&format!("{ALREADY}{stays}")));
+    let gone = "bark is no longer in Antigravity.";
+    let first = GONE.replacen(gone, "bark's server and hook are out of Antigravity.", 1);
+    assert_eq!(home.works(&["--remove"]), format!("{first}{stays}"));
+    assert_eq!(fs::read_to_string(home.settings()).unwrap(), pretty(&left));
+    assert_eq!(
+        home.works(&["--remove"]),
+        format!("bark has no server and no hook in Antigravity.\n{stays}")
+    );
+    fs::remove_file(home.path("bin/agy")).unwrap();
+    let none = "bark finds no Antigravity: `agy` is not on the PATH. No server and no hook of bark is in its settings.\n";
+    assert_eq!(home.works(&["--remove"]), format!("{none}{stays}"));
+    assert_eq!(fs::read_to_string(home.settings()).unwrap(), pretty(&left));
+}
+
 /// `bark status` asks for one word, and shows only what it knows.
 #[test]
 fn it_says_in_a_word_whether_windows_can_read() {
     let home = Home::new();
-    let reads = || {
-        let mut command = home.program(&home.path("bin/bark-agy"));
-        said(&run(command.arg("reads")))
-    };
+    let reads = || home.reads();
     assert_eq!(reads(), "\n");
     home.works(&["--write"]);
     assert_eq!(reads(), "free\n");
@@ -3989,4 +4169,10 @@ fn it_says_in_a_word_whether_windows_can_read() {
     assert_eq!(reads(), "asks\n");
     fs::remove_file(home.settings()).unwrap();
     assert_eq!(reads(), "no rule\n");
+    // `--write` could not add it.
+    let folder = home.path(".gemini/antigravity-cli");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    let said = reads();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(said, "asks\n");
 }

@@ -236,22 +236,30 @@ settings, for the folder `files` in bark's data folder. There lie the files that
 | Claude Code | `~/.claude/settings.json` | `Read(//home/you/.local/share/bark/files/**)` |
 | Antigravity | `~/.gemini/antigravity-cli/settings.json` | `read_file(/home/you/.local/share/bark/files)` |
 
-- **It lets sessions read there, and nothing more.** They may not write there, and bark's database and its key lie beside that folder,
-  not in it. Claude Code compares paths without regard to upper and lower case: if you have a second folder whose path differs only in
-  that, the rule is for both
+- **It lets sessions read there, and nothing more.** They may not write there. bark's database lies beside that folder, not in it, and
+  bark's keys lie in the folder of its configuration. Claude Code compares paths without regard to upper and lower case: if you have a
+  second folder whose path differs only in that, the rule is for both
 - **Open sessions of Claude Code go by it within seconds.** Windows of Antigravity go by it when they are started again
 - **bark had no such rule before 0.4.0.** After the update, `bark status` says that Claude Code or Antigravity will ask you, until
   `bark setup --write` has added it
 - **A rule of yours under `deny` or `ask` goes before it.** Where one may be about that folder, setup and `bark status` say that a session
   may ask you, and setup names the key and the file. It looks only into the file in the table, not into the settings of a project or of
   an organization. It does not count rules that begin at the folder of the session, such as `Read(./.env)`, nor those that are only about
-  files with a certain name or ending, such as `Read(//**/*.pem)`
+  files with a certain name or ending in any folder, such as `Read(//**/*.pem)`. In Antigravity only `read_file(*)` and `read_file` with
+  a full path count: it was seen to do nothing for `read_file` alone, `*`, a `~` or a pattern. If `deny` or `ask` is not a list of rules,
+  bark cannot tell, and says that
 - **It is that one text to the letter.** `--write` puts it at the end of `allow`, and `--remove` takes it out, and `allow` and
-  `permissions` too if nothing else is in them then. All else there stays as it is
-- **The rule names the real folder**, with all links resolved, as `inbox` does. If you move bark's data, `--write` adds a new one. The old
-  one stays, and setup names it if it ends in `bark/files`: take it out by hand
+  `permissions` too if nothing else is in them then. A line that you wrote yourself and that is the same is bark's, too
+- **All else in Antigravity's settings comes back to the letter, or setup does not touch them.** It writes the whole file, in the indent
+  that it has. Some JSON would not come back the same, such as a very long number, a key that is there twice, or a list on one line. Then
+  setup says so and shows the rule for you to add. `--remove` leaves the rule there then, tells you to take it out, and ends with 1
+- **The rule names the real data folder**, with all links resolved, as `inbox` does. If you move bark's data, `--write` adds a new one. The
+  old one stays. Setup names each rule in `allow` that has the same form and is for a folder `files`, up to five of them: if it is an old
+  one of bark's, take it out by hand
+- **`files` itself must not be a link.** It may lead anywhere, also to bark's keys. Then there is no rule, setup says why, and `--write`
+  takes out the one that was there
 - **For some paths there is no rule in Claude Code,** and setup says why: with a `?` or a `\`, with a folder whose name ends with a dot or
-  a space, or with a `~` before a digit. The rest of bark goes in as always, and Claude Code asks you before each file
+  white space, or with a `~` before a digit. The rest of bark goes in as always, and Claude Code asks you before each file
 - **It never stops the rest.** If the permissions are not as Claude Code or Antigravity write them, or if Antigravity's settings cannot be
   read or written, setup says so and goes on without the rule
 

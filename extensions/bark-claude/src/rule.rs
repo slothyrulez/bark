@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use bark_client::received::{Form, meets};
+use bark_client::received::{Form, lies_in, meets};
 
 pub static FORM: Form = Form {
     agent: "Claude Code",
@@ -58,7 +58,9 @@ fn about(rule: &str, folder: &Path) -> bool {
         return meets(&PathBuf::from("/").join(path), folder, true);
     };
     let begins = path[..open].rfind('/').map_or("/", |end| &path[..=end]);
-    meets(Path::new(begins), folder, true) && !is_of_others(path, folder)
+    let begins = Path::new(begins);
+    // Whoever names this very folder means what is in it, also only some of it.
+    lies_in(begins, folder, true) || (meets(begins, folder, true) && !is_of_others(path, folder))
 }
 
 /// Whether what such a rule names at its end can only be some files in the folder, such as `*.pem` or `.env`: neither the folder nor

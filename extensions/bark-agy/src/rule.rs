@@ -10,14 +10,13 @@ pub static FORM: Form = Form {
     around: ("read_file(", ")"),
     escaped: &[],
     cannot: |_| None,
+    // Without the parentheses, as a pattern or with a `~` it does nothing there, and the case of the letters counts.
     about: |rule, folder| {
         let path = rule
             .strip_prefix("read_file(")
             .and_then(|it| it.strip_suffix(')'));
-        match path {
-            Some("*") => true,
-            Some(path) => path.starts_with('/') && meets(Path::new(path), folder, false),
-            None => false,
-        }
+        path.is_some_and(|path| {
+            path == "*" || (path.starts_with('/') && meets(Path::new(path), folder, false))
+        })
     },
 };

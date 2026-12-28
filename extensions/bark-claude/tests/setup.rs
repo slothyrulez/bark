@@ -5,6 +5,7 @@
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -106,6 +107,13 @@ impl User {
             command.env(name, self.root.path().join("bark").join(folder));
         }
         command
+    }
+
+    /// As if a node ran: setup only asks whether one takes its call. As long as this is kept.
+    fn node(&self) -> UnixListener {
+        let runtime = self.root.path().join("bark/runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        UnixListener::bind(runtime.join("node.sock")).unwrap()
     }
 
     fn works(&self, bark: &str, args: &[&str]) -> String {
@@ -1048,6 +1056,9 @@ fn a_folder_of_claude_code_that_is_no_full_path_stays_the_same_one() {
 const DOES: &str = "It lets sessions read files that other agents sent them, without asking you. It allows no writing, and \
     nothing outside of that folder. Without it a session stops at a question when it gets a file, and reads no mail until you \
     answer.\n";
+/// What `--write` says where the server was there already.
+const DONE: &str = "bark is in Claude Code now. Its node runs, and new sessions can be woken.\nSessions that were open before must \
+    be started again.\n";
 const ASKS: &str = "A session may stop and ask you before it reads a file that another agent sent.";
 
 /// Whoever had bark before there was such a rule hears what is missing and what comes of it.
@@ -1064,8 +1075,8 @@ fn where_only_the_rule_is_missing_the_plan_is_about_it_alone() {
     assert_eq!(user.works(BARK, &[]), plan);
     assert_eq!(user.has(), before);
 
-    // `/somewhere/bark` starts no node, so it ends with a fault. The settings are written before that.
-    user.setup(BARK, &["--write"]);
+    let _node = user.node();
+    assert_eq!(user.works(BARK, &["--write"]), DONE);
     let mut after = before.clone();
     after["permissions"] = entry["permissions"].clone();
     assert_eq!(user.has(), after);
@@ -1116,7 +1127,7 @@ fn permissions_that_are_not_as_expected_stay_and_the_rest_goes_in_without_the_ru
         let user = User::new();
         fs::write(user.settings(), odd.to_string()).unwrap();
         let why = format!(
-            "bark has no rule for the files that other agents send: the `permissions` in {} are not an object in which `allow` is \
+            "bark adds no rule for the files that other agents send: the `permissions` in {} are not an object in which `allow` is \
             a list. {ASKS}\n",
             display(&user.settings())
         );
@@ -1157,6 +1168,11 @@ fn a_rule_of_the_user_that_goes_before_it_is_named_by_its_key() {
         (format!("Read(/{upper}/**)"), true),
         (format!("Read(/{data}/fil*/**)"), true),
         (format!("Read(/{data}/files/*)"), true),
+        // Only some of it, but of this very folder.
+        (format!("Read(/{data}/files/**/*.pem)"), true),
+        // Seen in Claude Code 2.1.358: these two mean nothing to it.
+        (format!("Read(/{data}/files-{{old,new}}/**)"), false),
+        ("Read(//**/*.{pem,key})".into(), false),
         ("Read(//**/data/**)".into(), true),
         ("Read(//**/*.txt)".into(), false),
         ("Read(//**/.env)".into(), false),
@@ -1219,7 +1235,7 @@ fn a_folder_that_no_rule_can_name_gets_none_and_it_says_why() {
         let ran = run(&[]);
         assert_eq!(ran.status.code(), Some(3), "{ran:?}");
         let said = String::from_utf8(ran.stdout).unwrap();
-        let start = "bark is already in Claude Code.\nbark has no rule for the files that other agents send: ";
+        let start = "bark is already in Claude Code.\nbark adds no rule for the files that other agents send: ";
         assert!(said.starts_with(start), "{said}");
         assert!(said.ends_with(&why), "{said}");
         run(&["--write"]);
@@ -1253,14 +1269,14 @@ fn the_rule_names_the_real_folder_and_an_older_one_is_named_and_stays() {
     symlink(root.join("disk"), root.join("share")).unwrap();
     let write = |data: &str| {
         let data = root.join(data);
-        run(user.command(BARK, &["--write"]).env("BARK_DATA_DIR", data));
+        run(user.command(BARK, &["--write"]).env("BARK_DATA_DIR", data))
     };
-    write("share/bark");
+    write("share//bark");
     let old = format!("Read(/{}/disk/bark/files/**)", root.display());
     assert_eq!(user.has()["permissions"], json!({"allow": [old]}));
     // Whoever moves the data gets a new one.
     let stays = format!(
-        "This rule in {} is for another folder of a bark, and is left alone: '{old}'\n",
+        "This rule in {} may be an older one of bark's, for another data folder. It stays: take it out by hand if it is. '{old}'\n",
         display(&user.settings())
     );
     let plan = user.works(BARK, &[]);
@@ -1272,8 +1288,59 @@ fn the_rule_names_the_real_folder_and_an_older_one_is_named_and_stays() {
         json!({"allow": [old, user.rule()]})
     );
     let said = user.works(BARK, &["--remove"]);
-    assert!(said.ends_with(&stays), "{said}");
-    assert_eq!(user.has(), json!({"permissions": {"allow": [old]}}));
+    let first = "bark's server and hooks are out of Claude Code. Sessions that are open now keep it until they end.\n";
+    assert_eq!(said, format!("{first}{stays}"));
+    let left = json!({"permissions": {"allow": [old]}});
+    assert_eq!(user.has(), left);
+    let first = "bark has no server and no hooks in Claude Code.\n";
+    assert_eq!(user.works(BARK, &["--remove"]), format!("{first}{stays}"));
+    assert_eq!(user.has(), left);
+}
+
+/// The rule was for a folder of bark's own. What a link there leads to, nobody said yes to.
+#[test]
+fn a_rule_that_is_there_goes_when_its_folder_is_a_link_now() {
+    let root = |user: &User| user.root.path().canonicalize().unwrap();
+    let with_link = || {
+        let user = User::new();
+        user.before_the_rule();
+        user.setup(BARK, &["--write"]);
+        assert_eq!(user.has()["permissions"], json!({"allow": [user.rule()]}));
+        let config = root(&user).join("bark/config");
+        fs::create_dir_all(&config).unwrap();
+        let data = root(&user).join("bark/data");
+        fs::create_dir_all(&data).unwrap();
+        symlink(config, data.join("files")).unwrap();
+        user
+    };
+    let user = with_link();
+    let file = display(&user.settings());
+    let why = format!(
+        "bark adds no rule for the files that other agents send: {} is a link, which may lead anywhere. {ASKS}\n",
+        display(&root(&user).join("bark/data/files"))
+    );
+    let entry = json!({"permissions": {"allow": [user.rule()]}});
+    let plan = format!(
+        "bark has a rule in Claude Code that has to go. Nothing has changed yet.\n\nThe rule that would go from {file}, where \
+        bark put it:\n\n{entry:#}\n{why}"
+    );
+    assert_eq!(user.works(BARK, &[]), plan);
+    let _node = user.node();
+    let out = format!("The one that was in {file} is out now.\n");
+    assert_eq!(user.works(BARK, &["--write"]), format!("{DONE}{why}{out}"));
+    assert_eq!(user.has().get("permissions"), None);
+    let ran = user.setup(BARK, &[]);
+    assert_eq!(ran.status.code(), Some(3), "{ran:?}");
+    let said = String::from_utf8(ran.stdout).unwrap();
+    assert_eq!(said, format!("bark is already in Claude Code.\n{why}"));
+
+    let user = with_link();
+    let said = user.works(BARK, &["--remove"]);
+    assert!(
+        said.starts_with("bark is no longer in Claude Code."),
+        "{said}"
+    );
+    assert_eq!(user.has(), json!({}));
 }
 
 /// `bark status` asks for one word, and shows only what it knows.
@@ -1308,4 +1375,10 @@ fn it_says_in_a_word_whether_sessions_can_read() {
     assert_eq!(reads(), "\n");
     fs::remove_file(user.settings()).unwrap();
     assert_eq!(reads(), "no rule\n");
+    // `--write` could not add it.
+    let folder = user.home.join(".claude");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    let said = reads();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(said, "asks\n");
 }

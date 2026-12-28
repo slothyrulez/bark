@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-use bark_client::received::{self, DOES, ReadRule, Reads};
-use bark_client::setup::{Before, can_put, change};
+use bark_client::received::{ReadRule, Reads};
+use bark_client::setup::{Before, can_put, can_write_beside, change};
 use bark_client::shown::{self, path, said, visible};
 use bark_client::{
     Client, Folders, NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, Unanswered, ask,
@@ -39,7 +39,6 @@ const OWN_FOLDER: &str = "CLAUDE_CONFIG_DIR";
 const EVENTS: [&str; 3] = ["SessionStart", "Stop", "UserPromptSubmit"];
 
 type Object = Map<String, Value>;
-type Rule = std::result::Result<ReadRule, String>;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,7 +80,7 @@ struct Stands<'a> {
 struct Wanted {
     hooks: Vec<(&'static str, Value)>,
     /// The one that lets sessions read what other agents sent, or why there is none.
-    rule: Rule,
+    rule: ReadRule,
     /// `--remove`: then the rule is to be out.
     nothing: bool,
 }
@@ -126,17 +125,14 @@ fn stands(change: Change, program: &Path) -> Result<Stands<'_>> {
         nothing,
     };
     let all = read(&settings)?.unwrap_or_default();
-    let notes = match (&wanted.rule, nothing) {
-        (Ok(rule), _) => match (rule.look(&all), nothing) {
-            (Some(found), true) => found.stays(&settings),
-            (Some(found), false) => found.notes(&settings),
-            (None, true) => String::new(),
-            (None, false) => received::odd(&settings),
-        },
-        (Err(why), false) => why.clone(),
-        // Then there was never one to take out.
-        (Err(_), true) => String::new(),
+    let found = wanted.rule.look(&all);
+    let mut notes = match nothing {
+        true => found.stays(&settings),
+        false => found.notes(&settings),
     };
+    if change == Change::Write && found.is_there && wanted.rule.is_refused() {
+        notes += &format!("The one that was in {} is out now.\n", path(&settings));
+    }
     let changed = with_ours(all, &settings, &wanted)?;
     let none = Missing {
         hooks: false,
@@ -184,6 +180,8 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
     } = stands?;
     // `--remove` takes out only what is bark's.
     let is_out = |server: &Server| matches!(server, Server::Missing | Server::Other);
+    // What may be bark's stays then, so nobody is told that nothing of it is left.
+    let has_left = change == Change::Remove && !notes.is_empty();
     let done = !missing.any()
         && match change {
             Change::Remove => is_out(&server),
@@ -248,13 +246,18 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
             say("bark is not in Claude Code, and `claude` is not on the PATH.\n")
                 .map(|_| NOT_INSTALLED.into())
         }
+        (Change::Remove, true) if has_left => {
+            say("bark has no server and no hooks in Claude Code.\n")
+        }
         (Change::Remove, true) => say("bark is not in Claude Code.\n"),
         (Change::Remove, false) => {
             // First what needs no Claude Code: whoever took that away must still get rid of the hooks.
             write(&settings, &wanted)?;
-            let mut said =
-                "bark is no longer in Claude Code. Sessions that are open now keep it until they end.\n"
-                    .to_owned();
+            let first = match has_left {
+                true => "bark's server and hooks are out of Claude Code.",
+                false => "bark is no longer in Claude Code.",
+            };
+            let mut said = format!("{first} Sessions that are open now keep it until they end.\n");
             if !is_out(&server) {
                 // Half of it is done by now, and whoever reads why the rest failed must know that.
                 let half = format!("bark has no hooks in {} now", path(&settings));
@@ -425,13 +428,10 @@ pub fn state(program: &Path) -> Vec<String> {
     };
     let all = read(&settings);
     let off = all.as_ref().is_ok_and(is_off);
-    let rule = match (&all, ReadRule::of(&rule::FORM)) {
-        (Err(Unread::TooLong), _) => TOO_LONG,
-        (Err(Unread::Other(_)), _) => "not understood",
-        (Ok(_), Err(_)) => "none, for this path",
-        (Ok(all), Ok(rule)) => rule
-            .look(all)
-            .map_or("not understood", |found| found.word()),
+    let rule = match &all {
+        Err(Unread::TooLong) => TOO_LONG,
+        Err(Unread::Other(_)) => "not understood",
+        Ok(all) => ReadRule::of(&rule::FORM).look(all).word(),
     };
     let hooks = all.and_then(|all| {
         // The settings may name this bark by another path, in their first hook of bark. Then they are as
@@ -470,7 +470,11 @@ pub fn reads(program: &Path) -> Option<Reads> {
         return None;
     }
     let all = read(&settings)?.unwrap_or_default();
-    Some(Reads::in_settings(&ReadRule::of(&rule::FORM), &all))
+    let can_add = || place(&settings).is_ok_and(|place| can_write_beside(&place).is_ok());
+    Some(Reads::of_found(
+        &ReadRule::of(&rule::FORM).look(&all),
+        can_add,
+    ))
 }
 
 /// The version in what `claude --version` says, `2.1.7 (Claude Code)`, or why there is none. Only a line that is
@@ -498,24 +502,29 @@ fn is_off(settings: &Object) -> bool {
     settings.get("disableAllHooks") == Some(&Value::Bool(true))
 }
 
-/// What `--write` would do, and only that: the server if it has to change, the hooks if they do, the rule if it is missing.
+/// What `--write` would do, and only that: the server if it has to change, the hooks if they do, the rule if it is missing or
+/// has to go.
 fn plan(
     servers: &Path,
     server: &Server,
     (settings, wanted, missing): (&Path, &Wanted, Missing),
     program: &str,
 ) -> String {
+    let goes = missing.rule && wanted.rule.is_refused();
     let needs = [
         (server != &Server::Current, "a server"),
         (missing.hooks, "hooks"),
-        (missing.rule, "a rule"),
+        (missing.rule && !goes, "a rule"),
     ];
     let needs: Vec<_> = needs.iter().filter(|it| it.0).map(|it| it.1).collect();
-    let needs = match needs.as_slice() {
-        [first, second, third] => format!("{first}, {second} and {third}"),
-        some => some.join(" and "),
+    let first = match needs.as_slice() {
+        [] => "bark has a rule in Claude Code that has to go".to_owned(),
+        [first, second, third] => {
+            format!("bark needs {first}, {second} and {third} in Claude Code")
+        }
+        some => format!("bark needs {} in Claude Code", some.join(" and ")),
     };
-    let mut plan = format!("bark needs {needs} in Claude Code. Nothing has changed yet.\n\n");
+    let mut plan = format!("{first}. Nothing has changed yet.\n\n");
     if server != &Server::Current {
         // A line for a shell is one only as long as nothing in it had to be written out.
         let lead = if visible(program, true) == program {
@@ -542,9 +551,8 @@ fn plan(
         let hooks = shown::json(&format!("{:#}", json!({ "hooks": hooks })));
         plan += &format!("The hooks, in {}:\n\n{hooks}\n\n", path(settings));
     }
-    if let (true, Ok(rule)) = (missing.rule, &wanted.rule) {
-        let (file, entry) = (path(settings), rule.entry());
-        plan += &format!("The rule, in {file}:\n\n{entry}\n\n{DOES}\n");
+    if missing.rule {
+        plan += &(wanted.rule.plan(settings) + "\n");
     }
     // How to have it done is for bark to say: it knows by which command somebody came here, and says it once for
     // all agent programs.
@@ -743,21 +751,16 @@ fn understood(file: &Path, text: &[u8]) -> Result<Object> {
 
 /// The settings that were read from this file, with exactly this of bark, or nothing if that is what they have.
 fn with_ours(settings: Object, file: &Path, wanted: &Wanted) -> Result<Option<Changed>> {
-    let (mut settings, mut had, hooks) = with_hooks(settings, file, &wanted.hooks)?;
-    let rule = match &wanted.rule {
-        Err(_) => false,
-        Ok(rule) if wanted.nothing => rule.take(&mut settings),
-        Ok(rule) => {
-            let put = rule.put(&mut settings);
-            had |= put == Some(false);
-            // `None` where the permissions are odd: then the hooks go in without it.
-            put == Some(true)
-        }
+    let (mut settings, had, hooks) = with_hooks(settings, file, &wanted.hooks)?;
+    let had = had || wanted.rule.look(&settings).is_there;
+    let rule = match wanted.nothing {
+        true => wanted.rule.take(&mut settings),
+        false => wanted.rule.put(&mut settings),
     };
     let missing = Missing { hooks, rule };
     let changed = Changed {
         settings,
-        had: had || (wanted.nothing && rule),
+        had,
         missing,
     };
     Ok(missing.any().then_some(changed))
