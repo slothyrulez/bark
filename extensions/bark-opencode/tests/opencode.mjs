@@ -46,7 +46,9 @@ if (args[2] === "tools") {
     if (got.prompt && has("dumb")) process.exit(1);
     if (got.prompt && !has("mute")) {
       const text = has("odd") ? { text: 7 } : has("unread") ? readFileSync(LOG + ".unread", "utf8") : undefined;
-      setTimeout(() => (say({ answer: got.prompt, text }), log({ answered: got.prompt })), has("slow") ? 400 : 0);
+      const once = has("once") ? readFileSync(LOG + ".once", "utf8") : undefined;
+      if (once) rmSync(LOG + ".once");
+      setTimeout(() => (say({ answer: got.prompt, text, once }), log({ answered: got.prompt })), has("slow") ? 400 : 0);
     }
     if (got.tool === "who") say({ new: "a line of a later bark" });
     if (got.tool === "who") say({ answer: got.call, text: "you are " + id });
@@ -161,6 +163,11 @@ export class OpenCode {
   /** What bark says at each prompt from now on. */
   unread(line) {
     writeFileSync(`${this.log}.unread`, line);
+  }
+  /** The same, and what of it bark says only at the next prompt. */
+  once(line, once) {
+    this.unread(line);
+    writeFileSync(`${this.log}.once`, once);
   }
   noUnread() {
     rmSync(`${this.log}.unread`);

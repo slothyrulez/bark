@@ -339,7 +339,7 @@ a session that it will not wake: then others hear at once that nothing wakes it,
 |---|---|
 | `{"answer":7,"text":"…"}` | What the tool said, with `"failed":true` if bark refused. Pass it on unchanged: `inbox` says in it who wrote the texts |
 | `{"mail":3,"line":"…"}` | There is mail: start a turn with this line. Nothing waits then until the next `{"wait":true}` |
-| `{"answer":7,"text":"…"}` | To a `prompt`: what the session is to hear before that, without a turn of its own. No `text` when there is nothing to say. This comes after 5 seconds at the latest |
+| `{"answer":7,"text":"…"}` | To a `prompt`: what the session is to hear before that, without a turn of its own. No `text` when there is nothing to say. With `"once":"…"`, which is in `text` too, if some of it is said only once, such as a new name. This comes after 5 seconds at the latest |
 | `{"off":true}` | Its user has turned waking off. Nothing waits until the next `{"wait":true}` after a `false` |
 
 - **Mail that crosses with `{"wait":false}` needs no answer.** The next wait gets it again.
@@ -348,10 +348,11 @@ a session that it will not wake: then others hear at once that nothing wakes it,
 - **After a `failed` the same mail comes again only after a minute, and after the third no more:** each time may have been a turn that
   somebody pays for. Then nothing wakes the session, and others hear so, until `"turn":true` says that it has a turn that bark did
   not start. No mail is lost by that, and none counts as told.
-- **Never keep a prompt back for long.** Let it go after a second at the most, and keep a line that comes later for the next prompt: bark
-  counts it as said, and says some things only once. Do not give it to the session at once. One that is at work may make a request to
-  its model only for that line. For the same reason ask nothing at a prompt that the agent program takes in alone, such as a queued
-  one in OpenCode: the next one has the line.
+- **Never keep a prompt back for long.** Let it go after a second at the most. Of an answer that comes later keep only `once`, for the
+  next prompt: the rest is asked anew then, and may not be true any more. Do not give it to the session at once. One that is at work
+  may make a request to its model only for that line.
+- **Ask nothing at a prompt that the agent program takes in alone,** such as a queued one in OpenCode: the line would be a request to the
+  model of its own. The next prompt has it.
 - **`session` starts `bark-<agent> unread --session PID`** for a `prompt`: `bark_client::says_unread` does all of it. A plugin that never
   writes `prompt` needs no such command.
 - **`session` starts `bark-<agent> wait`** for waking, with `--session PID`, `--conversation ID` and `--gave-up`: `bark_client::waits` does

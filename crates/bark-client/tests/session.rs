@@ -201,21 +201,26 @@ fn bark_hears_that_a_call_is_cancelled() {
     session.cancels(7);
 }
 
+const SAYS: &str = r#"echo '{"text":"bark: 1 unread","once":"bark: you are web now","later":1}'"#;
+const SAYS_EXIT: &str = r#"echo '{"text":"bark: 1 unread"}'; exit 1"#;
+
 /// The node takes the word for a session only from a program below it, so one is started to ask, and it may fail in any way. The
 /// plugin holds the prompt of its user back meanwhile, so it always gets an answer.
 #[test]
 fn a_prompt_gets_an_answer_whatever_becomes_of_the_program_that_asks() {
     let mut session = Session::new(false);
     let nothing = |prompt: u64| json!({"answer": prompt});
-    let said = |prompt: u64| json!({"answer": prompt, "text": "bark: 1 unread"});
+    let said = |prompt: u64| json!({"answer": prompt, "text": "bark: 1 unread", "once": "bark: you are web now"});
     for (prompt, (does, answer)) in (1..).zip([
-        ("echo 'bark: 1 unread'", said as fn(u64) -> Value),
+        (SAYS, said as fn(u64) -> Value),
         ("", nothing),
         ("echo; echo", nothing),
-        ("echo 'bark: 1 unread'; exit 1", nothing),
+        ("echo 'bark: 1 unread'", nothing),
+        (r#"echo '{"text":7,"once":{}}'"#, nothing),
+        (SAYS_EXIT, nothing),
         (r"printf '\377\n'", nothing),
         ("exec sleep 60", nothing),
-        ("echo 'bark: 1 unread'", said),
+        (SAYS, said),
     ]) {
         fs::write(session.folder.path().join("waits.unread"), does).unwrap();
         session.write(&json!({"prompt": prompt}));
@@ -223,8 +228,8 @@ fn a_prompt_gets_an_answer_whatever_becomes_of_the_program_that_asks() {
         session.until("waits", "asks", prompt.try_into().unwrap());
     }
     fs::remove_file(session.folder.path().join("waits")).unwrap();
-    session.write(&json!({"prompt": 8}));
-    assert_eq!(session.line(), nothing(8));
+    session.write(&json!({"prompt": 100}));
+    assert_eq!(session.line(), nothing(100));
 }
 
 /// One that hangs holds nothing else back.

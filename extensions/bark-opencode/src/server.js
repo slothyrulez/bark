@@ -170,7 +170,7 @@ export default {
       const call = its.calls.get(said?.answer);
       its.calls.delete(said?.answer);
       if (said?.failed) call?.failed(new Error(said.text));
-      else call?.done({ content: said.text });
+      else call?.done(said);
     };
 
     const start = (its, hasWindow) => {
@@ -212,7 +212,7 @@ export default {
       const now = await ctx.session.get({ sessionID: id });
       // Another call may have been faster.
       if (!sessions.has(id)) {
-        sessions.set(id, { id, calls: new Map(), unsaid: new Set(), last: 0, isBusy: isBusy(now), used: Date.now(), told: 0 });
+        sessions.set(id, { id, calls: new Map(), unsaid: [], last: 0, isBusy: isBusy(now), used: Date.now(), told: 0 });
       }
       return sessions.get(id);
     };
@@ -244,7 +244,7 @@ export default {
       its.used = Date.now();
       return new Promise((done, failed) => {
         const number = ++its.last;
-        its.calls.set(number, { done, failed });
+        its.calls.set(number, { done: ({ text }) => done({ content: text }), failed });
         if (!its.child) start(its, open().some(({ on }) => roots.get(on)?.id === its.id));
         write(its, { call: number, tool, input });
         signal?.addEventListener("abort", () => {
@@ -267,25 +267,27 @@ export default {
     };
 
     // What bark has to say stands before the prompt, and starts no turn. A subagent hears nothing: only sessions that the user started
-    // are here. Without a process the session has no mailbox, and none is started for this.
+    // are here. Without a process the session has no mailbox, and none is started for this. What could not be said in time and is said only
+    // once is kept for the next prompt. The rest is asked anew then: the agent may have dealt with it.
     const saysUnread = async (id, prompt) => {
       const its = sessions.get(id);
       if (!its?.child || !(await mayRead(its).catch(() => true)) || !its.child || prompt.isGone) return;
-      const { content } = await new Promise((done, failed) => {
+      const { text, once } = await new Promise((done, failed) => {
         const number = ++its.last;
         its.calls.set(number, { done, failed });
         write(its, { prompt: number });
       });
-      if (isText(content)) its.unsaid.add(content);
-      // Then it waits for the next prompt: a session at work would make a request to its model only for that line.
-      if (prompt.isGone || !its.unsaid.size) return;
-      const lines = [...its.unsaid];
-      // Before OpenCode has them: it may be slow, and another prompt may come meanwhile.
-      its.unsaid.clear();
+      const keep = (lines) => its.unsaid.push(...lines.filter(isText));
+      // Too late: a session at work would make a request to its model only for that line.
+      if (prompt.isGone) return void keep([once]);
+      // Taken out before OpenCode has them: it may be slow, and another prompt may come meanwhile.
+      const kept = its.unsaid.splice(0);
+      const lines = [...kept, text].filter(isText);
+      if (!lines.length) return;
       try {
         await ctx.session.synthetic({ sessionID: id, text: lines.join("\n"), description: "bark: mail", resume: false });
       } catch {
-        for (const line of lines) its.unsaid.add(line);
+        keep([...kept, once]);
       }
     };
 

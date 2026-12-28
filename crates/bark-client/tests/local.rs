@@ -875,6 +875,7 @@ fn a_line_before_a_prompt_has_all_that_the_node_says() {
     let mail = "bark: 3 unread from sessions api (2), tests@nook, 1 of yours ended without an acknowledgement, \
         4 listed before, not acknowledged. The tool `inbox` lists them.";
     assert_eq!(unread.as_typed(), Some(format!("{mail} {not_typed}")));
+    assert_eq!(unread.only_once().as_typed(), None);
     let named =
         "bark: you are web now. The conversation that you go on with had this mailbox before.";
     let went_to = Some(name("web"));
@@ -893,6 +894,12 @@ fn a_line_before_a_prompt_has_all_that_the_node_says() {
         all.as_typed(),
         Some(format!("{moved} {named} {mail} {not_typed}"))
     );
+    // An agent program that is too slow for one prompt keeps this for the next, and no counts, which are old by then.
+    assert_eq!(
+        all.only_once().as_typed(),
+        Some(format!("{moved} {named} {not_typed}"))
+    );
+    assert_eq!(only_named.only_once().as_typed(), only_named.as_typed());
     // It could not tell the node that it has named them, and would name them at each prompt.
     let paired = Unread {
         pairings: vec![(Change::Paired, label())],

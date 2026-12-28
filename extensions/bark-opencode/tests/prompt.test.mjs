@@ -111,10 +111,12 @@ for (const [what, goesWrong] of Object.entries(WRONG)) {
   }, { ...OPEN, PROMPT: 150 }));
 }
 
-// bark counts it as said by then, and a new name it says only once. Given to a session at work, it would cost a request of its own.
+// The process says a new name only once, so that is kept when it comes too late. Counts are asked anew at each prompt: the agent may
+// have dealt with that mail since. Given to a session at work, either would cost a request of its own.
+const NAMED = "bark: you are web now";
 const isLate = async (opencode) => {
   const web = await shown(opencode);
-  opencode.unread("bark: you are web now");
+  opencode.once(`${NAMED}. bark: 3 unread`, NAMED);
   opencode.is("slow");
   await web.prompts("ses_a", "go on");
   await until("the answer", () => opencode.lines().some((it) => it.answered));
@@ -125,39 +127,45 @@ const isLate = async (opencode) => {
   return web;
 };
 
-test("a line that comes too late for the prompt stands before the next one, once", within(async (opencode) => {
+test("a new name that comes too late for the prompt stands before the next one, once and without old counts", within(async (opencode) => {
   const web = await isLate(opencode);
   opencode.unread(LINE);
   await web.prompts("ses_a", "go on");
-  deepEqual(opencode.told, [{ ...SAID, text: `bark: you are web now\n${LINE}` }, TYPED]);
+  deepEqual(opencode.told, [{ ...SAID, text: `${NAMED}\n${LINE}` }, TYPED]);
   await web.prompts("ses_a", "go on");
   deepEqual(opencode.told.slice(2), [SAID, TYPED]);
 }, { ...OPEN, PROMPT: 150 }));
 
-test("a line that comes too late is not said twice in one, and is said when bark has nothing new", within(async (opencode) => {
+test("a new name that comes too late is said also when bark has nothing else to say", within(async (opencode) => {
   const web = await isLate(opencode);
+  opencode.noUnread();
   await web.prompts("ses_a", "go on");
-  deepEqual(opencode.told, [{ ...SAID, text: "bark: you are web now" }, TYPED]);
-  opencode.told.length = 0;
+  deepEqual(opencode.told, [{ ...SAID, text: NAMED }, TYPED]);
+}, { ...OPEN, PROMPT: 150 }));
+
+test("a count that comes too late is not said any more", within(async (opencode) => {
+  const web = await shown(opencode);
+  opencode.unread("bark: 3 unread");
   opencode.is("slow");
   await web.prompts("ses_a", "go on");
-  await until("the answer", () => opencode.lines().filter((it) => it.answered).length === 3);
+  await until("the answer", () => opencode.lines().some((it) => it.answered));
   await pause(60);
   opencode.isNot("slow");
   opencode.noUnread();
   await web.prompts("ses_a", "go on");
-  deepEqual(opencode.told, [TYPED, { ...SAID, text: "bark: you are web now" }, TYPED]);
+  deepEqual(opencode.told, [TYPED, TYPED]);
 }, { ...OPEN, PROMPT: 150 }));
 
-test("a line that OpenCode refused is said at the next prompt", within(async (opencode) => {
+test("a new name that OpenCode refused is said at the next prompt", within(async (opencode) => {
   const web = await shown(opencode);
-  opencode.unread(LINE);
+  opencode.once(`${NAMED}. bark: 3 unread`, NAMED);
   opencode.breaks = true;
+  await web.prompts("ses_a", "go on");
   await web.prompts("ses_a", "go on");
   opencode.breaks = false;
   opencode.noUnread();
   await web.prompts("ses_a", "go on");
-  deepEqual(opencode.told, [TYPED, SAID, TYPED]);
+  deepEqual(opencode.told, [TYPED, TYPED, { ...SAID, text: NAMED }, TYPED]);
 }, OPEN));
 
 test("a line that OpenCode is slow to take is not said again", within(async (opencode) => {

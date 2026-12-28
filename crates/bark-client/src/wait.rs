@@ -160,12 +160,20 @@ impl Unread {
         if self.listed > 0 {
             parts.push(format!("{} listed before, not acknowledged", self.listed));
         }
-        // The node says these two only once.
         let went_on = self.went_on.then(|| WENT_ON.to_owned());
         let went_to = self.went_to.as_ref().map(went_to);
         let mail = before_prompt(&parts, self.listed);
         let said: Vec<_> = [went_on, went_to, mail].into_iter().flatten().collect();
         (!said.is_empty()).then(|| format!("{} {NOT_TYPED}", said.join(" ")))
+    }
+
+    /// What the node says only once, without the rest. Whoever could not say it in time has to keep this.
+    pub fn only_once(&self) -> Self {
+        Self {
+            went_on: self.went_on,
+            went_to: self.went_to.clone(),
+            ..Self::default()
+        }
     }
 
     pub fn total(&self) -> usize {

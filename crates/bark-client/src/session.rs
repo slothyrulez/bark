@@ -42,7 +42,7 @@ const HEARS: Duration = Duration::from_secs(75);
 const _: () = assert!(HEARS.as_secs() >= waiter::HEARS.as_secs() + 10);
 /// The same when all of this ends.
 const LAST_WORD: Duration = Duration::from_secs(3);
-/// How long what asks at a prompt may take. The plugin lets the prompt go sooner, and says a line that comes later before the next one.
+/// How long what asks at a prompt may take. The plugin lets the prompt go sooner, and says what comes later and is said only once before the next one.
 const ASKS: Duration = Duration::from_secs(5);
 // Else it would be killed just when it has the answer, and the node says some things only once.
 const _: () = assert!(ASKS.as_secs() > unread::ANSWERS.as_secs());
@@ -137,7 +137,7 @@ pub async fn session_with(
                 let line = object(&line);
                 if let Some(prompt) = line.get("prompt").and_then(Value::as_u64) {
                     let asks = program(waits, bark, "unread");
-                    prompts.spawn(async move { (prompt, unread_line(asks).await) });
+                    prompts.spawn(before(prompt, asks));
                     continue;
                 }
                 if let Err(error) = hears(&line, &mut server, &mut waker).await {
@@ -158,13 +158,7 @@ pub async fn session_with(
                     Ok(_) => {}
                 }
             }
-            Some(Ok((prompt, line))) = prompts.join_next() => {
-                let mut answer = json!({"answer": prompt});
-                if let Some(line) = line {
-                    answer["text"] = line.into();
-                }
-                say(&answer)?;
-            }
+            Some(Ok(answer)) = prompts.join_next() => say(&answer)?,
             news = waker.next() => match news {
                 Woken::Mail(number, line) => say(&json!({"mail": number, "line": line}))?,
                 Woken::Off => say(&json!({"off": true}))?,
@@ -184,13 +178,21 @@ fn program(program: &Path, bark: &Path, does: &str) -> Command {
     command
 }
 
-/// What the session hears before a prompt. Whatever goes wrong, it hears nothing: its user waits.
-async fn unread_line(mut asks: Command) -> Option<String> {
+/// What the session hears before a prompt, as the answer to that. Whatever goes wrong, it hears nothing: its user waits.
+async fn before(prompt: u64, mut asks: Command) -> Value {
+    let mut answer = json!({"answer": prompt});
     let asked = asks.stdin(Stdio::null()).output();
-    let ran = timeout(ASKS, asked).await.ok()?.ok()?;
-    let said = String::from_utf8(ran.stdout).ok()?;
-    let line = said.lines().next()?;
-    (ran.status.success() && !line.is_empty()).then(|| line.into())
+    if let Ok(Ok(ran)) = timeout(ASKS, asked).await
+        && ran.status.success()
+    {
+        let said = object(&String::from_utf8_lossy(&ran.stdout));
+        for key in ["text", "once"] {
+            if let Some(text) = said.get(key).filter(|it| it.is_string()) {
+                answer[key] = text.clone();
+            }
+        }
+    }
+    answer
 }
 
 /// A line of the plugin.
