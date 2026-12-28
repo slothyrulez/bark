@@ -1,5 +1,6 @@
 //! Files from one session to another of the same machine.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt as _, symlink};
@@ -359,6 +360,54 @@ async fn what_cannot_be_sent_is_refused_with_the_reason() {
     place.nothing_stays().await;
 }
 
+/// A session may work in a folder above those of bark, such as with a home folder that somebody allowed.
+#[tokio::test]
+async fn no_folder_of_bark_is_sent() {
+    let place = Place::new("");
+    let node = place.start();
+    let (mut api, mut web) = (node.session("api").await, node.session("web").await);
+    let above = place.root.path();
+    let is = FolderId::of(above).unwrap();
+    for path in ["config", "data", "run", "data/bark.db", "."] {
+        let files = FromFolder {
+            folder: above.into(),
+            is: Some((is.disk, is.number)),
+            paths: vec![path.into()],
+        };
+        let why = rejected(&mut api, &request(&[("web", MessageId::random())], files)).await;
+        assert!(why.contains("in a folder of bark"), "{path}: {why}");
+    }
+    assert!(inbox(&mut web).await.is_empty());
+    place.nothing_stays().await;
+}
+
+/// Anybody may have made them, and an agent gets them at once.
+#[tokio::test]
+async fn names_that_are_left_out_are_whole_and_take_a_limited_room() {
+    let place = Place::new("");
+    let name = |number| format!(".{number:02}{}", "n".repeat(247));
+    for number in 0..20 {
+        place.write(&format!("long/{}", name(number)), "");
+    }
+    place.write("long/a", "");
+    place.write("odd/.x\ny", "");
+    place.write("odd/a", "");
+    let node = place.start();
+    let (mut api, _web) = (node.session("api").await, node.session("web").await);
+    let mut left_out = async |folder| {
+        let request = request(&[("web", MessageId::random())], place.files(&[folder]));
+        sends(&mut api, &request).await.1
+    };
+    let long = left_out("long").await;
+    let whole: Vec<_> = (0..16).map(|it| format!("long/{}", name(it))).collect();
+    assert_eq!((long.names, long.more), (whole, 4));
+    let odd = left_out("odd").await.names;
+    assert!(
+        odd[0].contains("odd/.x\\ny") && !odd[0].contains('\n'),
+        "{odd:?}"
+    );
+}
+
 /// An answer with files that cannot be sent must not end the question.
 #[tokio::test]
 async fn an_answer_ends_the_question_only_when_its_files_are_there() {
@@ -436,10 +485,21 @@ async fn all_copies_need_room_before_the_first_is_made() {
     place.nothing_stays().await;
 }
 
+const LARGE: u64 = 300_000_000;
+
 /// Large enough that a copy takes a while everywhere.
 fn large(place: &Place) {
     let file = fs::File::create(place.work().join("large")).unwrap();
-    file.set_len(300_000_000).unwrap();
+    file.set_len(LARGE).unwrap();
+}
+
+/// The bytes of the largest file below a folder.
+fn largest(folder: &Path) -> u64 {
+    let sizes = tree(folder).into_iter().map(|file| {
+        let file = fs::metadata(folder.join(file));
+        file.map_or(0, |it| it.len())
+    });
+    sizes.max().unwrap_or(0)
 }
 
 #[tokio::test]
@@ -462,7 +522,7 @@ async fn others_are_answered_while_files_are_copied() {
                 // The message is there when all of it is.
                 for waiting in &messages {
                     let file = place.arrived(waiting.message.id).join("large");
-                    assert_eq!(fs::metadata(file).unwrap().len(), 300_000_000);
+                    assert_eq!(fs::metadata(file).unwrap().len(), LARGE);
                 }
                 answers += usize::from(messages.is_empty());
             }
@@ -490,7 +550,13 @@ async fn who_leaves_meanwhile_has_sent_nothing() {
     let half = place.folders.data.join("half");
     begins(&mut api, &request, &half).await;
     drop(api);
-    place.nothing_stays().await;
+    let mut most = 0;
+    soon("nothing stays", || {
+        most = most.max(largest(&half));
+        place.all().is_empty()
+    })
+    .await;
+    assert!(most < LARGE, "it was copied to its end");
     assert!(inbox(&mut web).await.is_empty());
 }
 
@@ -505,6 +571,7 @@ async fn a_node_that_ends_meanwhile_leaves_nothing() {
     let half = place.folders.data.join("half");
     begins(&mut api, &request, &half).await;
     drop(node);
+    assert!(largest(&half) < LARGE, "it was copied to its end");
     let node = place.start();
     assert_eq!(place.all(), [""; 0]);
     assert!(inbox(&mut node.session("web").await).await.is_empty());
@@ -638,8 +705,13 @@ async fn after_a_kill_a_message_has_its_files_or_neither_is_there() {
     make(&own, &never[1], false);
     // From another machine: that one goes on with it.
     let other = bark_proto::SigningKey::from_bytes(&[2; 32]).machine_key();
-    let theirs = MessageId::random();
-    make(&other, &theirs, false);
+    let theirs = [0; 2].map(|_| MessageId::random());
+    make(&other, &theirs[0], false);
+    make(&other, &theirs[1], true);
+    // Nobody knows it any more, so it goes with the first sweep.
+    let old = MessageId::random();
+    make(&own, &old, true);
+    received.settled(&own, &old).unwrap();
 
     let node = place.start();
     for id in ids {
@@ -648,13 +720,11 @@ async fn after_a_kill_a_message_has_its_files_or_neither_is_there() {
     for id in never {
         assert!(!place.arrived(id).exists());
     }
-    let halves: Vec<_> = received
-        .halves()
-        .unwrap()
-        .into_iter()
-        .map(|it| (it.from, it.id))
-        .collect();
-    assert_eq!(halves, [(other, theirs)]);
+    soon("the first sweep", || !place.arrived(old).exists()).await;
+    let halves = received.halves().unwrap().into_iter();
+    let halves: HashSet<_> = halves.map(|it| (it.from, it.id)).collect();
+    assert_eq!(halves, theirs.map(|it| (other, it)).into());
+    assert_eq!(tree(&place.arrived(theirs[1])), ["a"]);
     assert_eq!(inbox(&mut node.session("web").await).await.len(), 2);
 }
 

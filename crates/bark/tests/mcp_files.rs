@@ -120,6 +120,20 @@ fn of_many_files_the_inbox_lists_a_few_and_names_their_folder() {
     let more = format!("10 more in {}", two.received(&message["id"]).display());
     assert_eq!(files["more"], more);
     assert_eq!(files["kept"], "until 1 hour after this message has ended");
+
+    for number in 0..20 {
+        let name = format!("long/{number:02}{}", "n".repeat(240));
+        write(&two.work, &name, "");
+    }
+    let order = json!({"to": "web", "text": "look", "files": ["long"]});
+    two.api.works("send", order);
+    let files = two.web.inbox()["messages"][1]["files"].take();
+    let list = files["list"].as_array().unwrap();
+    let paths = list.iter().map(|it| it["path"].as_str().unwrap().len());
+    let bytes: usize = paths.sum();
+    assert!((3000..=4096).contains(&bytes), "{bytes}");
+    let more = format!("{} more in ", 20 - list.len());
+    assert!(files["more"].as_str().unwrap().starts_with(&more), "{more}");
 }
 
 #[test]

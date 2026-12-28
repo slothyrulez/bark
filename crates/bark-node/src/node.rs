@@ -1878,9 +1878,6 @@ impl Node {
         if send.to.iter().any(|(to, _)| to.machine.is_some()) {
             return rejected(FILES_STAY_HERE);
         }
-        if send.from.paths.is_empty() {
-            return rejected("it names no file");
-        }
         match self.look(&name, &send.to, &send.what).await? {
             Ok(looked) if looked.is_known() => {
                 let sent = self.send(&name, send.to.clone(), send.what.clone(), None);
