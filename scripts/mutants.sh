@@ -6,7 +6,7 @@
 # `--file crates/bark-store/src/lib.rs` to sweep one file.
 #
 # Capped so it shares the machine: one job, at most 2 cores and 6 GB (a user systemd scope
-# where there is one). Its tree copies and results go in MUTANTS_SCRATCH (default: this
+# where there is one). Its copy of the tree and its results go in MUTANTS_SCRATCH (default: this
 # checkout's .scratch/mutants), never in /tmp, which may be RAM.
 #
 # Each mutant runs the tests of its crate, and then those of the crates that use it directly, see
@@ -16,9 +16,10 @@
 # The tests run with nextest, each in a process of its own, as in `make gates`. Where they share one, a test
 # can fail for what another one does, and the mutant would count as caught.
 #
-# First the same tests run here without a fault. If one fails, no fault is tested, and this says so.
-# cargo-mutants has such a run too, but only with the tests of the crate itself. A mutant that hangs ends
-# after twice the time of the first run and a minute.
+# First the same tests run without a fault, in the same copy. If one fails, no fault is tested in that crate,
+# and this says so: it would fail with each fault too, and each would count as caught. cargo-mutants has such
+# a run of its own, but only with the tests of the crate itself, so it is left out. A mutant that hangs ends after
+# twice the time of the first run and a minute.
 #
 # A wait in a test gives up after 5 s here, not after the usual 30 (BARK_TEST_DEADLINE, built into
 # bark-testkit): nearly every fault that is caught is a wait that runs out. The first run has these 5 s too.
@@ -48,8 +49,17 @@ for tool in cargo-mutants cargo-nextest; do
   fi
 done
 mkdir -p "$scratch"
-# A killed run leaves its tree copy, a full target/ of gigabytes, behind.
-rm -rf "$scratch"/cargo-mutants-*
+scratch=$(cd "$scratch" && pwd)
+copy="$scratch/copy"
+# A killed run leaves its copy, with a full target/ of gigabytes, behind.
+rm -rf "$copy"
+# Nobody should take the results of an earlier run for those of this one.
+for crate in "${crates[@]}"; do
+  if [ -d "$scratch/$crate/mutants.out" ]; then
+    rm -rf "$scratch/$crate/mutants.out.old"
+    mv "$scratch/$crate/mutants.out" "$scratch/$crate/mutants.out.old"
+  fi
+done
 export TMPDIR="$scratch"
 # Otherwise the changed code would be built among the real builds.
 unset CARGO_TARGET_DIR
@@ -59,7 +69,9 @@ export NEXTEST_PROFILE=mutants
 
 args=("$@")
 if [ ${#args[@]} -eq 0 ]; then
-  git diff --no-ext-diff "$base"...HEAD -- "${crates[@]/#/crates/}" > "$scratch/branch.diff"
+  # cargo-mutants finds nothing in a diff with colors or other prefixes, which the user may have set for git.
+  git diff --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ \
+    "$base"...HEAD -- "${crates[@]/#/crates/}" > "$scratch/branch.diff"
   if [ ! -s "$scratch/branch.diff" ]; then
     echo "mutants: no change to ${crates[*]} against $base, nothing to test"
     exit 0
@@ -73,10 +85,11 @@ if command -v systemd-run > /dev/null; then
     -p MemoryMax=6G -p CPUQuota=200% -p CPUWeight=1 -p IOWeight=1 "${caps[@]}")
 fi
 child=
+trap 'rm -rf "$copy"' EXIT
 # Whoever ends this script means what it runs.
-trap '[ -z "$child" ] || kill "$child" 2> /dev/null; exit 130' INT TERM HUP
-capped() {
-  "${caps[@]}" "$@" &
+trap '[ -z "$child" ] || { kill "$child" 2> /dev/null; wait "$child" || true; }; exit 130' INT TERM HUP
+capped() { # folder, command...
+  (cd "$1" && exec "${caps[@]}" "${@:2}") &
   child=$!
   local code=0
   wait "$child" || code=$?
@@ -84,37 +97,41 @@ capped() {
   return "$code"
 }
 
+# What git knows here and what is new, as it is now, and nothing that git ignores.
+mkdir "$copy"
+git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' file; do
+  if [ -e "$file" ] || [ -L "$file" ]; then printf '%s\0' "$file"; fi
+done | tar --null -T - -cf - | tar -xf - -C "$copy"
+
 status=0
-tested=0
+# The worst crate counts.
+ended() { if [ "$1" -gt "$status" ]; then status=$1; fi; }
 for crate in "${crates[@]}"; do
-  mutants=$(cargo mutants --list "--package=$crate" "${args[@]}")
-  if [ -z "$mutants" ]; then continue; fi
-  tested=1
+  mutants=$(cargo mutants --dir "$copy" --list "--package=$crate" "${args[@]}")
+  if [ -z "$mutants" ]; then
+    echo "mutants: $crate: nothing to break with: ${args[*]}"
+    continue
+  fi
   read -ra tests <<< "$(tests_for "$crate")"
 
   echo "mutants: $crate: the tests of ${tests[*]}, first without a fault"
-  capped cargo nextest run --no-run "${tests[@]/#/--package=}"
+  capped "$copy" cargo nextest run --no-run "${tests[@]/#/--package=}"
   started=$SECONDS
-  if ! capped cargo nextest run --no-fail-fast "${tests[@]/#/--package=}"; then
+  if ! capped "$copy" cargo nextest run --no-fail-fast "${tests[@]/#/--package=}"; then
     echo "mutants: the tests failed before any fault was put into $crate, so none was tested there. A wait" >&2
     echo "mutants: gives up after $BARK_TEST_DEADLINE s in this run: a busy machine may be the reason." >&2
-    exit 4
+    ended 4
+    continue
   fi
   limit=$(((SECONDS - started) * 2 + 60))
 
   mkdir -p "$scratch/$crate"
   echo "mutants: $crate: at most $limit s a mutant; results go to $scratch/$crate/mutants.out (missed.txt lists the gaps)"
   code=0
-  capped cargo mutants "--package=$crate" "${tests[@]/#/--test-package=}" --test-tool nextest \
-    --gitignore true --jobs 1 --timeout "$limit" --output "$scratch/$crate" "${args[@]}" || code=$?
-  if [ "$code" -eq 4 ]; then
-    echo "mutants: the tests of $crate failed in the copy of this checkout, and not here. Why:" >&2
-    echo "mutants: $scratch/$crate/mutants.out/log/baseline.log" >&2
-  fi
-  # Go on with the other crates. The worst one counts.
-  if [ "$code" -gt "$status" ]; then status=$code; fi
+  # From here, where a path among the arguments may start.
+  capped "$root" cargo mutants --dir "$copy" --in-place --baseline skip "--package=$crate" \
+    "${tests[@]/#/--test-package=}" --test-tool nextest --timeout "$limit" \
+    --output "$scratch/$crate" "${args[@]}" || code=$?
+  ended "$code"
 done
-if [ "$tested" -eq 0 ]; then
-  echo "mutants: there is nothing to break in ${crates[*]} with: ${args[*]}"
-fi
 exit "$status"
