@@ -2924,10 +2924,6 @@ fn a_process_that_nobody_has_waited_for_does_not_run_any_more() {
     let mut old = apart(&place, "/src/web", "sdk-ts");
     old.works("rename", json!({"name": "front"}));
     drop(old.input.take());
-    if cfg!(target_os = "macos") {
-        // A Mac says so only after its parent has looked, and until then nobody gets the name.
-        old.child.wait().unwrap();
-    }
     let mut new = apart(&place, "/src/web", "sdk-ts");
     poll_until("the name is free", || {
         new.call("rename", json!({"name": "front"})).0 == "You are front."
