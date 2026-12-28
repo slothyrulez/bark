@@ -13,25 +13,37 @@ const LONGEST: Duration = Duration::from_secs(600);
 pub struct Delays {
     start: Instant,
     said: u32,
-    /// Since when the next piece takes a while.
+}
+
+/// The wait for one piece.
+#[derive(Debug)]
+pub struct Delay<'a> {
+    all: &'a mut Delays,
+    /// When the other machine first said that this piece takes a while.
     since: Option<Instant>,
 }
 
 impl Delays {
     /// `start` is when the transfer began.
     pub fn new(start: Instant) -> Self {
-        Self {
-            start,
-            said: 0,
+        Self { start, said: 0 }
+    }
+
+    /// This side waits for the next piece now.
+    pub fn wait(&mut self) -> Delay<'_> {
+        Delay {
+            all: self,
             since: None,
         }
     }
+}
 
-    /// The other machine asks for more time. It counts from the start of the transfer, because what it
-    /// said over some time may arrive, or be read, at once.
+impl Delay<'_> {
+    /// The other machine asks for more time. How often is counted from the start of the transfer, because
+    /// what it said over some time may arrive, or be read, at once.
     pub fn asks(&mut self, now: Instant) -> Result<(), LinkError> {
-        self.said = self.said.saturating_add(1);
-        if now.saturating_duration_since(self.start) < EACH * (self.said - 1) {
+        self.all.said = self.all.said.saturating_add(1);
+        if now.saturating_duration_since(self.all.start) < EACH * (self.all.said - 1) {
             return Err(LinkError::OtherProtocol);
         }
         let since = *self.since.get_or_insert(now);
@@ -39,10 +51,5 @@ impl Delays {
             return Err(LinkError::Silent);
         }
         Ok(())
-    }
-
-    /// The piece is there.
-    pub fn end(&mut self) {
-        self.since = None;
     }
 }

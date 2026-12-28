@@ -219,7 +219,7 @@ async fn after_a_no_the_next_one_is_fetched_at_once() {
 
 /// Also if nothing is ever asked.
 #[tokio::test]
-async fn one_that_only_says_no_gets_its_turn() {
+async fn one_that_hears_only_no_does_not_shut_out_the_other() {
     let two = Two::new().await;
     let Two {
         one,
@@ -734,6 +734,71 @@ async fn one_that_takes_nothing_is_given_up() {
         got.expect("it does not wait for ever"),
         Err(LinkError::Silent)
     );
+}
+
+/// What nobody has confirmed lies in memory.
+#[tokio::test]
+async fn no_more_than_1_mib_waits_for_a_machine_that_confirms_nothing() {
+    let (mut two, network) = Two::apart().await;
+    let (_fetching, mut giving) = two.fetch().await;
+    network.set(Weather::SILENT);
+    let mut given = 0;
+    while timeout(QUIET, giving.give(&[7; 65_535])).await.is_ok() {
+        given += 65_536;
+    }
+    let room = 1024 * 1024;
+    assert!((room - 65_536..=room).contains(&given), "{given}");
+}
+
+/// They confirm all that arrives and say that they are there. Each waits for 60 seconds, and all at once.
+#[tokio::test]
+#[ignore = "it takes 60 seconds"]
+async fn whoever_does_nothing_is_given_up_after_a_minute() {
+    let asks_nothing = async {
+        let mut hostile = Hostile::new().await;
+        let (_connection, _ask, _answer, mut giving) = hostile.fetch().await;
+        let begun = Instant::now();
+        (
+            giving.asked().await.map(drop),
+            LinkError::Silent,
+            begun.elapsed(),
+        )
+    };
+    let reads_nothing = async {
+        let mut hostile = Hostile::new().await;
+        let (_connection, _ask, _answer, mut giving) = hostile.fetch().await;
+        let begun = Instant::now();
+        let given = loop {
+            if let Err(why) = giving.give(&[7; 65_535]).await {
+                break Err(why);
+            }
+        };
+        (given, LinkError::Stuck, begun.elapsed())
+    };
+    let gives_nothing = async {
+        let mut hostile = Hostile::new().await;
+        let (mut fetching, _connection, _its, _ask) = hostile.give().await;
+        let begun = Instant::now();
+        (
+            fetching.piece(1).await.map(drop),
+            LinkError::Silent,
+            begun.elapsed(),
+        )
+    };
+    let never_leaves = async {
+        let mut hostile = Hostile::new().await;
+        let (_connection, _ask, _answer, giving) = hostile.fetch().await;
+        let begun = Instant::now();
+        giving.no(No::Over).await;
+        (Err(LinkError::Silent), LinkError::Silent, begun.elapsed())
+    };
+    let all = async { tokio::join!(asks_nothing, reads_nothing, gives_nothing, never_leaves) };
+    let all = timeout(Duration::from_secs(90), all).await;
+    let (first, second, third, fourth) = all.expect("nobody waits for ever");
+    for (got, expected, took) in [first, second, third, fourth] {
+        assert_eq!(got, Err(expected));
+        assert!((55..75).contains(&took.as_secs()), "{took:?}");
+    }
 }
 
 /// Whatever it sends, no more is read than was asked for.

@@ -16,7 +16,7 @@ mod upkeep;
 
 pub use code::{Code, CodeError};
 pub use connection::{Connection, Receiver, Sender};
-pub use delays::Delays;
+pub use delays::{Delay, Delays};
 pub use files::{Fetching, Giving, No, PIECE_MAX, Run};
 pub use keeper::{Event, Keeper};
 pub use key::{LinkKey, LinkSecret};

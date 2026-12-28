@@ -102,17 +102,14 @@ impl Fetching {
     /// nothing is made for those that have not come. After an error the connection is closed, also when
     /// this is dropped before it ends.
     pub async fn piece(&mut self, length: usize) -> Result<Result<Vec<u8>, No>, LinkError> {
-        let delays = &mut self.delays;
+        let mut delay = self.delays.wait();
         let heard = self
             .streams
             .hear(async |hears| {
                 loop {
                     match hears.byte().await? {
-                        IS_PIECE => {
-                            delays.end();
-                            return Ok(Ok(hears.exactly(length).await?));
-                        }
-                        NOT_YET => delays.asks(Instant::now())?,
+                        IS_PIECE => return Ok(Ok(hears.exactly(length).await?)),
+                        NOT_YET => delay.asks(Instant::now())?,
                         NO => {
                             let why = hears.byte().await?;
                             let no = No::ALL.into_iter().find(|(byte, _)| *byte == why);
@@ -199,7 +196,7 @@ impl Giving {
     }
 
     /// The next piece takes a while. To be said every five seconds, so that the other side goes on waiting,
-    /// see [`Delays`].
+    /// see [`Delays`]. That is for the whole transfer: said at once for each of many files it is too often.
     pub async fn not_yet(&mut self) -> Result<(), LinkError> {
         self.streams.say(&[&[NOT_YET]]).await
     }
@@ -208,8 +205,6 @@ impl Giving {
     pub async fn no(mut self, no: No) {
         let mut why = No::ALL.into_iter().filter(|(_, it)| *it == no);
         let why = why.next().map_or(0, |(byte, _)| byte);
-        // Else this machine might never be heard, if the other one gets a no each time before it asks.
-        self.turn.asked();
         if self.streams.say(&[&[NO, why]]).await.is_ok() {
             // The stream has no end: who knows it gives no more room back, and then it would look as if
             // nothing moved.
