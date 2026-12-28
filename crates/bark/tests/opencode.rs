@@ -716,7 +716,10 @@ fn the_next_process_of_a_session_has_its_mailbox_while_the_node_hangs() {
         api.send("SECRET");
         let node = user.place.the_node();
         kill_process(node, Signal::STOP).unwrap();
-        last.write(&json!({"call": 100, "tool": "inbox", "input": {}}));
+        // The second one waits in bark's server until the first one is done. By then the mailbox may be that of the next one.
+        for call in [100, 101] {
+            last.write(&json!({"call": call, "tool": "inbox", "input": {}}));
+        }
         std::thread::sleep(Duration::from_millis(300));
         if is_new_opencode {
             last.child.kill().unwrap();
@@ -735,6 +738,10 @@ fn the_next_process_of_a_session_has_its_mailbox_while_the_node_hangs() {
         assert!(who.starts_with("You are web."), "{how}: {who}");
         let (inbox, _) = next.call("inbox", &json!({}));
         assert!(inbox.contains("SECRET"), "{how}: {inbox}");
+        // Nor has the last one got another mailbox before its end.
+        ended(&mut last.child);
+        let (who, _) = next.call("who", &json!({}));
+        assert!(!who.contains("web-2"), "{how}: {who}");
     }
 }
 

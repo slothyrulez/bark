@@ -26,6 +26,7 @@ use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep, timeout};
 
 use super::arrival::{Absent, ended, settle};
+use super::input::{Closed, Input};
 use super::look_up::look_up;
 use super::own::{Own, start};
 use super::shown::{clean, without_tags};
@@ -77,6 +78,7 @@ pub async fn serve(
     news: News,
     agent: Said,
     wake: Arc<Seen>,
+    closed: Closed,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = Server {
         session,
@@ -89,7 +91,8 @@ pub async fn serve(
         has_said_not_announced: AtomicBool::new(false),
         own: Own::default(),
     };
-    let server = server.serve(rmcp::transport::stdio()).await?;
+    let (from, output) = rmcp::transport::stdio();
+    let server = server.serve((Input { from, closed }, output)).await?;
     server.waiting().await?;
     Ok(())
 }

@@ -1526,6 +1526,20 @@ fn what_failed_on_the_way_may_have_been_done_in_part() {
     assert!(!said.contains("Nothing was done"), "{said}");
 }
 
+/// Its session is over. Its mailbox may have gone to the next one, and it would get another one, for which nobody reads.
+#[test]
+fn a_server_whose_input_is_closed_does_not_enter_again() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    web.write(INBOX);
+    assert_eq!(line.hear(), Request::Inbox { after: 0 });
+    drop(web.input.take());
+    std::thread::sleep(Duration::from_millis(300));
+    drop(line);
+    ended(&mut web.child);
+    assert!(stub.listener.accept().is_err(), "it has asked again");
+}
+
 #[test]
 fn a_send_that_may_have_been_done_says_so() {
     let place = Place::new();
