@@ -221,6 +221,29 @@ fn a_dial_that_is_given_up_makes_nobody_wait() {
     assert_eq!(small.wait(), Some(TURN), "the turn is still owed");
 }
 
+/// The transfer that sent it away is over before it hears of it. It is its turn now.
+#[test]
+fn an_answer_that_comes_after_the_end_makes_nobody_wait() {
+    for mut side in Side::both() {
+        side.give();
+        side.dial();
+        side.end(None);
+        side.turns.failed(side.now, &LinkError::Busy, 1.0);
+        assert_eq!(side.wait(), Some(Duration::ZERO));
+        assert_eq!(
+            side.fail(&LinkError::Busy, 1.0),
+            Some(2 * SECOND),
+            "only once"
+        );
+    }
+    let mut large = Side::new(false);
+    large.dial();
+    assert!(large.arrives());
+    large.end(None);
+    large.turns.failed(large.now, &LinkError::Busy, 1.0);
+    assert_eq!(large.wait(), Some(Duration::ZERO), "also if they crossed");
+}
+
 /// It may fetch from itself or keep a turn for this side, so it is asked again soon, for ever.
 #[test]
 fn one_that_is_busy_without_a_transfer_is_asked_again_soon() {

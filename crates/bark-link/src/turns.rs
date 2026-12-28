@@ -24,6 +24,8 @@ pub struct Turns {
     /// The other machine's dial was let in while this one dialled.
     has_crossed: bool,
     knock: Knock,
+    /// Files of the other machine were on their way while this one dialled.
+    has_met: bool,
     /// The other machine was sent away and has not come since.
     owes_turn: bool,
     /// Until then the turn is the other machine's.
@@ -60,6 +62,7 @@ impl Turns {
             is_dialling: false,
             has_crossed: false,
             knock: Knock::TooSoon,
+            has_met: false,
             owes_turn: false,
             theirs_until: None,
             dial_at: now,
@@ -84,6 +87,7 @@ impl Turns {
     pub fn dials(&mut self) {
         self.is_dialling = true;
         self.has_crossed = false;
+        self.has_met = self.runs.is_some();
     }
 
     /// The other machine has let this one in. Whether this one fetches now, in place of any transfer
@@ -99,13 +103,14 @@ impl Turns {
     /// The dial led to nothing. `chance` is from 0 to 1.
     pub fn failed(&mut self, now: Instant, why: &LinkError, chance: f64) {
         self.is_dialling = false;
-        if *why == LinkError::Busy && self.runs.is_some() {
-            // The other one knows now, so nothing but the end of the transfer is to wait for.
+        if *why == LinkError::Busy && self.has_met {
+            // The other one knows now, so nothing but the end of the transfer is to wait for. It may
+            // even be over already.
             self.knock = Knock::Heard;
             self.dial_at = now;
-            return;
+        } else {
+            self.wait(now, why, chance);
         }
-        self.wait(now, why, chance);
         self.gives_up(now);
     }
 
@@ -126,6 +131,7 @@ impl Turns {
         self.owes_turn = !may_fetch;
         if may_fetch {
             self.has_crossed = self.is_dialling;
+            self.has_met = true;
             self.theirs_until = None;
             self.begin(Fetches::Other);
         }

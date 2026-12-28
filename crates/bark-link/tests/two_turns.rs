@@ -344,6 +344,8 @@ fn no_time_is_lost_between_two_transfers() {
         let wants = [[50, 0], [0, 50], [25, 25]][seed as usize % 3];
         let slowest = 100;
         let mut world = World::new(seed, slowest, wants);
+        // Small files are there before the answer to a dial that was sent meanwhile.
+        world.files = [1000, 100, 1][seed as usize / 3 % 3];
         let took = world.run_to_the_end(15 * MINUTE);
         let each = world.files + 5 * slowest;
         assert!(took < 2000 + 50 * each, "{seed}: {took} ms");
