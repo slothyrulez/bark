@@ -137,8 +137,8 @@ So an extension without its agent program still looks into the files that it can
 - **It has the agent program take out only what it has seen to be bark's.** `codex mcp remove bark` takes out whatever has that
   name, so `bark-codex` first looks whose it is in the file that this changes.
 - **It takes out what it can without the agent program**, such as hooks, before it says that the rest is still there.
-- **0 and not 4 if something of somebody else stays that runs bark or has its name**, such as a hook with a longer command. The
-  sentence names it: after a 4 nobody would read it.
+- **0 and not 4 if something of somebody else stays that runs bark or has its name**, such as a hook with a longer command, or
+  a permission that the user gave to a command of bark. The sentence names it: after a 4 nobody would read it.
 
 ## `state`
 
@@ -205,7 +205,8 @@ the server and not for the agent program itself:
 
 A session of Claude Code is woken by a hook, which waits at the node while the session is idle. An agent program without such
 a hook does not hear from bark that mail has come. Its extension can tell it, if the agent program has a way to put a line into
-a session that runs. `bark-codex` does, with `codex queue`, unless its user has turned that off.
+a session that runs. `bark-codex` does, with `codex queue`, unless its user has turned that off. `bark-agy` does, with
+`agy agentapi`, when its user has turned that on.
 
 An agent program that can run something of the extension while its session is idle needs none of this: `bark-pi wait` waits at
 the node as the hook of Claude Code does. Of `bark-pi wake --ask` only a 3 counts: the user of pi has turned waking off, and
@@ -224,16 +225,18 @@ After the first tool call of a session, its `bark mcp` asks the extension of its
 | nothing in time | bark ends it, and asks again a minute later, also without a tool call. After ten times in a row it needs a later one | bark ends it. It may have told the session or not. The same as 5 |
 | anything else | It does not wake sessions. bark asks no more | It could not, and that will not change by itself. The mail stays in the inbox, and only mail that comes later makes bark start `wake` again |
 
-- **5 is for what may pass:** the extension needs something from the session first, or the agent program did not answer it in
-  time. On a busy computer that says nothing about the next time. Do not end so if you never wake: bark would start you again
-  for as long as the session works.
+- **5 is for what may pass:** the extension needs something from the session first, as `bark-agy` needs to know how to reach the
+  window, or the agent program did not answer it in time. On a busy computer that says nothing about the next time. Do not end
+  so if you never wake: bark would start you again for as long as the session works.
 - **A `wake` that ends with 5 may have started a turn all the same, so bark tries the same mail at most four times:** three
   times with a minute between them, also when the session calls nothing. Then the mail counts as told, and there is one more
   `wake` for it only if the session calls a tool later without listing its inbox. As soon as it lists, no more `wake` comes for
   that mail. New mail starts anew.
 - **After a `wake` with 5, `who` says no longer that a message wakes the session.** It says so again when a later
   `wake --ask` has ended with 0, which bark starts by itself a minute after the last `wake`. When a later `wake` ends with 0,
-  it says so as soon as the session has listed its inbox.
+  it says so as soon as the session has listed its inbox. When a later `wake` could not at all, bark starts `wake --ask` at once.
+- **The first "no" of `wake --ask` after a `wake` with 5 is not the last word.** The agent program may be away for a moment, as
+  during an update. bark asks once more a minute later, also without a tool call, and goes by what it says then.
 - **A `wake` that does not start counts as 5.** An update may have taken the file away for a moment. For `wake --ask` it is a
   no: if the file does not start then either, bark asks no more in this `bark mcp`.
 - **Start nothing for `--ask`, and answer at once.** Every session of the agent program asks it. bark waits 5 seconds, as for

@@ -15,8 +15,8 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 
 ## What is different
 
-- **bark does not wake them**, except for [Codex](#wake-codex) and [pi](#wake-pi). A message waits until the agent looks. Tell it:
-  *"Read your bark inbox."*
+- **bark does not wake them**, except for [Codex](#wake-codex), [pi](#wake-pi), and Antigravity if you
+  [turn that on](#wake-antigravity). A message waits until the agent looks. Tell it: *"Read your bark inbox."*
   With `bark-agy`, an Antigravity window is told at each prompt how much mail is unread.
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
   with: *"Who can you reach with bark?"* With `bark-pi`, a window of pi has its mailbox from its start on.
@@ -117,6 +117,25 @@ bark-pi setup --write --no-wake
 That turns it off at once, also in open windows, and it stays off when you run setup again. `--wake` in its place turns it on
 again: an open window is woken once its next turn has ended, or after `/reload`. To have bark in pi and never be woken, run this
 first, and then `bark setup pi --write`.
+
+## Wake Antigravity
+
+```
+bark-agy setup --write --wake
+```
+
+Then a message starts a turn in an idle window of Antigravity, as in Claude Code. It is off until you say so, for two reasons:
+
+- **Each time is a turn on your account.**
+- **bark needs the token of the window's local server.** Whoever has it can do with that window what you can, until the window
+  ends. bark keeps it on this computer, in a file that only your user can read, and sends it nowhere else.
+
+Start the windows that are open again. At its first prompt, bark asks the agent of each window to run `bark-agy here`, and
+Antigravity asks you whether it may. If you say no, Antigravity ends that turn: type your prompt again. bark does not ask again
+in that window, and does not wake it. To say yes for all windows, allow that command in Antigravity, with the path that it
+shows. A window is woken only after it has called one of bark's tools: before that it has no mailbox.
+
+`bark-agy setup --write --no-wake` turns it off at once, whatever else is wrong, and deletes the tokens.
 
 ## Take it out
 

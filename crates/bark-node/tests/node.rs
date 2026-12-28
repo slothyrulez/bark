@@ -25,7 +25,7 @@ use bark_testkit::process::LIMIT;
 use bark_testkit::syncs::count;
 use bark_testkit::wait::{DEADLINE, poll_until};
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::runtime::Builder;
 use tokio::sync::oneshot;
@@ -1353,7 +1353,8 @@ async fn who_asks_something_else_has_heard_too() {
         conversation: None,
         says_heard: true,
     };
-    for asks in [Request::Status, refused, Request::WaitForMail] {
+    let waits = [Request::WaitForMail, Request::WaitForNewestMail];
+    for asks in [Request::Status, refused].into_iter().chain(waits) {
         let root = tempfile::tempdir().unwrap();
         let folders = folders(&root);
         let node = start(&folders);
@@ -1967,6 +1968,10 @@ async fn a_hook_speaks_only_for_a_session_that_started_it() {
                 says_heard: false,
             },
             Request::Unread { session },
+            Request::InConversation {
+                session,
+                conversation: "mine".into(),
+            },
             Request::Titled {
                 session,
                 title: "mine".into(),
@@ -2525,6 +2530,45 @@ async fn a_session_says_itself_which_conversation_it_has_now() {
     assert_eq!(inbox(&mut web).await.len(), 1);
     let nobody = node.client().await.ask(&says("1")).await;
     assert!(matches!(nobody, Ok(Reply::Failed(_))), "{nobody:?}");
+}
+
+/// Some programs run no hook that waits. One at a prompt says it too, before the session has called anything there: so
+/// nobody is told of mail for the conversation from before, and the agent hears of the mail for this one.
+#[tokio::test]
+async fn a_hook_says_at_a_prompt_which_conversation_its_session_has_now() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut one, mut web) = (node.client().await, node.client().await);
+    assert_eq!(resume(&mut one, "/src/web", "1").await.as_str(), "web");
+    assert_eq!(resume(&mut web, "/src/web", "2").await.as_str(), "web-2");
+    drop(one);
+    until(&mut api, "web", Presence::Away).await;
+    send(&mut api, "web", "for the first", None).await;
+    let mut hook = node.client().await;
+    let mut says = async |conversation: &str| {
+        let is_in = Request::InConversation {
+            session: session(),
+            conversation: conversation.into(),
+        };
+        hook.ask(&is_in).await.unwrap()
+    };
+    // The one that it has, one without a mailbox, and what is none.
+    for conversation in ["2", "3", "2", "", &"x".repeat(101)] {
+        assert_eq!(says(conversation).await, Reply::Noted);
+        assert_eq!(went_to(&node).await, None);
+        assert_eq!(presence(&mut api, "web-2").await, Presence::Running);
+    }
+    assert_eq!(says("1").await, Reply::Noted);
+    assert_eq!(presence(&mut api, "web-2").await, Presence::Away);
+    assert_eq!(presence(&mut api, "web").await, Presence::Running);
+    assert_eq!(went_to(&node).await.as_deref(), Some("web"));
+    assert_eq!(went_to(&node).await, None, "it hears that once");
+    send(&mut api, "web-2", "for the second", None).await;
+    assert_eq!(inbox(&mut web).await.len(), 1);
+    assert_eq!(says("2").await, Reply::Noted);
+    assert_eq!(went_to(&node).await.as_deref(), Some("web-2"));
+    assert_eq!(inbox(&mut web).await.len(), 1);
 }
 
 /// Two sessions go on with the same conversation. Others know each by its name, so it keeps that.
@@ -3317,7 +3361,8 @@ async fn a_server_that_was_told_is_told_again_only_after_a_pause() {
 /// nobody was told, and the next one hears it.
 #[tokio::test]
 async fn what_a_server_did_not_hear_goes_to_the_next_one() {
-    for ends_before in [true, false] {
+    let asks = [Request::WaitForMail, Request::WaitForNewestMail];
+    for (ends_before, ask) in [true, false].into_iter().zip(asks) {
         // A Mac does not tell the node that nobody reads the answer. The mail goes to the next one there when
         // the connection closes, which this one does not.
         if ends_before && cfg!(target_os = "macos") {
@@ -3327,7 +3372,7 @@ async fn what_a_server_did_not_hear_goes_to_the_next_one() {
         let node = start(&folders(&root));
         let _web = node.session("/src/web").await;
         let mut server = UnixStream::connect(node.folders.socket()).await.unwrap();
-        let mut request = serde_json::to_vec(&Request::WaitForMail).unwrap();
+        let mut request = serde_json::to_vec(&ask).unwrap();
         request.push(b'\n');
         server.write_all(&request).await.unwrap();
         stands(&node, "web", Presence::Listening).await;
@@ -3357,6 +3402,99 @@ async fn what_a_server_did_not_hear_goes_to_the_next_one() {
         let mut again = asks_at_once(node.client().await);
         assert!(hears_nothing(&mut again).await, "again, {ends_before}");
     }
+}
+
+/// What it is told until it says that it has heard, with the newest message that is to wake.
+async fn hears_newest(node: &Running) -> (Client, Unread) {
+    let mut server = node.client().await;
+    let asked = in_time(server.ask(&Request::WaitForNewestMail)).await;
+    match asked.unwrap() {
+        Reply::Unread(unread) => (server, unread),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// So a server knows whether a later message has come while no node had heard of the ones before. Quiet mail is told with
+/// the other, but changes nothing about that.
+#[tokio::test]
+async fn a_server_hears_which_message_is_the_newest_that_is_to_wake() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let _web = node.session("/src/web").await;
+    let (mut api, _) = node.session("/src/api").await;
+    let quiet = Request::Send {
+        to: vec![("web".parse().unwrap(), MessageId::random())],
+        text: Text::from("thank you"),
+        content_type: None,
+        in_reply_to: None,
+        forward: None,
+        no_hurry: true,
+    };
+    send(&mut api, "web", "1", None).await;
+    // The node takes a server for the one of the only session of its process.
+    drop(api);
+    stands(&node, "api", Presence::Away).await;
+    let (server, first) = hears_newest(&node).await;
+    assert!(first.newest.is_some());
+    drop(server);
+    let (mut api, _) = node.session("/src/api").await;
+    let sent = api.ask(&quiet).await.unwrap();
+    assert!(matches!(sent, Reply::Sent { .. }), "{sent:?}");
+    drop(api);
+    stands(&node, "api", Presence::Away).await;
+    let (server, second) = hears_newest(&node).await;
+    assert_eq!((second.total(), second.newest), (2, first.newest));
+    drop(server);
+    let (mut api, _) = node.session("/src/api").await;
+    send(&mut api, "web", "2", None).await;
+    drop(api);
+    stands(&node, "api", Presence::Away).await;
+    let (server, third) = hears_newest(&node).await;
+    assert_eq!(third.total(), 3);
+    assert!(third.newest > first.newest, "{third:?}");
+    drop(server);
+}
+
+/// The answer as `bark mcp` of 0.3.0 reads it. It takes no other field, and must stay like this.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum ReplyOf030 {
+    Unread(UnreadOf030),
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(dead_code, reason = "only whether it can be read counts")]
+struct UnreadOf030 {
+    from: Vec<(String, usize)>,
+    notices: usize,
+    #[serde(default)]
+    listed: usize,
+    #[serde(default)]
+    pairings: Vec<serde_json::Value>,
+    #[serde(default)]
+    went_on: bool,
+    #[serde(default)]
+    went_to: Option<String>,
+}
+
+/// A session that stays open while bark is updated goes on with its old server. If that could not read the answer, nothing
+/// would wake the session any more.
+#[tokio::test]
+async fn a_server_of_0_3_0_can_read_of_which_mail_the_node_tells_it() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let _web = node.session("/src/web").await;
+    let server = UnixStream::connect(node.folders.socket()).await.unwrap();
+    let mut server = tokio::io::BufReader::new(server);
+    server.write_all(b"\"wait_for_mail\"\n").await.unwrap();
+    stands(&node, "web", Presence::Listening).await;
+    let (mut api, _) = node.session("/src/api").await;
+    send(&mut api, "web", "1", None).await;
+    let mut said = String::new();
+    in_time(server.read_line(&mut said)).await.unwrap();
+    let ReplyOf030::Unread(unread) = serde_json::from_str(&said).expect(&said);
+    assert_eq!(unread.from, [("api".to_owned(), 1)]);
 }
 
 /// A newer connection of the same server takes over, as a newer hook does.
@@ -4316,7 +4454,7 @@ fn no_hook(name: &str) -> Vec<(String, Unwoken)> {
 }
 
 /// Whatever a hook says to the node, it runs.
-fn reports() -> [Request; 4] {
+fn reports() -> [Request; 5] {
     [
         Request::Unread { session: session() },
         Request::Titled {
@@ -4329,6 +4467,10 @@ fn reports() -> [Request; 4] {
             says_heard: true,
         },
         Request::Runs { session: session() },
+        Request::InConversation {
+            session: session(),
+            conversation: "1".into(),
+        },
     ]
 }
 

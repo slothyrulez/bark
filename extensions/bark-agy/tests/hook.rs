@@ -1,372 +1,24 @@
 //! `bark-agy hook`, as Antigravity runs it before a model call. Here this test stands for the window: it starts
 //! the MCP server and the hook, against a node in folders of its own.
 
+mod window;
+
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::net::UnixListener;
-use std::os::unix::process::CommandExt as _;
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Output, Stdio};
-use std::sync::OnceLock;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use bark_client::{Client, Folders, NOT_KNOWN, Reply, Request, Unread, line};
+use bark_client::{NOT_KNOWN, Reply, Request, Unread, line};
 use bark_testkit::process::{LIMIT, ended_within, output, run, write_program};
 use bark_testkit::wait::{poll_until, poll_until_for};
-use serde_json::{Value, json};
-use tempfile::TempDir;
-
-const PROGRAM: &str = env!("CARGO_BIN_EXE_bark-agy");
+use serde_json::json;
+use window::{NOTHING, PROGRAM, Place, ROOT, Server, answered, given, input, tells, turn};
 
 /// How long the hook may take when nothing answers it. It runs before a model call, and the user waits.
 const PATIENCE: Duration = Duration::from_secs(4);
-
-const NOTHING: &str = "{}\n";
-
-/// The conversation that the user started.
-const ROOT: &str = "ec33ebf9-0cba-4100-8142-c61503f6c587";
-
-/// The bark that gives these tests a node and a server. Cargo builds it only with `--workspace`, and otherwise
-/// leaves an old one there, or none. It is looked at once.
-fn bark() -> &'static Path {
-    static BARK: OnceLock<PathBuf> = OnceLock::new();
-    BARK.get_or_init(fresh)
-}
-
-fn fresh() -> PathBuf {
-    let why = "run the tests with --workspace";
-    let program = Path::new(PROGRAM).with_file_name("bark");
-    let changed = |file: &Path| fs::metadata(file).and_then(|it| it.modified());
-    let built = changed(&program).unwrap_or_else(|_| panic!("bark is not built: {why}"));
-    let made_of = [
-        "bark",
-        "bark-client",
-        "bark-link",
-        "bark-node",
-        "bark-proto",
-        "bark-store",
-    ];
-    let source = |name: &&str| {
-        bark_testkit::repository()
-            .join("crates")
-            .join(name)
-            .join("src")
-    };
-    let mut folders: Vec<_> = made_of.iter().map(source).collect();
-    while let Some(folder) = folders.pop() {
-        for file in fs::read_dir(folder).unwrap() {
-            let file = file.unwrap().path();
-            if file.is_dir() {
-                folders.push(file);
-            } else if file.extension().is_some_and(|it| it == "rs") {
-                let newer = changed(&file).unwrap() > built;
-                assert!(!newer, "bark is older than {}: {why}", file.display());
-            }
-        }
-    }
-    program
-}
-
-/// Folders for a node of its own. The node ends with the test.
-struct Place {
-    folders: Folders,
-    node: Option<Child>,
-    root: TempDir,
-}
-
-impl Place {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let folders = Folders {
-            config: root.path().join("config"),
-            data: root.path().join("data"),
-            runtime: root.path().join("run"),
-        };
-        let private = |name: &str, mode| {
-            let mut folder = fs::DirBuilder::new();
-            folder.mode(mode).create(root.path().join(name)).unwrap();
-        };
-        // Nobody can write to the temporary folder: the database would put whole messages there.
-        private("closed", 0o500);
-        for name in ["config", "home", "web", "api"] {
-            private(name, 0o700);
-        }
-        Self {
-            folders,
-            node: None,
-            root,
-        }
-    }
-
-    /// With a node that answers.
-    fn with_node() -> Self {
-        let mut place = Self::new();
-        place.start();
-        place
-    }
-
-    /// In the foreground, as a service would run it. In a process group of its own, because a test may stop it: a
-    /// Mac may send a hangup to everything in the group of a stopped process, and that would be the test too.
-    fn start(&mut self) {
-        let mut node = self.program(bark());
-        node.arg("node")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        self.node = Some(node.spawn().unwrap());
-        poll_until("the node answers", || self.ask(&Request::Version).is_some());
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.root.path().join(name)
-    }
-
-    /// A program that finds this place, and nothing of the user who runs the tests: no other node, and no
-    /// variable of an agent.
-    fn program(&self, program: &Path) -> Command {
-        let mut command = Command::new(program);
-        command
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", self.path("home"))
-            .env("BARK_CONFIG_DIR", &self.folders.config)
-            .env("BARK_DATA_DIR", &self.folders.data)
-            .env("BARK_RUNTIME_DIR", &self.folders.runtime)
-            .env("TMPDIR", self.path("closed"))
-            .env("TURSO_TMPDIR", self.path("closed"));
-        command
-    }
-
-    /// What the node answers, if it does.
-    fn ask(&self, request: &Request) -> Option<Reply> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let mut node = Client::connect(&self.folders).await.ok()?;
-            let asked = tokio::time::timeout(LIMIT, node.ask(request)).await;
-            asked.expect("the node did not answer").ok()
-        })
-    }
-
-    /// The window: a server that this test started, in the folder `web`. Antigravity gives it no word about
-    /// itself, so it gets its mailbox with its first call.
-    fn window(&self) -> Server {
-        let mut command = self.program(bark());
-        command.arg("mcp").current_dir(self.path("web"));
-        let mut server = Server::start(command);
-        assert_eq!(server.name(), "web");
-        server
-    }
-
-    /// Another window, which has another process: a shell started its server.
-    fn other(&self) -> Server {
-        let mut command = self.program(Path::new("sh"));
-        command
-            .args(["-c", "\"$0\" mcp; exit $?"])
-            .arg(bark())
-            .current_dir(self.path("api"));
-        let mut server = Server::start(command);
-        assert_eq!(server.name(), "api");
-        server
-    }
-
-    /// The hook as Antigravity starts it: through a shell, in which the command that `setup` writes puts the
-    /// hook in the place of that shell. So the hook is right below this test, which is the window. With
-    /// `between`, that many processes without a mailbox are between them: then this test is not its window.
-    fn hook(&self, between: usize) -> Command {
-        self.below(between, "sh", Path::new(PROGRAM))
-    }
-
-    /// `shell` is `sh` or `bash`. They differ in when a shell makes way for its last command by itself, which
-    /// the command of the hook does not leave to them.
-    fn below(&self, between: usize, shell: &str, program: &Path) -> Command {
-        let mut script = "exec \"$0\" hook".to_owned();
-        for _ in 0..between {
-            // It stays: something comes after what it starts.
-            let inner = script.replace('\'', r"'\''");
-            script = format!("{shell} -c '{inner}' \"$0\"; exit $?");
-        }
-        let mut command = self.program(Path::new(shell));
-        command.args(["-c", &script]).arg(program);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        command
-    }
-
-    /// The hook right below this test, through no shell at all.
-    fn alone(&self) -> Command {
-        let mut command = self.program(Path::new(PROGRAM));
-        command
-            .arg("hook")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        command
-    }
-
-    /// What the hook of this window answers to this.
-    fn says(&self, input: &str) -> String {
-        answered(&given(self.hook(0), input))
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        if let Some(mut node) = self.node.take() {
-            let _ = node.kill();
-            let _ = node.wait();
-        }
-    }
-}
-
-/// `bark mcp`, as Antigravity talks to it.
-struct Server {
-    child: Child,
-    input: Option<ChildStdin>,
-    lines: Receiver<String>,
-    asked: u64,
-}
-
-impl Server {
-    fn start(mut command: Command) -> Self {
-        command.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut child = command.spawn().unwrap();
-        let input = child.stdin.take();
-        let said = BufReader::new(child.stdout.take().unwrap());
-        // On a thread of its own, so that `ask` can give up.
-        let (sender, lines) = channel();
-        std::thread::spawn(move || {
-            for line in said.lines().map_while(Result::ok) {
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut server = Self {
-            child,
-            input,
-            lines,
-            asked: 0,
-        };
-        let params = json!({
-            "protocolVersion": "2025-11-25",
-            "capabilities": {},
-            "clientInfo": {"name": "antigravity-client", "version": "v1.0.0"},
-        });
-        server.ask("initialize", &params);
-        server.write(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
-        server
-    }
-
-    fn write(&mut self, message: &str) {
-        writeln!(self.input.as_mut().unwrap(), "{message}").unwrap();
-    }
-
-    fn ask(&mut self, method: &str, params: &Value) -> Value {
-        self.asked += 1;
-        let id = self.asked;
-        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        self.write(&request.to_string());
-        let line = self.lines.recv_timeout(LIMIT);
-        let line = line.expect("`bark mcp` did not answer");
-        let reply: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"));
-        assert_eq!(reply["id"], id, "{reply}");
-        reply
-    }
-
-    /// What a tool says.
-    fn call(&mut self, tool: &str, arguments: &Value) -> String {
-        let params = json!({"name": tool, "arguments": arguments});
-        let reply = self.ask("tools/call", &params);
-        let result = &reply["result"];
-        let text = result["content"][0]["text"].as_str();
-        let text = text.unwrap_or_else(|| panic!("{reply}"));
-        assert!(result["isError"] != true, "{text}");
-        text.into()
-    }
-
-    /// Its mailbox. It has one from here on.
-    fn name(&mut self) -> String {
-        let text = self.call("who", &json!({}));
-        let name = text.lines().next().unwrap().strip_prefix("You are ");
-        name.unwrap().trim_end_matches('.').into()
-    }
-
-    fn send(&mut self, to: &str, text: &str) {
-        self.call("send", &json!({"to": to, "text": text}));
-    }
-
-    fn inbox(&mut self) -> Value {
-        let text = self.call("inbox", &json!({}));
-        serde_json::from_str(&text).unwrap_or(Value::Null)
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        drop(self.input.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// What Antigravity 1.6.4 writes to the hook before the model call with this number, in a conversation that
-/// another one started or not.
-fn input(number: u64, conversation: &str) -> Value {
-    json!({
-        "conversationId": conversation,
-        "rootConversationId": ROOT,
-        "hookEventName": "PreInvocation",
-        "invocationNum": number,
-        "initialNumSteps": 10,
-        "workspacePaths": ["/src/web"],
-        "transcriptPath": "/src/web/.gemini/antigravity-cli/transcript.jsonl",
-        "artifactDirectoryPath": "/src/web/.gemini/antigravity-cli/artifacts",
-        "modelName": "auto",
-        "lastUserInput": "Fix the failing unit test",
-        "cwd": "/src/web",
-    })
-}
-
-/// The first model call of a turn that the user started.
-fn turn() -> String {
-    input(0, ROOT).to_string()
-}
-
-/// Runs it with this on its input, which is closed then.
-fn given(mut hook: Command, input: &str) -> Output {
-    let mut hook = hook.spawn().unwrap();
-    let mut stdin = hook.stdin.take().unwrap();
-    // It may have ended without reading.
-    let _ = stdin.write_all(input.as_bytes());
-    drop(stdin);
-    output(hook)
-}
-
-/// What it wrote for Antigravity, which takes nothing but one JSON object and breaks the turn of the user over
-/// some others. It never fails, and writes nothing else.
-#[track_caller]
-fn answered(ran: &Output) -> String {
-    assert!(ran.status.success() && ran.stderr.is_empty(), "{ran:?}");
-    let said = String::from_utf8(ran.stdout.clone()).unwrap();
-    let answer: Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("{said:?}"));
-    assert!(answer.is_object() && said.ends_with('\n'), "{said:?}");
-    assert_eq!(said.lines().count(), 1, "{said:?}");
-    said
-}
-
-/// The answer that has Antigravity tell this to the model.
-fn tells(text: &str) -> String {
-    let answer = json!({"injectSteps": [{"systemMessage": {"systemMessage": text}}]});
-    format!("{answer}\n")
-}
 
 fn unread(number: usize) -> String {
     tells(&format!(
@@ -661,9 +313,10 @@ fn a_node_that_does_not_answer_costs_the_user_a_moment_and_no_more() {
     });
 }
 
-/// Something that stands for a node, and answers each request on a connection with the next of these lines.
+/// Something that stands for a node. It answers a hook that names its conversation with the first line, and each other
+/// request on a connection with the next of these.
 /// It serves one hook after the other, and gives back what each asked.
-fn stand_in(place: &Place, replies: Vec<Vec<u8>>) -> Receiver<Vec<String>> {
+fn stand_in(place: &Place, named: Vec<u8>, replies: Vec<Vec<u8>>) -> Receiver<Vec<String>> {
     place.folders.prepare().unwrap();
     let listener = UnixListener::bind(place.folders.socket()).unwrap();
     let (sender, asked) = channel();
@@ -673,8 +326,13 @@ fn stand_in(place: &Place, replies: Vec<Vec<u8>>) -> Receiver<Vec<String>> {
             let mut lines = BufReader::new(&stream).lines();
             let mut replies = replies.iter();
             while let Some(Ok(request)) = lines.next() {
+                let names = request.contains("in_conversation");
                 requests.push(request);
-                match replies.next() {
+                let reply = match names {
+                    true => Some(&named),
+                    false => replies.next(),
+                };
+                match reply {
                     Some(reply) => (&stream).write_all(reply).unwrap(),
                     // It says no more, and keeps the connection.
                     None => {
@@ -694,10 +352,20 @@ fn text(request: &Request) -> String {
     String::from_utf8(line(request)).unwrap().trim().into()
 }
 
-/// What the hook asks when this test is its window.
-fn window() -> Request {
+/// What the hook says and asks when this test is its window.
+fn asked_by_the_hook() -> [String; 2] {
     let session = i32::try_from(std::process::id()).unwrap();
-    Request::Unread { session }
+    let conversation = ROOT.into();
+    let is_in = Request::InConversation {
+        session,
+        conversation,
+    };
+    [text(&is_in), text(&Request::Unread { session })]
+}
+
+/// The answer to the first of them.
+fn noted() -> Vec<u8> {
+    line(&Reply::Noted)
 }
 
 /// A stand-in for a node in which this test is a window with one unread message. For the tests that are about
@@ -707,7 +375,7 @@ fn mail(place: &Place) -> Receiver<Vec<String>> {
         from: vec![("api".into(), 1)],
         ..Unread::default()
     });
-    stand_in(place, vec![line(&reply)])
+    stand_in(place, noted(), vec![line(&reply)])
 }
 
 #[test]
@@ -717,11 +385,78 @@ fn it_asks_for_the_mailbox_of_the_window_and_for_no_other() {
         from: vec![("api".into(), 2), ("web@laptop".into(), 1)],
         ..Unread::default()
     });
-    let asked = stand_in(&place, vec![line(&reply)]);
+    let asked = stand_in(&place, noted(), vec![line(&reply)]);
     assert_eq!(place.says(&turn()), unread(3));
-    // One question, about the process right above it: the node knows whether that one has a mailbox.
+    // About the process right above it, and no other: the node knows whether that one has a mailbox.
     let asked = asked.recv_timeout(LIMIT).unwrap();
-    assert_eq!(asked, [text(&window())]);
+    assert_eq!(asked, asked_by_the_hook());
+}
+
+/// The window has gone back to an older conversation, and its agent has called no tool of bark there yet.
+#[test]
+fn the_window_gets_the_mailbox_of_its_conversation_with_the_prompt() {
+    let older = "0b1f8a52-4c8e-4f0e-9d57-2f6f0c1f7a11";
+    let place = Place::with_node();
+    let mut before = Server::start(place.mcp());
+    assert!(before.call_in(older, "who").starts_with("You are web.\n"));
+    let mut web = Server::start(place.mcp());
+    let who = web.call_in(ROOT, "who");
+    assert!(who.starts_with("You are web-2.\n"), "{who}");
+    drop(before);
+    let mut api = place.other();
+    api.send("web", "for the older one");
+    assert_eq!(place.says(&turn()), NOTHING);
+    let mut goes_back = input(0, older);
+    goes_back["rootConversationId"] = json!(older);
+    let named =
+        "bark: you are web now. The conversation that you go on with had this mailbox before.";
+    let mail = "bark: 1 unread. The tool `inbox` lists them.";
+    let expected = tells(&format!("{named}\n{mail}"));
+    assert_eq!(place.says(&goes_back.to_string()), expected);
+    // This is not in that mailbox.
+    api.send("web-2", "for the other one");
+    assert_eq!(place.says(&goes_back.to_string()), tells(mail));
+    let listed = web.call_in(older, "inbox");
+    assert!(listed.contains("for the older one"), "{listed}");
+    assert!(!listed.contains("for the other one"), "{listed}");
+}
+
+/// The hook had put it into the mailbox of another one. It did not get through at the next prompt, or is turned off by then.
+#[test]
+fn a_call_is_for_the_mailbox_of_its_conversation_whatever_the_hook_said_before() {
+    let older = "0b1f8a52-4c8e-4f0e-9d57-2f6f0c1f7a11";
+    let place = Place::with_node();
+    let mut before = Server::start(place.mcp());
+    assert!(before.call_in(older, "who").starts_with("You are web.\n"));
+    let mut web = Server::start(place.mcp());
+    assert!(web.call_in(ROOT, "who").starts_with("You are web-2.\n"));
+    drop(before);
+    let mut api = place.other();
+    api.send("web", "for the older one");
+    let mut goes_back = input(0, older);
+    goes_back["rootConversationId"] = json!(older);
+    let said = place.says(&goes_back.to_string());
+    assert!(said.contains("you are web now"), "{said}");
+    let listed = web.call_in(ROOT, "inbox");
+    assert!(!listed.contains("for the older one"), "{listed}");
+    let who = web.call_in(ROOT, "who");
+    assert!(who.starts_with("You are web-2.\n"), "{who}");
+    let listed = web.call_in(older, "inbox");
+    assert!(listed.contains("for the older one"), "{listed}");
+}
+
+/// Its input may leave the conversation out. Then it is not named, and the mail is.
+#[test]
+fn without_a_conversation_it_asks_for_the_mail_alone() {
+    let place = Place::new();
+    let reply = Reply::Unread(Unread {
+        from: vec![("api".into(), 1)],
+        ..Unread::default()
+    });
+    let asked = stand_in(&place, noted(), vec![line(&reply)]);
+    assert_eq!(place.says("{}"), unread(1));
+    let asked = asked.recv_timeout(LIMIT).unwrap();
+    assert_eq!(asked, asked_by_the_hook()[1..]);
 }
 
 #[test]
@@ -732,7 +467,7 @@ fn it_says_each_kind_from_the_first_one_on() {
         listed: 1,
         ..Unread::default()
     });
-    let _node = stand_in(&place, vec![line(&reply)]);
+    let _node = stand_in(&place, noted(), vec![line(&reply)]);
     let expected = "bark: 1 of yours ended without an acknowledgement, 1 listed before, not acknowledged. The \
         tool `inbox` lists them.";
     assert_eq!(place.says(&turn()), tells(expected));
@@ -757,7 +492,7 @@ fn it_says_the_new_name_of_the_session() {
             went_to: Some("web-2".parse().unwrap()),
             ..Unread::default()
         });
-        let _node = stand_in(&place, vec![line(&reply)]);
+        let _node = stand_in(&place, noted(), vec![line(&reply)]);
         assert_eq!(place.says(&turn()), tells(&expected));
     }
 }
@@ -770,17 +505,23 @@ fn a_node_whose_numbers_break_it_gets_the_answer_that_changes_nothing() {
         from: vec![("api".into(), usize::MAX), ("web@laptop".into(), 1)],
         ..Unread::default()
     });
-    let _node = stand_in(&place, vec![line(&reply)]);
+    let _node = stand_in(&place, noted(), vec![line(&reply)]);
     assert_eq!(place.says(&turn()), NOTHING);
 }
 
 #[test]
-fn an_older_node_that_does_not_know_the_question_gets_no_other() {
-    let place = Place::new();
+fn an_older_node_that_does_not_know_the_conversation_is_asked_for_the_mail_all_the_same() {
     let refused = line(&Reply::Failed(format!("{NOT_KNOWN}: unknown variant")));
-    let asked = stand_in(&place, vec![refused]);
-    assert_eq!(place.says(&turn()), NOTHING);
-    assert_eq!(asked.recv_timeout(LIMIT).unwrap(), [text(&window())]);
+    let mail = line(&Reply::Unread(Unread {
+        from: vec![("api".into(), 1)],
+        ..Unread::default()
+    }));
+    for (second, expected) in [(mail, unread(1)), (refused.clone(), NOTHING.into())] {
+        let place = Place::new();
+        let asked = stand_in(&place, refused.clone(), vec![second]);
+        assert_eq!(place.says(&turn()), expected);
+        assert_eq!(asked.recv_timeout(LIMIT).unwrap(), asked_by_the_hook());
+    }
 }
 
 #[test]
@@ -793,7 +534,7 @@ fn an_answer_that_it_cannot_read_is_no_news() {
         line(&Reply::Processes(Vec::new())),
     ] {
         let place = Place::new();
-        let _asked = stand_in(&place, vec![reply.clone()]);
+        let _asked = stand_in(&place, noted(), vec![reply.clone()]);
         assert_eq!(place.says(&turn()), NOTHING, "{reply:?}");
     }
 }
@@ -801,7 +542,7 @@ fn an_answer_that_it_cannot_read_is_no_news() {
 #[test]
 fn a_node_that_never_answers_costs_the_user_a_moment_and_no_more() {
     let place = Place::new();
-    let _asked = stand_in(&place, Vec::new());
+    let _asked = stand_in(&place, noted(), Vec::new());
     let mut hook = place.hook(0).spawn().unwrap();
     hook.stdin
         .take()

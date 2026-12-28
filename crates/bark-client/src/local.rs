@@ -110,6 +110,10 @@ pub enum Request {
     /// was woken or could not be: if it goes without that, the next one gets the answer. Nothing here says which
     /// session: the node takes the one of the process that asks. A node that does not know this refuses it.
     WaitForMail,
+    /// The same, and the answer also says which one is the newest that is to wake. Not in the answer to `WaitForMail`: an older
+    /// server refuses a field that it does not know, and would wake its session no more. A node that does not know this
+    /// refuses it, and is asked the other one.
+    WaitForNewestMail,
     /// From the server of a session too, on such a second connection: as far as it knows, nothing wakes its
     /// session. That holds as long as this waits. The reply comes when a newer connection says the same, or when
     /// it is over: for `NoHook` when a hook of the session has reported, which it may have done before, and for
@@ -127,6 +131,13 @@ pub enum Request {
     /// `Heard`.
     Unread {
         session: i32,
+    },
+    /// From a hook too, which does not wait: which conversation the session has now. If that one has another mailbox,
+    /// the session is there from then on, and `Unread` says so. The answer is `Noted`. A node that does not know this
+    /// refuses it.
+    InConversation {
+        session: i32,
+        conversation: String,
     },
     /// From a hook too, or from what waits like one: it runs in this session. That is all, so nothing counts as
     /// told, and nobody who waits is replaced. The answer is `Noted`. A node that does not know this refuses it.
@@ -194,6 +205,9 @@ impl Request {
                 text: text.clone(),
                 content_type: content_type.clone(),
             });
+        }
+        if let Self::WaitForNewestMail = self {
+            return Some(Self::WaitForMail);
         }
         let mut older = self.clone();
         // The newest part goes first.
@@ -464,6 +478,10 @@ pub struct Unread {
     /// its name, if it has not heard it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub went_to: Option<SessionName>,
+    /// The position of the newest message among these that is to wake. A later one has a higher position, also after
+    /// others have ended. Only for `WaitForNewestMail`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest: Option<i64>,
 }
 
 fn is_zero(number: &usize) -> bool {
