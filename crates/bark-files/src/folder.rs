@@ -10,18 +10,8 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, open, openat, statat};
 use rustix::io::Errno;
 use rustix::process::getuid;
 
-use crate::offer::{Count, check, folded};
+use crate::offer::{Count, check};
 use crate::{Fault, FileName, FileNameError, Limits, Refusal};
-
-/// What happens with a link inside a folder that is sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Links {
-    /// It refuses the whole send.
-    #[default]
-    Refuse,
-    /// It is not sent, and told.
-    LeaveOut,
-}
 
 /// What may be sent, as values: the user's choice, not this crate's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,15 +24,9 @@ pub struct Rules {
     /// A session that works in one of these folders, or above one, sends no files. At first it is the user's home.
     /// If none of them can be found nothing is sent, unless the list is empty.
     pub too_wide: Vec<PathBuf>,
-    /// A file or folder with one of these names refuses the whole send. Large and small letters are the same.
-    pub refused: Vec<String>,
-    /// A file or folder with one of these names is not sent, and told. Whoever asks for it by its own path is
-    /// refused.
-    pub left_out: Vec<String>,
-    /// Whether files and folders are sent whose name begins with a dot. If not, it is as if they were in `left_out`.
-    /// The folder that the session works in may have any name.
+    /// Whether files and folders are sent whose name begins with a dot. If not, they are left out and told, and whoever
+    /// asks for one by its own path is refused. The folder that the session works in may have any name.
     pub hidden: bool,
-    pub links: Links,
 }
 
 impl Default for Rules {
@@ -52,10 +36,7 @@ impl Default for Rules {
             entries: 10_000,
             own: Vec::new(),
             too_wide: homes(),
-            refused: Vec::new(),
-            left_out: Vec::new(),
             hidden: false,
-            links: Links::default(),
         }
     }
 }
@@ -70,7 +51,7 @@ pub struct Seen {
 pub struct Walked {
     /// In the order of their names.
     pub files: Vec<Seen>,
-    /// What was not sent although its folder was: links, names that are left out or that some agents cannot read, folders
+    /// What was not sent although its folder was: names that begin with a dot or that some agents cannot read, folders
     /// without a file.
     pub left_out: Vec<String>,
 }
@@ -124,7 +105,7 @@ pub struct Folder {
 }
 
 impl Folder {
-    pub fn open(path: &Path, mut rules: Rules) -> Result<Self, Refusal> {
+    pub fn open(path: &Path, rules: Rules) -> Result<Self, Refusal> {
         let failed = |error: io::Error| Refusal::from(fault(&error));
         let real = path.canonicalize().map_err(failed)?;
         let flags = OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC;
@@ -159,9 +140,6 @@ impl Folder {
         }
         if above.iter().any(|above| own.contains(above)) {
             return Err(Fault::Own.into());
-        }
-        for name in rules.refused.iter_mut().chain(&mut rules.left_out) {
-            *name = folded(name);
         }
         Ok(Self {
             root,
@@ -307,29 +285,14 @@ impl Folder {
 
     /// Whether the rules let this be sent, for something that was asked for: then nothing is left out in silence.
     fn allows(&self, name: &str) -> Result<(), Refusal> {
-        for (part, so_far) in parts(name) {
-            let fault = match self.rule(part) {
-                Rule::Sent => continue,
-                Rule::Hidden => Fault::Hidden,
-                Rule::Refused | Rule::LeftOut => Fault::NotSent,
-            };
-            return Err(Refusal::new(fault, so_far));
+        match parts(name).find(|(part, _)| self.hides(part)) {
+            Some((_, so_far)) => Err(Refusal::new(Fault::Hidden, so_far)),
+            None => Ok(()),
         }
-        Ok(())
     }
 
-    /// What the rules say of a name in a folder.
-    fn rule(&self, part: &str) -> Rule {
-        let part = folded(part);
-        if self.rules.refused.contains(&part) {
-            Rule::Refused
-        } else if self.rules.left_out.contains(&part) {
-            Rule::LeftOut
-        } else if part.starts_with('.') && !self.rules.hidden {
-            Rule::Hidden
-        } else {
-            Rule::Sent
-        }
+    fn hides(&self, part: &str) -> bool {
+        part.starts_with('.') && !self.rules.hidden
     }
 }
 
@@ -337,13 +300,6 @@ impl Folder {
 enum Thing {
     File(File, u64),
     Folder(File),
-}
-
-enum Rule {
-    Sent,
-    Refused,
-    LeftOut,
-    Hidden,
 }
 
 struct Walk<'a> {
@@ -395,18 +351,9 @@ impl Walk<'_> {
                 let whole = joined(&name, &part);
                 // All of them, before they are kept: a folder has no end that is known.
                 self.look(&whole)?;
-                let refused = |fault| Refusal::new(fault, &whole);
-                match self.folder.rule(&part) {
-                    Rule::Refused => return Err(refused(Fault::NotSent)),
-                    Rule::LeftOut | Rule::Hidden => {
-                        self.left_out.push(whole);
-                        continue;
-                    }
-                    Rule::Sent if is_hard_to_read(&joined(&part, "x")) => {
-                        self.left_out.push(whole);
-                        continue;
-                    }
-                    Rule::Sent => {}
+                if self.folder.hides(&part) || is_hard_to_read(&joined(&part, "x")) {
+                    self.left_out.push(whole);
+                    continue;
                 }
                 match self.folder.open_in(&folder, &part) {
                     Ok(Thing::Folder(_)) => {
@@ -416,10 +363,7 @@ impl Walk<'_> {
                     }
                     Ok(Thing::File(..)) if is_hard_to_read(&part) => self.left_out.push(whole),
                     Ok(Thing::File(_, bytes)) => self.file(&whole, bytes)?,
-                    Err(Fault::Link) if self.folder.rules.links == Links::LeaveOut => {
-                        self.left_out.push(whole);
-                    }
-                    Err(fault) => return Err(refused(fault)),
+                    Err(fault) => return Err(Refusal::new(fault, whole)),
                 }
             }
             open.extend(folders.into_iter().rev());

@@ -20,8 +20,6 @@ pub enum Fault {
     NoHome,
     #[error("it is in a folder of bark")]
     Own,
-    #[error("files with this name are not sent")]
-    NotSent,
     #[error("a name that begins with a dot is not sent: a copy under another name can be")]
     Hidden,
     #[error("it is a link")]

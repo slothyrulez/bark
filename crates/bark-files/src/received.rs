@@ -12,7 +12,7 @@ use rustix::fs::{AtFlags, Mode, OFlags, fchmod, fstatvfs, fsync, mkdirat, openat
 use rustix::io::Errno;
 
 use crate::folder::{above, parts};
-use crate::{Fault, FileName, Folder, Found, Limits, Links, Refusal, Rules, check};
+use crate::{Fault, FileName, Folder, Found, Limits, Refusal, Rules, check};
 
 /// How much is read and written at once, whatever size a file has.
 const PIECE: usize = 131_072;
@@ -477,9 +477,6 @@ fn looked_at(place: &Path, files: &[Found]) -> Option<Vec<bool>> {
         hidden: true,
         own: Vec::new(),
         too_wide: Vec::new(),
-        refused: Vec::new(),
-        left_out: Vec::new(),
-        links: Links::Refuse,
     };
     if place.is_symlink() {
         return None;

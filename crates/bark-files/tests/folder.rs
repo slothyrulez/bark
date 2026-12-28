@@ -6,9 +6,7 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
 
-use bark_files::{
-    Fault, FileNameError, Folder, FolderId, Limits, Links, Refusal, Rules, Seen, Walked,
-};
+use bark_files::{Fault, FileNameError, Folder, FolderId, Limits, Refusal, Rules, Seen, Walked};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tempfile::TempDir;
 
@@ -155,21 +153,6 @@ fn a_link_refuses_the_send_wherever_it_is() {
     ] {
         refuses(&root, Rules::default(), &[path], Fault::Link, at);
     }
-}
-
-#[test]
-fn links_can_be_left_out_and_are_told() {
-    let place = place(&["a/b"]);
-    symlink("b", place.path().join("a/link")).unwrap();
-    let rules = || Rules {
-        links: Links::LeaveOut,
-        ..Rules::default()
-    };
-    let walked = walk(place.path(), rules(), &["a"]).unwrap();
-    assert_eq!(names(&walked), ["a/b"]);
-    assert_eq!(walked.left_out, ["a/link"]);
-    // Whoever names it wants it.
-    refuses(place.path(), rules(), &["a/link"], Fault::Link, "a/link");
 }
 
 /// A pipe would hold up whoever opens it.
@@ -373,40 +356,6 @@ fn a_folder_without_a_file_is_told() {
 }
 
 #[test]
-fn names_can_be_refused_and_left_out() {
-    let place = place(&[
-        "a/.env",
-        "a/b",
-        "c/.git/config",
-        "c/.git/x/y",
-        "c/d",
-        "e/.gitignore",
-    ]);
-    let rules = || Rules {
-        refused: vec![".env".into()],
-        left_out: vec![".git".into()],
-        hidden: true,
-        ..Rules::default()
-    };
-    refuses(place.path(), rules(), &["a"], Fault::NotSent, "a/.env");
-    refuses(place.path(), rules(), &["a/.env"], Fault::NotSent, "a/.env");
-    refuses(
-        place.path(),
-        rules(),
-        &["f/g/.git/h"],
-        Fault::NotSent,
-        "f/g/.git",
-    );
-    let walked = walk(place.path(), rules(), &["c", "e"]).unwrap();
-    assert_eq!(names(&walked), ["c/d", "e/.gitignore"]);
-    assert_eq!(walked.left_out, ["c/.git"]);
-    // Whoever names it wants it.
-    for path in ["c/.git", "c/.git/config", "c/.git/x/y"] {
-        refuses(place.path(), rules(), &[path], Fault::NotSent, "c/.git");
-    }
-}
-
-#[test]
 fn what_is_hidden_is_left_out_at_any_depth_and_told() {
     let place = place(&["a", ".git/x", "b/.venv/lib/y", "b/.env", "b/c", "b/..g/h"]);
     symlink("a", place.path().join(".link")).unwrap();
@@ -441,26 +390,16 @@ fn what_is_hidden_is_left_out_at_any_depth_and_told() {
 /// Whoever reads later, for another machine, has only the name. It has to pass the same rules again.
 #[test]
 fn a_file_is_read_by_the_same_rules_as_it_was_found() {
-    let place = place(&["a", ".env", ".git/x", "b/key", "c/d"]);
-    let rules = Rules {
-        refused: vec!["key".into()],
-        left_out: vec!["c".into()],
-        ..Rules::default()
-    };
-    let folder = Folder::open(place.path(), rules).unwrap();
-    for (name, fault, at) in [
-        (".env", Fault::Hidden, ".env"),
-        (".git/x", Fault::Hidden, ".git"),
-        ("b/key", Fault::NotSent, "b/key"),
-        ("c/d", Fault::NotSent, "c"),
-    ] {
+    let place = place(&["a", ".env", ".git/x", "b/.c/d"]);
+    let folder = Folder::open(place.path(), Rules::default()).unwrap();
+    for (name, at) in [(".env", ".env"), (".git/x", ".git"), ("b/.c/d", "b/.c")] {
         let file = Seen {
             name: name.parse().unwrap(),
             bytes: name.len() as u64,
         };
         for refusal in [folder.read(&file).map(drop), folder.hash(&file).map(drop)] {
             let refusal = refusal.unwrap_err();
-            assert_eq!((refusal.fault(), refusal.at()), (fault, Some(at)));
+            assert_eq!((refusal.fault(), refusal.at()), (Fault::Hidden, Some(at)));
         }
     }
 }
@@ -514,17 +453,6 @@ fn a_folder_with_names_that_are_too_long_together_is_refused() {
         Fault::LongNames { most: 9 },
         "a/efg",
     );
-}
-
-/// A Mac opens `.env` for `.ENV`.
-#[test]
-fn a_name_is_refused_in_any_case() {
-    let place = place(&["a/.ENV"]);
-    let rules = Rules {
-        refused: vec![".env".into()],
-        ..Rules::default()
-    };
-    refuses(place.path(), rules, &["a"], Fault::NotSent, "a/.ENV");
 }
 
 #[test]
