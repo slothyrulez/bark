@@ -20,7 +20,7 @@ use crate::{
 /// How long the node may take to start, and to answer.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How long the node may take to hear that the session has the line. A late word is not a lost one.
-const HEARS: Duration = Duration::from_secs(60);
+pub(crate) const HEARS: Duration = Duration::from_secs(60);
 /// How often it looks whether waking is still on while the line is held back.
 const LOOK: Duration = Duration::from_millis(500);
 /// The word that the session has the line.

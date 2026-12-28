@@ -321,11 +321,11 @@ fn a_file_that_never_ends_or_is_too_long_holds_up_nothing() {
         spaces(&user.file(file), LONGEST + 1);
     }
     assert_eq!(user.state(), stands(TOO_LONG, TOO_LONG));
-    // One byte less is read, and is an empty file.
+    // One byte less is read, and is an empty file. Of the hooks, that says nothing: somebody may be saving them.
     for file in ["mcp_config.json", "hooks.json"] {
         spaces(&user.file(file), LONGEST);
     }
-    assert_eq!(user.state(), stands("missing", "missing"));
+    assert_eq!(user.state(), stands("missing", "not understood"));
     // A link to nothing is not a missing file: Antigravity would write through it.
     for file in ["mcp_config.json", "hooks.json"] {
         fs::remove_file(user.file(file)).unwrap();

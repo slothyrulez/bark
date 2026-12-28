@@ -48,7 +48,8 @@ if (args[2] === "tools") {
     if (got.tool === "rename") process.exit(1);
   }).on("close", () => {
     clearInterval(timer);
-    setTimeout(() => log({ end: true }), has("lingers") ? 100 : 0);
+    const ends = () => (has("stays") ? setTimeout(ends, 5) : log({ end: true }));
+    setTimeout(ends, has("lingers") ? 300 : 0);
   });
 }
 `;
@@ -68,7 +69,7 @@ export const until = async (what, ok) => {
 // OpenCode may be started from a session of another agent, which has it.
 process.env.BARK_WINDOW = "true";
 
-const TIMES = { LOOK: 15, GONE: 200, KEPT: 400, PAUSE: 300, LIST: 400, SAY: 60 };
+const TIMES = { LOOK: 15, GONE: 200, KEPT: 400, PAUSE: 300, LIST: 400, LEFT: 5_000, SAY: 60 };
 
 const KINDS = {
   wait: (it) => it.wait === true,
@@ -90,8 +91,12 @@ export class OpenCode {
   rulesCome = Promise.resolve();
   breaks = false;
   takes = Promise.resolve();
+  /** What a question for a session waits for, by its id. */
+  finds = () => {};
   streams = new Set();
   copies = [];
+  /** The ends of its windows. One that stays open would keep a test that failed from ending. */
+  windows = [];
 
   constructor(times = {}) {
     // The names of folders are compared, and on a Mac the one for temporary files is a link.
@@ -197,6 +202,7 @@ export class OpenCode {
       location: { directory: this.folder(folder) },
       session: {
         get: async ({ sessionID }) => {
+          await this.finds(sessionID);
           const its = this.sessions[sessionID];
           if (!its) throw new Error("Session not found");
           return structuredClone(its);
@@ -236,6 +242,8 @@ export class OpenCode {
   }
 
   async end() {
+    rmSync(`${this.log}.stays`, { force: true });
+    for (const close of this.windows) close();
     for (const copy of this.copies) await copy.stop();
     const starts = () => this.lines().filter((it) => it.start?.[2] === "session").map((it) => it.pid);
     await until("no process is left", () => starts().every((pid) => {

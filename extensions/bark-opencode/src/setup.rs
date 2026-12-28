@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use bark_client::setup::{
     AGAIN, Blocker, Lies, NOTHING, Texts, Unread, beside, can_write_beside, change, checked,
-    named_or_beside, put,
+    named_or_beside, put, shared_with_mail,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{
@@ -128,7 +128,7 @@ fn not_installed() -> (String, u8) {
 /// settings have besides them. Only sentences from here and the number of the version. It never fails, and waits for
 /// nothing but the one answer of `opencode`.
 pub fn state(bark: Option<&Path>) -> String {
-    let agent = agent();
+    let agent = version().unwrap_or_else(|(why, _)| why.into());
     // Every machine gets every extension, so this is the usual case. What an OpenCode left behind says nothing.
     if agent == NOT_FOUND {
         return format!("agent: {agent}\n");
@@ -209,34 +209,66 @@ pub fn state(bark: Option<&Path>) -> String {
     )
 }
 
-/// The version that `opencode --version` prints, or why there is none. Only a line that is a version as a whole counts,
-/// also behind the name of the program: a number somewhere in what it prints may be anything.
-fn agent() -> String {
+/// A line that `opencode --version` prints, without the name of the program.
+fn without_name(line: &str) -> &str {
+    line.strip_prefix("opencode v").unwrap_or(line)
+}
+
+/// The version that `opencode --version` prints, or why there is none, and then what it printed. Only a line that is a version
+/// as a whole counts, also behind the name of the program: a number somewhere in what it prints may be anything.
+fn version() -> Result<String, (&'static str, String)> {
     let Some(opencode) = found() else {
-        return NOT_FOUND.into();
+        return Err((NOT_FOUND, String::new()));
     };
     let mut opencode = Command::new(opencode);
     // From a folder that is no project.
     opencode.current_dir("/").arg("--version");
-    let said = match ask(&mut opencode, AGENT, MOST) {
+    let answer = match ask(&mut opencode, AGENT, MOST) {
         Ok(answer) => answer,
-        Err(Unanswered::Missing | Unanswered::Unstarted) => return "does not start".into(),
-        Err(Unanswered::Silent) => return "does not answer".into(),
+        Err(Unanswered::Missing | Unanswered::Unstarted) => {
+            return Err(("does not start", String::new()));
+        }
+        Err(Unanswered::Silent) => return Err(("does not answer", String::new())),
     };
-    let version = said
+    let version = answer
         .lines()
-        .map(|line| line.strip_prefix("opencode v").unwrap_or(line))
+        .map(without_name)
         .find(|line| is_version(line));
-    version.map_or_else(|| "says nothing".into(), str::to_owned)
+    let version = version.map(str::to_owned);
+    version.ok_or(("says nothing", answer.said))
 }
 
-/// One before 2.0 does not load such a plugin, and a server that works must not go for it.
-fn is_too_old() -> Option<Blocker> {
-    let version = agent();
-    let major: u32 = version.split('.').next()?.parse().ok()?;
-    (major < 2).then(|| Blocker {
-        what: format!("bark's plugin needs OpenCode 2.0 or newer, and this is {version}"),
-        then: format!("update OpenCode{AGAIN}"),
+/// One before 2.0 does not load such a plugin, and a server that works must not go for it. So this also stops at one of which
+/// it does not know the version.
+fn may_be_too_old() -> Option<Blocker> {
+    let needs = "bark's plugin needs OpenCode 2.0 or newer, and";
+    let too_old = |version: &str| {
+        let major = version.split('.').next().and_then(|it| it.parse().ok());
+        major.is_none_or(|major: u32| major < 2).then(|| Blocker {
+            what: format!("{needs} this is {}", shown::said(version, false)),
+            then: format!("update OpenCode{AGAIN}"),
+        })
+    };
+    let (why, printed) = match version() {
+        Ok(version) => return too_old(&version),
+        Err(why) => why,
+    };
+    // One from before a release may have more behind the numbers than a version for a report has.
+    let is_early = |line: &&str| {
+        let numbers = line.split(['-', '+']).next();
+        numbers.is_some_and(is_version) && !line.contains(char::is_whitespace)
+    };
+    let line = printed.lines().map(without_name);
+    if let Some(early) = line.map(str::trim).find(is_early) {
+        return too_old(early);
+    }
+    let why = match printed.lines().map(str::trim).find(|it| !it.is_empty()) {
+        Some(line) => format!("names no version: {}", shown::said(line, false)),
+        None => why.into(),
+    };
+    Some(Blocker {
+        what: format!("{needs} `opencode --version` {why}"),
+        then: format!("see to that, or update OpenCode{AGAIN}"),
     })
 }
 
@@ -683,7 +715,7 @@ impl Plan {
     /// asked before the first change, and when the plan is only shown.
     fn can_be_done(&self) -> Result<(), String> {
         let refuses = |blocker: &Blocker| blocker.refusal();
-        if let Some(blocker) = is_too_old() {
+        if let Some(blocker) = may_be_too_old() {
             return Err(blocker.refusal());
         }
         match &self.servers {
@@ -746,6 +778,11 @@ impl Plan {
                     shown::path(&cut.file),
                     starts.unwrap_or_default(),
                     shown::path(&cut.copy())
+                );
+            }
+            if let Some(waits) = still_waits(cuts, "have") {
+                plan += &format!(
+                    "\n{waits} once the plugin is in. So first tell OpenCode in that folder: \"Read your bark inbox.\"\n"
                 );
             }
         }
@@ -837,6 +874,7 @@ impl Plan {
             }
         }
         if let ServerStep::Go(cuts) = &self.servers {
+            let waits = still_waits(cuts, "had");
             for (cut, other) in cuts {
                 let file = shown::path(&cut.file);
                 // The same once more, if somebody writes there meanwhile.
@@ -860,6 +898,11 @@ impl Plan {
                     started.unwrap_or_default()
                 );
             }
+            if let Some(waits) = waits {
+                said += &format!(
+                    "{waits} any more: ask whoever sent it to send it again. `bark log` names them.\n"
+                );
+            }
         }
         let turned = match wake {
             true => switch.turn(true),
@@ -872,6 +915,20 @@ impl Plan {
         }
         Ok(said)
     }
+}
+
+/// What is to say of mail in a mailbox of a server that goes: each session has its own with the plugin.
+fn still_waits<T>(cuts: &[T], have: &str) -> Option<String> {
+    let names = match cuts.is_empty() {
+        true => Vec::new(),
+        false => shared_with_mail(OPENCODE.word),
+    };
+    (!names.is_empty()).then(|| {
+        format!(
+            "Mail still waits in {}, a mailbox that all sessions of OpenCode in one folder {have} together. No session sees it",
+            names.join(" and in ")
+        )
+    })
 }
 
 impl FileStep {

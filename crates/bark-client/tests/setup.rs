@@ -5,7 +5,7 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bark_client::setup::change;
+use bark_client::setup::{Before, can_put, change, put};
 use tempfile::TempDir;
 
 const MOST: u64 = 1000;
@@ -161,4 +161,60 @@ fn a_link_to_nothing_is_no_file_that_is_missing() {
     symlink("nowhere", &file).unwrap();
     let made = change::<()>(&file, MOST, |_| unreachable!());
     assert!(made.unwrap_err().contains("cannot be read"));
+}
+
+/// A run that was ended may have left a file with the number of this one, and somebody may have put a link there.
+#[test]
+fn what_lies_at_the_name_of_the_new_file_is_left_alone() {
+    let (folder, file) = settings("old");
+    let taken = format!("{}.bark-new.{}", file.display(), std::process::id());
+    let elsewhere = folder.path().join("elsewhere");
+    symlink(&elsewhere, &taken).unwrap();
+    fs::write(format!("{taken}.1"), "left").unwrap();
+    can_put(&file).unwrap();
+    put(&file, "new", 0o600).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+    assert_eq!(fs::read_to_string(format!("{taken}.1")).unwrap(), "left");
+    assert!(fs::symlink_metadata(&taken).unwrap().is_symlink());
+    assert!(!elsewhere.exists());
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn the_copy_from_before_is_there_only_when_the_change_is_done() {
+    let (folder, file) = settings("old");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    let copy = folder.path().join("settings.json.before-bark");
+    drop(Before::of(copy.clone(), &file, b"old").unwrap());
+    is(&folder, "old");
+
+    let before = Before::of(copy.clone(), &file, b"old").unwrap();
+    assert!(!copy.exists());
+    before.stays();
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "old");
+    let mode = fs::metadata(&copy).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+}
+
+/// Another one may have made its copy since, and that one is older. A link to nothing is no copy.
+#[test]
+fn the_copy_from_before_never_goes_over_a_file() {
+    let (folder, file) = settings("old");
+    let copy = folder.path().join("settings.json.before-bark");
+    let before = Before::of(copy.clone(), &file, b"old").unwrap();
+    fs::write(&copy, "older").unwrap();
+    before.stays();
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "older");
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+
+    fs::remove_file(&copy).unwrap();
+    let elsewhere = folder.path().join("elsewhere");
+    symlink(&elsewhere, &copy).unwrap();
+    let before = Before::of(copy.clone(), &file, b"old").unwrap();
+    before.stays();
+    assert!(!fs::symlink_metadata(&copy).unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "old");
+    assert!(!elsewhere.exists());
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
 }

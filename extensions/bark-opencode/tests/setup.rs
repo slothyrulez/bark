@@ -945,9 +945,73 @@ fn an_opencode_that_is_too_old_keeps_its_entry() {
             then run this again"
         ));
     }
-    // One that says something else is not known to be old.
+    // Of one before a release only the first number matters, whatever comes after it.
+    home.opencode("opencode v1.19.0-dev.20260328.1");
+    home.refuses(
+        "bark's plugin needs OpenCode 2.0 or newer, and this is 1.19.0-dev.20260328.1, so nothing changed: update OpenCode, \
+        and then run this again",
+    );
+    for version in [
+        "opencode v2.7.0-dev.20260328.1",
+        "2.7.0-beta.1",
+        "3.0.0+4f1c",
+    ] {
+        home.opencode(version);
+        home.shows();
+    }
+    // Nor is it known of one that says something else. What it says is shown as it is, but for what a terminal would do with it.
+    let unknown = |why: &str| {
+        home.refuses(&format!(
+            "bark's plugin needs OpenCode 2.0 or newer, and `opencode --version` {why}, so nothing changed: see to that, or \
+            update OpenCode, and then run this again"
+        ));
+    };
+    for (says, shown) in [
+        ("zebra 1", "'zebra 1'"),
+        ("v1.4.2", "v1.4.2"),
+        ("opencode 1.4.2", "'opencode 1.4.2'"),
+        ("\n\n  1.4.2-beta of today", "'1.4.2-beta of today'"),
+        ("a\u{1b}[31mb", "'a\\u{1b}[31mb'"),
+    ] {
+        home.opencode(says);
+        unknown(&format!("names no version: {shown}"));
+    }
+    home.opencode("");
+    unknown("says nothing");
+    write_program(&home.path("bin/opencode"), "#!/not/there\n");
+    unknown("does not start");
+}
+
+/// Where nothing is to do nobody asks for the version, and what bark has there goes with any.
+#[test]
+fn with_an_opencode_of_an_unknown_version_only_the_adding_stops() {
+    let home = Home::new();
+    home.works(&["--write"]);
     home.opencode("zebra 1");
-    home.shows();
+    home.ends(&[], 3, &home.already());
+    home.ends(&["--write"], 0, &home.already());
+    home.works(&["--write", "--no-wake"]);
+    home.works(&["--write", "--wake"]);
+    assert!(home.works(&["--remove"]).starts_with(GONE));
+}
+
+/// The copy of the file from before goes again when the change does not come to its end.
+#[test]
+fn a_change_of_the_settings_that_fails_leaves_no_copy() {
+    let home = Home::new();
+    home.put(&home.text("bin/bark"));
+    home.says_yes();
+    let bark = format!("\"{}\", \"mcp\"", home.text("bin/bark"));
+    home.write("opencode.json", &servers(&[("bark", &bark)]));
+    let before = home.all();
+    let mut command = home.program(Path::new("/bin/sh"));
+    let script = "trap '' XFSZ; ulimit -f 0; exec \"$0\" setup --write";
+    command
+        .args(["-c", script])
+        .arg(home.path("bin/bark-opencode"));
+    let why = failed(&run(&mut command));
+    assert!(why.contains("is still in"), "{why}");
+    assert_eq!(home.all(), before);
 }
 
 #[test]

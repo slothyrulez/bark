@@ -11,12 +11,12 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use bark_testkit::process::{LIMIT, ended, run};
+use bark_testkit::process::{LIMIT, ended, run, write_program};
 use bark_testkit::wait::poll_until;
 use place::{BARK, Place};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
-use server::{Other, as_another, nothing_wakes};
+use server::{Other, Server, as_another, nothing_wakes};
 use tempfile::TempDir;
 
 const A: &str = "ses_d485d6fe4ffey7pO9Dp5qkCtcq";
@@ -258,6 +258,70 @@ fn each_session_has_a_mailbox_of_its_own_and_gets_it_back() {
     assert!(inbox.contains("hello"), "{inbox}");
     // Of others that wrote it: the plugin gives that to the model as it is.
     assert!(inbox.contains("Other agents wrote these texts"), "{inbox}");
+}
+
+/// The server that somebody added by hand has one mailbox for all sessions in a folder. No session gets that one once the plugin is
+/// in, so setup says what waits there, before and after. It does not start a node for that.
+#[test]
+fn setup_says_which_mail_nobody_would_see_any_more() {
+    let user = User::new();
+    let root = user.config.path();
+    write_program(&root.join("opencode"), "#!/bin/sh\necho opencode v2.6.7\n");
+    let entry = json!({"type": "local", "command": [BARK, "mcp"]});
+    let settings = json!({"mcp": {"servers": {"bark": entry}}}).to_string();
+    fs::write(root.join("opencode.json"), settings).unwrap();
+    let setup = |args: &[&str]| {
+        let mut command = user.command("setup");
+        let ran = run(command.args(args).env("PATH", root));
+        assert!(ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    let is_said = |said: &str| said.contains("Mail still waits in");
+    assert!(!is_said(&setup(&[])));
+    assert_eq!(user.place.nodes(), []);
+
+    let mut api = Other::new(&user.place);
+    // One with a mailbox of its own, and one of another agent program. Their mail is not lost.
+    let mut own = user.window(A);
+    assert_eq!(own.name(), "web");
+    api.send("SECRET");
+    // Each below a process of its own, as an agent program is.
+    let by_hand = |client: &str| {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "\"$0\" mcp; exit $?", BARK])
+            .envs(user.place.environment());
+        as_another(
+            &mut command,
+            &user.place.folders.data.with_file_name("here"),
+        );
+        let mut server = Server::run(command);
+        server.initialize_as(json!({"name": client, "version": "1"}), "2025-11-25");
+        server
+    };
+    fs::create_dir_all(user.place.folders.data.with_file_name("here")).unwrap();
+    let mut pi = by_hand("pi");
+    assert_eq!(pi.name(), "here");
+    api.0.works("send", json!({"to": "here", "text": "SECRET"}));
+    let mut shared = by_hand("opencode");
+    assert_eq!(shared.name(), "here-2");
+    assert!(!is_said(&setup(&[])));
+    api.0
+        .works("send", json!({"to": "here-2", "text": "SECRET"}));
+    // Also when it has ended: then it waits there all the same.
+    for _ in 0..2 {
+        let plan = setup(&[]);
+        let says = "\nMail still waits in here-2, a mailbox that all sessions of OpenCode in one folder have together. No session \
+            sees it once the plugin is in. So first tell OpenCode in that folder: \"Read your bark inbox.\"\n";
+        assert!(plan.contains(says), "{plan}");
+        drop(shared.input.take());
+        ended(&mut shared.child);
+    }
+    let said = setup(&["--write"]);
+    let says = "Mail still waits in here-2, a mailbox that all sessions of OpenCode in one folder had together. No session sees it \
+        any more: ask whoever sent it to send it again. `bark log` names them.\n";
+    assert!(said.contains(says), "{said}");
+    assert!(!is_said(&setup(&["--write"])));
 }
 
 /// It has it before it calls anything, so others can write to it.
@@ -602,6 +666,35 @@ fn it_ends_with_the_plugin_also_while_the_node_hangs() {
     kill_process(node, Signal::CONT).unwrap();
     assert_eq!(code, Some(0));
     assert!(took < Duration::from_secs(8), "{took:?}");
+}
+
+/// As when OpenCode loads the plugin again in a call: the plugin starts the session again once this process has ended, which does
+/// not wait for ever. The node hears of both only later, and what others have sent to the session is still there.
+#[test]
+fn a_session_that_ended_while_the_node_hung_has_its_mailbox_back() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    api.send("SECRET");
+    let node = user.place.the_node();
+    kill_process(node, Signal::STOP).unwrap();
+    session.write(&json!({"call": 100, "tool": "inbox", "input": {}}));
+    std::thread::sleep(Duration::from_millis(300));
+    drop(session.input.take());
+    ended(&mut session.child);
+    let mut again = user.window(A);
+    again.write(&json!({"call": 1, "tool": "who", "input": {}}));
+    std::thread::sleep(Duration::from_millis(300));
+    kill_process(node, Signal::CONT).unwrap();
+    let who = again.line();
+    assert!(
+        who["text"].as_str().unwrap().starts_with("You are web."),
+        "{who}"
+    );
+    again.calls = 1;
+    let (inbox, _) = again.call("inbox", &json!({}));
+    assert!(inbox.contains("SECRET"), "{inbox}");
 }
 
 #[test]

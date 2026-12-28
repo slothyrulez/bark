@@ -194,6 +194,9 @@ bark wakes an idle Codex session when mail comes for it. Each time is a turn on 
   Once bark was in, the line stays away, also after a plan or a `--write` that failed: an older bark may still be there. It
   comes back in two cases: `bark setup --remove` found neither bark nor the agent program, and you install that program again,
   or you took bark out and a later `--write` failed. Nothing else reads the file, and without it only that line is missing
+- **A setup that is killed while it writes** may leave a file next to the one that it changes, with a number at its end:
+  `settings.json.bark-new.4711`, which you can delete, or `settings.json.before-bark.4711`. That second one is the copy from before
+  bark: keep it if there is none without a number
 
 Claude Code keeps the server, so setup needs `claude` on the `PATH` where the server has to change, and only there. If you
 reach Claude Code in a way that setup does not see, and the server is there, `bark setup --write` still renews the hooks. It
@@ -663,7 +666,9 @@ bark will then wake an idle session of OpenCode when mail comes for it. Each tim
 starts a second bark for each folder. OpenCode has no command that takes a server out, so bark does that itself, in `opencode.json` and
 `opencode.jsonc`: it cuts out that one entry, leaves every other sign as it is, and keeps the file from before beside it, as
 `opencode.json.before-bark`. A copy that is there already stays, and the new one gets a number. The plan names the file and the copy.
-`--write` writes the plugin first, so there is no moment without bark. `--remove` does not bring the entry back.
+`--write` writes the plugin first, so there is no moment without bark. `--remove` does not bring the entry back. All sessions in a folder
+had one mailbox with that server, and none of them gets it with the plugin. If mail still waits in one, the plan names it, so that you can
+have it read first. It asks the node for that, if one runs.
 
 It does so with an entry of any bark: its program has the name `bark`, whichever path it has, and `mcp` is its only argument. If that
 is another bark than the one for the plugin, the plan says so. In these cases it changes nothing, says why and ends with 1:
@@ -679,7 +684,8 @@ is another bark than the one for the plugin, the plan says so. In these cases it
 - There is a `server.js` or `tui.js` that bark did not write. bark knows its own by the whole text, so one that you have changed is
   yours, and `--remove` leaves it alone too. Files of bark for a bark in another place are replaced, and setup says so
 - One of the two is a link, and what it leads to would have to change. `--remove` takes the link away and leaves the other file
-- OpenCode is older than 2.0. It does not load such a plugin, and there the server is what works
+- OpenCode is older than 2.0. It does not load such a plugin, and there the server is what works. Also when `opencode --version` names no
+  version: then setup shows the first line that it printed, or says that it does not answer or does not start
 
 If you turned bark off in OpenCode, it stays off: setup says so and ends with 3. That is a server `bark` with `disabled`, or with `enabled`
 in the form from before 2.0. Or it is `plugins` in the settings, when the last entry there that fits is `-bark`, also as `-*`. In `cli.json`

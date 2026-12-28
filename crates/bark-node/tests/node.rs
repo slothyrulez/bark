@@ -4533,13 +4533,10 @@ async fn one_that_gave_up_says_so_until_another_one_waits() {
     let node = start(&folders(&root));
     let (mut api, _) = node.session("/src/api").await;
     let itself = std::process::id().cast_signed();
-    let said = in_time(gives_up(node.client().await, itself))
-        .await
-        .unwrap();
-    assert!(
-        matches!(said, Reply::Failed(_)),
-        "not its session: {said:?}"
-    );
+    // This one runs, but has not started who says so.
+    let said = in_time(gives_up(node.client().await, itself)).await;
+    let why = "the session that it names did not start it";
+    assert_eq!(said.unwrap(), Reply::Failed(why.into()));
     let _web = node.session("/src/web").await;
     send(&mut api, "web", "1", None).await;
     let gave_up = gives_up(node.client().await, session());

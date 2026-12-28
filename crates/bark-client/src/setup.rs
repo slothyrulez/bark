@@ -6,10 +6,12 @@ use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rustix::fs::{Access, access};
+use tokio::time::timeout;
 
-use crate::{NotRead, read_file, shown};
+use crate::{Client, Folders, Load, NotRead, Reply, Request, read_file, shown};
 
 /// What an error ends with when it came before the first change.
 pub const NOTHING: &str = ", so nothing changed";
@@ -196,6 +198,32 @@ pub fn named_or_beside(bark: Option<&Path>) -> Result<String, String> {
     bark.map_or_else(beside, checked)
 }
 
+/// How long the node may take to say what waits.
+const ASKS: Duration = Duration::from_secs(2);
+
+/// The mailboxes of this agent program in which mail waits, and whose session named no conversation. With an extension each session
+/// names one, and none of them gets such a mailbox: so nobody sees that mail. None if no node runs or it does not say.
+#[tokio::main(flavor = "current_thread")]
+pub async fn shared_with_mail(agent: &str) -> Vec<String> {
+    let asks = async {
+        let folders = Folders::locate(|name| std::env::var_os(name)).ok()?;
+        let mut client = Client::connect(&folders).await.ok()?;
+        match client.ask(&Request::Status).await.ok()? {
+            Reply::Status(status) => Some(status.mailboxes),
+            _ => None,
+        }
+    };
+    let all = timeout(ASKS, asks).await.ok().flatten();
+    let is_shared = |its: &Load| {
+        let is_its = its.agent.as_ref().is_some_and(|its| its.as_str() == agent);
+        is_its && its.conversation.is_none() && its.waiting > 0
+    };
+    let all = all.into_iter().flatten().map(|(load, _)| load);
+    all.filter(is_shared)
+        .map(|its| its.name.to_string())
+        .collect()
+}
+
 /// Whether this is a file that this user can run.
 fn runs(program: &Path) -> bool {
     program.is_file() && access(program, Access::EXEC_OK).is_ok()
@@ -299,38 +327,132 @@ fn put_while(
     mode: u32,
     may: impl FnOnce() -> bool,
 ) -> Result<bool, String> {
-    let cannot =
-        |path: &Path, error: io::Error| format!("cannot write {}: {error}", shown::path(path));
-    if let Some(folder) = file.parent() {
-        fs::create_dir_all(folder).map_err(|error| cannot(folder, error))?;
-    }
-    let mut new = file.as_os_str().to_owned();
-    new.push(format!(".new.{}", std::process::id()));
-    let new = PathBuf::from(new);
-    // One of an earlier run that had this number and did not get to its end.
-    let _ = fs::remove_file(&new);
-    let write = || {
-        let mut options = File::options();
-        let mut written = options
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&new)?;
-        if mode != 0o600 {
-            written.set_permissions(fs::Permissions::from_mode(mode))?;
-        }
-        written.write_all(text.as_bytes())?;
-        written.sync_all()
-    };
-    let put = write().map_err(|error| cannot(&new, error));
-    let put = put.and_then(|()| match may() {
+    let new = filled(&new_name(file), text.as_bytes(), mode)?;
+    let put = match may() {
         true => fs::rename(&new, file)
             .map(|()| true)
-            .map_err(|error| cannot(file, error)),
+            .map_err(|error| cannot(file, &error)),
         false => Ok(false),
-    });
+    };
     if put != Ok(true) {
         let _ = fs::remove_file(&new);
     }
     put
+}
+
+/// Whether `put` and `change` can write this file, by trying. It leaves nothing but a folder that was missing.
+pub fn can_put(file: &Path) -> Result<(), String> {
+    tries(&new_name(file))
+}
+
+/// The file from before bark, beside the one that bark changes. All of it is on the disk before the change, under a name
+/// that only this run has, and it goes again when nothing comes of the change. Of two setups at once only the one that
+/// changed the file gives its copy the name, so the other one takes none away.
+pub struct Before {
+    copy: PathBuf,
+    new: Option<PathBuf>,
+}
+
+impl Before {
+    /// `was` is what `file` held. The copy gets its mode.
+    pub fn of(copy: PathBuf, file: &Path, was: &[u8]) -> Result<Self, String> {
+        let mode = fs::metadata(file).map_err(|error| cannot(&copy, &error))?;
+        let new = filled(&copy, was, mode.permissions().mode() & 0o777)?;
+        let new = Some(new);
+        Ok(Self { copy, new })
+    }
+
+    /// Whether it can be written, by trying.
+    pub fn can_be(copy: &Path) -> Result<(), String> {
+        tries(copy)
+    }
+
+    /// The change is done. The copy gets its name now, but never in the place of a file that has it by then: that one is
+    /// older.
+    pub fn stays(mut self) {
+        let Some(new) = self.new.take() else {
+            return;
+        };
+        // A second name for the same file never goes over anything. Some file systems have none, and a link to nothing may
+        // be in the way.
+        if fs::hard_link(&new, &self.copy).is_ok() || self.copy.exists() {
+            let _ = fs::remove_file(new);
+        } else {
+            // If that fails too, all of it still lies there, under a name that begins with the right one.
+            let _ = fs::rename(new, &self.copy);
+        }
+    }
+}
+
+impl Drop for Before {
+    fn drop(&mut self) {
+        if let Some(new) = &self.new {
+            let _ = fs::remove_file(new);
+        }
+    }
+}
+
+fn cannot(path: &Path, error: &io::Error) -> String {
+    format!("cannot write {}: {error}", shown::path(path))
+}
+
+fn new_name(file: &Path) -> PathBuf {
+    let mut new = file.as_os_str().to_owned();
+    new.push(".bark-new");
+    new.into()
+}
+
+fn tries(name: &Path) -> Result<(), String> {
+    let (new, _) = fresh(name)?;
+    let _ = fs::remove_file(new);
+    Ok(())
+}
+
+/// How many names `fresh` tries for one file.
+const NAMES: usize = 8;
+
+/// A new file, for this user alone, under a name that only this run has: this one, a dot and the number of this process.
+/// Never a file that is there already. So nothing is written through a link that somebody put there, and two that run at
+/// once do not write each other's files.
+///
+/// A run that was ended while it wrote leaves its file, and a later one may have the same number: in a container it is
+/// always the same small one. So where the name is taken, the next one is tried, with a number after it.
+fn fresh(name: &Path) -> Result<(PathBuf, File), String> {
+    if let Some(folder) = name.parent() {
+        fs::create_dir_all(folder).map_err(|error| cannot(folder, &error))?;
+    }
+    let mut again = 0;
+    loop {
+        let mut own = name.as_os_str().to_owned();
+        own.push(format!(".{}", std::process::id()));
+        if again > 0 {
+            own.push(format!(".{again}"));
+        }
+        let new = PathBuf::from(own);
+        let mut options = File::options();
+        match options.write(true).create_new(true).mode(0o600).open(&new) {
+            Ok(made) => return Ok((new, made)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && again + 1 < NAMES => {
+                again += 1;
+            }
+            Err(error) => return Err(cannot(&new, &error)),
+        }
+    }
+}
+
+/// Such a file with all of this in it, on the disk. It gets its mode only then: one that is left in part stays this user's
+/// alone. One that cannot be filled is taken away.
+fn filled(name: &Path, text: &[u8], mode: u32) -> Result<PathBuf, String> {
+    let (new, mut made) = fresh(name)?;
+    let written = made
+        .write_all(text)
+        .and_then(|()| made.set_permissions(fs::Permissions::from_mode(mode)))
+        .and_then(|()| made.sync_all());
+    match written {
+        Ok(()) => Ok(new),
+        Err(error) => {
+            let _ = fs::remove_file(&new);
+            Err(cannot(&new, &error))
+        }
+    }
 }

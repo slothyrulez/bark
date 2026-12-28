@@ -10,7 +10,8 @@ wait.
 
 - **`bark setup` puts bark into OpenCode,** as a plugin of two files. Each session has a mailbox of its own now, and gets it back when you
   go on with it. Before, all sessions in one folder shared one. Setup takes out the server that these pages told you to add, and keeps
-  the file from before.
+  the file from before. **If you added that server, have OpenCode read its bark inbox in each folder before you run setup:** nobody sees
+  any more what still waits in the shared mailbox
 - **bark wakes an idle session of OpenCode** that a window shows, when mail comes for it. Each time is a turn on your account.
   `bark-opencode setup --write --no-wake` turns that off, also before you add bark.
 - **`bark setup` puts bark into Hermes,** as a plugin of two files. Each session has a mailbox of its own now, and gets it back when you go
@@ -22,6 +23,11 @@ wait.
 - **bark says that nothing wakes a window of pi when it has given up on that**, as it does after three turns in a row of which it
   did not hear that pi has the line: in `who`, `send` and `bark status`. New mail does not wake the window then either, until you
   send a prompt there
+- **`bark setup` looks once more before it puts the new settings of Claude Code or the new hooks of Antigravity in place.** What you or
+  the agent program saved while it wrote is kept. Before, it was lost. Only what is saved in the very last moment, while bark reads
+  the file that once more, can still be lost
+- **An empty `hooks.json` of Antigravity stops `bark setup`.** Before, bark took it for a file without hooks, though you may just be
+  saving yours
 
 ## 0.3.0 — 2026-12-28
 

@@ -33,9 +33,9 @@ bark also stops waking a window of pi after three turns in a row for which it go
 a turn, and it says so here. New mail does not wake the window then either. A prompt that you send there begins anew, and so does
 `/new` or `/reload`. The log of the node, which `bark status` names, may say what is wrong.
 
-**In OpenCode**, bark's plugin there wakes the session that a window shows. bark says this at once of a session that no window shows, and of all
-of them when you turned waking off with `bark-opencode setup --write --no-wake`. The mark goes away when a window shows the session, or
-when waking is on again and the next turn has ended.
+**In OpenCode**, bark's plugin there wakes the session that a window shows. bark says this at once of a session that no window shows. When you
+turned waking off with `bark-opencode setup --write --no-wake`, it says so of each session as soon as that has called a tool of bark for the
+first time. The mark goes away when a window shows the session, or when waking is on again and the next turn has ended.
 
 And it says so when it has given up: three times in a row it gave the session a line, and does not know whether that has it. Each time
 would cost a turn. The next turn that you start begins it anew, but not one in the minute after the third line: then it is the turn after

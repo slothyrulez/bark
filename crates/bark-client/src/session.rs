@@ -18,8 +18,8 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep_until, timeout};
 
-use crate::waiter::{TAKEN, words};
-use crate::{Tries, Try, WAKE_OFF};
+use crate::waiter::{self, TAKEN, words};
+use crate::{NOT_YET, Tries, Try, WAKE_OFF};
 
 /// Of the lines. It is the first word of both sides, and who reads another one does nothing.
 const VERSION: u32 = 1;
@@ -37,6 +37,8 @@ const WINDOW: &str = "BARK_WINDOW";
 const ENDS: Duration = Duration::from_secs(12);
 /// How long the node may take to hear that the session has a line, with what the waiter gives it for that.
 const HEARS: Duration = Duration::from_secs(75);
+// Ended sooner, one whose word comes late would count as one whose word was lost.
+const _: () = assert!(HEARS.as_secs() >= waiter::HEARS.as_secs() + 10);
 /// The same when all of this ends.
 const LAST_WORD: Duration = Duration::from_secs(3);
 /// Before what waits is started again that ended without a word: at first, and at the most.
@@ -76,8 +78,19 @@ pub async fn tools(bark: &Path) -> Result<String, Box<dyn Error>> {
 }
 
 /// `client` is what bark's server hears as the name of the agent program.
+pub fn session(bark: &Path, client: &str) -> Result<(), Box<dyn Error>> {
+    session_with(bark, client, &std::env::current_exe()?, NOT_YET)
+}
+
+/// The same with this program in the place of `bark-<agent>`, which is started to wait for mail, and with this time between two
+/// lines about the same mail. For a test, which has no minute.
 #[tokio::main(flavor = "current_thread")]
-pub async fn session(bark: &Path, client: &str) -> Result<(), Box<dyn Error>> {
+pub async fn session_with(
+    bark: &Path,
+    client: &str,
+    waits: &Path,
+    minute: Duration,
+) -> Result<(), Box<dyn Error>> {
     let mut plugin = words();
     say(&json!({"version": VERSION}))?;
     let Some(first) = plugin.recv().await else {
@@ -91,7 +104,7 @@ pub async fn session(bark: &Path, client: &str) -> Result<(), Box<dyn Error>> {
     let mut command = Command::new(bark);
     command.env(WAKES, if wakes { "true" } else { "false" });
     let mut server = Server::start(command, client).await?;
-    let mut waker = Waker::new(bark)?;
+    let mut waker = Waker::new(bark, waits, minute);
     if wakes {
         waker.says_that_it_runs();
     }
@@ -313,6 +326,8 @@ struct Waker {
     tells: Option<JoinHandle<bool>>,
     /// For the same mail, over all that wait one after the other, and over each node.
     tries: Tries,
+    /// Between two of them.
+    minute: Duration,
     /// They were enough. Nothing counts as told by that, as there may be new mail among it. But nothing wakes the session until it
     /// has had a turn that is not bark's, and the node knows so.
     gave_up: bool,
@@ -339,20 +354,21 @@ enum Woken {
 }
 
 impl Waker {
-    fn new(bark: &Path) -> io::Result<Self> {
-        Ok(Self {
-            program: std::env::current_exe()?,
+    fn new(bark: &Path, program: &Path, minute: Duration) -> Self {
+        Self {
+            program: program.into(),
             bark: bark.into(),
             is_wanted: false,
             waits: None,
             ending: JoinSet::new(),
             tells: None,
             tries: Tries::default(),
+            minute,
             gave_up: false,
             mails: 0,
             starts: Instant::now(),
             pause: AGAIN,
-        })
+        }
     }
 
     fn start(&self) -> io::Result<Waiting> {
@@ -502,7 +518,7 @@ impl Waker {
                 self.tries.mail();
                 waiting.held = Some(line);
             }
-            match self.tries.next(Instant::now()) {
+            match self.tries.next_after(Instant::now(), self.minute) {
                 Try::At(then) => {
                     // It may end meanwhile, when its user turns waking off.
                     tokio::select! {
