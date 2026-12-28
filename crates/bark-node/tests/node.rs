@@ -5129,13 +5129,54 @@ async fn a_conversation_that_a_hook_names_at_a_prompt_is_reminded_there() {
     resume(&mut web, "/src/web", "1").await;
     send(&mut api, "web", "1", None).await;
     assert_eq!(inbox(&mut web).await.len(), 1);
-    for (conversation, listed) in [("1", 1), ("1", 0), ("2", 1), ("2", 0), ("1", 1), ("1", 0)] {
-        let is_in = Request::InConversation {
-            session: session(),
-            conversation: conversation.into(),
-        };
-        assert_eq!(node.client().await.ask(&is_in).await.unwrap(), Reply::Noted);
-        let expected = listed_before(listed);
-        assert_eq!(at_prompt(&node).await, expected, "{conversation}");
+    for (conversation, listed) in [("1", 1), ("1", 0), ("2", 1), ("2", 0), ("1", 0), ("2", 0)] {
+        let said = at_prompt_in(&node, conversation).await;
+        assert_eq!(said, listed_before(listed), "{conversation}");
+    }
+}
+
+/// As Antigravity's hook asks at a prompt.
+async fn at_prompt_in(node: &Running, conversation: &str) -> Reply {
+    let is_in = Request::InConversation {
+        session: session(),
+        conversation: conversation.into(),
+    };
+    assert_eq!(node.client().await.ask(&is_in).await.unwrap(), Reply::Noted);
+    at_prompt(node).await
+}
+
+/// A window goes back and forth between them. Said at every prompt, it would teach both agents to skip what bark says.
+#[tokio::test]
+async fn two_conversations_that_take_turns_are_reminded_every_ten_minutes_each() {
+    let root = tempfile::tempdir().unwrap();
+    let (node, later) = start_later(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let mut web = node.client().await;
+    resume(&mut web, "/src/web", "1").await;
+    send(&mut api, "web", "1", None).await;
+    assert_eq!(inbox(&mut web).await.len(), 1);
+    let says = async |minutes: u64, expected: [usize; 2]| {
+        later.store(minutes * 60, Ordering::Relaxed);
+        for (conversation, listed) in ["1", "2"].into_iter().zip(expected) {
+            let said = at_prompt_in(&node, conversation).await;
+            assert_eq!(said, listed_before(listed), "{conversation}, {minutes}");
+        }
+    };
+    says(0, [1, 1]).await;
+    says(9, [0, 0]).await;
+    says(10, [1, 1]).await;
+    // Whichever listed it, neither may have seen that.
+    assert_eq!(inbox(&mut web).await.len(), 1);
+    says(15, [1, 1]).await;
+    says(16, [0, 0]).await;
+    // What is new is said to both, and what was listed goes along.
+    send(&mut api, "web", "2", None).await;
+    for conversation in ["1", "2", "1", "2"] {
+        let both = Reply::Unread(Unread {
+            from: vec![("api".into(), 1)],
+            listed: 1,
+            ..Unread::default()
+        });
+        assert_eq!(at_prompt_in(&node, conversation).await, both);
     }
 }
