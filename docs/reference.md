@@ -927,7 +927,7 @@ Says which Hermes is installed, how bark's two files stand in it, and whether wa
 
 ```
 $ bark-hermes state
-agent: 1.0.8
+agent: 1.1.2
 File of the plugin: starts this bark
 File about the plugin: is there
 Settings: not looked at

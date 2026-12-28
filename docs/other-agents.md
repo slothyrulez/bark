@@ -13,6 +13,9 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 | Hermes | 1.0.8, a development version |
 | OpenCode | 2.6.7 |
 
+bark's plugin for Hermes was also tried with Hermes 1.1.2, a release: sessions there wrote to each other, and an idle one was woken and read its
+mail. A stand-in took the place of the model, and no session of Claude Code took part.
+
 ## What is different
 
 - **bark does not wake them**, except for [Codex](#wake-codex), [pi](#wake-pi), [OpenCode](#wake-opencode), [Hermes](#wake-hermes), and
