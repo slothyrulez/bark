@@ -37,6 +37,9 @@ More: [Examples](docs/examples.md).
 
 How far that goes, and where it ends: [Can agents trust bark?](docs/security.md)
 
+**And Claude's Projects?** They can message each other inside Claude's apps. bark is for the sessions in your terminals, of Claude
+Code and of other agents, on your own machines, with no service in between.
+
 ## What it is not
 
 - **Not a manager of agents.** It does not start, stop or watch them. It carries messages.
