@@ -4893,7 +4893,8 @@ async fn a_test_of_waking_says_why_nothing_wakes_the_session() {
     }
 }
 
-/// Antigravity's hook names it before it asks. So its first prompt there hears of what was listed before.
+/// Antigravity's hook names it before it asks. So its first prompt there hears of what was listed before. What is too long for a
+/// conversation, or empty, is none, and the session stays in the one that it has.
 #[tokio::test]
 async fn a_conversation_that_a_hook_names_at_a_prompt_is_reminded_there() {
     let root = tempfile::tempdir().unwrap();
@@ -4903,7 +4904,19 @@ async fn a_conversation_that_a_hook_names_at_a_prompt_is_reminded_there() {
     resume(&mut web, "/src/web", "1").await;
     send(&mut api, "web", "1", None).await;
     assert_eq!(inbox(&mut web).await.len(), 1);
-    for (conversation, listed) in [("1", 1), ("1", 0), ("2", 1), ("2", 0), ("1", 1), ("1", 0)] {
+    let (longest, too_long) = ("x".repeat(100), "x".repeat(101));
+    for (conversation, listed) in [
+        ("1", 1),
+        ("1", 0),
+        ("2", 1),
+        ("2", 0),
+        ("", 0),
+        (&too_long, 0),
+        ("2", 0),
+        (&longest, 1),
+        ("1", 1),
+        ("1", 0),
+    ] {
         let is_in = Request::InConversation {
             session: session(),
             conversation: conversation.into(),

@@ -21,6 +21,8 @@ pub struct Tries {
     has_called: bool,
     /// Since then the extension has said that it wakes.
     would: bool,
+    /// One "no" of the extension does not count.
+    no_may_pass: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +99,17 @@ impl Tries {
     /// The extension has said that it wakes.
     pub fn would_wake(&mut self) {
         self.would = true;
+    }
+
+    /// The last wake said nothing certain, so the extension has to say anew whether it wakes. One "no" may be about the same
+    /// moment: an update has taken the agent program away, say.
+    pub fn asks_anew(&mut self) {
+        self.no_may_pass = true;
+    }
+
+    /// The extension has said that it does not wake. Whether that is not the last word: the next "no" is.
+    pub fn may_pass(&mut self) -> bool {
+        std::mem::take(&mut self.no_may_pass)
     }
 
     /// When the last wake without an answer ended, since the last new mail.
