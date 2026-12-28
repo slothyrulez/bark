@@ -11,7 +11,7 @@ use bark_node::{Client, FolderId, FromFolder, MessageId, Reply, Request, Session
 use bark_testkit::wait::poll_until;
 use place::{Place, ask};
 use serde_json::{Value, json};
-use server::{Server, only_runs};
+use server::{Server, sees};
 use tokio::time::{sleep, timeout};
 
 /// Two sessions in folders that are there.
@@ -227,6 +227,13 @@ fn no_tool_says_a_tag_that_comes_from_a_name_or_a_text() {
 #[test]
 fn a_send_that_is_stopped_while_it_copies_sends_nothing() {
     let mut two = Two::new("");
+    // As with `claude -p`: nothing but its calls brings such a session back to its mailbox.
+    let script = Server::start_as("sdk-cli", &two.place, two.work.to_str().unwrap());
+    std::mem::replace(&mut two.api, script).end();
+    let is_gone = |web: &mut Server| sees(web, "Not connected now, messages wait for them: api.");
+    poll_until("the first one is gone", || is_gone(&mut two.web));
+    two.api.initialize("2025-11-25");
+    assert_eq!(two.api.name(), "api");
     let large = fs::File::create(two.work.join("large")).unwrap();
     large.set_len(300_000_000).unwrap();
     let data = &two.place.folders.data;
@@ -244,8 +251,8 @@ fn a_send_that_is_stopped_while_it_copies_sends_nothing() {
     poll_until("nothing stays", || !has_a_file(&half));
     assert!(!has_a_file(&files));
     assert_eq!(two.web.inbox(), Value::Null);
-    // It is back without another call, so that others see it and can wake it.
-    only_runs(&mut two.web, "api");
+    // It is back without another call, so that nobody else gets its mailbox.
+    poll_until("it is back", || !is_gone(&mut two.web));
     assert_eq!(two.api.inbox()["messages"][0]["text"], "stop that");
     assert_eq!(two.api.name(), "api");
 
