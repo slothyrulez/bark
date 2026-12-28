@@ -2900,27 +2900,17 @@ async fn a_session_that_is_back_goes_to_its_first_conversation_when_its_hook_nam
     assert_eq!(others(&mut web).await, ["web"]);
 }
 
-/// A server that enters, says its name and ends, while its connection stays open for as long as the node runs.
+/// It asks the node this, prints the answer and ends, while its connection stays open for as long as the node runs.
 #[test]
-#[ignore = "a program for the test below"]
+#[ignore = "a program for the tests below"]
 #[expect(
     clippy::zombie_processes,
     reason = "the other process has to outlive this one"
 )]
-fn server_that_ends_before_its_connection() {
-    let socket = std::env::var_os(SOCKET).expect("only the test below starts this");
-    let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
-    let enter = Request::Enter {
-        folder: "/src/web".into(),
-        before: None,
-        conversation: Some("1".into()),
-        window: None,
-        agent: None,
-        shares_parent: false,
-    };
-    let mut line = serde_json::to_vec(&enter).unwrap();
-    line.push(b'\n');
-    stream.write_all(&line).unwrap();
+fn program_that_ends_before_its_connection() {
+    let of_test = |name| std::env::var(name).expect("only the tests below start this");
+    let mut stream = std::os::unix::net::UnixStream::connect(of_test(SOCKET)).unwrap();
+    writeln!(stream, "{}", of_test(REQUEST)).unwrap();
     let mut answer = String::new();
     let mut lines = BufReader::new(stream.try_clone().unwrap());
     lines.read_line(&mut answer).unwrap();
@@ -2932,6 +2922,42 @@ fn server_that_ends_before_its_connection() {
 }
 
 const SOCKET: &str = "BARK_TEST_SOCKET";
+const REQUEST: &str = "BARK_TEST_REQUEST";
+
+/// What the node answers a program that this process starts. The program has ended then, but its connection has not.
+fn answers_one_that_ends(node: &Running, request: &Request) -> Reply {
+    let mut program = Command::new(std::env::current_exe().unwrap());
+    let name = "program_that_ends_before_its_connection";
+    program
+        .args(["--exact", name, "--ignored", "--nocapture"])
+        .env(SOCKET, node.folders.socket())
+        .env(REQUEST, serde_json::to_string(request).unwrap());
+    let output = String::from_utf8(program.output().unwrap().stdout).unwrap();
+    let answer = output.lines().find_map(|line| line.strip_prefix("answer "));
+    serde_json::from_str(answer.unwrap_or_else(|| panic!("{output}"))).unwrap()
+}
+
+/// The window of a server that has ended.
+#[derive(Clone, Copy, PartialEq)]
+enum Window {
+    Closed,
+    /// It is the process of the test, and runs on.
+    This,
+}
+
+/// A server with this conversation was in this mailbox and has ended.
+fn server_has_ended(node: &Running, window: Window, conversation: &str, mailbox: &str) {
+    let enter = Request::Enter {
+        folder: "/src/web".into(),
+        before: None,
+        conversation: Some(conversation.into()),
+        window: None,
+        agent: None,
+        shares_parent: window == Window::Closed,
+    };
+    let entered = Reply::Entered(mailbox.parse().unwrap());
+    assert_eq!(answers_one_that_ends(node, &enter), entered);
+}
 
 /// An agent program starts the next server when the old one has ended. The node may hear of the new one first,
 /// because it still had something to do for the old one.
@@ -2941,17 +2967,72 @@ async fn a_server_gets_the_mailbox_of_one_that_has_ended_also_before_its_connect
     let node = start(&folders(&root));
     let (mut api, _) = node.session("/src/api").await;
     for _ in 0..3 {
-        let mut server = Command::new(std::env::current_exe().unwrap());
-        let program = "server_that_ends_before_its_connection";
-        server
-            .args(["--exact", program, "--ignored", "--nocapture"])
-            .env(SOCKET, node.folders.socket());
-        let output = String::from_utf8(server.output().unwrap().stdout).unwrap();
-        let answer = output.lines().find_map(|line| line.strip_prefix("answer "));
-        let entered = serde_json::to_string(&Reply::Entered("web".parse().unwrap())).unwrap();
-        assert_eq!(answer, Some(entered.as_str()), "{output}");
+        server_has_ended(&node, Window::This, "1", "web");
         assert_eq!(others(&mut api).await, ["web"]);
     }
+}
+
+/// Somebody closes a window, and goes on with its conversation in another one that is there already. The node may hear that
+/// before it hears of the end. The session says it only once, so it would stay where it is.
+#[tokio::test]
+async fn a_session_goes_to_the_mailbox_of_a_window_that_has_closed_also_before_its_connection_has()
+{
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let mut web = node.client().await;
+    assert_eq!(resume(&mut web, "/src/web", "2").await.as_str(), "web");
+    server_has_ended(&node, Window::Closed, "1", "web-2");
+    send(&mut api, "web-2", "for the first", None).await;
+    let went = web.ask(&Request::Conversation("1".into())).await.unwrap();
+    assert_eq!(went, Reply::Entered("web-2".parse().unwrap()));
+    assert_eq!(texts(&inbox(&mut web).await), ["for the first"]);
+}
+
+/// The same when a hook says it.
+#[tokio::test]
+async fn a_hook_moves_its_session_there_too() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let mut web = node.client().await;
+    assert_eq!(resume(&mut web, "/src/web", "2").await.as_str(), "web");
+    server_has_ended(&node, Window::Closed, "1", "web-2");
+    send(&mut api, "web-2", "for the first", None).await;
+    has_now(&node, "1").await;
+    assert_eq!(texts(&inbox(&mut web).await), ["for the first"]);
+}
+
+/// The hook of a window says it when the server of that window has just ended itself. The next server there goes on in the
+/// mailbox of the conversation.
+#[tokio::test]
+async fn a_window_whose_own_server_has_ended_gets_the_mailbox_that_its_hook_named() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    server_has_ended(&node, Window::Closed, "2", "web");
+    send(&mut api, "web", "for the second", None).await;
+    server_has_ended(&node, Window::This, "1", "web-2");
+    for conversation in ["1", "2"] {
+        let is_in = Request::InConversation {
+            session: std::process::id().cast_signed(),
+            conversation: conversation.into(),
+        };
+        assert_eq!(answers_one_that_ends(&node, &is_in), Reply::Noted);
+    }
+    server_has_ended(&node, Window::This, "2", "web");
+}
+
+#[tokio::test]
+async fn the_name_of_a_window_that_has_closed_can_be_taken_also_before_its_connection_has() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let mut web = node.client().await;
+    assert_eq!(resume(&mut web, "/src/web", "2").await.as_str(), "web");
+    server_has_ended(&node, Window::Closed, "1", "web-2");
+    let takes = Request::Rename("web-2".parse().unwrap());
+    let taken = web.ask(&takes).await.unwrap();
+    assert_eq!(taken, Reply::Renamed(Renamed::Done));
 }
 
 /// It refuses a request with a field that it does not know, and it may run on after an update.
