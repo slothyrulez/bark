@@ -345,7 +345,8 @@ a session that it will not wake: then others hear at once that nothing wakes it,
   for OpenCode cannot tell who began a turn, so it says it of each one that begins while it waits.
 - **`{"wait":true}` straight after a line, without a word about that,** counts as a `failed`.
 - **Start the same session again only when its last process has ended.** With both alive the second one gets another mailbox, and mail
-  that comes there stays there.
+  that comes there stays there. It may take some seconds to end, when the node is slow. If the agent program loads your plugin again
+  meanwhile, the new copy has to know that.
 - **Write no half of a character.** `JSON.stringify` writes one as `\ud83d`, bark cannot read such a line, and nobody answers the call.
   `toWellFormed()` helps.
 - **When `session` ends by itself**, nobody knows whether the calls without an answer were done. Say so to the agent, and start it again,

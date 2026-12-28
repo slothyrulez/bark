@@ -604,6 +604,35 @@ fn it_ends_with_the_plugin_also_while_the_node_hangs() {
     assert!(took < Duration::from_secs(8), "{took:?}");
 }
 
+/// As when OpenCode loads the plugin again in a call: the plugin starts the session again once this process has ended, which does
+/// not wait for ever. The node hears of both only later, and what others have sent to the session is still there.
+#[test]
+fn a_session_that_ended_while_the_node_hung_has_its_mailbox_back() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    api.send("SECRET");
+    let node = user.place.the_node();
+    kill_process(node, Signal::STOP).unwrap();
+    session.write(&json!({"call": 100, "tool": "inbox", "input": {}}));
+    std::thread::sleep(Duration::from_millis(300));
+    drop(session.input.take());
+    ended(&mut session.child);
+    let mut again = user.window(A);
+    again.write(&json!({"call": 1, "tool": "who", "input": {}}));
+    std::thread::sleep(Duration::from_millis(300));
+    kill_process(node, Signal::CONT).unwrap();
+    let who = again.line();
+    assert!(
+        who["text"].as_str().unwrap().starts_with("You are web."),
+        "{who}"
+    );
+    again.calls = 1;
+    let (inbox, _) = again.call("inbox", &json!({}));
+    assert!(inbox.contains("SECRET"), "{inbox}");
+}
+
 #[test]
 #[ignore = "it takes a minute"]
 fn the_count_goes_on_when_the_node_was_started_again() {

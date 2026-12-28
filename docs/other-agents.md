@@ -25,6 +25,8 @@ These each sent a message to a Claude Code session, and read and acknowledged it
 - In Codex, Antigravity, pi and OpenCode, each session has its own. A subagent of OpenCode uses the one of the session that started it.
 - **In OpenCode a session closes for bark** when it is deleted or archived, or ten minutes after its last turn if no window shows it or
   has it as a tab. When somebody goes on with it, it has its mailbox again.
+- **Open a session of OpenCode in one OpenCode at a time.** With `opencode --standalone -s ID`, while the session is open in another
+  window, it has a second mailbox there. What comes to that one is not seen in the other.
 - **In Codex, a new conversation in the same window is a new session,** with a mailbox of its own, for example after `/new`. This
   is only so in Codex. Go back to the old conversation, and the agent has the old mailbox again. An agent that wants the old
   name takes it with `rename`.
@@ -81,7 +83,9 @@ It writes a plugin of two files into `~/.config/opencode/plugins/bark`, which Op
 few seconds later, without a new start. bark then also [wakes an idle session](#wake-opencode).
 
 If you added bark with `opencode mcp add` before, as this page said, bark's setup takes that out and keeps the file from before.
-Rules of yours for bark's tools, such as `bark_send`, hold as before.
+Rules of yours for bark's tools, such as `bark_send`, hold as before. **Before you run setup, tell OpenCode in each folder where you use it:**
+*"Read your bark inbox."* All sessions there had one mailbox together. Now each gets a new one, and nobody sees any more what still waits in
+the old one.
 
 For Hermes, with the place of your bark, if it is another one than `~/.local/bin/bark`.
 

@@ -10,7 +10,8 @@ wait.
 
 - **`bark setup` puts bark into OpenCode,** as a plugin of two files. Each session has a mailbox of its own now, and gets it back when you
   go on with it. Before, all sessions in one folder shared one. Setup takes out the server that these pages told you to add, and keeps
-  the file from before.
+  the file from before. **If you added that server, have OpenCode read its bark inbox in each folder before you run setup:** nobody sees
+  any more what still waits in the shared mailbox
 - **bark wakes an idle session of OpenCode** that a window shows, when mail comes for it. Each time is a turn on your account.
   `bark-opencode setup --write --no-wake` turns that off, also before you add bark.
 - **In pi, the model reads what bark says about its tools**, as in Claude Code and Codex. pi shows it only the tools of a server. Run
