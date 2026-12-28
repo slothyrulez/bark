@@ -377,9 +377,10 @@ bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
 ```
 
 Unread mail is in that line at every prompt. If there is only mail that the agent has listed and not acknowledged, the hook
-mentions that once after each list, and then every ten minutes at most. In a new conversation it does so at the first prompt, if
-`bark hook wait` has told bark of that conversation by then. If that comes later, it is the second prompt. Where `bark hook
-wait` does not run, it can take up to ten minutes, as it can after Claude Code has summarized the conversation.
+mentions that once after each list, and then every ten minutes at most, for each conversation of a window on its own. In a new
+conversation it does so at the first prompt, if `bark hook wait` has told bark of that conversation by then. If that comes later,
+it is the second prompt, and the first one may count for the conversation from before. Where `bark hook wait` does not run, it can
+take up to ten minutes, as it can after Claude Code has summarized the conversation.
 
 What each agent program says before a prompt:
 
