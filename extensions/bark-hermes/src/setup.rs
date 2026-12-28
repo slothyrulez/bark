@@ -599,6 +599,11 @@ impl Plan {
         self.files.switch.is_unsaid() && !self.takes_no_lines()
     }
 
+    /// Whether bark wakes once it is in, without an option.
+    fn would_wake(&self) -> bool {
+        !self.files.switch.stays_off() && !self.takes_no_lines()
+    }
+
     fn has_plugin(&self) -> bool {
         let mut steps = self.plugin.iter();
         steps.all(|(_, step)| matches!(step, FileStep::Keep))
@@ -616,9 +621,8 @@ impl Plan {
 
     /// In the order in which Hermes gets them. The server goes last, so that there is no moment without a bark.
     fn steps(&self, wake: bool) -> Vec<Step> {
-        let is_on = self.files.switch.stands() == Waking::On && !self.takes_no_lines();
         // Not where bark wakes nobody: it needs no right that it does not use.
-        let takes = (wake || is_on || self.is_unsaid()) && self.settings.takes_lines != Some(true);
+        let takes = (wake || self.would_wake()) && self.settings.takes_lines != Some(true);
         let all = [
             (takes, Step::TakeLines),
             (!self.settings.is_enabled, Step::Enable),
@@ -681,14 +685,13 @@ impl Plan {
     fn waking(&self) -> String {
         let switch = &self.files.switch;
         let stands = switch.stands();
-        let is_on = stands == Waking::On;
-        if is_on && self.off().is_some() {
+        if stands == Waking::On && self.off().is_some() {
             return format!(
                 "Waking is turned on, in {}. bark is turned off in Hermes, so no session is woken.\n",
                 switch.shown()
             );
         }
-        if self.takes_no_lines() && (is_on || switch.is_unsaid()) {
+        if self.takes_no_lines() && !switch.stays_off() {
             return format!(
                 "bark does not wake a session of Hermes: `{LINES}` in {} is `false`, so Hermes takes no line from bark. \
                 `bark-hermes setup --write --wake` turns that on.\n",
@@ -750,9 +753,9 @@ impl Plan {
             );
         }
         plan += "\n";
-        plan += &match self.is_unsaid() || self.files.switch.stands() == Waking::On {
-            true if !self.takes_no_lines() => self.files.switch.will_wake(),
-            _ => self.waking(),
+        plan += &match self.would_wake() {
+            true => self.files.switch.will_wake(),
+            false => self.waking(),
         };
         Ok((plan, 0))
     }
