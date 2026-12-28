@@ -28,6 +28,7 @@ def _whole(text):
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
+# Setup writes the path as JSON. Python reads that as the same text, but for a character that JSON writes in two halves.
 BARK = _whole("/the/path/of/bark")
 # The folder of Hermes that this lies in, also when that is the one of a profile. `setup` keeps there whether bark may wake.
 HERMES = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
