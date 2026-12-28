@@ -16,7 +16,7 @@ use bark_testkit::wait::poll_until;
 use place::{BARK, Place};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
-use server::{Other, Server, as_another, nothing_wakes};
+use server::{Other, Server, as_another, nothing_wakes, sees};
 use tempfile::TempDir;
 
 const A: &str = "ses_d485d6fe4ffey7pO9Dp5qkCtcq";
@@ -394,8 +394,8 @@ fn all_of_it_ends_with_the_plugin() {
             session.closes();
         }
         poll_until("web is gone", || {
-            let who = api.0.works("who", json!({}));
-            !who.contains("Running") && !who.contains("wakes: web")
+            // One of the two lines that say so.
+            sees(&mut api.0, "messages wait for them: web.")
         });
     }
 }

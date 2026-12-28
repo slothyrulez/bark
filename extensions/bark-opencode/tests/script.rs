@@ -5,8 +5,9 @@ use std::fs;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
-use bark_testkit::process::output;
+use bark_testkit::process::output_within;
 use rustix::process::{Pid, Signal, kill_process_group};
 
 /// `node --test` has a process for each file, and these have the programs that they start. Where one hangs, all of them end
@@ -20,6 +21,11 @@ impl Drop for Group {
         }
     }
 }
+
+/// For all of them together: they take ten seconds on an idle computer.
+const ALL: Duration = Duration::from_secs(100);
+/// For each file and each test, in milliseconds. It is over first, so that node says which one hangs.
+const EACH: &str = "--test-timeout=80000";
 
 #[test]
 fn the_tests_of_the_two_files_pass() {
@@ -35,12 +41,14 @@ fn the_tests_of_the_two_files_pass() {
         .collect();
     assert!(!files.is_empty());
     let mut node = Command::new("node");
-    node.args(["--test", "--test-reporter=tap"]).args(files);
+    // Without the last one it waits for whatever a test that hangs has left open.
+    node.args(["--test", "--test-reporter=tap", EACH, "--test-force-exit"]);
+    node.args(files);
     node.stdin(Stdio::null()).stdout(Stdio::piped());
     let node = node.stderr(Stdio::piped()).process_group(0).spawn();
     let node = node.unwrap();
     let _group = Group(Pid::from_child(&node));
-    let ran = output(node);
+    let ran = output_within(node, ALL);
     let said = String::from_utf8_lossy(&ran.stdout);
     let has_passed = ran.status.success() && said.contains("\n# fail 0\n");
     assert!(has_passed && !said.contains("\n# pass 0\n"), "{said}");

@@ -2647,6 +2647,8 @@ fn a_forward_shows_who_wrote_it_to_whom_and_who_passed_it_on() {
     let place = Place::new();
     let (mut api, mut web) = two(&place);
     let mut db = Server::ready(&place, "/src/db");
+    // Then it has its mailbox.
+    assert_eq!(db.name(), "db");
     let said = api.works("send", json!({"to": "web", "text": "the tests pass"}));
     let id = said
         .strip_prefix("web: delivered, maybe not seen yet, id ")
