@@ -6,13 +6,13 @@
 //! work came, and only `Plan::carry_out` and `remove` know that.
 
 use std::fmt;
-use std::fs::{self, File, Permissions};
-use std::io::{self, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use bark_client::setup::{Before, change};
 use bark_client::{
     NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, Unanswered, ask, is_version, on_path,
     read_file, same_program, shown, state_fits,
@@ -1201,40 +1201,64 @@ fn read(file: &Path, most: u64) -> Result<Object, Unread> {
             return Err(format!("{named} cannot be read: {error}").into());
         }
     };
+    understood(file, &text)
+}
+
+/// The same for what the file was read to hold.
+fn understood(file: &Path, text: &[u8]) -> Result<Object, Unread> {
+    let named = shown::path(file);
     if text.iter().all(u8::is_ascii_whitespace) {
         return Ok(Object::new());
     }
     // Only the place: what serde says about a wrong value repeats that value.
-    serde_json::from_slice(&text).map_err(|error| {
+    serde_json::from_slice(text).map_err(|error| {
         let line = error.line();
         format!("{named} is not the JSON that Antigravity keeps there, at line {line}").into()
     })
 }
 
 /// Puts bark's hook into the file of the hooks, or takes it out. It judges what it loads once more: time
-/// went by since the file was looked at, and `agy` ran. `again` is what helps where the trouble names nothing.
+/// went by since the file was looked at, and `agy` ran. And whoever saves it meanwhile loses nothing. `again` is
+/// what helps where the trouble names nothing.
 fn rewrite(file: &Path, handler: Option<&Handler>, again: &str) -> Result<(), Blocker> {
-    let then = |what| Blocker {
-        what,
-        then: again.into(),
-    };
-    match rewritten(file, handler, again)? {
-        Some((all, had)) => store(file, &all, !had).map_err(then),
-        None => Ok(()),
+    let place = place(file);
+    let mut refused = None;
+    let kept = change(&place, LONGEST, |was| {
+        let all = understood(file, was.unwrap_or_default()).map_err(|why| why.why)?;
+        let all = rewritten(all, file, handler).map_err(|blocker| {
+            let what = blocker.what.clone();
+            refused = Some(blocker);
+            what
+        })?;
+        let Some((all, had)) = all else {
+            return Ok(None);
+        };
+        let text = rendered(file, &all)?;
+        let before = match (was, copy(&place)) {
+            (Some(was), Some(copy)) if !had => Some(Before::of(copy, &place, was)?),
+            _ => None,
+        };
+        Ok(Some((text, before)))
+    });
+    let kept = kept.map_err(|what| {
+        refused.unwrap_or_else(|| Blocker {
+            what,
+            then: again.into(),
+        })
+    })?;
+    if let Some(Some(before)) = kept {
+        before.stays();
     }
+    Ok(())
 }
 
-/// What the file of the hooks holds with bark's hook as this one, or without it, and whether bark's hook was
-/// there. `None` if the file stays as it is.
+/// These hooks with bark's as this one, or without it, and whether bark's hook was there. `None` if they stay as
+/// they are.
 fn rewritten(
+    mut all: Object,
     file: &Path,
     handler: Option<&Handler>,
-    again: &str,
 ) -> Result<Option<(Object, bool)>, Blocker> {
-    let mut all = read(file, LONGEST).map_err(|why| Blocker {
-        what: why.into(),
-        then: again.into(),
-    })?;
     let had = match Hook::of(&all) {
         Hook::Foreign(why) => return Err(not_written(file, why)),
         Hook::Own { .. } => true,
@@ -1261,15 +1285,19 @@ fn rewritten(
 /// added the server by the time the hook is written, so this is asked before.
 fn can_rewrite(file: &Path, handler: Option<&Handler>) -> Result<(), Blocker> {
     // Read and judged a moment ago. If that has changed, it is not to be written either.
-    let Some((all, _)) = rewritten(file, handler, "run this again")? else {
+    let all = read(file, LONGEST).map_err(|why| Blocker {
+        what: why.into(),
+        then: "run this again".into(),
+    })?;
+    let Some((all, _)) = rewritten(all, file, handler)? else {
         return Ok(());
     };
     rendered(file, &all).map_err(|what| Blocker {
         what,
         then: "take out of it what Antigravity does not need, and then run this again".into(),
     })?;
-    // Where it really is, as `store` writes it.
-    can_write_beside(&fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf()))
+    // Where it really is, as `rewrite` writes it.
+    can_write_beside(&place(file))
 }
 
 /// Whether this user can put a file into the folder of this one. Both files are written so: under another name
@@ -1323,7 +1351,7 @@ impl io::Write for Bounded {
 /// The file as it is written: a line for each part. That is several times as long as the same on one line, and
 /// with parts far inside one another many times. So it is measured here, before it is written, and no more of it
 /// is made than may be written: this program would not read a longer one again.
-fn rendered(file: &Path, all: &Object) -> Result<Vec<u8>, String> {
+fn rendered(file: &Path, all: &Object) -> Result<String, String> {
     // The line ends, too.
     let most = usize::try_from(LONGEST - 1).unwrap_or(usize::MAX);
     let mut written = Bounded {
@@ -1339,64 +1367,20 @@ fn rendered(file: &Path, all: &Object) -> Result<Vec<u8>, String> {
         )
     })?;
     written.text.push(b'\n');
-    Ok(written.text)
+    String::from_utf8(written.text).map_err(|error| error.to_string())
 }
 
-/// Writes the file of the hooks, in the place where it really is: a link stays a link. With `copies`, what was
-/// there is kept beside it, once.
-fn store(file: &Path, all: &Object, copies: bool) -> Result<(), String> {
-    let cannot =
-        |path: &Path, error: io::Error| format!("cannot write {}: {error}", shown::path(path));
-    let text = rendered(file, all)?;
-    let (target, mode) = match fs::canonicalize(file) {
-        Ok(target) => {
-            let mode = fs::metadata(&target).map_err(|error| cannot(&target, error))?;
-            (target, mode.permissions())
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if let Some(folder) = file.parent() {
-                fs::create_dir_all(folder).map_err(|error| cannot(folder, error))?;
-            }
-            (file.to_path_buf(), Permissions::from_mode(0o600))
-        }
-        Err(error) => return Err(cannot(file, error)),
-    };
-    // Only once, so that it stays the one from before bark.
-    let copy = with_end(&target, ".before-bark");
-    if copies && target.exists() && !copy.exists() {
-        let before = fs::read(&target).map_err(|error| cannot(&copy, error))?;
-        put(&copy, &before, &mode)?;
-    }
-    put(&target, &text, &mode)
+/// Where the file of the hooks really is: a link stays a link.
+fn place(file: &Path) -> PathBuf {
+    fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf())
 }
 
-fn with_end(path: &Path, end: &str) -> PathBuf {
-    let mut path = path.as_os_str().to_owned();
-    path.push(end);
-    path.into()
-}
-
-/// Puts a file there whole or not at all: a window reads the hooks at any time, and a copy that is there is kept
-/// for good. So all of it is written under another name first, which only this run has. Two that ran at the
-/// same time with one name wrote into each other's file.
-fn put(file: &Path, text: &[u8], mode: &Permissions) -> Result<(), String> {
-    let cannot =
-        |path: &Path, error: io::Error| format!("cannot write {}: {error}", shown::path(path));
-    let new = with_end(file, &format!(".bark-new.{}", std::process::id()));
-    // One of an earlier run that had this number and did not get to its end.
-    let _ = fs::remove_file(&new);
-    let write = || {
-        let mut written = File::options().write(true).create_new(true).open(&new)?;
-        written.set_permissions(mode.clone())?;
-        written.write_all(text)?;
-        written.sync_all()
-    };
-    let put = write().map_err(|error| cannot(&new, error));
-    let put = put.and_then(|()| fs::rename(&new, file).map_err(|error| cannot(file, error)));
-    if put.is_err() {
-        let _ = fs::remove_file(&new);
-    }
-    put
+/// Where the copy from before bark lies, beside the file. Only once, so that it stays the one from before.
+fn copy(place: &Path) -> Option<PathBuf> {
+    let mut copy = place.as_os_str().to_owned();
+    copy.push(".before-bark");
+    let copy = PathBuf::from(copy);
+    (!copy.exists()).then_some(copy)
 }
 
 /// What `agy` is asked: to put this bark in, or to take bark out.

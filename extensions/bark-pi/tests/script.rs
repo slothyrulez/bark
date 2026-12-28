@@ -555,15 +555,24 @@ const costs = async () => {
 };
 // From then on it only says so, whenever the window is idle.
 const gave_up = () => log().filter((it) => it === "gave up").length;
+// With no pause before that: until then, others hear that a message wakes it.
+const set = globalThis.setTimeout;
+const turn_without_pause = async () => {
+  const pauses = [];
+  globalThis.setTimeout = (does, time, ...more) => { pauses.push(time); return set(does, time, ...more); };
+  await turn(ctx);
+  globalThis.setTimeout = set;
+  same(pauses, []);
+};
 const is_over = async () => {
   await until("the word", () => gave_up() === 1);
   await pause(1_000);
-  await turn(ctx);
+  await turn_without_pause();
   await until("the word again", () => gave_up() === 2);
   await pause(1_000);
   // An extension that sends a prompt is nobody.
   does.input({ type: "input", source: "extension" }, ctx);
-  await turn(ctx);
+  await turn_without_pause();
   await until("the word once more", () => gave_up() === 3);
   same([sent.length, gave_up()], [turns, 3]);
 };

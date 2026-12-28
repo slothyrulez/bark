@@ -5,7 +5,7 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use bark_testkit::process::{copy_program, run, write_program};
+use bark_testkit::process::{copy_program, run, run_stopped_when, write_program};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -553,6 +553,61 @@ fn what_it_writes_first_has_a_name_of_its_own_for_each_run() {
         home.read("hooks.json.before-bark").as_deref(),
         Some("{\"lint\": {}}")
     );
+}
+
+/// Runs this, and puts `theirs` in the place of the file while the new one of bark is still in part: it gets its mode only when
+/// all of it is there, and the file has another one than `0o600`. So that was before bark's last look at the file. `None` if it
+/// was too fast for that.
+fn saved_during(command: &mut Command, file: &Path, theirs: &str) -> Option<Output> {
+    let folder = file.parent().unwrap();
+    let ready = folder.join("theirs");
+    fs::write(&ready, theirs).unwrap();
+    fs::set_permissions(&ready, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+    let in_part = || {
+        let there = fs::read_dir(folder).unwrap().map(Result::unwrap);
+        let mut new = there.filter(|it| it.file_name().to_string_lossy().contains(".bark-new."));
+        new.any(|it| it.metadata().is_ok_and(|it| it.mode() & 0o777 == 0o600))
+    };
+    let saves = || fs::rename(&ready, file).unwrap();
+    let (ran, saved) = run_stopped_when(command, in_part, saves);
+    saved.then_some(ran)
+}
+
+/// Antigravity's user writes the hooks too. What they save while bark writes stays, and the copy from before is of that.
+#[test]
+fn what_somebody_saves_while_it_writes_the_hooks_is_not_lost() {
+    // Long, so that writing it takes a while on every disk.
+    let long = "x".repeat(2_000_000);
+    let saved = |change: &str| {
+        let home = Home::new();
+        home.write("mcp_config.json", &servers(&[home.own()]));
+        let mut all = json!({"lint": {}, "long": long});
+        if change == "--remove" {
+            all["bark"] = home.hook();
+        }
+        home.write("hooks.json", &pretty(&all));
+        all["lint"] = json!({"enabled": false});
+        let mut command = home.command(&[change]);
+        let ran = saved_during(&mut command, &home.file("hooks.json"), &pretty(&all))?;
+        said(&ran);
+        Some((home, all))
+    };
+    for change in ["--write", "--remove"] {
+        let (home, theirs) = (0..100)
+            .find_map(|_| saved(change))
+            .expect("it was always too fast");
+        let mut expected = json!({"lint": theirs["lint"], "long": long});
+        if change == "--write" {
+            expected["bark"] = home.hook();
+        }
+        // Not with what they hold: that is long.
+        let holds = home.read("hooks.json").unwrap();
+        assert!(holds == pretty(&expected), "{change}");
+        let copy = home.read("hooks.json.before-bark");
+        let before = (change == "--write").then(|| pretty(&theirs));
+        assert!(copy == before, "{change}: the copy");
+    }
 }
 
 #[test]
@@ -2693,13 +2748,16 @@ fn without_agy_it_does_not_send_anybody_to_agy() {
 #[test]
 fn when_only_the_hook_was_to_do_and_writing_it_fails_nothing_changed() {
     let home = Home::new();
-    // The file is written under a name with the number of the process first. This makes a folder of that name,
-    // and then becomes the program, which keeps the number.
+    // The file is written under a name with the number of the process first, or under one of the next seven names where
+    // that is taken. This makes a folder of each of these names, and then becomes the program, which keeps the number.
     let fails = |args: &[&str]| {
         let asked = home.command(args);
         let mut command = home.program(Path::new("/bin/sh"));
         command
-            .args(["-c", "mkdir \"$0.$$\" && exec \"$@\""])
+            .args([
+                "-c",
+                "for n in '' .1 .2 .3 .4 .5 .6 .7; do mkdir \"$0.$$$n\" || exit; done; exec \"$@\"",
+            ])
             .arg(home.file("hooks.json.bark-new"))
             .arg(asked.get_program())
             .args(asked.get_args());
