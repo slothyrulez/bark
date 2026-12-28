@@ -3209,6 +3209,47 @@ fn when_the_server_or_the_hook_cannot_go_in_waking_is_not_turned_on() {
     assert_eq!(home.read("bark.toml"), None);
 }
 
+/// Somebody may be in the middle of saving their hooks. So waking is not turned on then. But turning it off waits for nobody.
+#[test]
+fn an_empty_file_of_the_hooks_stops_turning_waking_on_and_not_turning_it_off() {
+    let home = Home::new();
+    let empty = format!("{} is empty", home.file("hooks.json").display());
+    let why = refusal(
+        &empty,
+        "write `{}` into it or delete it, and then run this again",
+    );
+    let not_on = format!("{why}. Waking is as it was before");
+    home.write("hooks.json", " \n");
+    home.refuses(&["--write", "--wake"], &not_on);
+    assert_eq!(home.read("bark.toml"), None);
+    assert_eq!(home.calls(), "");
+
+    for (off, refuses) in [
+        (&["--write", "--no-wake"][..], false),
+        (&["--remove"], true),
+    ] {
+        home.write("hooks.json", "{}");
+        home.works(&["--write", "--wake"]);
+        let folder = home.windows("run/agy");
+        home.write("hooks.json", "");
+        // It is on already, and stays so, with all that it keeps.
+        home.refuses(&["--write", "--wake"], &not_on);
+
+        let ran = run(&mut home.command(off));
+        assert_eq!(ran.status.code(), Some(i32::from(refuses)), "{ran:?}");
+        assert_eq!(
+            String::from_utf8(ran.stdout).unwrap(),
+            home.deleted() + KEPT
+        );
+        let said = String::from_utf8(ran.stderr).unwrap();
+        let expected = refuses.then(|| format!("bark: {why}\n"));
+        assert_eq!(said, expected.unwrap_or_default());
+        assert_eq!(home.read("bark.toml"), None);
+        assert_eq!(names(&folder), ["notes"]);
+        assert_eq!(home.read("hooks.json").as_deref(), Some(""));
+    }
+}
+
 #[test]
 fn the_options_for_waking_go_only_with_write_and_not_together() {
     let home = Home::new();
