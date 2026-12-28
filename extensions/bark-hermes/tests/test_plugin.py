@@ -3,10 +3,10 @@
 import json
 import os
 import shutil
+import subprocess
 import threading
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from hermes import Hermes, stopped, until
@@ -237,19 +237,20 @@ class Calls(unittest.TestCase):
         for what, limit in [("the user", 20), ("the limit", 0.4)]:
             with self.subTest(what), Hermes().load().ready() as hermes:
                 self.addCleanup(stopped.clear)
-                hermes.set("lingers", "60")
-                hermes.turn("a").call("who")
-                hermes.finalize("a")
                 hermes.plugin.CALL = limit
                 if what == "the user":
                     threading.Timer(0.3, stopped.set).start()
-                said = json.loads(hermes.turn("a").call("send", text="hello"))["error"]
-                self.assertEqual((hermes.ended(), "Nothing was done" in said), (0, True), said)
-                stopped.clear()
-                hermes.plugin.CALL = 20
-                hermes.unset("lingers")
-                self.assertEqual(hermes.turn("a").call("who"), "you are a")
-                self.assertEqual([it["tool"] for it in hermes.got("call")], ["who", "who"])
+                # The computer is so slow that bark is not there yet.
+                may, start = threading.Event(), subprocess.Popen
+                self.addCleanup(may.set)
+                with patch("subprocess.Popen", lambda *its, **more: may.wait() and start(*its, **more)):
+                    said = json.loads(hermes.turn("a").call("send", text="hello"))["error"]
+                    may.set()
+                    self.assertIn("Nothing was done", said)
+                    stopped.clear()
+                    hermes.plugin.CALL = 20
+                    self.assertEqual(hermes.turn("a").call("who"), "you are a")
+                self.assertEqual([it["tool"] for it in hermes.got("call")], ["who"])
                 self.assertEqual(hermes.got("cancel"), [])
 
     # bark may have listed the mail by then, and announces only what is new.
@@ -490,7 +491,7 @@ def fails_once(hermes, what, error, run=None):
 # Of whatever raises in here: it may cost one call or one wake, but never the conversation, nor another one.
 class Faults(unittest.TestCase):
     def test_one_that_cannot_start_holds_back_no_later_one(self):
-        faults = [("_environment", KeyError("GONE"), None), ("_thread", RuntimeError(), "_runs"), ("_thread", RuntimeError(), "_writes")]
+        faults = [("_environment", KeyError("GONE"), None), ("_thread", RuntimeError(), "_lives"), ("_thread", RuntimeError(), "_writes")]
         for what, error, run in faults:
             for then in ["call", "finalize", "reload"]:
                 with self.subTest(what=what, run=run, then=then), Hermes(CALL=3).load().ready() as hermes:
@@ -508,18 +509,6 @@ class Faults(unittest.TestCase):
                         hermes.unload()
                         hermes.load().ready()
                     self.assertEqual(hermes.turn("a").call("who"), "you are a")
-
-    def test_one_that_cannot_start_leaves_the_old_one_in_its_place(self):
-        with Hermes().load().ready() as hermes:
-            hermes.set("lingers", "0.5")
-            hermes.turn("a").call("who")
-            hermes.finalize("a")
-            fails_once(hermes, "_thread", RuntimeError(), "_runs")
-            hermes.turn("a").call("who")
-            self.assertEqual(hermes.turn("a").call("who"), "you are a")
-            tools = {it["pid"] for it in hermes.lines() if it.get("start", [""] * 3)[2] == "tools"}
-            its = [next(iter(it.keys() & {"start", "end"})) for it in hermes.lines() if it.keys() & {"start", "end"} and it["pid"] not in tools]
-            self.assertEqual(its, ["start", "end", "start"])
 
     def test_a_fault_with_one_conversation_does_not_keep_others_from_being_woken(self):
         with Hermes(PAUSE=0.05, KEPT=60).load().ready() as hermes, self.assertLogs(level="WARNING") as logs:
@@ -591,59 +580,22 @@ class Ends(unittest.TestCase):
             until("the end", lambda: hermes.ended() == 1)
             self.assertEqual((hermes.injected, hermes.got("told")), ([], []))
 
-    # With both alive the new one would get another mailbox, and mail for that would stay there.
-    def test_a_conversation_that_comes_back_waits_for_the_end_of_its_old_process(self):
-        with Hermes(ENDS=60).load().ready() as hermes, ThreadPoolExecutor(1) as calls:
-            hermes.set("lingers", "60")
-            hermes.turn("a").call("who")
-            hermes.finalize("a")
-            said = calls.submit(hermes.turn("a").begin().call, "who")
-            hermes.turn("b").begin().call("who")
-            later()
-            # Only the next one of `a` waits for the old one.
-            self.assertEqual((hermes.started(), hermes.ended()), (["a", "b"], 0))
-            hermes.unset("lingers")
-            self.assertEqual(said.result(), "you are a")
-            its = [next(iter(it.keys() - {"pid"})) for it in hermes.lines() if it.keys() & {"start", "end"}]
-            # The tools, `a`, `b`, and `a` again.
-            self.assertEqual((len(its), its[3]), (5, "end"), its)
-
-    def test_one_that_comes_back_twice_meanwhile_starts_once(self):
-        with Hermes(ENDS=0.2).load().ready() as hermes:
-            hermes.set("lingers", "0.5")
-            hermes.turn("a").call("who")
-            for _ in range(2):
-                hermes.finalize("a")
-                turn = hermes.turn("a")
-                hermes.open("a")
-                turn.begin()
-            self.assertEqual(turn.call("who"), "you are a")
-            self.assertEqual(hermes.started(), ["a", "a"])
-
-    # Hermes throws the old copy of the plugin away. A process of it may still wait for a slow node, and has the mailbox.
-    def test_a_plugin_that_is_loaded_anew_waits_for_the_processes_of_the_old_one(self):
-        with Hermes().load().ready() as hermes:
-            hermes.set("lingers", "0.3")
-            hermes.turn("a").call("who")
-            for _ in range(2):
-                hermes.unload()
-                hermes.load().ready()
-                hermes.open("a")
-                turn = hermes.turn("a", first=False).begin()
-            self.assertEqual(turn.call("who"), "you are a")
-            its = [(next(iter(it.keys() & {"start", "end"})), it["pid"]) for it in hermes.lines() if it.keys() & {"start", "end"}]
-            tools = {it["pid"] for it in hermes.lines() if it.get("start", [""] * 3)[2] == "tools"}
-            self.assertEqual([what for what, pid in its if pid not in tools], ["start", "end", "start"], its)
-
-    def test_an_old_process_that_does_not_end_is_ended(self):
-        # The second one is not to end while it would linger too.
-        with Hermes(ENDS=0.2, KEPT=60).load().ready() as hermes:
-            hermes.set("lingers", "60")
-            hermes.turn("a").call("who")
-            hermes.finalize("a")
-            self.assertEqual(hermes.turn("a").call("who"), "you are a")
-            self.assertEqual(hermes.ended(), 0)
-            hermes.unset("lingers")
+    # bark gives the mailbox to the newer one, also while the last one hangs or waits for a slow node.
+    def test_a_conversation_that_comes_back_does_not_wait_for_the_end_of_its_last_process(self):
+        for how in ["finalized", "loaded anew"]:
+            with self.subTest(how), Hermes().load().ready() as hermes:
+                hermes.set("lingers", "60")
+                for _ in range(3):
+                    self.assertEqual(hermes.turn("a").call("who"), "you are a")
+                    if how == "finalized":
+                        hermes.finalize("a")
+                    else:
+                        hermes.unload()
+                        hermes.load().ready()
+                self.assertEqual((hermes.started(), hermes.ended()), (["a"] * 3, 0))
+                hermes.unset("lingers")
+                # And each of them ends by itself.
+                until("the ends", lambda: hermes.ended() == 3)
 
     def test_one_that_a_window_shows_stays(self):
         with Hermes(KEPT=0.1).load().ready() as hermes:

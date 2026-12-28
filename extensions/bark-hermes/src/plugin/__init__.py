@@ -16,10 +16,8 @@ import os
 import queue
 import re
 import subprocess
-import sys
 import threading
 import time
-import types
 
 
 def _whole(text):
@@ -47,8 +45,6 @@ LIST = 10
 # How long a call may take, and how often it looks whether the user has stopped it.
 CALL = 120
 STOPS = 0.5
-# How long a process may take to end once its input is closed. bark's own limits are shorter.
-ENDS = 30
 
 # Which conversations are woken: a turn costs, and `hermes chat` would not show it, nor a question for permission in it.
 WOKEN = ("tui", "acp")
@@ -87,15 +83,6 @@ def register(ctx):
 
 def _thread(run, *its):
     threading.Thread(target=run, args=its, name="bark", daemon=True).start()
-
-
-def _processes():
-    """The last process of each conversation, by its id. It may run on for a while after its conversation has ended, also when
-    Hermes has loaded this file anew meanwhile: then it throws away all that was in the old copy. So they are not in here, and
-    another release of this file may find them. It uses of each only `ended` and `runs`."""
-    its = types.ModuleType("bark_processes")
-    its.lock, its.last = threading.Lock(), {}
-    return sys.modules.setdefault(its.__name__, its)
 
 
 def _program():
@@ -149,7 +136,6 @@ class Child:
 
     def __init__(self):
         self.lines = queue.SimpleQueue()
-        self.ended = threading.Event()
         self.runs = None
         # The calls that it got.
         self.got = set()
@@ -187,7 +173,6 @@ class Bark:
         # For all that is below, and for what is in a conversation. Nobody asks Hermes or waits for bark while holding it.
         self.lock = threading.Lock()
         self.conversations = {}
-        self.processes = _processes()
         # By the id of a session: its conversation, and the last turn of one whose conversation is not known yet.
         self.roots = {}
         self.unknown = {}
@@ -270,18 +255,10 @@ class Bark:
         its.child = child = Child()
         # Others hear at once when nothing will wake this one. That holds until it waits for the first time.
         its.write(version=VERSION, wakes=bool(is_seen and its.turn and its.turn.can_be_woken))
-        with self.processes.lock:
-            old, self.processes.last[its.id] = self.processes.last.get(its.id), child
         try:
-            _thread(self._runs, its, child, old, folder or None, environment)
+            _thread(self._lives, its, child, folder or None, environment)
         except RuntimeError:
-            # There are too many. Nobody would ever say that this one has ended, and the old one may still run.
-            with self.processes.lock:
-                if old:
-                    self.processes.last[its.id] = old
-                else:
-                    del self.processes.last[its.id]
-            child.ended.set()
+            # There are too many.
             self._gone(its, NOT_DONE)
 
     def _end(self, its):
@@ -298,25 +275,12 @@ class Bark:
             answer.put((words, True))
         its.calls.clear()
 
-    def _runs(self, its, child, old, folder, environment):
-        try:
-            self._lives(its, child, old, folder, environment)
-        finally:
-            # Always, as each later process of this conversation waits for this one.
-            with self.processes.lock:
-                if self.processes.last.get(its.id) is child:
-                    del self.processes.last[its.id]
-            child.ended.set()
-
-    def _lives(self, its, child, old, folder, environment):
+    def _lives(self, its, child, folder, environment):
         # For a fault in here.
         words = NOT_CERTAIN
         try:
-            # While the old one has the mailbox, a new one would get another, and mail for that would never be read.
-            while old and not old.ended.wait(ENDS):
-                if old.runs:
-                    old.runs.kill()
-            # It may have been ended before it began.
+            # It may have been ended before it began. The last one of the conversation may still run: bark gives the mailbox to this one
+            # all the same.
             if its.child is child:
                 words = self._run(its, child, folder, environment)
         finally:
