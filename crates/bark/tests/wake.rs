@@ -918,8 +918,20 @@ fn only_claude_code_itself_hears_that_it_is_woken_in_a_terminal_only() {
         extension.ends("ask", 3);
         let mut here = extension.session_in_an_editor(&place, client);
         calls(&mut here, "who", &json!({}), Some(THREAD));
-        nothing_wakes(&mut other(&place), "here");
+        let mut api = other(&place);
+        nothing_wakes(&mut api, "here");
         let said = calls(&mut here, "who", &json!({}), Some(THREAD));
+        assert_eq!(
+            said.contains("Nothing wakes you"),
+            hears,
+            "{client}: {said}"
+        );
+        // Another one, which only sends.
+        let mut sends = extension.session_in_an_editor(&place, client);
+        calls(&mut sends, "inbox", &json!({}), Some(THREAD));
+        nothing_wakes(&mut api, "here, here-2");
+        let to_api = json!({"to": "api", "text": "hello"});
+        let said = calls(&mut sends, "send", &to_api, Some(THREAD));
         assert_eq!(
             said.contains("Nothing wakes you"),
             hears,

@@ -313,6 +313,44 @@ fn of_a_claude_in_an_editor_everybody_hears_at_once_that_nothing_wakes_it() {
     }
 }
 
+/// It may never call `who` before it ends its turn to wait for the answer. Once is enough for each server, and `who` says it
+/// each time that it is asked.
+#[test]
+fn a_claude_in_an_editor_that_only_sends_hears_once_that_nothing_wakes_it() {
+    let hears = |said: &str| said.contains("\nNothing wakes you: bark wakes Claude Code only in");
+    let to_api = || json!({"to": "api", "text": "hello"});
+    let place = Place::new();
+    let _node = Timed::start(&place);
+    let mut api = without_hooks(&place, "/src/api");
+    assert_eq!(api.name(), "api");
+    let session = |folder| {
+        let mut session = Server::start_as("claude-vscode", &place, folder);
+        session.initialize("2025-11-25");
+        session
+    };
+
+    let mut sends = session("/src/web");
+    let said = sends.works("send", to_api());
+    assert!(said.starts_with("api: delivered, "), "{said}");
+    assert!(hears(&said), "{said}");
+    let said = sends.works("send", to_api());
+    assert!(!hears(&said), "{said}");
+    assert!(hears(&sends.works("who", json!({}))));
+
+    let mut asks = session("/src/db");
+    assert!(hears(&asks.works("who", json!({}))));
+    let said = asks.works("send", to_api());
+    assert!(!hears(&said), "{said}");
+
+    // One that has another name by then, and whose first message went to nobody.
+    let mut renamed = session("/src/docs");
+    renamed.works("rename", json!({"name": "pages"}));
+    let said = renamed.fails("send", json!({"to": "nobody", "text": "hello"}));
+    assert!(!hears(&said), "{said}");
+    let said = renamed.works("send", to_api());
+    assert!(hears(&said), "{said}");
+}
+
 /// Should its hook wait there after all, then that counts.
 #[test]
 fn a_claude_in_an_editor_that_is_woken_hears_nothing_else() {
@@ -340,6 +378,8 @@ fn a_claude_in_an_editor_that_is_woken_hears_nothing_else() {
     });
     let who = web.works("who", json!({}));
     assert!(!who.contains("Nothing wakes you"), "{who}");
+    let said = web.works("send", json!({"to": "api", "text": "hello"}));
+    assert!(!said.contains("Nothing wakes you"), "{said}");
     api.works("send", json!({"to": "web", "text": "hello"}));
     assert_eq!(process::ended(&mut waits).code(), Some(2));
 }
