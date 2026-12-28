@@ -10,13 +10,13 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use bark_client::setup::{
-    AGAIN, Blocker, Change, FileStep, LONGEST, Lies, NOTHING, Unread, beside, can_write_beside,
-    checked, full, is_bark, key, keys, not_written, put,
+    AGAIN, Asks, Blocker, Change, FileStep, LONGEST, Lies, NOTHING, Unread, beside,
+    can_write_beside, checked, full, is_bark, key, keys, not_written, put,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{
-    NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, Unanswered, ask, is_version, on_path,
-    read_file, same_program, shown, state_fits,
+    NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, ask, is_version, on_path, read_file, shown,
+    state_fits,
 };
 use rustix::fs::{Access, access};
 use serde_json::{Value, json};
@@ -109,36 +109,13 @@ pub fn state(bark: Option<&Path>) -> String {
     let Ok(files) = Files::locate() else {
         return format!("agent: {agent}\nSettings: not found\n");
     };
-    // Whether the bark that asks is a program at its place is not for a report to judge.
-    let bark = match bark {
-        Some(bark) => bark.to_str().map(str::to_owned),
-        None => beside().ok(),
-    };
-    // `setup` goes by the text of a path. But a report says how things are, and a link to this bark starts it.
-    let starts = |named: &str| match bark.as_deref() {
-        Some(asks) if named == asks => "starts this bark",
-        Some(asks) if same_program(named, asks) => "starts this bark, by another path",
-        _ => "starts another bark than this one",
-    };
+    let asks = Asks::of(bark);
     let passed = match loads(&files.script, STATE_READS) {
         Loads::Yes => "",
         Loads::Off(_) => ", turned off in the settings",
         Loads::Not(_, how) => how,
     };
-    let file = match TEXTS.lies(&files.script) {
-        Err(_) => "cannot be read".into(),
-        Ok(Lies::Nothing) => format!("missing{passed}"),
-        Ok(Lies::Foreign) => "another file has the name".into(),
-        Ok(Lies::Own { its: script, .. }) => {
-            let older = if script.is_now {
-                ""
-            } else {
-                ", with an older text"
-            };
-            let stands = script.bark.as_deref().map_or("is there", starts);
-            format!("{stands}{older}{passed}")
-        }
-    };
+    let file = asks.stands(TEXTS.lies(&files.script), passed);
     let server = match Server::read(&files.servers, STATE_READS) {
         Err(why) if why.too_long => "not looked at, the file is too long".into(),
         Err(_) => "not understood".into(),
@@ -146,7 +123,7 @@ pub fn state(bark: Option<&Path>) -> String {
         Ok(Server::Foreign(_)) => "another server has the name".into(),
         Ok(Server::Bark(entry)) => {
             let off = if entry.off { ", turned off" } else { "" };
-            format!("{}{off}", starts(&entry.command))
+            format!("{}{off}", asks.starts(&entry.command))
         }
     };
     let waking = files.switch.stands().word();
@@ -161,9 +138,7 @@ fn agent() -> String {
     };
     let said = match ask(pi.arg("--version"), AGENT, MOST) {
         Ok(answer) => answer,
-        // It was found, so what is missing is the program that it is written for.
-        Err(Unanswered::Missing | Unanswered::Unstarted) => return "does not start".into(),
-        Err(Unanswered::Silent) => return "does not answer".into(),
+        Err(why) => return why.word().into(),
     };
     let version = said.lines().find(|line| is_version(line));
     version.map_or_else(|| "says nothing".into(), str::to_owned)

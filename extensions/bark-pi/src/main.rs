@@ -12,9 +12,8 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use bark_client::EXTENSION;
 use bark_client::setup::{Change, named_or_beside};
-use bark_client::switch::Waking;
-use bark_client::{EXTENSION, WAKE_OFF};
 use clap::{Parser, Subcommand};
 
 /// The part of bark that belongs to pi.
@@ -106,16 +105,9 @@ fn main() -> ExitCode {
         } => named_or_beside(bark.as_deref())
             .map_err(Into::into)
             .and_then(|bark| wait::wait(bark.as_ref(), session, conversation, gave_up)),
-        Command::Wake { ask: _ } => {
-            setup::switch()
-                .map_err(Into::into)
-                .and_then(|switch| match switch.stands() {
-                    Waking::On => {
-                        Err("a window of pi is woken by `bark-pi wait`, not by this".into())
-                    }
-                    _ => Ok(WAKE_OFF.into()),
-                })
-        }
+        Command::Wake { ask: _ } => setup::switch().map_err(Into::into).and_then(|switch| {
+            switch.wakes_elsewhere("a window of pi is woken by `bark-pi wait`, not by this")
+        }),
     };
     ended.unwrap_or_else(|error| {
         let _ = writeln!(io::stderr(), "bark: {error}");

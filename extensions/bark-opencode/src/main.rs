@@ -13,7 +13,6 @@ use std::process::ExitCode;
 
 use bark_client::session;
 use bark_client::setup::{Change, named_or_beside};
-use bark_client::switch::Waking;
 use bark_client::{EXTENSION, News, WAKE_OFF, Waits, waits};
 use clap::{Parser, Subcommand};
 
@@ -143,16 +142,11 @@ fn main() -> ExitCode {
             gave_up,
         } => wait(bark.as_deref(), session, conversation, gave_up),
         Command::Wake { .. } if session::is_never_woken() => Ok(WAKE_OFF.into()),
-        Command::Wake { ask: _ } => {
-            setup::switch()
-                .map_err(Into::into)
-                .and_then(|switch| match switch.stands() {
-                    Waking::On => Err(
-                        "a session of OpenCode is woken by bark's plugin there, not by this".into(),
-                    ),
-                    _ => Ok(WAKE_OFF.into()),
-                })
-        }
+        Command::Wake { ask: _ } => setup::switch().map_err(Into::into).and_then(|switch| {
+            switch.wakes_elsewhere(
+                "a session of OpenCode is woken by bark's plugin there, not by this",
+            )
+        }),
     };
     ended.unwrap_or_else(|error| {
         let _ = writeln!(io::stderr(), "bark: {error}");

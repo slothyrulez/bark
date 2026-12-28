@@ -11,7 +11,7 @@ use std::time::Duration;
 use rustix::fs::{Access, access};
 use tokio::time::timeout;
 
-use crate::{Client, Folders, Load, NotRead, Reply, Request, read_file, shown};
+use crate::{Client, Folders, Load, NotRead, Reply, Request, read_file, same_program, shown};
 
 /// What an error ends with when it came before the first change.
 pub const NOTHING: &str = ", so nothing changed";
@@ -274,6 +274,47 @@ pub fn beside() -> Result<String, String> {
 /// The bark to work with.
 pub fn named_or_beside(bark: Option<&Path>) -> Result<String, String> {
     bark.map_or_else(beside, checked)
+}
+
+/// The bark that asks for `state`, or the one next to this program. Whether it is a program at its place is not for a report
+/// to judge. What is said of it is only from here: `bark report` has these sentences from every extension.
+pub struct Asks(Option<String>);
+
+impl Asks {
+    pub fn of(bark: Option<&Path>) -> Self {
+        Self(match bark {
+            Some(bark) => bark.to_str().map(str::to_owned),
+            None => beside().ok(),
+        })
+    }
+
+    /// Of something that starts the bark with this path. A setup goes by the text of a path. But a report says how things are,
+    /// and a link to this bark starts it.
+    pub fn starts(&self, named: &str) -> &'static str {
+        match self.0.as_deref() {
+            Some(asks) if named == asks => "starts this bark",
+            Some(asks) if same_program(named, asks) => "starts this bark, by another path",
+            _ => "starts another bark than this one",
+        }
+    }
+
+    /// How a file of bark's stands. `passed` is for the end, where the agent program may pass over the file.
+    pub fn stands(&self, lies: Result<Lies, Unread>, passed: &str) -> String {
+        match lies {
+            Err(_) => "cannot be read".into(),
+            Ok(Lies::Nothing) => format!("missing{passed}"),
+            Ok(Lies::Foreign) => "another file has the name".into(),
+            Ok(Lies::Own { its, .. }) => {
+                let stands = its.bark.map_or("is there", |bark| self.starts(&bark));
+                let older = if its.is_now {
+                    ""
+                } else {
+                    ", with an older text"
+                };
+                format!("{stands}{older}{passed}")
+            }
+        }
+    }
 }
 
 /// How long the node may take to say what waits.

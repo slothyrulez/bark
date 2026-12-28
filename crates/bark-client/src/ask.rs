@@ -90,6 +90,16 @@ pub enum Unanswered {
     Silent,
 }
 
+impl Unanswered {
+    /// For `state`, of an agent program that was found. So what is missing is the program that it is written for.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Self::Missing | Self::Unstarted => "does not start",
+            Self::Silent => "does not answer",
+        }
+    }
+}
+
 /// Runs the program and gives what it printed. It gets no input, and at most `most` bytes are kept of each of its
 /// two outputs. When it has ended, or when `patience` is over, it is killed, and with it what it started and left
 /// in its group: a child may hold its output open. A child that moved to a group of its own stays. So the answer

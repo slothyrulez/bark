@@ -531,12 +531,8 @@ pub fn state(program: Option<&Path>) -> String {
     let asked = |args: &[&str]| ask(started(&codex).args(args), AGENT, MOST);
     let said = match asked(&["--version"]) {
         Ok(answer) => answer,
-        // It was found, so what is missing is the program that it is written for.
-        Err(Unanswered::Missing | Unanswered::Unstarted) => {
-            return "agent: does not start\n".into();
-        }
         // It is not asked a second time.
-        Err(Unanswered::Silent) => return "agent: does not answer\n".into(),
+        Err(why) => return format!("agent: {}\n", why.word()),
     };
     // `codex-cli 0.180.0`, and only a line that is that as a whole: a number somewhere in what Codex prints may
     // be anything.

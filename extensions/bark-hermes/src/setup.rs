@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use bark_client::plugin::{Plugin, PluginFile, PluginPlan};
 use bark_client::setup::{
-    AGAIN, Blocker, Change, LONGEST, Lies, NOTHING, Texts, beside, checked, named_or_beside,
+    AGAIN, Asks, Blocker, Change, LONGEST, Lies, NOTHING, Texts, beside, checked, named_or_beside,
     not_written, shared_with_mail,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
-use bark_client::{NOT_INSTALLED, NOTHING_TO_DO, Unanswered, ask, same_program, shown, state_fits};
+use bark_client::{NOT_INSTALLED, NOTHING_TO_DO, ask, shown, state_fits};
 
 use crate::hermes::{self, Failed, Hermes, LINES, Server, Settings, folder, found};
 
@@ -111,36 +111,14 @@ pub fn state(bark: Option<&Path>) -> String {
     let Ok(files) = Files::locate() else {
         return format!("agent: {agent}\nSettings: not found\n");
     };
-    // Whether the bark that asks is a program at its place is not for a report to judge.
-    let bark = match bark {
-        Some(bark) => bark.to_str().map(str::to_owned),
-        None => beside().ok(),
-    };
-    // `setup` goes by the text of a path. But a report says how things are, and a link to this bark starts it.
-    let starts = |named: &str| match bark.as_deref() {
-        Some(asks) if named == asks => "starts this bark",
-        Some(asks) if same_program(named, asks) => "starts this bark, by another path",
-        _ => "starts another bark than this one",
-    };
-    let part = |file: &PluginFile| match files.plugin.lies(file) {
-        Err(_) => "cannot be read".into(),
-        Ok(Lies::Nothing) => "missing".into(),
-        Ok(Lies::Foreign) => "another file has the name".into(),
-        Ok(Lies::Own { its, .. }) => {
-            let stands = its.bark.as_deref().map_or("is there", starts);
-            let older = if its.is_now {
-                ""
-            } else {
-                ", with an older text"
-            };
-            format!("{stands}{older}")
-        }
-    };
-    let [code, about] = &PLUGIN;
+    let asks = Asks::of(bark);
+    let [code, about] = PLUGIN
+        .each_ref()
+        .map(|file| asks.stands(files.plugin.lies(file), ""));
     format!(
         "agent: {agent}\nFile of the plugin: {}\nFile about the plugin: {}\nSettings: not looked at\nWaking: {}\n",
-        part(code),
-        part(about),
+        code,
+        about,
         files.switch.stands().word()
     )
 }
@@ -157,8 +135,7 @@ fn agent() -> String {
         Ok(answer) => hermes::version(answer.lines())
             .unwrap_or("says nothing")
             .into(),
-        Err(Unanswered::Missing | Unanswered::Unstarted) => "does not start".into(),
-        Err(Unanswered::Silent) => "does not answer".into(),
+        Err(why) => why.word().into(),
     }
 }
 

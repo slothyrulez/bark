@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use bark_client::setup::{Before, change, is_bark};
 use bark_client::{
-    NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, Unanswered, ask, is_version, on_path,
-    read_file, same_program, shown, state_fits,
+    NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, ask, is_version, on_path, read_file,
+    same_program, shown, state_fits,
 };
 use serde_json::{Map, Value, json};
 
@@ -298,9 +298,7 @@ fn agent() -> String {
     };
     let said = match ask(agy.arg("--version"), AGENT, MOST) {
         Ok(answer) => answer,
-        // It was found, so what is missing is the program that it is written for.
-        Err(Unanswered::Missing | Unanswered::Unstarted) => return "does not start".into(),
-        Err(Unanswered::Silent) => return "does not answer".into(),
+        Err(why) => return why.word().into(),
     };
     let version = said.lines().find(|line| is_version(line));
     version.map_or_else(|| "says nothing".into(), str::to_owned)

@@ -6,10 +6,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read as _, Seek as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use rustix::fs::OFlags;
 
-use crate::{NoTable, shown, table};
+use crate::{NoTable, WAKE_OFF, shown, table};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -95,6 +96,15 @@ impl Switch {
     /// Whether nobody has said yes or no.
     pub fn is_unsaid(&self) -> bool {
         matches!(self.holds(), Ok(None))
+    }
+
+    /// How `bark-<agent> wake` ends where something else wakes the session, and `how` says what. bark asks only to hear whether
+    /// waking is turned off.
+    pub fn wakes_elsewhere(&self, how: &str) -> Result<ExitCode> {
+        match self.stands() {
+            Waking::On => Err(how.into()),
+            _ => Ok(WAKE_OFF.into()),
+        }
     }
 
     pub fn stands(&self) -> Waking {

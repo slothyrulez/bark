@@ -13,13 +13,12 @@ use std::time::Duration;
 
 use bark_client::plugin::{Plugin, PluginFile, PluginPlan};
 use bark_client::setup::{
-    AGAIN, Blocker, Change, LONGEST, Lies, NOTHING, Texts, Unread, beside, can_write_beside,
+    AGAIN, Asks, Blocker, Change, LONGEST, Lies, NOTHING, Texts, Unread, beside, can_write_beside,
     change, checked, full, named_or_beside, not_written, shared_with_mail,
 };
 use bark_client::switch::{Agent, Removed, Switch, Waking};
 use bark_client::{
-    NOT_INSTALLED, NOTHING_TO_DO, STATE_READS, Unanswered, ask, is_version, on_path, same_program,
-    shown, state_fits,
+    NOT_INSTALLED, NOTHING_TO_DO, STATE_READS, ask, is_version, on_path, shown, state_fits,
 };
 use rustix::fs::{Access, access};
 
@@ -132,17 +131,7 @@ pub fn state(bark: Option<&Path>) -> String {
     let Ok(files) = Files::locate() else {
         return format!("agent: {agent}\nSettings: not found\n");
     };
-    // Whether the bark that asks is a program at its place is not for a report to judge.
-    let bark = match bark {
-        Some(bark) => bark.to_str().map(str::to_owned),
-        None => beside().ok(),
-    };
-    // `setup` goes by the text of a path. But a report says how things are, and a link to this bark starts it.
-    let starts = |named: &str| match bark.as_deref() {
-        Some(asks) if named == asks => "starts this bark",
-        Some(asks) if same_program(named, asks) => "starts this bark, by another path",
-        _ => "starts another bark than this one",
-    };
+    let asks = Asks::of(bark);
     let read = |names: &[&str]| -> Vec<_> {
         let read = |name: &&str| Settings::read(&files.folder.join(name), STATE_READS).transpose();
         names.iter().filter_map(read).collect()
@@ -159,20 +148,7 @@ pub fn state(bark: Option<&Path>) -> String {
             Some(None) => ", and the settings may turn it off",
         }
     };
-    let part = |file: &PluginFile, passed: &str| match files.plugin.lies(file) {
-        Err(_) => "cannot be read".into(),
-        Ok(Lies::Nothing) => format!("missing{passed}"),
-        Ok(Lies::Foreign) => "another file has the name".into(),
-        Ok(Lies::Own { its, .. }) => {
-            let stands = its.bark.as_deref().map_or("is there", starts);
-            let older = if its.is_now {
-                ""
-            } else {
-                ", with an older text"
-            };
-            format!("{stands}{older}{passed}")
-        }
-    };
+    let part = |file, passed: &str| asks.stands(files.plugin.lies(file), passed);
     let [service, window] = &PLUGIN;
     let service = part(service, passed(&settings, ID));
     let window = part(window, passed(&read(&[WINDOW]), WINDOW_ID));
@@ -187,7 +163,7 @@ pub fn state(bark: Option<&Path>) -> String {
                 Err(_) => "another server has the name".into(),
                 Ok(entry) => {
                     let off = if entry.off { ", turned off" } else { "" };
-                    format!("{}{off}", starts(&entry.command))
+                    format!("{}{off}", asks.starts(&entry.command))
                 }
             })),
         }
@@ -222,10 +198,7 @@ fn version() -> Result<String, (&'static str, String)> {
     opencode.current_dir("/").arg("--version");
     let answer = match ask(&mut opencode, AGENT, MOST) {
         Ok(answer) => answer,
-        Err(Unanswered::Missing | Unanswered::Unstarted) => {
-            return Err(("does not start", String::new()));
-        }
-        Err(Unanswered::Silent) => return Err(("does not answer", String::new())),
+        Err(why) => return Err((why.word(), String::new())),
     };
     let version = answer
         .lines()
