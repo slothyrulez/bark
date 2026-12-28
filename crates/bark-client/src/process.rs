@@ -148,9 +148,10 @@ impl Holder {
         let (Some(its), Some(parent)) = (self.parent, next.parent) else {
             return false;
         };
-        // One may enter long after it was started, when there is a newer one already.
-        self.session.started <= next.session.started
-            && (its == parent || self.session.has_ended() || its.has_ended())
+        // One may enter long after it was started, when there is a newer one already. A Mac says only the second, and the
+        // system counts its ids upwards.
+        let began = |its: Self| (its.session.started, its.session.pid);
+        began(self) <= began(next) && (its == parent || self.session.has_ended() || its.has_ended())
     }
 
     pub fn stored(self) -> String {

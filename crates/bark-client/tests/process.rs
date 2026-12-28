@@ -140,16 +140,29 @@ fn a_session_follows_one_of_the_same_parent_or_one_that_has_ended_or_whose_paren
     }
 }
 
-/// It may be long until it asks for its mailbox. By then the next one may have it.
+/// It may be long until it asks for its mailbox. By then the next one may have it. On a Mac start times are whole seconds,
+/// so of two with the same one the higher id is the later one: the system counts upwards.
 #[test]
 fn a_session_that_was_started_before_another_one_does_not_follow_it() {
-    let at = |started| Holder {
-        session: Process { pid: 7, started },
+    let at = |(started, pid)| Holder {
+        session: Process { pid, started },
         server: None,
         parent: Some(own()),
     };
-    for (last, next, follows) in [(70, 71, true), (70, 70, true), (71, 70, false)] {
-        assert_eq!(at(last).is_followed_by(at(next)), follows, "{last} {next}");
+    for (last, next, follows) in [
+        ((70, 7), (71, 8), true),
+        ((71, 8), (70, 7), false),
+        ((70, 7), (70, 8), true),
+        ((70, 8), (70, 7), false),
+        // The ids began anew.
+        ((70, 8), (71, 7), true),
+        ((71, 7), (70, 8), false),
+    ] {
+        assert_eq!(
+            at(last).is_followed_by(at(next)),
+            follows,
+            "{last:?} {next:?}"
+        );
     }
 }
 
