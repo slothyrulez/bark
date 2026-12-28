@@ -478,7 +478,8 @@ class Bark:
                     for it in its["tools"]
                 ]
             except Exception as error:
-                self._warns("bark's tools are missing: %s", str(error))
+                # Of a word that is missing the error says only which.
+                self._warns("bark's tools are missing: %s", OTHER_VERSION if isinstance(error, KeyError) else str(error))
                 self.over.wait(PAUSE)
                 continue
             try:

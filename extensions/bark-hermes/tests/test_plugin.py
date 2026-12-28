@@ -59,12 +59,13 @@ class Tools(unittest.TestCase):
             hermes.ready()
 
     def test_those_of_another_release_are_not_offered(self):
-        with Hermes() as hermes, self.assertLogs(level="WARNING") as logs:
-            hermes.set("newer")
-            hermes.load()
-            until("the word", lambda: logs.output)
-            self.assertIn("different releases", logs.output[0])
-            self.assertEqual(hermes.tools, {})
+        for release in ["newer", "older"]:
+            with self.subTest(release), Hermes() as hermes, self.assertLogs(level="WARNING") as logs:
+                hermes.set(release)
+                hermes.load()
+                until("the word", lambda: logs.output)
+                self.assertIn("different releases", logs.output[0])
+                self.assertEqual(hermes.tools, {})
 
     def test_when_bark_is_gone_nothing_breaks(self):
         with Hermes() as hermes:
