@@ -8,6 +8,10 @@ wait.
 
 ## Not released yet
 
+- **A message can take files and folders along:** `send` has a new field, `files`, and `inbox` names the path of each copy. Only from
+  the folder that the session works in, and nothing whose name begins with a dot: [the rules](docs/reference.md#kinds-of-message).
+  **To send files, start a new conversation:** one that began before the update keeps the old description of bark's tools. A
+  session that was open during the update says of a message with files that it needs newer tools: run `/mcp reconnect bark` there
 - **`bark setup` puts bark into OpenCode,** as a plugin of two files. Each session has a mailbox of its own now, and gets it back when you
   go on with it. Before, all sessions in one folder shared one. Setup takes out the server that these pages told you to add, and keeps
   the file from before. **If you added that server, have OpenCode read its bark inbox in each folder before you run setup:** nobody sees

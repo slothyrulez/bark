@@ -1176,6 +1176,8 @@ Not sent: tests/.cache. Left out is what begins with a dot, …
   [settings](settings.md).
 - **To whom:** so far only to sessions on this machine, by name. Not with `*`, and a message with files cannot be passed on.
 - **How long:** the copies are in `files` in bark's data folder, until 7 days after the message has ended.
+- **After an update:** to send files, start a new conversation. One that began before the update keeps the old description of bark's
+  tools, in Claude Code also after `/mcp reconnect bark`.
 - **Meanwhile:** while files are copied, the other calls of the same session wait, also `inbox`. Other sessions do not. If you stop
   the call, such as with Esc in Claude Code, nothing is sent.
 
