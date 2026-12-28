@@ -48,6 +48,10 @@ that. OpenCode does not say who began a turn, so one that another plugin began c
 **In Hermes** it is the same, with `bark-hermes setup --write --no-wake`. bark also says it of each session in plain `hermes chat`: that
 shows nothing of a turn that bark starts, so bark starts none there.
 
+If it says so of all sessions of Hermes, also in `hermes chat --tui` and with waking on, bark's plugin may not see there that a turn begins, for
+example because an update of Hermes has changed something inside it. Then nothing wakes them, but bark's tools work. `hermes logs errors`
+then has a line that begins with `Hook 'pre_llm_call' callback turn_begins (plugin 'bark') raised`. `bark report` helps us to mend it.
+
 **In any other agent program**, the extension for it wakes a session. bark says this when there is no extension, when it does
 not wake sessions, or when you turned that off: as soon as the session has called a tool of bark for the first time.
 
