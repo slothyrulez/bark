@@ -4,7 +4,6 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use bark_testkit::process::{run, write_program};
 use serde_json::{Value, json};
@@ -85,12 +84,15 @@ console.log(JSON.stringify(registered));
 const ASKED: &str = r#"#!/bin/sh
 case "$*" in *" unread "*)
   echo "$*" >> "$LOG.asks"
-  [ -e "$LOG.asked" ] && . "$LOG.asked"
-  [ -e "$LOG.unread" ] && cat "$LOG.unread"
+  . "$LOG.asked"
+  cat "$LOG.unread"
   echo "$*" >> "$LOG.answers"
   exit ;;
 esac
 "#;
+
+/// Does nothing until the file `go` is there. It ends too when the test is over.
+const LATE: &str = r#"until [ -e "$LOG.go" ]; do [ -e "$0" ] || exit; sleep 0.01; done"#;
 
 /// The stand-in for `bark-pi`. It complains, which nobody may see. It says what the file `says` holds, if it is there, and ends when its input does, or
 /// at once with the number in the file `code`.
@@ -159,15 +161,17 @@ impl Pi {
         pi
     }
 
-    /// With this as `bark-pi unread`, which does this before it answers. A prompt waits for it so many milliseconds.
-    fn asked(does: &str, says: &str, limit: u32) -> Self {
-        let pi = Self {
-            limit,
-            ..Self::with(ASKED)
-        };
+    /// With this as `bark-pi unread`, which does this before it answers.
+    fn asked(does: &str, says: &str) -> Self {
+        let pi = Self::with(ASKED);
         fs::write(pi.path("log.asked"), does).unwrap();
         fs::write(pi.path("log.unread"), says).unwrap();
         pi
+    }
+
+    /// A prompt waits so many milliseconds for bark.
+    fn within(self, limit: u32) -> Self {
+        Self { limit, ..self }
     }
 
     /// The next one that waits says this.
@@ -583,7 +587,7 @@ const asks = readFileSync(`${process.env.LOG}.asks`, "utf8").trim().split("\n");
 const ask = `--bark ${process.argv[2]} unread --session ${process.pid}`;
 same(asks, [ask, `${ask} --conversation an-id`]);
 "#;
-    let pi = Pi::asked("", r#"{"text":"bark: 1 unread","later":7}"#, 20_000);
+    let pi = Pi::asked("", r#"{"text":"bark: 1 unread","later":7}"#);
     pi.runs(does, &pi.bark());
 }
 
@@ -598,7 +602,7 @@ await startsTurn("custom");
 await startsTurn(undefined);
 same([told.length, existsSync(`${process.env.LOG}.asks`)], [2, false]);
 "#;
-    Pi::asked("", r#"{"text":"bark: 1 unread"}"#, 20_000).runs(does, "");
+    Pi::asked("", r#"{"text":"bark: 1 unread"}"#).runs(does, "");
 }
 
 /// pi waits for bark without a limit of its own, shows its user every error, and ends when it has to show a message that is no text.
@@ -624,28 +628,26 @@ fn a_prompt_goes_whatever_bark_does() {
         r#"{"once":"bark: you are web now"}"#,
     ] {
         eprintln!("{says:?}");
-        Pi::asked("", says, 20_000).runs(prompt, "");
+        Pi::asked("", says).runs(prompt, "");
     }
     for does in ["trap 'exit 1' EXIT", "kill -9 $$"] {
         eprintln!("{does}");
-        Pi::asked(does, good, 20_000).runs(prompt, "");
+        Pi::asked(does, good).runs(prompt, "");
     }
-    // It takes longer than anybody would wait for this test.
-    let begun = Instant::now();
-    Pi::asked("exec sleep 300", good, 150).runs(prompt, "");
-    assert!(begun.elapsed() < Duration::from_secs(60));
-    let gone = Pi::asked("", good, 20_000);
+    // It never answers.
+    Pi::asked(LATE, good).within(150).runs(prompt, "");
+    let gone = Pi::asked("", good);
     fs::remove_file(gone.path("bin/bark-pi")).unwrap();
     gone.runs(prompt, "");
     // Such as one that is not whole yet, while bark is updated.
-    let no_program = Pi::asked("", good, 20_000);
+    let no_program = Pi::asked("", good);
     fs::set_permissions(
         no_program.path("bin/bark-pi"),
         Permissions::from_mode(0o644),
     )
     .unwrap();
     no_program.runs(prompt, "");
-    Pi::asked("", good, 20_000).runs(&format!("breaks = true; {prompt}"), "");
+    Pi::asked("", good).runs(&format!("breaks = true; {prompt}"), "");
 }
 
 /// The process of bark says a new name only once. Counts are asked anew at the next prompt: the agent may have dealt with that mail.
@@ -654,7 +656,6 @@ fn of_an_answer_that_comes_too_late_only_what_is_said_once_is_given() {
     if !has_node() {
         return;
     }
-    let late = r#"until [ -e "$LOG.go" ]; do [ -e "$0" ] || exit; sleep 0.01; done"#;
     let does = r#"
 const LOG = process.env.LOG;
 await prompts("one");
@@ -675,7 +676,7 @@ same(sent, []);
         r#"{"text":"bark: 3 unread","once":7}"#,
     ] {
         eprintln!("{says}");
-        Pi::asked(late, says, 150).runs(does, "");
+        Pi::asked(LATE, says).within(150).runs(does, "");
     }
 }
 
@@ -685,7 +686,6 @@ fn an_answer_that_comes_after_the_session_is_lost() {
     if !has_node() {
         return;
     }
-    let late = r#"until [ -e "$LOG.go" ]; do [ -e "$0" ] || exit; sleep 0.01; done"#;
     let does = r#"
 const LOG = process.env.LOG;
 await prompts("one");
@@ -696,7 +696,7 @@ await pause(200);
 same(told, ["one"]);
 "#;
     let once = r#"{"text":"bark: you are web now","once":"bark: you are web now"}"#;
-    Pi::asked(late, once, 150).runs(does, "");
+    Pi::asked(LATE, once).within(150).runs(does, "");
 }
 
 /// Such as a node that ends each time just then. bark then says the same line again, and each is a turn on somebody's

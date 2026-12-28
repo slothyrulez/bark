@@ -208,8 +208,8 @@ impl Session {
 
     /// Whether it is one of this process, and has this conversation, if one is named.
     fn is(&self, of: Process, conversation: Option<&str>) -> bool {
-        let is_its = conversation.is_none() || conversation == self.conversation.as_deref();
-        self.process() == Some(of) && is_its
+        self.process() == Some(of)
+            && (conversation.is_none() || conversation == self.conversation.as_deref())
     }
 
     /// On the other side of its connection.
@@ -1079,15 +1079,15 @@ impl Node {
     }
 
     fn mailbox_of(&self, woken: Woken) -> Option<&SessionName> {
-        match woken {
+        let session = match woken {
             Woken::Hook(process) => {
                 let hook = self.waiting.get(&woken);
                 let conversation = hook.and_then(|hook| hook.conversation.as_deref());
-                let session = self.hooked_in(process, conversation)?;
-                self.sessions.get(&session).map(|its| &its.mailbox)
+                self.hooked_in(process, conversation)?
             }
-            Woken::Server(session) => self.sessions.get(&session).map(|its| &its.mailbox),
-        }
+            Woken::Server(session) => session,
+        };
+        self.sessions.get(&session).map(|its| &its.mailbox)
     }
 
     /// Tells the hooks, and the servers that wait, about mail that their sessions have not been told about.
@@ -1252,11 +1252,11 @@ impl Node {
             // What is said once stays for the one that it is for.
             let conversation = conversation.as_deref();
             let session = self.newest_that(process, conversation);
-            let Some((session, its)) = session.and_then(|it| self.sessions.get_key_value(&it))
+            let Some((session, its)) = session.and_then(|it| Some((it, self.sessions.get(&it)?)))
             else {
                 return Ok(Reply::Unread(Unread::default()));
             };
-            let (session, mailbox) = (*session, its.mailbox.clone());
+            let mailbox = its.mailbox.clone();
             let unread = self.store.unread(&mailbox).await?;
             let pairings = self
                 .not_named_yet(number, session, unread.pairings)
@@ -1398,10 +1398,12 @@ impl Node {
             let by_hook = hook.and_then(|hook| hook.conversation.clone());
             // Unless it is the hook of another session in the same process, which is here already.
             let by_hook = by_hook.filter(|its| {
-                let mut sessions = self.sessions.values();
-                !sessions.any(|other| {
-                    other.says_itself && process.is_some_and(|process| other.is(process, Some(its)))
-                })
+                let has_it = |other: &Session| {
+                    other.says_itself
+                        && other.process() == process
+                        && other.conversation.as_ref() == Some(its)
+                };
+                !self.sessions.values().any(has_it)
             });
             let said = conversation.clone();
             let conversation = match before {

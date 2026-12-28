@@ -156,23 +156,23 @@ export default function (pi) {
   // Without `triggerTurn: false` pi would make a request to its model for this line alone, if the session is at work by then.
   // With it, pi keeps the line for the next request that it makes anyway. Before the prompt has gone, the line stands before that.
   // Too late, only what bark says once is still worth it: the rest is asked anew at the next prompt.
-  const saysUnread = async (prompt) => {
-    const { text, once } = JSON.parse(await unread(id));
-    const line = prompt.isGone ? once : text;
-    // pi ends when it has to show anything else.
-    if (typeof line !== "string" || !line) return;
-    // After a `/new` or a `/reload` pi refuses it. Then the name is lost, and only bark's `who` still shows it.
-    pi.sendMessage({ customType: "bark", content: line, display: true }, { triggerTurn: false });
-  };
-
+  //
   // pi waits for this with the prompt, and shows its user every error.
   const beforePrompt = async () => {
-    const prompt = { isGone: false };
+    let isGone = false;
     let limit;
+    const says = async () => {
+      const { text, once } = JSON.parse(await unread(id));
+      const line = isGone ? once : text;
+      // pi ends when it has to show anything else.
+      if (typeof line !== "string" || !line) return;
+      // After a `/new` or a `/reload` pi refuses it. Then the name is lost, and only bark's `who` still shows it.
+      pi.sendMessage({ customType: "bark", content: line, display: true }, { triggerTurn: false });
+    };
     const pause = new Promise((done) => (limit = setTimeout(done, LIMIT)));
-    await Promise.race([saysUnread(prompt).catch(() => {}), pause]);
+    await Promise.race([says().catch(() => {}), pause]);
     clearTimeout(limit);
-    prompt.isGone = true;
+    isGone = true;
   };
 
   // A section of the prompt has one text, however often this runs, and goes when nobody gives it any more. pi reads it

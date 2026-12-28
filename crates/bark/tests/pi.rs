@@ -80,14 +80,21 @@ impl Window {
         self.command_for(std::process::id())
     }
 
-    fn command_for(&self, pi: u32) -> Command {
+    /// As bark's file in pi starts it.
+    fn program(&self, does: &str, pi: u32, conversation: &str) -> Command {
         let mut command = Command::new(place::extension("pi"));
         command
-            .args(["--bark", BARK, "wait", "--conversation", ID, "--session"])
-            .arg(pi.to_string())
+            .args(["--bark", BARK, does, "--session", &pi.to_string()])
+            .args(["--conversation", conversation])
             .envs(self.place.environment())
             .env("PI_CODING_AGENT_DIR", self.agent.path())
-            .env_remove("CLAUDE_PID")
+            .env_remove("CLAUDE_PID");
+        command
+    }
+
+    fn command_for(&self, pi: u32) -> Command {
+        let mut command = self.program("wait", pi, ID);
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -101,19 +108,18 @@ impl Window {
     /// What bark's file in pi gets before a prompt of the user.
     #[track_caller]
     fn unread(&self) -> Option<Value> {
-        self.unread_for(std::process::id(), ID, 0)
+        self.unread_of(ID)
+    }
+
+    /// The same for a session with this id.
+    #[track_caller]
+    fn unread_of(&self, conversation: &str) -> Option<Value> {
+        self.unread_for(std::process::id(), conversation, 0)
     }
 
     #[track_caller]
     fn unread_for(&self, pi: u32, conversation: &str, ends: i32) -> Option<Value> {
-        let mut command = Command::new(place::extension("pi"));
-        command
-            .args(["--bark", BARK, "unread", "--session"])
-            .arg(pi.to_string())
-            .args(["--conversation", conversation])
-            .envs(self.place.environment())
-            .env_remove("CLAUDE_PID");
-        let ran = process::run(&mut command);
+        let ran = process::run(&mut self.program("unread", pi, conversation));
         assert_eq!(ran.status.code(), Some(ends), "{ran:?}");
         let said = String::from_utf8(ran.stdout).unwrap();
         assert!(said.lines().count() <= 1, "{said}");
@@ -540,10 +546,9 @@ fn each_session_in_the_process_of_pi_hears_only_of_its_own_mail() {
     let mut window = Window::new();
     let mut second = opens(&window.place, &[BARK, "mcp"], "second");
     assert_eq!(second.name(), "web-2");
-    let own = std::process::id();
     window.api.send("SECRET");
-    assert_eq!(window.unread_for(own, "second", 0), None);
-    assert_eq!(window.unread_for(own, "third", 0), None);
+    assert_eq!(window.unread_of("second"), None);
+    assert_eq!(window.unread_of("third"), None);
     let unread = |number| {
         let from = match number {
             1 => "1 unread from session api".to_owned(),
@@ -557,7 +562,7 @@ fn each_session_in_the_process_of_pi_hears_only_of_its_own_mail() {
         let mail = json!({"to": "web-2", "text": "SECRET"});
         window.api.0.works("send", mail);
     }
-    assert_eq!(window.unread_for(own, "second", 0), unread(2));
+    assert_eq!(window.unread_of("second"), unread(2));
     assert_eq!(window.unread(), unread(1));
 }
 
@@ -577,8 +582,7 @@ fn no_mail_of_another_session_in_the_process_of_pi_wakes_the_window() {
     waiter.taken();
     // Each still has its own, also after the window has waited.
     assert!(window.unread().is_some());
-    let own = std::process::id();
-    assert!(window.unread_for(own, "second", 0).is_some());
+    assert!(window.unread_of("second").is_some());
     second.works("inbox", json!({}));
     window.server.works("inbox", json!({}));
 }
