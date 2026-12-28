@@ -1604,7 +1604,10 @@ fn the_real_parts_go_together() {
         wrote.starts_with(&format!("{all_in}\nbark is in Antigravity now.")),
         "{wrote}"
     );
-    let all_in = format!("{all_in}bark is already in Antigravity.\n");
+    // So does Antigravity's part.
+    let not_woken = plan.lines().last().unwrap();
+    assert!(not_woken.starts_with("bark does not wake an Antigravity window"));
+    let all_in = format!("{all_in}bark is already in Antigravity.\n{not_woken}\n");
     assert_eq!(works(&[]), all_in);
 
     // And pi, whose part writes a file of its own and needs the program only to know that it is there.

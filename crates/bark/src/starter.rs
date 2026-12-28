@@ -46,6 +46,12 @@ pub fn is_never_woken() -> bool {
     is_named() && std::env::var_os(WAKES).is_some_and(|word| word == "false")
 }
 
+/// Whether the variables are those of a session of Claude Code that no hook wakes, as in an editor. Another agent program
+/// that was started in one has them too.
+pub fn is_claude_outside_a_terminal() -> bool {
+    !is_named() && claude::is_outside_a_terminal()
+}
+
 /// Where the session works.
 pub fn folder() -> std::io::Result<PathBuf> {
     let project = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|_| !is_named());

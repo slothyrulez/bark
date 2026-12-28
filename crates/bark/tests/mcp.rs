@@ -550,7 +550,7 @@ fn a_session_in_the_background_enters_an_older_node_too() {
     let stub = Stub::new(&place);
     let mut command = Command::new(BARK);
     command.arg("mcp").envs(place.environment());
-    as_claude(&mut command, "sdk-ts", "/src/web")
+    as_claude(&mut command, "sdk-cli", "/src/web")
         .env("CLAUDE_CODE_SESSION_ID", "4f6147ba-6f13")
         .env("CLAUDE_JOB_DIR", &job);
     let mut web = Server::session(command);
@@ -1177,7 +1177,7 @@ fn a_session_stays_after_its_first_answer_from_a_newer_bark() {
     let stub = Stub::new(&place);
     let mut command = Command::new(BARK);
     command.arg("mcp").envs(place.environment());
-    as_claude(&mut command, "sdk-ts", "/src/web");
+    as_claude(&mut command, "sdk-cli", "/src/web");
     let mut web = Server::session(command);
     let call = r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inbox"}}"#;
     web.write(call);
@@ -1759,7 +1759,7 @@ fn a_sender_hears_that_the_session_is_closed() {
     let place = Place::new();
     let mut api = Server::ready(&place, "/src/api");
     api.name();
-    let mut web = Server::of_another_window(&place, "/src/web", "sdk-ts", "one");
+    let mut web = Server::of_another_window(&place, "/src/web", "sdk-cli", "one");
     assert_eq!(web.name(), "web");
     let send = || json!({"to": "web", "text": "hello"});
     let said = api.works("send", send());
@@ -1789,7 +1789,7 @@ fn a_mailbox_is_not_left_because_another_server_of_its_window_runs() {
             true => Server::of_this_window,
             false => Server::of_another_window,
         };
-        start(&place, "/src/web", "sdk-ts", conversation)
+        start(&place, "/src/web", "sdk-cli", conversation)
     };
     let (mut one, mut two) = (claude(true, "one"), claude(true, "one"));
     assert_eq!((one.name(), two.name()), ("web".into(), "web-2".into()));
@@ -2823,9 +2823,9 @@ fn a_new_session_takes_over_the_name_and_the_mail_of_one_that_has_ended() {
 #[test]
 fn nobody_takes_over_from_a_session_that_still_runs() {
     let place = Place::new();
-    let mut one = apart(&place, "/src/web", "sdk-ts");
+    let mut one = apart(&place, "/src/web", "sdk-cli");
     one.works("rename", json!({"name": "front"}));
-    let mut other = apart(&place, "/src/web", "sdk-ts");
+    let mut other = apart(&place, "/src/web", "sdk-cli");
     assert_eq!(other.name(), "web-2");
     place.kill();
     let said = other.fails("rename", json!({"name": "front"}));
@@ -2838,7 +2838,7 @@ fn nobody_takes_over_from_a_session_that_still_runs() {
 #[test]
 fn a_session_that_runs_keeps_its_mailbox() {
     let place = Place::new();
-    let start = |conversation| resumed(&place, "/src/web", "sdk-ts", conversation);
+    let start = |conversation| resumed(&place, "/src/web", "sdk-cli", conversation);
     let mut own = start("own");
     assert_eq!(own.name(), "web");
     place.kill();
@@ -2854,15 +2854,15 @@ fn a_session_that_runs_keeps_its_mailbox() {
 
 /// A session of this process, which stands for a window that starts one MCP server after another.
 fn of_this_window(place: &Place, conversation: &str) -> Server {
-    Server::of_this_window(place, "/src/web", "sdk-ts", conversation)
+    Server::of_this_window(place, "/src/web", "sdk-cli", conversation)
 }
 
 /// Somebody wrote to that session, and it may come back.
 #[test]
 fn a_new_session_never_gets_the_mail_of_a_closed_one() {
     let place = Place::new();
-    let start = |conversation| resumed(&place, "/src/web", "sdk-ts", conversation);
-    let mut api = apart(&place, "/src/api", "sdk-ts");
+    let start = |conversation| resumed(&place, "/src/web", "sdk-cli", conversation);
+    let mut api = apart(&place, "/src/api", "sdk-cli");
     let mut one = start("one");
     assert_eq!(one.name(), "web");
     api.works("send", json!({"to": "web", "text": "for the first"}));
@@ -2882,9 +2882,9 @@ fn a_new_session_never_gets_the_mail_of_a_closed_one() {
 fn a_window_that_starts_another_server_keeps_its_mailbox() {
     for (before, after) in [("", ""), ("one", "one"), ("one", "two"), ("", "two")] {
         let place = Place::new();
-        let mut first = resumed(&place, "/src/web", "sdk-ts", "first");
+        let mut first = resumed(&place, "/src/web", "sdk-cli", "first");
         let mut second = of_this_window(&place, before);
-        let mut api = apart(&place, "/src/api", "sdk-ts");
+        let mut api = apart(&place, "/src/api", "sdk-cli");
         assert_eq!([first.name(), second.name()], ["web", "web-2"]);
         api.works("send", json!({"to": "web-2", "text": "for the second"}));
         first.end();
@@ -2921,14 +2921,10 @@ fn a_second_server_of_a_window_gets_no_mailbox_that_is_in_use() {
 #[test]
 fn a_process_that_nobody_has_waited_for_does_not_run_any_more() {
     let place = Place::new();
-    let mut old = apart(&place, "/src/web", "sdk-ts");
+    let mut old = apart(&place, "/src/web", "sdk-cli");
     old.works("rename", json!({"name": "front"}));
     drop(old.input.take());
-    if cfg!(target_os = "macos") {
-        // A Mac says so only after its parent has looked, and until then nobody gets the name.
-        old.child.wait().unwrap();
-    }
-    let mut new = apart(&place, "/src/web", "sdk-ts");
+    let mut new = apart(&place, "/src/web", "sdk-cli");
     poll_until("the name is free", || {
         new.call("rename", json!({"name": "front"})).0 == "You are front."
     });
@@ -2939,11 +2935,11 @@ fn a_process_that_nobody_has_waited_for_does_not_run_any_more() {
 #[tokio::test]
 async fn an_old_name_does_not_open_the_mailbox_of_a_session_that_runs() {
     let place = Place::new();
-    let start = || apart(&place, "/src/web", "sdk-ts");
+    let start = || apart(&place, "/src/web", "sdk-cli");
     let mut web = start();
     assert_eq!(web.name(), "web");
     place.kill();
-    let mut db = apart(&place, "/src/db", "sdk-ts");
+    let mut db = apart(&place, "/src/db", "sdk-cli");
     assert_eq!(db.name(), "db", "the node runs again");
     let enter = Request::Enter {
         folder: "/src/web".into(),
@@ -2964,7 +2960,7 @@ async fn an_old_name_does_not_open_the_mailbox_of_a_session_that_runs() {
 #[tokio::test]
 async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
     let place = Place::new();
-    let mut other = apart(&place, "/src/web", "sdk-ts");
+    let mut other = apart(&place, "/src/web", "sdk-cli");
     other.works("rename", json!({"name": "other"}));
     other.end();
     let mut own = place.session("/src/web").await;
@@ -3057,8 +3053,8 @@ async fn has_left(place: &Place, name: &str) {
 #[test]
 fn a_wrong_name_in_a_list_is_named_and_the_others_get_theirs() {
     let place = Place::new();
-    let mut web = apart(&place, "/src/web", "sdk-ts");
-    let mut api = apart(&place, "/src/api", "sdk-ts");
+    let mut web = apart(&place, "/src/web", "sdk-cli");
+    let mut api = apart(&place, "/src/api", "sdk-cli");
     assert_eq!(web.name(), "web");
     let to = ["webb", "web", "web@nowhere", "We b"];
     let said = api.works("send", json!({"to": to, "text": "hello"}));
@@ -3630,7 +3626,7 @@ fn asks_for_mail(stub: &Stub, line: &mut Line) -> Line {
         others: vec![],
     });
     let mut second = Line(BufReader::new(stub.accept()));
-    assert_eq!(second.hear(), Request::WaitForMail);
+    assert_eq!(second.hear(), Request::WaitForNewestMail);
     second
 }
 
@@ -3665,7 +3661,10 @@ fn an_older_node_is_asked_for_the_mail_once_and_the_node_after_it_again() {
     let extension = StandIn::new("codex");
     let stub = Stub::new(&place);
     let (_here, line, mut second) = waits_for_mail(&stub, &extension, &place);
-    second.say(&Reply::Failed(format!("{NOT_KNOWN} (column 15)")));
+    let refused = Reply::Failed(format!("{NOT_KNOWN} (column 15)"));
+    second.say(&refused);
+    assert_eq!(second.hear(), Request::WaitForMail);
+    second.say(&refused);
     assert!(is_quiet(&mut second));
     drop((line, second));
     let (mut line, before) = stub.enter("here");
@@ -3675,6 +3674,20 @@ fn an_older_node_is_asked_for_the_mail_once_and_the_node_after_it_again() {
     has_heard(&mut second);
     assert_eq!(extension.asked()[1], extension.got("wake", Some(THREAD)));
     assert_eq!(extension.versions(), 1);
+}
+
+/// As that of 0.3.0. It knows how to wait for mail, but not to say which message is the newest.
+#[test]
+fn a_node_that_does_not_say_which_message_is_the_newest_wakes_the_session_too() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let stub = Stub::new(&place);
+    let (_here, _line, mut second) = waits_for_mail(&stub, &extension, &place);
+    second.say(&Reply::Failed(format!("{NOT_KNOWN} (column 22)")));
+    assert_eq!(second.hear(), Request::WaitForMail);
+    second.say(&mail());
+    has_heard(&mut second);
+    assert_eq!(extension.asked()[1], extension.got("wake", Some(THREAD)));
 }
 
 /// A node that refuses for another reason: the session has no mailbox for it, say. It is not asked again and
@@ -3712,7 +3725,7 @@ fn a_session_that_has_a_mailbox_again_asks_for_its_mail_at_once() {
     line.say(&Reply::Renamed(Renamed::Done));
     answer(&mut here);
     let entered = Instant::now();
-    assert_eq!(second.hear(), Request::WaitForMail);
+    assert_eq!(second.hear(), Request::WaitForNewestMail);
     assert!(entered.elapsed() < TURN, "{:?}", entered.elapsed());
 
     // The node is gone meanwhile: the session comes back by itself, as soon as from any other wait.
@@ -3751,7 +3764,7 @@ fn what_the_node_tells_after_a_list_wakes_the_session_again() {
         newer: vec![],
     });
     answer(&mut here);
-    assert_eq!(second.hear(), Request::WaitForMail);
+    assert_eq!(second.hear(), Request::WaitForNewestMail);
     second.say(&mail());
     has_heard(&mut second);
     assert_eq!(extension.asked().len(), 3);

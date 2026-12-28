@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::{Read as _, Write as _};
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
@@ -60,6 +61,12 @@ impl Terminal {
     #[track_caller]
     pub fn end(&self) -> Stdio {
         self.theirs.try_clone().unwrap().into()
+    }
+
+    /// The program's side for the test itself, where the test stands for the program. The terminal is one as long
+    /// as this [`Terminal`] is there.
+    pub fn theirs(&self) -> BorrowedFd<'_> {
+        self.theirs.as_fd()
     }
 
     /// The program's side for all three, as when somebody starts it by hand.

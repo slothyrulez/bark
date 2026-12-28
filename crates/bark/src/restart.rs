@@ -160,8 +160,9 @@ async fn stop(node: Process) -> Result<(), Box<dyn Error>> {
     while node.runs() {
         if Instant::now() >= until {
             return Err(format!(
-                "the node (process {0}) was asked to stop, but it has not stopped yet. It may wait for a slow \
-                disk. If it stays like that, `kill -KILL {0}` ends it, and the next session starts another",
+                "the node (process {0}) was asked to stop, but it has not stopped yet. It may still be writing, \
+                and a slow disk takes long for that. Wait a few minutes: then it stops by itself, and the next \
+                session starts another. Only if it is still there after that, `kill -KILL {0}` ends it",
                 node.pid
             )
             .into());

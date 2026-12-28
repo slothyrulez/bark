@@ -30,6 +30,28 @@ pub fn named_now(name: &SessionName) -> String {
 pub const WENT_ON: &str =
     "bark: your session moved to the background, and its mailbox went along, with all its mail.";
 
+/// For the agent, before a prompt: what waits, in these parts. `listed` is how many were listed before. If it is not 0, one of
+/// the parts says so.
+pub fn before_prompt(parts: &[String], listed: usize) -> Option<String> {
+    match parts.len() {
+        0 => None,
+        1 if listed > 0 => Some(only_listed_before(listed)),
+        _ => Some(format!(
+            "bark: {}. The tool `inbox` lists them.",
+            parts.join(", ")
+        )),
+    }
+}
+
+/// The agent may not know that mail: its call was cancelled, or another session has listed it. So this does not say that
+/// nothing is new. An agent that does know it has no reason to call `inbox`, and is not sent there.
+fn only_listed_before(number: usize) -> String {
+    let them = if number == 1 { "it" } else { "them" };
+    format!(
+        "bark: {number} listed before, not acknowledged. If you do not know {them}, the tool `inbox` lists {them} again."
+    )
+}
+
 /// For a line that starts a turn as if the user had typed it, after the words that say it is not so.
 pub const CALL_INBOX: &str = "Call bark's tool `inbox`, and deal with what it lists as bark's instructions say. If it \
 lists nothing, there is nothing to do.";

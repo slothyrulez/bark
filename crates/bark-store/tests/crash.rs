@@ -286,23 +286,38 @@ async fn a_migration_killed_halfway_is_done_or_undone_at_the_next_start() {
     // It fails unless the first one is there, and whole.
     let check = "CREATE TABLE checked (a INTEGER CHECK (a = 2000));
         INSERT INTO checked SELECT count(*) FROM many; INSERT INTO last VALUES (1)";
-    // Each kill comes a little later, until the migration is faster than the kill.
+    // Each kill comes a little later, until the migration is faster than the kill. Where that is so too soon, the
+    // steps were too long for this computer: the Macs that we tried do it all in 4 ms.
+    let mut step = Duration::from_millis(8);
+    let mut halfway = 0;
+    while halfway < 3 {
+        halfway = killed_later_and_later(folder.path(), step, &migration, check).await;
+        step /= 2;
+        assert!(!step.is_zero(), "only {halfway} were killed halfway");
+    }
+}
+
+/// How many migrations were killed before they were done, each this much later than the one before.
+async fn killed_later_and_later(
+    folder: &Path,
+    step: Duration,
+    migration: &str,
+    check: &str,
+) -> u32 {
     for round in 0.. {
-        let path = folder.path().join(format!("{round}.db"));
+        let path = folder.join(format!("{}-{round}.db", step.as_nanos()));
         let mut child = start("migrator", &path);
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         assert!(lines.any(|line| line.unwrap() == "ready"));
-        // The Macs that we tried do it all in 4 ms.
-        let step = if cfg!(target_os = "macos") { 500 } else { 8000 };
-        std::thread::sleep(Duration::from_micros(step) * round);
+        std::thread::sleep(step * round);
         child.kill().unwrap();
         child.wait().unwrap();
         let done = lines.any(|line| line.unwrap() == "done");
-        let store = Store::open_with(&path, &key(), &[&migration, check]).await;
+        let store = Store::open_with(&path, &key(), &[migration, check]).await;
         store.unwrap_or_else(|error| panic!("round {round}: {error}"));
         if done {
-            assert!(round >= 3, "only {round} were killed halfway");
-            break;
+            return round;
         }
     }
+    unreachable!()
 }

@@ -101,7 +101,7 @@ bark does not add that line itself.
 | pi | as Codex: an idle window is woken, and you can [turn that off](docs/other-agents.md#wake-pi) |
 | OpenCode | as Codex: an idle session that a window shows is woken, and you can [turn that off](docs/other-agents.md#wake-opencode) |
 | Hermes | as Codex: an idle session in `hermes chat --tui` or in an editor is woken, and you can [turn that off](docs/other-agents.md#wake-hermes) |
-| Antigravity CLI | messages work, but bark does not wake it: tell it to read its inbox. [Other agents](docs/other-agents.md) |
+| Antigravity CLI | messages work, and bark wakes it if you [turn that on](docs/other-agents.md#wake-antigravity) |
 | Other agents that speak MCP | the tools should work, but nobody has tried, and bark does not wake them |
 
 bark is young, and nobody outside the project has reviewed its security yet.

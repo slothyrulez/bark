@@ -268,6 +268,120 @@ fn of_sessions_that_nobody_uses_and_of_unknown_programs_it_says_nothing() {
     assert_eq!(api.name(), "api");
     a_minute_is_over(&node, &mut web, "api");
     assert!(sees(&mut api, "Running, sees a message later: db, web."));
+    let who = web.works("who", json!({}));
+    assert!(!who.contains("Nothing wakes you"), "{who}");
+}
+
+/// An editor, or another program that uses Claude, goes on after the answer. The hook that would wake it ends at once there,
+/// but others report, so nobody would hear of it.
+#[test]
+fn of_a_claude_in_an_editor_everybody_hears_at_once_that_nothing_wakes_it() {
+    for entry in ["sdk-ts", "claude-vscode"] {
+        let place = Place::new();
+        let _node = Timed::start(&place);
+        let mut api = without_hooks(&place, "/src/api");
+        assert_eq!(api.name(), "api");
+        let mut web = Server::start_as(entry, &place, "/src/web");
+        web.initialize("2025-11-25");
+        // With its first call: it may be the only one before the agent ends its turn to wait for an answer.
+        let who = web.works("who", json!({}));
+        assert!(
+            who.starts_with(
+                "You are web.\nNothing wakes you: bark wakes Claude Code only in a terminal. So do not end your turn"
+            ),
+            "{who}"
+        );
+        nothing_wakes(&mut api, "web");
+        // This one says only how much is unread.
+        hook(&place, "unread");
+        nothing_wakes(&mut api, "web");
+        let said = api.works("send", json!({"to": "web", "text": "hello"}));
+        assert!(
+            said.starts_with("web: delivered, but nothing wakes that session."),
+            "{said}"
+        );
+        let status = bark(&place, &["status"]);
+        assert!(
+            status.contains("web (Claude Code): running, nothing wakes it"),
+            "{status}"
+        );
+        let test = bark(&place, &["test", "web"]);
+        assert!(
+            test.contains("or it is Claude Code outside of a terminal"),
+            "{test}"
+        );
+    }
+}
+
+/// It may never call `who` before it ends its turn to wait for the answer. Once is enough for each server, and `who` says it
+/// each time that it is asked.
+#[test]
+fn a_claude_in_an_editor_that_only_sends_hears_once_that_nothing_wakes_it() {
+    let hears = |said: &str| said.contains("\nNothing wakes you: bark wakes Claude Code only in");
+    let to_api = || json!({"to": "api", "text": "hello"});
+    let place = Place::new();
+    let _node = Timed::start(&place);
+    let mut api = without_hooks(&place, "/src/api");
+    assert_eq!(api.name(), "api");
+    let session = |folder| {
+        let mut session = Server::start_as("claude-vscode", &place, folder);
+        session.initialize("2025-11-25");
+        session
+    };
+
+    let mut sends = session("/src/web");
+    let said = sends.works("send", to_api());
+    assert!(said.starts_with("api: delivered, "), "{said}");
+    assert!(hears(&said), "{said}");
+    let said = sends.works("send", to_api());
+    assert!(!hears(&said), "{said}");
+    assert!(hears(&sends.works("who", json!({}))));
+
+    let mut asks = session("/src/db");
+    assert!(hears(&asks.works("who", json!({}))));
+    let said = asks.works("send", to_api());
+    assert!(!hears(&said), "{said}");
+
+    // One that has another name by then, and whose first message went to nobody.
+    let mut renamed = session("/src/docs");
+    renamed.works("rename", json!({"name": "pages"}));
+    let said = renamed.fails("send", json!({"to": "nobody", "text": "hello"}));
+    assert!(!hears(&said), "{said}");
+    let said = renamed.works("send", to_api());
+    assert!(hears(&said), "{said}");
+}
+
+/// Should its hook wait there after all, then that counts.
+#[test]
+fn a_claude_in_an_editor_that_is_woken_hears_nothing_else() {
+    let place = Place::new();
+    let _node = Timed::start(&place);
+    let mut api = without_hooks(&place, "/src/api");
+    assert_eq!(api.name(), "api");
+    let mut web = Server::start_as("sdk-ts", &place, "/src/web");
+    web.initialize("2025-11-25");
+    assert_eq!(web.name(), "web");
+    extension("claude");
+    let mut waits = Command::new(BARK)
+        .args(["hook", "wait"])
+        .envs(place.environment())
+        .env("CLAUDE_CODE_ENTRYPOINT", "cli")
+        .env("CLAUDE_PID", std::process::id().to_string())
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDE_JOB_DIR")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    poll_until("web is woken", || {
+        sees(&mut api, "Your message wakes: web.")
+    });
+    let who = web.works("who", json!({}));
+    assert!(!who.contains("Nothing wakes you"), "{who}");
+    let said = web.works("send", json!({"to": "api", "text": "hello"}));
+    assert!(!said.contains("Nothing wakes you"), "{said}");
+    api.works("send", json!({"to": "web", "text": "hello"}));
+    assert_eq!(process::ended(&mut waits).code(), Some(2));
 }
 
 /// A window of pi: this test is pi, and starts bark's server and the one that waits.
@@ -377,6 +491,8 @@ fn in_pi_it_is_so_when_waking_was_given_up() {
     // As where its user turned that off, the session itself is not told: it reads this in a turn, and then it is not so.
     let who = window.web.works("who", json!({}));
     assert!(!who.contains("Nothing wakes you"), "{who}");
+    let test = bark(&place, &["test", "web"]);
+    assert!(test.contains("or gave up after three tries"), "{test}");
     // The next node hears it too.
     drop(node);
     let _node = Timed::start(&place);

@@ -6,8 +6,9 @@
 //! work came, and only `Plan::carry_out` and `remove` know that.
 
 use std::fmt;
-use std::fs;
-use std::io;
+use std::fs::{self, File, Permissions};
+use std::io::{self, Write as _};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -18,6 +19,8 @@ use bark_client::{
     read_file, same_program, shown, state_fits,
 };
 use serde_json::{Map, Value, json};
+
+use crate::wake::{Switch, Waking};
 
 /// In seconds. The hook gives up long before.
 const TIMEOUT: u64 = 5;
@@ -38,6 +41,9 @@ const IN_AND_NOT: &str = "The server is in, the hook is not:";
 const OUT_AND_NOT: &str = "The server is out, the hook is not:";
 const CANNOT_TELL: &str = ", so bark cannot tell whether the server is in";
 const TAKES_OUT: &str = "`agy mcp remove bark` takes it out";
+
+/// Between the name of a file and the number of the process that writes it, before it has that name.
+pub const NEW: &str = ".bark-new.";
 
 /// How long `agy` may take to say its version, for `state`, and how much is kept of what it says. Nothing else
 /// there waits. A change of this that takes `state` over its time does not build.
@@ -60,11 +66,123 @@ type Object = Map<String, Value>;
 pub enum Change {
     Show,
     Write,
+    /// And turn waking on.
+    WriteAndWake,
+    /// Only turn waking off.
+    NoWake,
     Remove,
 }
 
 /// What it says when it is done and how it ends then, or why it is not done.
 pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String> {
+    let switch = || Switch::locate().map_err(|why| format!("{why}{NOTHING}"));
+    match change {
+        Change::NoWake => {
+            let off = switch()?.turn_off(true);
+            tell(&off.said);
+            off.failed.map_or(Ok((String::new(), 0)), Err)
+        }
+        Change::Remove => {
+            // First, whatever becomes of the rest: nobody shall have to mend something before bark stops waking.
+            // And said at once: Antigravity may take long, or never answer.
+            let off = switch()?.turn_off(false);
+            if off.is_news {
+                tell(&off.said);
+            }
+            let allowed = allowed(&folder()?);
+            let (said, code) = match (set_up(change, bark), &off.failed) {
+                (Err(why), Some(failed)) => return Err(format!("{failed}. {why}")),
+                (rest, _) => rest?,
+            };
+            let has_more = off.is_news || allowed.is_some();
+            let said = said + &allowed.unwrap_or_default();
+            if let Some(failed) = off.failed {
+                tell(&said);
+                return Err(failed);
+            }
+            // bark shows nothing of what comes with a 4, and here is more to say than that there was nothing.
+            Ok((said, if has_more { 0 } else { code }))
+        }
+        Change::WriteAndWake => {
+            let switch = switch()?;
+            let own = own_path().ok_or_else(|| format!("bark cannot name this program{NOTHING}"));
+            let own = own?;
+            // Before the server and the hook, which are not to go in when this cannot.
+            let windows = switch.can_turn_on();
+            let (windows, says) = windows.map_err(|why| format!("{why}{NOTHING}"))?;
+            let not_on = |why: String| {
+                let end = if why.ends_with('?') { "" } else { "." };
+                format!("{why}{end} Waking is as it was before")
+            };
+            let (said, code) = set_up(change, bark).map_err(not_on)?;
+            tell(&said);
+            switch.turn_on(&windows).map_err(not_on)?;
+            let all = Files::locate().and_then(|files| Ok(hooks(&files.hooks, LONGEST)?));
+            let is_off = |all| matches!(Hook::of(&all), Hook::Own { off: true, .. });
+            let has_hook = !all.is_ok_and(is_off);
+            Ok((
+                says + &switch.turned_on(&windows, &quoted(&own), has_hook),
+                code,
+            ))
+        }
+        Change::Show | Change::Write => {
+            let (said, code) = set_up(change, bark)?;
+            if code == NOT_INSTALLED {
+                return Ok((said, code));
+            }
+            // A part of the plan of its own.
+            let line = if change == Change::Show && code == 0 {
+                "\n"
+            } else {
+                ""
+            };
+            Ok((said + line + &waking(&switch()?), code))
+        }
+    }
+}
+
+/// What is said before the rest is done.
+fn tell(said: &str) {
+    let _ = io::stdout().write_all(said.as_bytes());
+}
+
+/// Whether bark wakes a window, for when nothing about that was asked.
+fn waking(switch: &Switch) -> String {
+    match switch.stands() {
+        Waking::On(_) => "bark wakes an idle Antigravity window when mail comes for it, once its agent has told bark \
+            how to reach it. Each time is a turn on your account. `bark-agy setup --write --no-wake` turns that off.\n"
+            .into(),
+        Waking::Off => "bark does not wake an Antigravity window: it hears of mail at your next prompt. `bark-agy \
+            setup --write --wake` turns waking on.\n"
+            .into(),
+        Waking::Odd(why) => format!(
+            "bark does not wake an Antigravity window: {} {why}.\n",
+            switch.shown()
+        ),
+    }
+}
+
+/// The command that the agent of a window runs may be allowed there for good, by its user. Antigravity has no
+/// command to take that out, and it is the user's own list, so it is only said.
+fn allowed(folder: &Path) -> Option<String> {
+    let settings = folder.with_file_name("antigravity-cli/settings.json");
+    let text = read(&settings, STATE_READS).ok()??;
+    let all = understood(&settings, &text).ok()?;
+    let allows = all.get("permissions")?.get("allow")?.as_array()?;
+    let command = |entry: &Value| {
+        let program = entry.as_str()?.strip_prefix("command(")?;
+        let program = unquoted(program.strip_suffix(" here)")?)?;
+        is_named(&program, "bark-agy").then(|| shown::said(&quoted(&program), true))
+    };
+    let command = allows.iter().find_map(command)?;
+    Some(format!(
+        "{} still allows `command({command} here)`, which bark asked for to wake a window. Take it out there by hand.\n",
+        shown::path(&settings)
+    ))
+}
+
+/// The server and the hook.
+fn set_up(change: Change, bark: Option<&Path>) -> Result<(String, u8), String> {
     let files = Files::locate();
     let named = files.and_then(|files| Ok((files, bark.map(checked).transpose()?)));
     if change == Change::Remove {
@@ -81,7 +199,7 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
         let handler = Handler::here(&own)?;
         let plan = Plan::of(&files, &bark, &handler).map_err(Unread::refusal)?;
         Ok(match change {
-            Change::Write => plan.carry_out().map(|said| (said, 0)),
+            Change::Write | Change::WriteAndWake => plan.carry_out().map(|said| (said, 0)),
             // Antigravity itself adds the server, so that needs an `agy`. Only when it shows: asked to change
             // something, it fails over this as over anything else.
             _ if plan.needs_agy() && found().is_none() => Ok(not_installed()),
@@ -160,7 +278,15 @@ pub fn state(bark: Option<&Path>) -> String {
             }
         }
     };
-    format!("agent: {agent}\nServer: {server}\nHook: {hook}\n")
+    let waking = match Switch::locate().map(|switch| switch.stands()) {
+        Ok(Waking::On(windows)) if windows.have_given_up() => {
+            "on, but a session does not take the line"
+        }
+        Ok(Waking::On(_)) => "on",
+        Ok(Waking::Off) => "off",
+        Ok(Waking::Odd(_)) | Err(_) => "not understood",
+    };
+    format!("agent: {agent}\nServer: {server}\nHook: {hook}\nWaking: {waking}\n")
 }
 
 /// The version that `agy --version` prints, `1.6.4` and nothing else, or why there is none. Only a line that is a
@@ -345,17 +471,27 @@ struct Files {
 }
 
 impl Files {
-    /// Where Antigravity keeps what its user set. It finds the place through `HOME` alone.
     fn locate() -> Result<Self, String> {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let home = home.filter(|home| home.is_absolute());
-        let home = home.ok_or_else(|| format!("HOME is not a full path{NOTHING}"))?;
-        let folder = home.join(".gemini/config");
+        let folder = folder().map_err(|why| format!("{why}{NOTHING}"))?;
         Ok(Self {
             servers: folder.join("mcp_config.json"),
             hooks: folder.join("hooks.json"),
         })
     }
+}
+
+/// Where Antigravity keeps what its user set. It finds the place through `HOME` alone.
+pub fn folder() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = home.filter(|home| home.is_absolute());
+    let home = home.ok_or("HOME is not a full path")?;
+    Ok(home.join(".gemini/config"))
+}
+
+/// This program as `setup` names it in the command of the hook, if it can.
+pub fn own_path() -> Option<String> {
+    let own = std::env::current_exe().ok()?;
+    Some(Handler::here(&own).ok()?.program)
 }
 
 /// The bark that somebody named. Antigravity starts it from a folder of its own, so only a full path finds it.
@@ -868,8 +1004,7 @@ impl<'a> Plan<'a> {
             "bark is in Antigravity now. Start windows that are open now again: they do not have bark's tools \
             yet.\n\
             Antigravity asks before the first call of each tool whether it may call it. After its first call, a \
-            window is told at each prompt how much mail is unread.\n\
-            bark cannot wake an Antigravity window yet.\n{replaced}{notes}"
+            window is told at each prompt how much mail is unread.\n{replaced}{notes}"
         ))
     }
 }
@@ -1119,7 +1254,7 @@ impl Hook {
 }
 
 /// A shell reads it as one word. Antigravity gives the command of a hook to one.
-fn quoted(word: &str) -> String {
+pub fn quoted(word: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+".contains(c);
     if !word.is_empty() && word.chars().all(plain) {
         word.into()
@@ -1414,10 +1549,40 @@ fn place(file: &Path) -> PathBuf {
 
 /// Where the copy from before bark lies, beside the file. Only once, so that it stays the one from before.
 fn copy(place: &Path) -> Option<PathBuf> {
-    let mut copy = place.as_os_str().to_owned();
-    copy.push(".before-bark");
-    let copy = PathBuf::from(copy);
+    let copy = with_end(place, ".before-bark");
     (!copy.exists()).then_some(copy)
+}
+
+fn with_end(path: &Path, end: &str) -> PathBuf {
+    let mut path = path.as_os_str().to_owned();
+    path.push(end);
+    path.into()
+}
+
+/// Puts a file of a window there whole or not at all. All of it is written under another name first, which only this run
+/// has. Two that ran at the same time with one name wrote into each other's file. Not with `put` of `bark_client`: a run
+/// that was ended here may leave a token, and what deletes that knows only names of this form.
+pub fn put(file: &Path, text: &[u8], mode: &Permissions) -> Result<(), String> {
+    let cannot =
+        |path: &Path, error: io::Error| format!("cannot write {}: {error}", shown::path(path));
+    let new = with_end(file, &format!("{NEW}{}", std::process::id()));
+    // One of an earlier run that had this number and did not get to its end.
+    let _ = fs::remove_file(&new);
+    let write = || {
+        let mut options = File::options();
+        // Never open to more than it shall be, also before the next line. That one is for what `umask` took away.
+        options.write(true).create_new(true).mode(mode.mode());
+        let mut written = options.open(&new)?;
+        written.set_permissions(mode.clone())?;
+        written.write_all(text)?;
+        written.sync_all()
+    };
+    let put = write().map_err(|error| cannot(&new, error));
+    let put = put.and_then(|()| fs::rename(&new, file).map_err(|error| cannot(file, error)));
+    if put.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    put
 }
 
 /// What `agy` is asked: to put this bark in, or to take bark out.
@@ -1470,7 +1635,7 @@ fn found() -> Option<PathBuf> {
     on_path("agy", std::env::var_os("PATH").as_deref())
 }
 
-fn program() -> Result<PathBuf, String> {
+pub fn program() -> Result<PathBuf, String> {
     found().ok_or_else(|| "`agy` is not on the PATH. Is Antigravity installed?".into())
 }
 
