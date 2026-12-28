@@ -496,7 +496,7 @@ fn a_token_that_is_refused_is_deleted_and_asked_for_again_three_times_at_most() 
     // Nobody sees that in the window, so a report says it.
     let (_, said) = ended(it.with(it.place.program(Path::new(PROGRAM))).arg("state"));
     let gave_up = "\nWaking: on, but a session does not take the line\n";
-    assert!(said.ends_with(gave_up), "{said}");
+    assert!(said.contains(gave_up), "{said}");
 }
 
 /// The agent may have given a new token while the old one was tried.
@@ -720,7 +720,7 @@ fn with_a_switch_that_bark_did_not_write_so_nobody_is_woken() {
         assert!(!it.calls().contains("agentapi"), "{case}");
         let (_, said) = ended(it.with(it.place.program(Path::new(PROGRAM))).arg("state"));
         assert!(
-            said.ends_with("\nWaking: not understood\n"),
+            said.contains("\nWaking: not understood\n"),
             "{case}: {said}"
         );
     };

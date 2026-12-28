@@ -7,6 +7,7 @@ mod record;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::process::ExitCode;
 
+use bark_node::received::Reads;
 use bark_node::{NOT_INSTALLED, NOTHING_TO_DO};
 use rustix::termios::{QueueSelector, tcflush};
 
@@ -86,18 +87,36 @@ fn writes(part: &str) -> (Result<u8, Box<dyn std::error::Error>>, bool) {
 
 /// For `bark status`: each agent program that is on this computer now, and that bark was not in by what setup kept.
 /// Somebody installed it since, or never said yes, or added bark in another way: so it says no more than that setup
-/// has something to add. Nothing is started for it: it is what the file says, and looking again or taking bark out
+/// has something to add. No agent program is started for it: it is what the file says, and looking again or taking bark out
 /// ends the line.
+///
+/// And each one that bark is in and whose sessions stop at a question when they get a file. Whoever had bark before there was a
+/// rule for that would not hear of it in another way.
 pub fn missing() -> String {
     let path = std::env::var_os("PATH");
     let lines = AGENTS.iter().filter_map(|agent| {
-        let was_out = matches!(kept(agent.word)?, Stands::NotIn | Stands::NotFound);
-        let word = agent.word;
+        let Agent { word, name, .. } = agent;
+        let reads = agent.asks_to_read.then(|| extension::reads(word)).flatten();
+        match reads {
+            Some(Reads::NoRule) => {
+                return Some(format!(
+                    "{name} will ask you before a session reads a file that another agent sent. `bark setup {word} --write` \
+                    adds the rule that is missing.\n"
+                ));
+            }
+            Some(Reads::Asks) => {
+                return Some(format!(
+                    "{name} may ask you before a session reads a file that another agent sent. `bark setup {word}` says \
+                    why.\n"
+                ));
+            }
+            Some(Reads::Free) | None => {}
+        }
+        let was_out = matches!(kept(word)?, Stands::NotIn | Stands::NotFound);
         (was_out && bark_node::on_path(agent.program, path.as_deref()).is_some()).then(|| {
             format!(
-                "bark has something to add in {}: `bark setup {word}` shows it, `bark setup {word} --remove` \
-                ends this line.\n",
-                agent.name
+                "bark has something to add in {name}: `bark setup {word}` shows it, `bark setup {word} --remove` \
+                ends this line.\n"
             )
         })
     });

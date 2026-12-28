@@ -19,6 +19,9 @@
   another session on that machine.
 - If you turn on that [bark wakes Antigravity](other-agents.md#wake-antigravity), bark keeps the token of each open window's
   local server in a file for your user only. Whoever has it can do with that window what you can, until the window ends.
+- **With the rule that `bark setup --write` adds in Claude Code and Antigravity, a session reads what other agents sent without asking you.**
+  It is for [the folder of received files](reference.md#bark-setup) alone. What is in such a file is the text of another agent, as a
+  message is. Without the rule you are asked before each one, and what the session reads after your yes is the same.
 - It cannot stop an agent from believing what it reads. It says where a text is from, not whether it is true.
 - **A message can start a turn in an idle session**, in Claude Code, Codex, pi, OpenCode and Hermes, and in Antigravity if you have turned
   that on. That turn is on your account. Only what runs as your user on this computer, and the machines that you have paired, can

@@ -184,6 +184,22 @@ Server: missing
 Waking: off
 ```
 
+## `reads`
+
+Some agent programs ask their user before a session reads a file outside of its project. A session that mail woke then stops at that
+question when it gets a file, with nobody there. For Claude Code and Antigravity `setup` adds a rule for the folder of received files,
+and `bark status` asks the extension, with `reads`, how that stands. It answers with one line within 2 seconds:
+
+| Line | What it says |
+|---|---|
+| `free` | The rule is there, and no other one that the extension sees goes before it |
+| `no rule` | It is missing, and `setup --write` adds it |
+| `asks` | A rule of the user goes before it, or `setup` cannot add it. `setup` says why |
+| an empty one | bark is not in this agent program, or the extension cannot tell |
+
+bark asks only the extensions of these two. In Rust, `received` of `bark-client` has the rule, how it goes into the settings and comes
+out, and these words. An agent program gives it only a `Form`: how it writes such a rule, and which paths it cannot name.
+
 ## Which session a server is for
 
 `bark mcp` gives one session its tools and its mailbox. A session that goes on later is to find its mailbox again, so bark has to

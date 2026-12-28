@@ -21,6 +21,9 @@ pub struct Agent {
     /// Whether its hooks wake a session, or something that waits as they do. Then of its extension only counts when it
     /// says that its user turned that off, or that none of them waits in this session.
     pub hooks: bool,
+    /// Whether it asks its user before a session reads what other agents sent, unless a rule says otherwise. Then its extension
+    /// knows that rule, and says how it stands.
+    pub asks_to_read: bool,
 }
 
 /// Only those whose handshake somebody measured, and that have a program that knows them: Claude Code
@@ -34,6 +37,7 @@ pub const AGENTS: [Agent; 6] = [
         conversation: None,
         shares_parent: false,
         hooks: true,
+        asks_to_read: true,
     },
     Agent {
         word: "codex",
@@ -43,6 +47,7 @@ pub const AGENTS: [Agent; 6] = [
         conversation: Some("threadId"),
         shares_parent: true,
         hooks: false,
+        asks_to_read: false,
     },
     Agent {
         word: "agy",
@@ -53,6 +58,7 @@ pub const AGENTS: [Agent; 6] = [
         conversation: Some("antigravity.google/root_conversation_id"),
         shares_parent: false,
         hooks: false,
+        asks_to_read: true,
     },
     Agent {
         word: "pi",
@@ -63,6 +69,7 @@ pub const AGENTS: [Agent; 6] = [
         conversation: None,
         shares_parent: false,
         hooks: true,
+        asks_to_read: false,
     },
     Agent {
         word: "opencode",
@@ -74,6 +81,7 @@ pub const AGENTS: [Agent; 6] = [
         conversation: None,
         shares_parent: false,
         hooks: true,
+        asks_to_read: false,
     },
     Agent {
         word: "hermes",
@@ -85,6 +93,7 @@ pub const AGENTS: [Agent; 6] = [
         conversation: None,
         shares_parent: false,
         hooks: true,
+        asks_to_read: false,
     },
 ];
 

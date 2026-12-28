@@ -1,5 +1,5 @@
 //! Puts bark into Claude Code, and takes it out again: a server, which `claude mcp` keeps, and hooks
-//! in its settings. Both files belong to somebody else, so whatever is odd stops it.
+//! and a rule in its settings. Both files belong to somebody else, so whatever is odd stops it.
 
 use std::error::Error;
 use std::fs;
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
+use bark_client::received::{self, DOES, ReadRule, Reads};
 use bark_client::setup::{Before, can_put, change};
 use bark_client::shown::{self, path, said, visible};
 use bark_client::{
@@ -16,7 +17,7 @@ use bark_client::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::PATIENCE;
+use crate::{PATIENCE, rule};
 
 /// In seconds, 7 days. Claude Code ends a hook after that.
 const WAIT: u32 = 604_800;
@@ -38,6 +39,7 @@ const OWN_FOLDER: &str = "CLAUDE_CONFIG_DIR";
 const EVENTS: [&str; 3] = ["SessionStart", "Stop", "UserPromptSubmit"];
 
 type Object = Map<String, Value>;
+type Rule = std::result::Result<ReadRule, String>;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -68,10 +70,33 @@ struct Stands<'a> {
     servers: PathBuf,
     settings: PathBuf,
     server: Server,
-    /// Those that bark wants there.
+    wanted: Wanted,
+    /// What of that the settings do not have.
+    missing: Missing,
+    /// What is to say about rules of somebody else, and why there is none of bark's.
+    notes: String,
+}
+
+/// What the settings are to have of bark, and nothing more of it.
+struct Wanted {
     hooks: Vec<(&'static str, Value)>,
-    /// Whether the settings have exactly those.
-    same: bool,
+    /// The one that lets sessions read what other agents sent, or why there is none.
+    rule: Rule,
+    /// `--remove`: then the rule is to be out.
+    nothing: bool,
+}
+
+/// What a change of the settings is about.
+#[derive(Clone, Copy, PartialEq)]
+struct Missing {
+    hooks: bool,
+    rule: bool,
+}
+
+impl Missing {
+    fn any(self) -> bool {
+        self.hooks || self.rule
+    }
 }
 
 fn stands(change: Change, program: &Path) -> Result<Stands<'_>> {
@@ -91,18 +116,40 @@ fn stands(change: Change, program: &Path) -> Result<Stands<'_>> {
         )
         .into());
     }
-    let hooks = match change {
-        Change::Remove => Vec::new(),
-        _ => hooks(program),
+    let nothing = change == Change::Remove;
+    let wanted = Wanted {
+        hooks: match nothing {
+            true => Vec::new(),
+            false => hooks(program),
+        },
+        rule: ReadRule::of(&rule::FORM),
+        nothing,
     };
-    let same = changed(&settings, &hooks)?.is_none();
+    let all = read(&settings)?.unwrap_or_default();
+    let notes = match (&wanted.rule, nothing) {
+        (Ok(rule), _) => match (rule.look(&all), nothing) {
+            (Some(found), true) => found.stays(&settings),
+            (Some(found), false) => found.notes(&settings),
+            (None, true) => String::new(),
+            (None, false) => received::odd(&settings),
+        },
+        (Err(why), false) => why.clone(),
+        // Then there was never one to take out.
+        (Err(_), true) => String::new(),
+    };
+    let changed = with_ours(all, &settings, &wanted)?;
+    let none = Missing {
+        hooks: false,
+        rule: false,
+    };
     Ok(Stands {
         program,
         servers,
         settings,
         server,
-        hooks,
-        same,
+        wanted,
+        missing: changed.map_or(none, |changed| changed.missing),
+        notes,
     })
 }
 
@@ -131,12 +178,13 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
         servers,
         settings,
         server,
-        hooks,
-        same,
+        wanted,
+        missing,
+        notes,
     } = stands?;
     // `--remove` takes out only what is bark's.
     let is_out = |server: &Server| matches!(server, Server::Missing | Server::Other);
-    let done = same
+    let done = !missing.any()
         && match change {
             Change::Remove => is_out(&server),
             _ => server == Server::Current,
@@ -170,6 +218,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
     if server == Server::Other {
         others.insert_str(0, &named());
     }
+    others += &notes;
     let say = |text: &str| say(&format!("{text}{others}"));
     // `--write` says it after it has put bark there. Whoever only asks hears it before.
     let off = || read(&settings).map(|all| all.is_some_and(|all| is_off(&all)));
@@ -190,9 +239,8 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
                 let file = path(&settings);
                 format!("\nNo session can be woken as long as {file} has `disableAllHooks`.\n")
             });
-            // Only what is missing.
-            let hooks = (!same).then_some((settings.as_path(), &hooks[..]));
-            say(&(plan(&servers, &server, hooks, program) + &off.unwrap_or_default()))
+            let plan = plan(&servers, &server, (&settings, &wanted, missing), program);
+            say(&(plan + &off.unwrap_or_default()))
         }
         // Nothing of bark is there, and no Claude Code. bark asks every part, and is told so with a number. Not
         // where there is something to say: bark keeps quiet about the others.
@@ -203,7 +251,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
         (Change::Remove, true) => say("bark is not in Claude Code.\n"),
         (Change::Remove, false) => {
             // First what needs no Claude Code: whoever took that away must still get rid of the hooks.
-            write(&settings, &hooks)?;
+            write(&settings, &wanted)?;
             let mut said =
                 "bark is no longer in Claude Code. Sessions that are open now keep it until they end.\n"
                     .to_owned();
@@ -246,7 +294,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
                 _ => None,
             };
             if server == Server::Current {
-                write(&settings, &hooks)?;
+                write(&settings, &wanted)?;
             } else {
                 let claude = claude.ok_or(
                     "bark finds no Claude Code to add its server to: `claude` is not on the PATH, so \
@@ -254,7 +302,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
                 )?;
                 // Only tried before the server changes: what cannot be written is found while nothing has
                 // changed yet. They are written after it, from what they hold then.
-                tried(&settings, &hooks)?;
+                tried(&settings, &wanted)?;
                 // After each run of `claude` the server is read from the file. What is there counts, and not
                 // whether `claude` said that it went well.
                 let mut now = Ok(server);
@@ -275,7 +323,7 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
                     let left = left(now, &servers, replaced.as_deref(), out);
                     return Err(format!("{left}. {}", word(ran, &asked)).into());
                 }
-                write(&settings, &hooks).map_err(|error| {
+                write(&settings, &wanted).map_err(|error| {
                     format!(
                         "bark's server is in {} now, but its hooks are not in {}: {error}. When that is \
                         mended, `bark setup claude --write` finishes it",
@@ -377,14 +425,22 @@ pub fn state(program: &Path) -> Vec<String> {
     };
     let all = read(&settings);
     let off = all.as_ref().is_ok_and(is_off);
+    let rule = match (&all, ReadRule::of(&rule::FORM)) {
+        (Err(Unread::TooLong), _) => TOO_LONG,
+        (Err(Unread::Other(_)), _) => "not understood",
+        (Ok(_), Err(_)) => "none, for this path",
+        (Ok(all), Ok(rule)) => rule
+            .look(all)
+            .map_or("not understood", |found| found.word()),
+    };
     let hooks = all.and_then(|all| {
         // The settings may name this bark by another path, in their first hook of bark. Then they are as
         // `bark setup` makes them for that one.
         let named = all_hooks(&all).find_map(bark_of);
         let named = named.filter(|named| same_program(named, &program));
         let named = named.as_deref().unwrap_or(&program);
-        let changed = with_hooks(all, &settings, &hooks(named))?;
-        Ok((changed.is_none(), named == program))
+        let (_, _, differ) = with_hooks(all, &settings, &hooks(named))?;
+        Ok((!differ, named == program))
     });
     let hooks = match hooks {
         Ok((true, true)) => "as `bark setup` makes them",
@@ -393,11 +449,28 @@ pub fn state(program: &Path) -> Vec<String> {
         Err(Unread::TooLong) => TOO_LONG,
         Err(Unread::Other(_)) => "not understood",
     };
-    lines.extend([format!("Server: {server}"), format!("Hooks: {hooks}")]);
+    lines.extend([
+        format!("Server: {server}"),
+        format!("Hooks: {hooks}"),
+        format!("Rule for received files: {rule}"),
+    ]);
     if off {
         lines.push("All hooks are turned off (`disableAllHooks`).".into());
     }
     lines
+}
+
+/// For `bark status`: whether sessions can read what other agents sent, where bark's server is in Claude Code.
+pub fn reads(program: &Path) -> Option<Reads> {
+    let (servers, settings) = files().ok()?;
+    let read = |file: &Path| read_at_most(file, STATE_READS).ok();
+    let all = read(&servers)??;
+    let server = server_in(&all, &servers, &program.to_string_lossy()).ok()?;
+    if !matches!(server, Server::Current | Server::Old { .. }) {
+        return None;
+    }
+    let all = read(&settings)?.unwrap_or_default();
+    Some(Reads::in_settings(&ReadRule::of(&rule::FORM), &all))
 }
 
 /// The version in what `claude --version` says, `2.1.7 (Claude Code)`, or why there is none. Only a line that is
@@ -425,17 +498,22 @@ fn is_off(settings: &Object) -> bool {
     settings.get("disableAllHooks") == Some(&Value::Bool(true))
 }
 
-/// What `--write` would do, and only that: the server if it has to change, the hooks if they do.
+/// What `--write` would do, and only that: the server if it has to change, the hooks if they do, the rule if it is missing.
 fn plan(
     servers: &Path,
     server: &Server,
-    hooks: Option<(&Path, &[(&str, Value)])>,
+    (settings, wanted, missing): (&Path, &Wanted, Missing),
     program: &str,
 ) -> String {
-    let needs = match (server != &Server::Current, hooks.is_some()) {
-        (true, true) => "a server and hooks",
-        (true, false) => "a server",
-        _ => "hooks",
+    let needs = [
+        (server != &Server::Current, "a server"),
+        (missing.hooks, "hooks"),
+        (missing.rule, "a rule"),
+    ];
+    let needs: Vec<_> = needs.iter().filter(|it| it.0).map(|it| it.1).collect();
+    let needs = match needs.as_slice() {
+        [first, second, third] => format!("{first}, {second} and {third}"),
+        some => some.join(" and "),
     };
     let mut plan = format!("bark needs {needs} in Claude Code. Nothing has changed yet.\n\n");
     if server != &Server::Current {
@@ -454,14 +532,19 @@ fn plan(
         plan +=
             &format!("It would replace the server `bark` in {file}, which starts {command}.\n\n");
     }
-    if let Some((settings, hooks)) = hooks {
-        let hooks: Object = hooks
+    if missing.hooks {
+        let hooks: Object = wanted
+            .hooks
             .iter()
             .map(|(event, group)| ((*event).into(), json!([group])))
             .collect();
         // The path of bark is in it, and JSON alone writes out only some of what a terminal does not show.
         let hooks = shown::json(&format!("{:#}", json!({ "hooks": hooks })));
         plan += &format!("The hooks, in {}:\n\n{hooks}\n\n", path(settings));
+    }
+    if let (true, Ok(rule)) = (missing.rule, &wanted.rule) {
+        let (file, entry) = (path(settings), rule.entry());
+        plan += &format!("The rule, in {file}:\n\n{entry}\n\n{DOES}\n");
     }
     // How to have it done is for bark to say: it knows by which command somebody came here, and says it once for
     // all agent programs.
@@ -658,17 +741,34 @@ fn understood(file: &Path, text: &[u8]) -> Result<Object> {
     Ok(object)
 }
 
-/// The settings with exactly these hooks of bark, or nothing if that is what they have.
-fn changed(file: &Path, wanted: &[(&str, Value)]) -> Result<Option<Changed>> {
-    with_hooks(read(file)?.unwrap_or_default(), file, wanted)
+/// The settings that were read from this file, with exactly this of bark, or nothing if that is what they have.
+fn with_ours(settings: Object, file: &Path, wanted: &Wanted) -> Result<Option<Changed>> {
+    let (mut settings, mut had, hooks) = with_hooks(settings, file, &wanted.hooks)?;
+    let rule = match &wanted.rule {
+        Err(_) => false,
+        Ok(rule) if wanted.nothing => rule.take(&mut settings),
+        Ok(rule) => {
+            let put = rule.put(&mut settings);
+            had |= put == Some(false);
+            // `None` where the permissions are odd: then the hooks go in without it.
+            put == Some(true)
+        }
+    };
+    let missing = Missing { hooks, rule };
+    let changed = Changed {
+        settings,
+        had: had || (wanted.nothing && rule),
+        missing,
+    };
+    Ok(missing.any().then_some(changed))
 }
 
-/// The same for settings that were read from this file already.
+/// The same for the hooks alone: the settings, whether some hooks of bark were there, and whether they are other ones now.
 fn with_hooks(
     mut settings: Object,
     file: &Path,
     wanted: &[(&str, Value)],
-) -> Result<Option<Changed>> {
+) -> Result<(Object, bool, bool)> {
     let odd = || {
         format!(
             "{} is left alone: its hooks are not as expected",
@@ -712,13 +812,14 @@ fn with_hooks(
     if events.is_empty() {
         settings.shift_remove("hooks");
     }
-    Ok((!same).then_some(Changed { settings, had }))
+    Ok((settings, had, !same))
 }
 
 struct Changed {
     settings: Object,
-    /// Whether some hooks of bark were there.
+    /// Whether something of bark was there.
     had: bool,
+    missing: Missing,
 }
 
 /// Why something of the system's failed, with the file that it failed for.
@@ -737,7 +838,7 @@ fn place(file: &Path) -> Result<PathBuf> {
     }
 }
 
-/// Where the copy from before will lie, if one is to be made of settings that `had` hooks of bark or not: beside the
+/// Where the copy from before will lie, if one is to be made of settings that `had` something of bark or not: beside the
 /// settings as Claude Code names them, and only once, so that it stays the one from before. Also a link to nothing is
 /// one.
 fn copy(file: &Path, had: bool) -> Option<PathBuf> {
@@ -745,14 +846,14 @@ fn copy(file: &Path, had: bool) -> Option<PathBuf> {
     (!had && fs::symlink_metadata(&copy).is_err()).then_some(copy)
 }
 
-/// Tries whether the settings can be written with exactly these hooks of bark, and leaves nothing but a folder
+/// Tries whether the settings can be written with exactly this of bark, and leaves nothing but a folder
 /// that was missing: where each new file will be, one is made and taken away again. What cannot be written fails
 /// here, while nothing has changed yet. Nothing is kept for later, because others write there meanwhile: `claude`,
 /// and another setup.
-fn tried(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
+fn tried(file: &Path, wanted: &Wanted) -> Result<()> {
     let settings = read(file)?;
     let is_there = settings.is_some();
-    let Some(Changed { had, .. }) = with_hooks(settings.unwrap_or_default(), file, wanted)? else {
+    let Some(Changed { had, .. }) = with_ours(settings.unwrap_or_default(), file, wanted)? else {
         return Ok(());
     };
     can_put(&place(file)?)?;
@@ -762,12 +863,12 @@ fn tried(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
     Ok(())
 }
 
-/// Puts exactly these hooks of bark into the settings, if they do not have them. All of it is read here and
+/// Puts exactly this of bark into the settings, if they do not have it. All of it is read here and
 /// now, also where the settings are and their mode: `claude` may have run since they were looked at. And whoever
 /// saves them meanwhile loses nothing.
-fn write(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
+fn write(file: &Path, wanted: &Wanted) -> Result<()> {
     let kept = change(&place(file)?, LONGEST, |was| {
-        with_hooks_in(was, file, wanted).map_err(|why| why.to_string())
+        with_ours_in(was, file, wanted).map_err(|why| why.to_string())
     })?;
     if let Some(Some(before)) = kept {
         before.stays();
@@ -775,15 +876,15 @@ fn write(file: &Path, wanted: &[(&str, Value)]) -> Result<()> {
     Ok(())
 }
 
-/// The text of the settings with these hooks, and the copy of what was there, if one is to be kept.
-fn with_hooks_in(
+/// The text of the settings with this of bark, and the copy of what was there, if one is to be kept.
+fn with_ours_in(
     was: Option<&[u8]>,
     file: &Path,
-    wanted: &[(&str, Value)],
+    wanted: &Wanted,
 ) -> Result<Option<(String, Option<Before>)>> {
     let settings = was.map(|was| understood(file, was)).transpose()?;
-    let Some(Changed { settings, had }) = with_hooks(settings.unwrap_or_default(), file, wanted)?
-    else {
+    let changed = with_ours(settings.unwrap_or_default(), file, wanted)?;
+    let Some(Changed { settings, had, .. }) = changed else {
         return Ok(None);
     };
     let mut text = serde_json::to_string_pretty(&settings)?;
