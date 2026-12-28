@@ -43,8 +43,9 @@ KEPT = 600
 PAUSE = 60
 # How long bark may take to say which tools it has.
 LIST = 10
-# How long a call may take. Hermes does not tell a plugin that the user has stopped a turn.
+# How long a call may take, and how often it looks whether the user has stopped it.
 CALL = 120
+STOPS = 0.5
 # How long a process may take to end once its input is closed. bark's own limits are shorter.
 ENDS = 30
 
@@ -62,6 +63,7 @@ OTHER_VERSION = (
     "Ask your user to run `bark setup hermes --write` and then to start Hermes again."
 )
 LATE = "bark did not answer in time. It is not certain whether this was done."
+NOT_BEGUN = "bark was not ready in time. Nothing was done."
 NO_FOLDER = "bark does not start: {} is not there, or is no folder, and this conversation works in it. Nothing was done."
 # bark may have listed the mail, and it announces only what comes after that.
 LIST_AGAIN = " Mail may wait for you that nothing announces any more, so call `inbox` again."
@@ -101,6 +103,16 @@ def _program():
     return beside if os.path.exists(beside) else os.path.join(os.path.dirname(os.path.realpath(BARK)), "bark-hermes")
 
 
+def _is_stopped():
+    """Whether the user has stopped the call that runs in this thread."""
+    try:
+        from tools.context import is_interrupted
+
+        return bool(is_interrupted())
+    except Exception:
+        return False
+
+
 def _environment(**more):
     # Hermes changes them meanwhile, in other threads. One that is gone by now is left out.
     names = [name for name in list(os.environ) if name in HANDED_ON or name.startswith(HANDED_ON_ALL)]
@@ -134,6 +146,8 @@ class Child:
         self.lines = queue.SimpleQueue()
         self.ended = threading.Event()
         self.runs = None
+        # The calls that it got.
+        self.got = set()
 
 
 class Conversation:
@@ -155,7 +169,7 @@ class Conversation:
     def write(self, **line):
         # What cannot be written raises here, and not in the thread that writes for all calls.
         if self.child:
-            self.child.lines.put(_line(line))
+            self.child.lines.put((line.get("call"), _line(line)))
 
     def is_paused(self, since):
         return since is not None and time.monotonic() - since < PAUSE
@@ -326,18 +340,24 @@ class Bark:
         except OSError:
             return NOT_DONE
         try:
-            _thread(self._writes, child)
+            _thread(self._writes, its, child)
         except RuntimeError:
             # It has not got a line, and ends without one.
             child.runs.stdin.close()
             return NOT_DONE
         return self._reads(its, child)
 
-    @staticmethod
-    def _writes(child):
+    def _writes(self, its, child):
         input = child.runs.stdin
         try:
-            while (line := child.lines.get()) is not None:
+            while (next := child.lines.get()) is not None:
+                call, line = next
+                if call:
+                    with self.lock:
+                        # It was taken back.
+                        if its.child is not child or call not in its.calls:
+                            continue
+                        child.got.add(call)
                 input.write(line)
                 input.flush()
         except OSError:
@@ -492,16 +512,27 @@ class Bark:
             number = its.last
             its.write(call=number, tool=tool, input=input)
             its.calls[number] = answer
-        try:
-            text, is_failed = answer.get(timeout=CALL)
-        except queue.Empty:
-            with self.lock:
-                if its.calls.pop(number, None):
-                    its.write(cancel=number)
-            text, is_failed = LATE, True
+            child = its.child
+        text, is_failed = self._answer(its, child, number, answer)
         if tool == "inbox" and is_failed and text in (LATE, NOT_CERTAIN):
             text += LIST_AGAIN
         return text, is_failed
+
+    def _answer(self, its, child, number, answer):
+        end = time.monotonic() + CALL
+        while (left := end - time.monotonic()) > 0 and not _is_stopped():
+            try:
+                return answer.get(timeout=min(left, STOPS))
+            except queue.Empty:
+                pass
+        with self.lock:
+            if its.calls.pop(number, None):
+                if number not in child.got:
+                    return NOT_BEGUN, True
+                its.write(cancel=number)
+                return LATE, True
+        # It came just now.
+        return answer.get()
 
     def end(self):
         self.over.set()

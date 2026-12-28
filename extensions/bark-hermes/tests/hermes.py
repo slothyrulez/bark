@@ -70,7 +70,10 @@ for line in open(0, encoding="utf-8"):
         if open(LOG + ".inbox").read() == "dies": sys.exit(1)
         continue
     if tool == "inbox": print("no JSON"); say(unknown=1); say(answer=99, text="nobody asked"); say(answer=got["call"], text="empty")
-if has("lingers"): time.sleep(float(open(LOG + ".lingers").read()))
+# For so long, or until the test takes that away.
+if has("lingers"):
+    end = time.monotonic() + float(open(LOG + ".lingers").read())
+    while has("lingers") and time.monotonic() < end: time.sleep(0.005)
 log(end=True)
 """
 
@@ -90,6 +93,10 @@ _module(
     "gateway.session_context", get_session_env=lambda name, default="": _key.get() if name == "HERMES_SESSION_KEY" else default
 )
 _module("hermes_cli")
+# Set while the user has stopped what runs.
+stopped = threading.Event()
+_module("tools")
+_module("tools.context", is_interrupted=stopped.is_set)
 _module("hermes_cli.plugin_session", in_delegated_child=_child.get)
 
 

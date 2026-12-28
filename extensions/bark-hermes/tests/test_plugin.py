@@ -3,11 +3,12 @@
 import json
 import os
 import shutil
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
-from hermes import Hermes, until
+from hermes import Hermes, stopped, until
 
 
 def later(times=12):
@@ -212,6 +213,34 @@ class Calls(unittest.TestCase):
         with Hermes().load().ready() as hermes:
             self.assertIn("not certain", json.loads(hermes.turn("a").call("send"))["error"])
             self.assertEqual(until("the cancel", lambda: hermes.got("cancel")), [{"cancel": 1}])
+
+    def test_a_call_that_the_user_stops_ends_and_is_cancelled(self):
+        with Hermes(CALL=20).load().ready() as hermes:
+            hermes.turn("a").call("who")
+            self.addCleanup(stopped.clear)
+            threading.Timer(0.3, stopped.set).start()
+            self.assertIn("not certain", json.loads(hermes.turn("a").call("send"))["error"])
+            self.assertEqual(until("the cancel", lambda: hermes.got("cancel")), [{"cancel": 2}])
+
+    # Otherwise it would be sent long after the user has stopped it.
+    def test_a_call_that_ends_before_bark_got_it_is_never_done(self):
+        for what, limit in [("the user", 20), ("the limit", 0.4)]:
+            with self.subTest(what), Hermes(CALL=20).load().ready() as hermes:
+                self.addCleanup(stopped.clear)
+                hermes.set("lingers", "60")
+                hermes.turn("a").call("who")
+                hermes.finalize("a")
+                hermes.plugin.CALL = limit
+                if what == "the user":
+                    threading.Timer(0.3, stopped.set).start()
+                said = json.loads(hermes.turn("a").call("send", text="hello"))["error"]
+                self.assertEqual((hermes.ended(), "Nothing was done" in said), (0, True), said)
+                stopped.clear()
+                hermes.plugin.CALL = 20
+                hermes.unset("lingers")
+                self.assertEqual(hermes.turn("a").call("who"), "you are a")
+                self.assertEqual([it["tool"] for it in hermes.got("call")], ["who", "who"])
+                self.assertEqual(hermes.got("cancel"), [])
 
     # bark may have listed the mail by then, and announces only what is new.
     def test_an_inbox_without_an_answer_is_to_be_listed_again(self):
