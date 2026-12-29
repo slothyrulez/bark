@@ -8,7 +8,7 @@ use tokio::time::sleep;
 
 use crate::{
     CALL_INBOX, Client, ClientError, Folders, NOT_TYPED, Reply, Request, Unread, WENT_ON,
-    before_prompt, started_by, went_to,
+    before_prompt, named_now, started_by, went_to,
 };
 
 /// How many senders it names.
@@ -162,8 +162,10 @@ impl Unread {
         }
         let went_on = self.went_on.then(|| WENT_ON.to_owned());
         let went_to = self.went_to.as_ref().map(went_to);
+        let titled = self.titled.as_ref().map(named_now);
         let mail = before_prompt(&parts, self.listed);
-        let said: Vec<_> = [went_on, went_to, mail].into_iter().flatten().collect();
+        let said = [went_on, went_to, titled, mail];
+        let said: Vec<_> = said.into_iter().flatten().collect();
         (!said.is_empty()).then(|| format!("{} {NOT_TYPED}", said.join(" ")))
     }
 
@@ -172,6 +174,7 @@ impl Unread {
         Self {
             went_on: self.went_on,
             went_to: self.went_to.clone(),
+            titled: self.titled.clone(),
             ..Self::default()
         }
     }

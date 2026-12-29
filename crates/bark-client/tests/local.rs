@@ -907,6 +907,13 @@ fn a_line_before_a_prompt_has_all_that_the_node_says() {
         Some(format!("{moved} {named} {not_typed}"))
     );
     assert_eq!(only_named.only_once().as_typed(), only_named.as_typed());
+    let titled = Unread {
+        titled: Some(name("login")),
+        ..Unread::default()
+    };
+    let named = "bark: you are login now.";
+    assert_eq!(titled.as_typed(), Some(format!("{named} {not_typed}")));
+    assert_eq!(titled.only_once().as_typed(), titled.as_typed());
     // It could not tell the node that it has named them, and would name them at each prompt.
     let paired = Unread {
         pairings: vec![(Change::Paired, label())],
