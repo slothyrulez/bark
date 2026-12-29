@@ -388,8 +388,9 @@ What each agent program says before a prompt:
 |---|---|---|
 | Claude Code | yes, with the senders | once after each list, then every ten minutes at most |
 | Antigravity | yes, without the senders | the same |
+| pi | yes, with the senders | the same |
 | OpenCode | yes, with the senders | the same |
-| Codex, pi, Hermes | no | no: it waits until the agent calls `inbox` |
+| Codex, Hermes | no | no: it waits until the agent calls `inbox` |
 
 ### `bark-agy setup`
 
