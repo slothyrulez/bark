@@ -11,7 +11,8 @@ use bark_proto::{
     Text, Verified,
 };
 use bark_store::{
-    Acked, Comer, Limits, Part, Receipt, Received, Renamed, Store, StoreError, StoreKey, title_name,
+    Acked, Anew, Comer, Limits, Part, Receipt, Received, Renamed, Store, StoreError, StoreKey,
+    title_name,
 };
 use tempfile::TempDir;
 
@@ -136,8 +137,12 @@ impl Node {
     }
 
     async fn entitle(&mut self, own: &str, title: &str) -> Option<String> {
-        let named = self.store.entitle(&name(own), title).await.unwrap();
-        named.map(|name| name.to_string())
+        self.entitle_as(own, title, true).await
+    }
+
+    async fn entitle_as(&mut self, own: &str, title: &str, hears: bool) -> Option<String> {
+        let named = self.store.entitle(&name(own), title, hears).await;
+        named.unwrap().map(|name| name.to_string())
     }
 
     async fn leads_to(&self, one: &str, other: &str) -> bool {
@@ -1589,6 +1594,193 @@ async fn a_title_names_a_mailbox_unless_somebody_chose_its_name() {
     assert_eq!(node.entitle("other", "more").await.as_deref(), Some("more"));
 }
 
+/// Whoever passes the title on may have no way to say so to the session. Then the name is still to hear.
+#[tokio::test]
+async fn a_session_hears_once_that_its_title_named_its_mailbox() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    let front = name("front");
+    let named = node.entitle_as("web", "front", false).await;
+    assert_eq!(named.as_deref(), Some("front"));
+    // Once more, by the next one that cannot say it either.
+    assert_eq!(node.entitle_as("front", "Front!", false).await, None);
+    assert!(node.store.named_anew(&front).await.unwrap().is_some());
+    assert!(
+        !node.store.named_anew(&front).await.unwrap().is_some(),
+        "once"
+    );
+    // Whoever can say it gets it as if the title were new.
+    node.entitle_as("front", "back", false).await;
+    let said = node.entitle("back", "back").await;
+    assert_eq!(said.as_deref(), Some("back"));
+    assert_eq!(node.entitle("back", "back").await, None, "once");
+    assert!(
+        !node
+            .store
+            .named_anew(&name("back"))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // One that is said at once is not to hear, and neither is one that did not change.
+    assert_eq!(
+        node.entitle("back", "front").await.as_deref(),
+        Some("front")
+    );
+    assert!(!node.store.named_anew(&front).await.unwrap().is_some());
+    assert_eq!(node.enter("/src/api").await, "api");
+    assert_eq!(node.entitle_as("api", "api", false).await, None);
+    assert!(!node.store.named_anew(&name("api")).await.unwrap().is_some());
+}
+
+/// Its mailbox opened under another name, and then its title says just that one.
+#[tokio::test]
+async fn a_title_that_says_the_name_of_the_mailbox_hides_nothing_that_is_to_hear() {
+    for hears in [false, true] {
+        let mut node = Node::new().await;
+        node.resume("/src/web", "one").await;
+        assert!(node.ends("web").await);
+        node.resume("/src/web", "two").await;
+        assert_eq!(node.resume("/src/web", "one").await, "web-2");
+        let said = node.entitle_as("web-2", "web 2", hears).await;
+        assert_eq!(said.as_deref(), hears.then_some("web-2"));
+        let is_to_hear = node
+            .store
+            .named_anew(&name("web-2"))
+            .await
+            .unwrap()
+            .is_some();
+        assert_eq!(is_to_hear, !hears);
+    }
+}
+
+/// Its session is still in the mailbox that it had, so nobody may say that it went to another one.
+#[tokio::test]
+async fn a_session_whose_mailbox_got_an_old_name_back_hears_that_this_is_from_its_title() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    node.entitle("web", "front").await;
+    node.entitle_as("front", "back", false).await;
+    let named = node.entitle_as("back", "front", false).await;
+    assert_eq!(named.as_deref(), Some("front"));
+    let front = name("front");
+    let why = node.store.named_anew(&front).await.unwrap();
+    assert_eq!(why, Some(Anew::Titled));
+    assert_eq!(node.store.named_anew(&front).await.unwrap(), None, "once");
+}
+
+/// The user may have named the wrong session, and named it back before anybody prompted it.
+#[tokio::test]
+async fn a_name_that_a_session_never_heard_is_free_when_it_gets_another() {
+    let front = name("front");
+    for how in ["title", "said title", "rename", "take over", "goes on"] {
+        let mut node = Node::new().await;
+        node.resume("/src/web", "one").await;
+        node.leave("web").await;
+        assert_eq!(node.resume("/src/web", "two").await, "web-2");
+        assert_eq!(
+            node.entitle_as("web-2", "front", false).await.as_deref(),
+            Some("front")
+        );
+        match how {
+            "title" => drop(node.entitle_as("front", "back", false).await),
+            "said title" => drop(node.entitle("front", "back").await),
+            "rename" => drop(node.rename("front", "back").await),
+            "take over" => assert_eq!(node.take_over("front", "web").await, Renamed::Done),
+            _ => {
+                let went = node.store.goes_on(&front, "one", &[], "ended", true).await;
+                assert_eq!(went.unwrap(), Some(name("web")));
+            }
+        }
+        assert_eq!(node.store.leads_to(&front).await.unwrap(), None, "{how}");
+        // The one before that was known, and leads on.
+        let web_2 = node.store.leads_to(&name("web-2")).await.unwrap();
+        assert!(web_2.is_some(), "{how}");
+        assert_eq!(node.enter("/src/api").await, "api");
+        let named = node.entitle_as("api", "front", false).await;
+        assert_eq!(named.as_deref(), Some("front"), "{how}");
+    }
+}
+
+#[tokio::test]
+async fn a_name_that_others_may_know_leads_on() {
+    // Its session heard it, or it had it before.
+    for is_heard_first in [true, false] {
+        let mut node = Node::new().await;
+        node.enter("/src/web").await;
+        node.entitle_as("web", "front", false).await;
+        assert!(
+            node.store
+                .named_anew(&name("front"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        if !is_heard_first {
+            node.entitle_as("front", "back", false).await;
+            node.entitle_as("back", "front", false).await;
+        }
+        node.entitle_as("front", "other", false).await;
+        let its = node.store.leads_to(&name("other")).await.unwrap();
+        for known in ["web", "front"] {
+            let leads = node.store.leads_to(&name(known)).await.unwrap();
+            assert_eq!(leads, its, "{known}, {is_heard_first}");
+        }
+        assert_eq!(node.store.leads_to(&name("back")).await.unwrap(), None);
+    }
+}
+
+/// It has not heard the name of the mailbox that it goes on with either, but others have known that for days.
+#[tokio::test]
+async fn the_name_of_a_mailbox_from_before_leads_on_after_a_title_while_idle() {
+    for title in [None, Some("front")] {
+        let mut node = Node::new().await;
+        node.resume("/src/web", "one").await;
+        let before = match title {
+            Some(title) => node.entitle("web", title).await.unwrap(),
+            None => "web".into(),
+        };
+        node.leave(&before).await;
+        let own = name(&node.resume("/src/web", "two").await);
+        let went = (node.store).goes_on(&own, "one", &[], "ended", false);
+        assert_eq!(went.await.unwrap(), Some(name(&before)));
+        let named = node.entitle_as(&before, "back", false).await;
+        assert_eq!(named.as_deref(), Some("back"));
+        assert!(node.leads_to(&before, "back").await, "{before}");
+    }
+}
+
+/// A message woke the session, which answered before anybody prompted it. Or one came that nobody has read.
+#[tokio::test]
+async fn a_name_that_stands_on_a_message_leads_on_although_its_session_never_heard_it() {
+    for sends in [true, false] {
+        let mut node = Node::new().await;
+        node.enter("/src/web").await;
+        node.entitle_as("web", "front", false).await;
+        if sends {
+            node.asks("front").await;
+        } else {
+            node.handed("front").await;
+        }
+        node.entitle_as("front", "back", false).await;
+        assert!(node.leads_to("front", "back").await, "{sends}");
+    }
+}
+
+/// It closes and opens with the name that it had.
+#[tokio::test]
+async fn a_name_that_was_only_tried_is_no_better_known_after_the_mailbox_was_closed() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    node.entitle_as("web", "front", false).await;
+    // No sooner: until then its name from before leads there.
+    node.wait(Duration::from_hours(8 * 24)).await;
+    assert!(node.ends("front").await);
+    assert_eq!(node.resume("/src/web", "one").await, "front");
+    node.entitle_as("front", "back", false).await;
+    assert_eq!(node.store.leads_to(&name("front")).await.unwrap(), None);
+}
+
 /// Its session may come back for the mail.
 #[tokio::test]
 async fn a_title_never_takes_the_mailbox_of_a_closed_session() {
@@ -1838,7 +2030,14 @@ async fn a_session_does_not_hear_the_new_name_of_the_mailbox_of_another() {
     assert_eq!(node.resume("/src/web", "one").await, "web");
     assert_eq!(node.enter("/src/web").await, "web-2");
     assert_eq!(node.store.leads_to(&name("web-2")).await.unwrap(), its);
-    assert!(!node.store.is_named_anew(&name("web-2")).await.unwrap());
+    assert!(
+        !node
+            .store
+            .named_anew(&name("web-2"))
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 /// After a start of the node no session is connected, and most of them run.
@@ -1956,7 +2155,10 @@ async fn a_session_that_goes_on_gets_its_name_back_from_the_new_mailbox_that_it_
         assert_eq!(went.unwrap(), Some(web.clone()), "used: {is_used}");
         assert_eq!(node.names().await, ["web"]);
         assert_eq!(node.store.leads_to(&web).await.unwrap(), its);
-        assert!(!node.store.is_named_anew(&web).await.unwrap(), "the same");
+        assert!(
+            !node.store.named_anew(&web).await.unwrap().is_some(),
+            "the same"
+        );
         assert_eq!(node.waiting("web").await, expected);
         let steps = node.store.history().await.unwrap();
         assert!(steps.iter().all(|it| it.kind != "renamed"), "{steps:?}");
@@ -2151,7 +2353,10 @@ async fn a_session_hears_once_that_its_mailbox_opened_under_another_name() {
     assert!(node.ends("web").await);
     assert_eq!(node.resume("/src/web", "one").await, "web");
     let web = name("web");
-    assert!(!node.store.is_named_anew(&web).await.unwrap(), "the same");
+    assert!(
+        !node.store.named_anew(&web).await.unwrap().is_some(),
+        "the same"
+    );
     assert!(node.ends("web").await);
     node.resume("/src/web", "two").await;
     let to = node.answered(2, "web", question).await;
@@ -2161,8 +2366,11 @@ async fn a_session_hears_once_that_its_mailbox_opened_under_another_name() {
     node.store.ack(&web_2, &other(), answer).await.unwrap();
     assert!(node.closes("web-2").await);
     assert_eq!(node.resume("/src/web", "one").await, "web-2");
-    assert!(node.store.is_named_anew(&web_2).await.unwrap());
-    assert!(!node.store.is_named_anew(&web_2).await.unwrap(), "once");
+    assert!(node.store.named_anew(&web_2).await.unwrap().is_some());
+    assert!(
+        !node.store.named_anew(&web_2).await.unwrap().is_some(),
+        "once"
+    );
 }
 
 /// Whoever chose the name, or was told it in an answer, has nothing to hear.
@@ -2185,7 +2393,7 @@ async fn a_session_that_took_a_name_itself_does_not_hear_it() {
             assert_eq!(node.rename("web-2", "front").await, Renamed::Done);
             "front"
         };
-        assert!(!node.store.is_named_anew(&name(now)).await.unwrap());
+        assert!(!node.store.named_anew(&name(now)).await.unwrap().is_some());
     }
 }
 
