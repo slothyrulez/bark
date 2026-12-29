@@ -1244,6 +1244,35 @@ fn nobody_begins_while_the_files_are_deleted() {
     });
 }
 
+/// Whoever deletes old files leaves those of a half message, so it must not hear that there is none.
+#[test]
+fn half_messages_that_cannot_be_looked_at_are_an_error() {
+    let place = place();
+    drop(place.begin(offer()).unwrap());
+    let theirs = place.halves.join(from().to_string());
+    let set = |mode| fs::set_permissions(&theirs, fs::Permissions::from_mode(mode)).unwrap();
+    // Their names can be read, and nothing else.
+    set(0o400);
+    let halves = place.received.halves();
+    set(0o700);
+    let denied = Fault::Unreadable(io::ErrorKind::PermissionDenied);
+    assert_eq!(halves.unwrap_err().fault(), denied);
+    assert_eq!(place.received.halves().unwrap().len(), 1);
+}
+
+#[test]
+fn it_has_the_files_of_a_message_while_they_are_in_their_place() {
+    let place = place();
+    let has = || place.received.has(&place.id).unwrap();
+    let mut taking = place.begin(offer()).unwrap();
+    put_all(&mut taking);
+    assert!(!has());
+    finish(taking).unwrap();
+    assert!(has());
+    place.received.back(&from(), &place.id).unwrap();
+    assert!(!has());
+}
+
 /// The same one level higher: it stops neither this machine nor the others.
 #[test]
 fn what_lies_where_a_machine_should_be_is_no_hindrance() {
