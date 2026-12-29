@@ -275,6 +275,7 @@ async fn say(connection: &Connection, bytes: &[u8]) -> Option<()> {
 
 /// Everything that the other side has to say.
 async fn hear(connection: &Connection) -> Option<Vec<u8>> {
+    connection.set_max_concurrent_uni_streams(1_u32.into());
     let mut stream = connection.accept_uni().await.ok()?;
     stream.read_to_end(PAIRING_MAX).await.ok()
 }

@@ -56,6 +56,8 @@ pub enum LinkError {
     Replaced,
     #[error("it is not this machine's turn to fetch files")]
     Busy,
+    #[error("a piece of a file is never that large")]
+    TooLarge,
     #[error("another machine is at that address")]
     OtherMachine,
     #[error("it does not speak bark's protocol")]
@@ -205,7 +207,7 @@ pub(crate) fn endpoint(
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .crypto_provider(Arc::new(provider))
-        .transport_config(settings(ROOM, 1))
+        .transport_config(settings(ROOM))
         // A ticket would let a later connection send before its handshake has ended.
         .max_tls_tickets(0)
         .secret_key(secret.iroh())
@@ -214,14 +216,14 @@ pub(crate) fn endpoint(
         .add_custom_transport(Arc::new(below))
 }
 
-/// Of every connection. `room` is what the other side may send on a stream before this one has read it,
-/// and `streams` how many it may open. Each of them goes in one direction.
-fn settings(room: u32, streams: u32) -> QuicTransportConfig {
+/// Of every connection. `room` is what the other side may send on a stream before this one has read it. It
+/// may open none until it is known who it is and what for: what nobody reads would lie in memory.
+fn settings(room: u32) -> QuicTransportConfig {
     let silence = SILENCE.try_into().expect("15 seconds fit");
     QuicTransportConfig::builder()
         .max_idle_timeout(Some(silence))
         .max_concurrent_bidi_streams(0_u32.into())
-        .max_concurrent_uni_streams(streams.into())
+        .max_concurrent_uni_streams(0_u32.into())
         .stream_receive_window(room.into())
         // Else it would hold 10 MB for a machine that takes nothing.
         .send_window(FILES_ROOM.into())
@@ -276,7 +278,7 @@ impl Dialler {
         let connecting = async {
             let to = TransportAddr::Custom(to_iroh(at));
             let to = EndpointAddr::from_parts(peer.iroh(), [to]);
-            let options = ConnectOptions::new().with_transport_config(settings(FILES_ROOM, 0));
+            let options = ConnectOptions::new().with_transport_config(settings(FILES_ROOM));
             let connecting = self.endpoint.connect_with_opts(to, FILES, options).await;
             let connecting = connecting.map_err(|_| LinkError::Lost)?;
             let connection = connecting.await.map_err(|error| not_connected(&error))?;

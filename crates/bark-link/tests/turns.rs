@@ -244,15 +244,21 @@ fn an_answer_that_comes_after_the_end_makes_nobody_wait() {
     assert_eq!(large.wait(), Some(Duration::ZERO), "also if they crossed");
 }
 
-/// It may fetch from itself or keep a turn for this side, so it is asked again soon, for ever.
+/// It may not have noticed yet that the last transfer has broken, so it is asked again soon. One that says it
+/// again and again is asked less often.
 #[test]
-fn one_that_is_busy_without_a_transfer_is_asked_again_soon() {
+fn one_that_is_busy_without_a_transfer_is_asked_less_and_less() {
     for mut side in Side::both() {
-        for _ in 0..20 {
-            assert_eq!(side.fail(&LinkError::Busy, 1.0), Some(2 * SECOND));
-            side.later(2 * SECOND);
+        for seconds in [2, 4, 8, 16, 32, 60, 60] {
+            let wait = side.fail(&LinkError::Busy, 1.0);
+            assert_eq!(wait, Some(seconds * SECOND));
+            side.later(seconds * SECOND);
         }
-        assert_eq!(side.fail(&LinkError::Busy, 0.0), Some(SECOND));
+        assert_eq!(side.fail(&LinkError::Busy, 0.0), Some(LONGEST / 2));
+        // Also when it is the other one that fetches.
+        side.give();
+        side.end(None);
+        assert_eq!(side.fail(&LinkError::Busy, 1.0), Some(2 * SECOND));
     }
 }
 

@@ -5,7 +5,7 @@ use crate::{LinkError, LinkKey};
 /// After the first dial that fails, or transfer that breaks. Each further one doubles it.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
-/// The other machine sends this one away, and this one does not see why.
+/// The other machine sends this one away, and this one does not see why. Each further time doubles it.
 const BUSY_WAIT: Duration = Duration::from_secs(2);
 /// How long a machine that was sent away has to come once it is its turn.
 const TURN: Duration = Duration::from_secs(10);
@@ -33,6 +33,8 @@ pub struct Turns {
     dial_at: Instant,
     /// Dials that failed and transfers that broke, since the last one that arrived whole.
     failures: u32,
+    /// How often in a row it was sent away without a reason that it sees.
+    sent_away: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +69,7 @@ impl Turns {
             theirs_until: None,
             dial_at: now,
             failures: 0,
+            sent_away: 0,
         }
     }
 
@@ -168,6 +171,7 @@ impl Turns {
     fn begin(&mut self, fetches: Fetches) {
         self.runs = Some(fetches);
         self.knock = Knock::TooSoon;
+        self.sent_away = 0;
     }
 
     fn leave_turn(&mut self, now: Instant) {
@@ -178,10 +182,14 @@ impl Turns {
     }
 
     fn wait(&mut self, now: Instant, why: &LinkError, chance: f64) {
-        let by_chance = |wait: Duration| wait.mul_f64(0.5 + chance / 2.0);
+        let by_chance = |wait: Duration| wait.min(LONGEST_WAIT).mul_f64(0.5 + chance / 2.0);
         self.dial_at = now
             + match why {
-                LinkError::Busy => by_chance(BUSY_WAIT),
+                LinkError::Busy => {
+                    let wait = BUSY_WAIT * 2_u32.pow(self.sent_away.min(5));
+                    self.sent_away = self.sent_away.saturating_add(1);
+                    by_chance(wait)
+                }
                 // It would say the same again.
                 LinkError::OtherProtocol | LinkError::OtherMachine | LinkError::Refused => {
                     LONGEST_WAIT
@@ -189,7 +197,7 @@ impl Turns {
                 _ => {
                     let wait = FIRST_WAIT * 2_u32.pow(self.failures.min(6));
                     self.failures = self.failures.saturating_add(1);
-                    by_chance(wait.min(LONGEST_WAIT))
+                    by_chance(wait)
                 }
             };
     }

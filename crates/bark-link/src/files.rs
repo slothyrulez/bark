@@ -2,14 +2,14 @@ use std::time::{Duration, Instant};
 
 use bark_proto::MessageId;
 use iroh::endpoint::{self, ConnectionError, RecvStream, SendStream};
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at};
 
 use crate::connection::{BROKEN, DONE, PIECE, close, why};
 use crate::keeper::Turn;
-use crate::{Delays, LinkError, LinkKey};
+use crate::{Delays, LinkError, LinkKey, Patience};
 
-/// What the connection for files speaks. It is one of its own beside the link, so that messages do not
-/// wait behind files.
+/// What the connection for files speaks. It is one of its own beside the link, so messages and files do not
+/// share a stream. They still share the line, and on a slow one a message can be late for that.
 ///
 /// Who dials fetches the files of one message. It opens one stream, with the id of the message, and the
 /// other side answers with `WELCOME`. Then come its questions, and an answer for each piece in their
@@ -19,12 +19,18 @@ pub(crate) const FILES: &[u8] = b"bark-files/1";
 /// The most bytes that a piece may have: 1 MiB of a file, and the hashes that prove it.
 pub const PIECE_MAX: usize = 1024 * 1024 + 12 * 1024;
 
-/// How long nothing may move, see [`patient`]. Long, because the other machine may read from a slow disk,
-/// and because it gives room back only in large steps, an eighth of `FILES_ROOM`.
-const PATIENCE: Duration = Duration::from_secs(60);
+/// How long the other machine may need for each `PIECE` that is sent to it. It gives room back in steps of an
+/// eighth of `FILES_ROOM`, which is more than one of them.
+const STUCK: Duration = Duration::from_secs(60);
+
+/// How long a no may take in all. Nobody else has a clock for it. As long as a piece may take, because one
+/// may be on its way before it.
+const LONGEST_NO: Duration = Duration::from_secs(600);
 
 /// What may be on its way to the machine that fetches, and what the one that gives holds until it has
-/// arrived. The more, the faster over a long way.
+/// arrived. The more, the faster over a long way. It is a part of `FILES`: the other machine knows from the
+/// room that comes back that this one still reads, and with more of it that comes too seldom. So a change
+/// needs a new name.
 pub(crate) const FILES_ROOM: u32 = 1024 * 1024;
 
 const WELCOME: u8 = b'!';
@@ -99,9 +105,13 @@ impl Fetching {
     }
 
     /// The next piece that was asked for, which has to have `length` bytes. No more are read, and
-    /// nothing is made for those that have not come. After an error the connection is closed, also when
-    /// this is dropped before it ends.
+    /// nothing is made for those that have not come. After an error or a [`No`] the connection is closed,
+    /// also when this is dropped before it ends.
     pub async fn piece(&mut self, length: usize) -> Result<Result<Vec<u8>, No>, LinkError> {
+        if length > PIECE_MAX {
+            close(&self.streams.inner, BROKEN);
+            return Err(LinkError::TooLarge);
+        }
         let mut delay = self.delays.wait();
         let heard = self
             .streams
@@ -121,14 +131,19 @@ impl Fetching {
             })
             .await;
         if let Ok(Err(_)) = heard {
-            // There is nothing more to fetch, and nothing broke.
-            self.turn.done();
+            // There is nothing more to fetch, and nothing broke. What came behind it is nothing.
+            self.streams.is_cut = true;
+            self.end();
         }
         heard
     }
 
     /// All is there. Dropping it instead says that the transfer broke.
     pub fn done(self) {
+        self.end();
+    }
+
+    fn end(&self) {
         self.turn.done();
         close(&self.streams.inner, DONE);
     }
@@ -209,23 +224,32 @@ impl Giving {
             // The stream has no end: who knows it gives no more room back, and then it would look as if
             // nothing moved.
             let inner = &self.streams.inner;
-            let _ = patient(inner, inner.closed()).await;
+            let patience = Patience::new(Instant::now(), given_back(inner)).at_most(LONGEST_NO);
+            let _ = patient(inner, patience, inner.closed()).await;
         }
     }
 }
 
-/// Waits as long as something moves. `None` once nothing has for `PATIENCE`: `what` did not end, and the
-/// other side has not given room back, which it does when it has read an eighth of `FILES_ROOM`. On a slow
-/// line all that was said before takes long, and nobody can answer what has not arrived yet. What this side
-/// sends says nothing, since it sends again what nobody confirms.
-async fn patient<T>(connection: &endpoint::Connection, what: impl Future<Output = T>) -> Option<T> {
+/// How often the other side has given room back, which it does when it has read an eighth of `FILES_ROOM`.
+/// What this side sends says nothing, since it sends again what nobody confirms. A machine that lies can say
+/// it without having read anything. All that it gains is that this one waits.
+fn given_back(connection: &endpoint::Connection) -> u64 {
+    connection.stats().frame_rx.max_stream_data
+}
+
+/// `None` if `patience` ended before `what`. On a slow line all that was said before takes long, and nobody
+/// can answer what has not arrived yet.
+async fn patient<T>(
+    connection: &endpoint::Connection,
+    mut patience: Patience,
+    what: impl Future<Output = T>,
+) -> Option<T> {
     tokio::pin!(what);
     loop {
-        let read = connection.stats().frame_rx.max_stream_data;
-        match timeout(PATIENCE, &mut what).await {
+        match timeout_at(patience.until().into(), &mut what).await {
             Ok(done) => return Some(done),
-            Err(_) if connection.stats().frame_rx.max_stream_data == read => return None,
-            Err(_) => {}
+            Err(_) if patience.goes_on(Instant::now(), given_back(connection)) => {}
+            Err(_) => return None,
         }
     }
 }
@@ -293,10 +317,10 @@ impl Streams {
     async fn say(&mut self, parts: &[&[u8]]) -> Result<(), LinkError> {
         self.begins()?;
         for piece in parts.iter().flat_map(|part| part.chunks(PIECE)) {
-            match patient(&self.inner, self.says.write_all(piece)).await {
-                Some(Ok(())) => {}
-                Some(Err(_)) => return Err(why(&self.inner)),
-                None => {
+            match timeout(STUCK, self.says.write_all(piece)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return Err(why(&self.inner)),
+                Err(_) => {
                     close(&self.inner, BROKEN);
                     return Err(LinkError::Stuck);
                 }
@@ -337,7 +361,9 @@ impl Hears {
         let mut bytes = Vec::new();
         while bytes.len() < length {
             let at_most = READ_MAX.min(length - bytes.len());
-            match patient(&self.inner, self.stream.read_chunk(at_most)).await {
+            let patience = Patience::new(Instant::now(), given_back(&self.inner));
+            let chunk = self.stream.read_chunk(at_most);
+            match patient(&self.inner, patience, chunk).await {
                 Some(Ok(Some(chunk))) => bytes.extend_from_slice(&chunk),
                 Some(_) => return Err(why(&self.inner)),
                 None => return Err(LinkError::Silent),

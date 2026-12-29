@@ -76,6 +76,8 @@ impl Connection {
         inner: endpoint::Connection,
         peer: LinkKey,
     ) -> Result<Self, LinkError> {
+        // Now it is let in. Before, it had none.
+        inner.set_max_concurrent_uni_streams(1_u32.into());
         let Ok(mut stream) = inner.open_uni().await else {
             return Err(why(&inner));
         };
