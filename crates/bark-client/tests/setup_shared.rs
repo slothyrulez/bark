@@ -118,6 +118,7 @@ fn where_something_else_wakes_bark_only_hears_whether_that_is_turned_off() {
         name: "Some",
         word: "some",
         session: "session of Some",
+        hears_at_prompts: false,
     };
     let switch = Switch::of(agent, folder.path());
     let ends = || {
@@ -155,6 +156,7 @@ fn what_is_taken_out_and_what_is_left_is_said_together() {
         name: "Some",
         word: "some",
         session: "session of Some",
+        hears_at_prompts: false,
     };
     let switch = Switch::of(agent, folder.path());
     let at = |name: &str| folder.path().join(name);
@@ -195,6 +197,7 @@ fn the_plan_says_what_a_yes_means_for_waking() {
         name: "Some",
         word: "some",
         session: "session of Some",
+        hears_at_prompts: false,
     };
     let switch = Switch::of(agent, folder.path());
     assert_eq!(switch.after_a_yes(), switch.will_wake());

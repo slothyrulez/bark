@@ -17,6 +17,7 @@ pub mod setup;
 pub mod shown;
 pub mod switch;
 mod tries;
+mod unread;
 mod version;
 mod wait;
 mod waiter;
@@ -36,6 +37,7 @@ pub use local::{
 pub use process::{Holder, Process, started_by};
 pub use program::on_path;
 pub use tries::{NOT_YET, Tries, Try};
+pub use unread::says_unread;
 pub use version::{
     CONTRACT, EXTENSION, NOT_INSTALLED, NOTHING_TO_DO, VERSION, WAKE_NOT_YET, WAKE_OFF, is_uuid,
     is_version,

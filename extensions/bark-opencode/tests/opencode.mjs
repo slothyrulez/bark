@@ -1,4 +1,5 @@
 // A stand-in for what OpenCode 2.6.7 gives a plugin, as far as bark's two files use it, and for the program `bark-opencode`.
+import { equal } from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,12 +43,20 @@ if (args[2] === "tools") {
     if ("wait" in got) waits = got.wait && !has("off");
     if (got.wait && has("off")) say({ off: true });
     if (got.wait === false && has("late")) say({ mail: ++mails, line: "bark: too late" });
+    if (got.prompt && has("dumb")) process.exit(1);
+    if (got.prompt && !has("mute")) {
+      const text = has("odd") ? { text: 7 } : has("unread") ? readFileSync(LOG + ".unread", "utf8") : undefined;
+      const once = has("once") ? readFileSync(LOG + ".once", "utf8") : undefined;
+      if (once) rmSync(LOG + ".once");
+      setTimeout(() => (say({ answer: got.prompt, text, once }), log({ answered: got.prompt })), has("slow") ? 400 : 0);
+    }
     if (got.tool === "who") say({ new: "a line of a later bark" });
     if (got.tool === "who") say({ answer: got.call, text: "you are " + id });
     if (got.tool === "inbox" && got.input.ends) process.exit(1);
     if (got.tool === "inbox" && got.input.size) say({ answer: got.call, text: "x".repeat(got.input.size) });
     if (got.tool === "ack") say({ answer: got.call, text: "no such message", failed: true });
-    if (got.tool === "rename") process.exit(1);
+    if (got.tool === "rename" && !got.input.name) process.exit(1);
+    if (got.tool === "rename") say({ answer: got.call, text: "you are?", failed: got.input.name === "taken" });
   }).on("close", () => {
     clearInterval(timer);
     const ends = () => (has("stays") ? setTimeout(ends, 5) : log({ end: true }));
@@ -71,13 +80,27 @@ export const until = async (what, ok) => {
 // OpenCode may be started from a session of another agent, which has it.
 process.env.BARK_WINDOW = "true";
 
-const TIMES = { LOOK: 15, GONE: 200, KEPT: 400, PAUSE: 300, LIST: 400, LEFT: 5_000, SAY: 60 };
+const TIMES = { LOOK: 15, GONE: 200, KEPT: 400, PAUSE: 300, LIST: 400, LEFT: 5_000, SAY: 60, PROMPT: 5_000 };
 
 const KINDS = {
   wait: (it) => it.wait === true,
   stop: (it) => it.wait === false,
   taken: (it) => it.told && !it.failed,
   refused: (it) => it.told && it.failed,
+  prompt: (it) => it.prompt,
+};
+
+/** Windows and sessions stay as long as the test. */
+export const OPEN = { GONE: 60_000, KEPT: 60_000 };
+
+/** `ses_a` in a window, with its process. */
+export const shown = async (opencode, more) => {
+  opencode.session("ses_a", "web", more);
+  const web = await opencode.serve();
+  await web.ready();
+  await web.shows("w1", "ses_a", ["ses_a"]);
+  await until("started", () => opencode.started().length);
+  return web;
 };
 
 let number = 0;
@@ -92,6 +115,8 @@ export class OpenCode {
   rules = [];
   rulesCome = Promise.resolve();
   breaks = false;
+  /** One whose plugins have no hook for a prompt. */
+  isOld = false;
   takes = Promise.resolve();
   /** What a question for a session waits for, by its id. */
   finds = () => {};
@@ -135,6 +160,18 @@ export class OpenCode {
   }
   mail(line) {
     writeFileSync(`${this.log}.mail`, line);
+  }
+  /** What bark says at each prompt from now on. */
+  unread(line) {
+    writeFileSync(`${this.log}.unread`, line);
+  }
+  /** The same, and what of it bark says only at the next prompt. */
+  once(line, once) {
+    this.unread(line);
+    writeFileSync(`${this.log}.once`, once);
+  }
+  noUnread() {
+    rmSync(`${this.log}.unread`);
   }
 
   lines() {
@@ -198,7 +235,7 @@ export class OpenCode {
   /** Loads bark's part of the service for this folder. */
   async serve(folder = "web") {
     const tools = new Map(), groups = [];
-    const copy = { tools, groups, rpc: undefined };
+    const copy = { tools, groups, rpc: undefined, hook: undefined };
     const plugin = await this.load("server.js");
     const ctx = {
       location: { directory: this.folder(folder) },
@@ -213,6 +250,11 @@ export class OpenCode {
           if (this.breaks) throw new Error("breaks");
           this.told.push(it);
           await this.takes;
+        },
+        hook: async (name, does) => {
+          if (this.isOld) throw new Error(`no hook ${name}`);
+          equal(name, "prompt");
+          copy.hook = does;
         },
       },
       agent: {
@@ -236,6 +278,11 @@ export class OpenCode {
     copy.returned = plugin.setup(ctx);
     copy.call = (name, sessionID, input = {}, more = {}) =>
       tools.get(name).execute(input, { sessionID, agent: "build", messageID: "msg_1", id: "call_1", ...more });
+    /** The user sends this. OpenCode takes it in once the hook has ended, and never when that throws. */
+    copy.prompts = async (sessionID, text, delivery = "steer") => {
+      await copy.hook({ sessionID, prompt: { text }, delivery });
+      this.told.push({ sessionID, typed: text });
+    };
     copy.shows = (window, on, tabs = []) => copy.rpc.does.shows({ window, on, tabs });
     copy.ready = () => until("the tools and the rpc are there", () => tools.size && copy.rpc);
     copy.stop = async () => (await copy.returned)?.();

@@ -268,7 +268,9 @@ class Calls(unittest.TestCase):
                     hermes.unset("inbox")
             self.assertEqual(turn.call("inbox"), "empty")
             # Neither what is certain nor another tool.
+            hermes.plugin.CALL = 0.4
             self.assertNotIn("List again", json.loads(turn.call("rename"))["error"])
+            hermes.plugin.CALL = 20
             other = hermes.turn("b", cwd="gone")
             hermes.folder("gone").rmdir()
             said = json.loads(other.call("inbox"))["error"]
