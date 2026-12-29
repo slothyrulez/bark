@@ -505,9 +505,18 @@ async fn a_dial_that_is_given_up_is_no_failure() {
     let begun = Instant::now();
     for _ in 0..6 {
         let fetch = hostile.keeper.fetch(peer, MessageId::random());
+        // What is left of the dial before looks like a new one, but nobody ends its handshake.
+        let dialled = async {
+            loop {
+                let dial = hostile.endpoint.accept().await.unwrap();
+                if let Ok(connection) = dial.await {
+                    break connection;
+                }
+            }
+        };
         tokio::select! {
             _ = fetch => panic!("nobody lets it in"),
-            dialled = soon(hostile.endpoint.accept()) => drop(dialled.unwrap()),
+            _connection = soon(dialled) => {}
         }
     }
     let took = begun.elapsed();
