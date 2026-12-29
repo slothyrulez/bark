@@ -77,7 +77,7 @@ pub async fn waits(bark: &Path, its: Waits) -> Result<ExitCode, Box<dyn Error>> 
         waited = wait_for_news(&folders, bark, PATIENCE, session, conversation) => waited,
     };
     let told = match waited {
-        Waited::Told(told) => told,
+        Waited::Told(told) => *told,
         Waited::Replaced => return Ok(ExitCode::FAILURE),
         Waited::Orphan => {
             return Err("the session did not start this program, or has ended".into());

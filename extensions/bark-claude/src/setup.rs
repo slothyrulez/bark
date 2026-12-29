@@ -367,7 +367,7 @@ fn files() -> Result<(PathBuf, PathBuf)> {
 }
 
 /// Where Claude Code keeps the rest.
-fn claude_folder() -> Option<PathBuf> {
+pub fn claude_folder() -> Option<PathBuf> {
     own_folder().or_else(|| Some(home()?.join(".claude")))
 }
 

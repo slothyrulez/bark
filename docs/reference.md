@@ -418,6 +418,17 @@ Tells a Claude Code session about its mail. Claude Code runs it.
 - `bark hook wait` waits in the background until there is mail, and then wakes the session
 - `bark hook unread` says before a prompt how much is unread
 
+Both also pass on what you called the session in Claude Code, and its mailbox gets that name: `bark hook unread` at each prompt,
+and `bark hook wait` when the session starts and while it waits. So others can write to the session by that name some seconds
+later, also if nobody prompts it. For that, `bark hook wait` looks every two seconds into the file that Claude Code keeps of the
+session, `sessions/<process>.json` in `~/.claude` or `CLAUDE_CONFIG_DIR`. Claude Code does not describe that file. If it looks
+different one day, a session that you rename gets its name at the next prompt. A title that Claude Code made up itself is
+never used.
+
+The agent hears its new name at the next prompt. If you name the session again before that, the name in between is free at once,
+for the session that you meant for example, unless a message was sent to it or from it. Any other old name works for 7 more days.
+A title is only for the mailbox of the conversation that has it: after a `/resume` bark waits until the session is in that one.
+
 ```
 bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
 ```

@@ -1,6 +1,7 @@
 //! What Claude Code writes about sessions that move to the background. Such a session goes on in another
 //! process, with another id, and the one in the terminal stays as its window. These files are described
-//! nowhere, so whatever does not look as expected means that nothing is known.
+//! nowhere, so whatever does not look as expected means that nothing is known. `title.rs` of `bark-claude` reads the same
+//! files, for the name of a session.
 
 use std::fs::File;
 use std::io::Read;
