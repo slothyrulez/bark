@@ -23,6 +23,8 @@ const PAUSE = 60_000;
 const LIST = 10_000;
 // How long a call waits for the last process of its session. That takes up to 15 seconds to end, unless it hangs.
 const LEFT = 20_000;
+// How long a prompt of the user waits for what bark has to say before it.
+const PROMPT = 1_000;
 
 // Offered to the model by themselves. It finds the others with OpenCode's `execute`.
 const DIRECT = ["send", "inbox", "ack"];
@@ -41,6 +43,8 @@ const OTHER_BARK =
   "`bark setup opencode --write` in a terminal puts that right.";
 const NOT_CERTAIN = "bark has ended. It is not certain whether this was done.";
 const CANCELLED = "The call was cancelled. It is not certain whether this was done.";
+// After these, a tool may have a sentence of its own.
+const UNSURE = [NOT_CERTAIN, CANCELLED];
 const NOT_BEGUN = "The call was cancelled. Nothing was done.";
 const STAYS =
   "What bark ran for this session before does not end. Nothing was done. Try it again in a minute. " +
@@ -166,7 +170,7 @@ export default {
       const call = its.calls.get(said?.answer);
       its.calls.delete(said?.answer);
       if (said?.failed) call?.failed(new Error(said.text));
-      else call?.done({ content: said.text });
+      else call?.done(said);
     };
 
     const start = (its, hasWindow) => {
@@ -208,7 +212,7 @@ export default {
       const now = await ctx.session.get({ sessionID: id });
       // Another call may have been faster.
       if (!sessions.has(id)) {
-        sessions.set(id, { id, calls: new Map(), last: 0, isBusy: isBusy(now), used: Date.now(), told: 0 });
+        sessions.set(id, { id, calls: new Map(), unsaid: [], last: 0, isBusy: isBusy(now), used: Date.now(), told: 0 });
       }
       return sessions.get(id);
     };
@@ -240,7 +244,12 @@ export default {
       its.used = Date.now();
       return new Promise((done, failed) => {
         const number = ++its.last;
-        its.calls.set(number, { done, failed });
+        const answered = ({ text }) => {
+          // A name that was kept is not its name any more. Nor is one that is still on its way, which goes to the old list.
+          if (tool === "rename") its.unsaid = [];
+          done({ content: text });
+        };
+        its.calls.set(number, { done: answered, failed });
         if (!its.child) start(its, open().some(({ on }) => roots.get(on)?.id === its.id));
         write(its, { call: number, tool, input });
         signal?.addEventListener("abort", () => {
@@ -260,6 +269,41 @@ export default {
       const { data } = await ctx.agent.get({ agentID: agent });
       const rule = data.permissions.findLast((it) => it.resource === "*" && matches(it.action, "bark_inbox"));
       return rule?.effect !== "deny";
+    };
+
+    // What bark has to say stands before the prompt, and starts no turn. A subagent hears nothing: only sessions that the user started
+    // are here. Without a process the session has no mailbox, and none is started for this. What could not be said in time and is said only
+    // once is kept for the next prompt. The rest is asked anew then: the agent may have dealt with it.
+    const saysUnread = async (id, prompt) => {
+      const its = sessions.get(id);
+      if (!its || !(await mayRead(its).catch(() => true)) || !its.child || prompt.isGone) return;
+      const { unsaid } = its;
+      const { text, once } = await new Promise((done, failed) => {
+        const number = ++its.last;
+        its.calls.set(number, { done, failed });
+        write(its, { prompt: number });
+      });
+      const keep = (lines) => unsaid.push(...lines.filter(isText));
+      // Too late: a session at work would make a request to its model only for that line.
+      if (prompt.isGone) return void keep([once]);
+      // Taken out before OpenCode has them: it may be slow, and another prompt may come meanwhile.
+      const kept = unsaid.splice(0);
+      const lines = [...kept, text].filter(isText);
+      if (!lines.length) return;
+      try {
+        await ctx.session.synthetic({ sessionID: id, text: lines.join("\n"), description: "bark: mail", resume: false });
+      } catch {
+        keep([...kept, once]);
+      }
+    };
+
+    // OpenCode sends the prompt when this ends, and never when it throws.
+    const beforePrompt = async ({ sessionID, delivery }) => {
+      // OpenCode takes a queued one in alone. The line would be a request to the model of its own, before that.
+      if (delivery === "queue") return;
+      const prompt = { isGone: false };
+      await Promise.race([saysUnread(sessionID, prompt).catch(() => {}), pause(PROMPT)]);
+      prompt.isGone = true;
     };
 
     const look = async () => {
@@ -359,9 +403,14 @@ export default {
           if (version !== VERSION) throw new Error(OTHER_BARK);
           await ctx.tool.transform((editor) => {
             editor.namespace({ name: "bark", description: instructions });
-            for (const { name, description, input } of tools) {
+            for (const { name, description, input, if_unsure } of tools) {
               const options = { namespace: "bark", codemode: !DIRECT.includes(name) };
-              editor.add({ name, description, input, options, execute: (given, context) => call(name, given, context) });
+              const execute = (given, context) =>
+                call(name, given, context).catch((error) => {
+                  const isUnsure = if_unsure && UNSURE.includes(error.message);
+                  throw isUnsure ? new Error(`${error.message} ${if_unsure}`) : error;
+                });
+              editor.add({ name, description, input, options, execute });
             }
           });
           why = undefined;
@@ -385,6 +434,8 @@ export default {
     looks();
     offers();
     answers().catch(() => {});
+    // An OpenCode that has no such hook has all the rest.
+    (async () => ctx.session.hook("prompt", beforePrompt))().catch(() => {});
     return () => {
       over.abort();
       for (const its of [...sessions.values()]) end(its);

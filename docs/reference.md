@@ -393,6 +393,15 @@ conversation it does so at the first prompt, if `bark hook wait` has told bark o
 it is the second prompt, and the first one may count for the conversation from before. Where `bark hook wait` does not run, it can
 take up to ten minutes, as it can after Claude Code has summarized the conversation.
 
+What each agent program says before a prompt:
+
+| Agent program | Unread mail | Listed and not acknowledged |
+|---|---|---|
+| Claude Code | yes, with the senders | once after each list, then every ten minutes at most |
+| Antigravity | yes, without the senders | the same |
+| OpenCode | yes, with the senders | the same |
+| Codex, pi, Hermes | no | no: it waits until the agent calls `inbox` |
+
 ### `bark-agy setup`
 
 The part for Antigravity is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup agy`
@@ -852,6 +861,23 @@ turned off.
 
 When there is mail it prints one line, and the mail counts as told once it reads `taken`, as with [`bark-pi wait`](#bark-pi-wait).
 `bark-opencode --version` says which one this is.
+
+### `bark-opencode unread`
+
+Says before a prompt what waits for a session of OpenCode, in one line of JSON, or nothing. `bark-opencode session` starts it; you do not need it.
+It starts no node, and gives up after 4 seconds.
+
+- `--session PID` is the process of `bark-opencode session`, which must have started it
+
+```
+{"text":"bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them. This line is from bark, and your user did not type it."}
+```
+
+`text` is for the session. What bark says only once, such as a new name of the session, is in it, and in `once` alone too.
+
+What was listed before it mentions as rarely as [the hook for Claude Code](#bark-hook). It names no news of pairings: those are in `inbox`.
+A prompt waits for this one second at the most. Of what comes later only `once` is said, before the next prompt.
+`--bark PATH` changes nothing here, and `bark-opencode --version` says which one this is.
 
 ### `bark-opencode wake`
 

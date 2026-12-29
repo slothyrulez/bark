@@ -155,6 +155,22 @@ impl Session {
         name.unwrap_or_else(|| panic!("{who}")).into()
     }
 
+    /// The user sends a prompt. What bark says before it.
+    #[track_caller]
+    fn prompt(&mut self) -> Option<String> {
+        let line = self.answer_to_a_prompt();
+        line.get("text").map(|it| it.as_str().unwrap().into())
+    }
+
+    #[track_caller]
+    fn answer_to_a_prompt(&mut self) -> Value {
+        self.calls += 1;
+        self.write(&json!({"prompt": self.calls}));
+        let line = self.line();
+        assert_eq!(line["answer"], self.calls, "{line}");
+        line
+    }
+
     /// One that bark did not start.
     fn has_a_turn(&mut self) {
         self.write(&json!({"wait": false, "turn": true}));
@@ -228,6 +244,15 @@ fn it_says_which_tools_bark_has_and_takes_no_mailbox() {
                 .is_some_and(|it| !it.is_empty())
         );
         assert_eq!(tool["input"]["type"], "object", "{tool}");
+        // Its names in OpenCode are made of the namespace there.
+        assert_eq!(tool.get("full_name"), None);
+        // Nothing announces a second time what a call has listed.
+        let unsure = tool.get("if_unsure").and_then(Value::as_str);
+        assert_eq!(
+            unsure.is_some_and(|it| it.contains("call `inbox` again")),
+            tool["name"] == "inbox",
+            "{tool}"
+        );
     }
     // It did not even need a node.
     assert_eq!(user.place.nodes(), []);
@@ -435,6 +460,116 @@ fn mail_becomes_a_line_and_is_told_once_the_session_has_it() {
     api.until("web is woken", true);
     api.send("SECRET");
     assert_eq!(session.mail(), mail + 1);
+}
+
+/// Also when waking is turned off: then this is all that tells of mail.
+#[test]
+fn before_a_prompt_the_session_hears_what_waits() {
+    let user = User::new();
+    user.switch("wake = false\n");
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    assert_eq!(session.prompt(), None);
+    api.send("SECRET");
+    let not_typed = "This line is from bark, and your user did not type it.";
+    let unread =
+        format!("bark: 1 unread from session api. The tool `inbox` lists them. {not_typed}");
+    for _ in 0..2 {
+        assert_eq!(session.prompt().as_ref(), Some(&unread));
+    }
+    // Once after each list, and then not for ten minutes.
+    for _ in 0..2 {
+        let (inbox, _) = session.call("inbox", &json!({}));
+        assert!(inbox.contains("SECRET"), "{inbox}");
+        let listed = "bark: 1 listed before, not acknowledged. If you do not know it, the tool `inbox` lists it again.";
+        assert_eq!(session.prompt(), Some(format!("{listed} {not_typed}")));
+        assert_eq!(session.prompt(), None);
+    }
+}
+
+/// The node says it once. The plugin keeps `once` when it comes too late for a prompt, and nothing else.
+#[test]
+fn a_session_hears_its_new_name_before_a_prompt_and_apart_from_the_rest() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut old = user.window(A);
+    assert_eq!(old.name(), "web");
+    api.send("SECRET");
+    old.closes();
+    // Its server begins with another conversation, and only what waits for mail names the one that it goes on with.
+    let folder = tempfile::tempdir().unwrap();
+    let bark = folder.path().join("bark");
+    write_program(
+        &bark,
+        &format!("#!/bin/sh\nBARK_CONVERSATION={B} exec '{BARK}' \"$@\"\n"),
+    );
+    let program = place::extension("opencode");
+    let mut command = Command::new(&program);
+    let like = user.command("session");
+    command.arg("--bark").arg(&bark).arg("session");
+    command.current_dir(like.get_current_dir().unwrap());
+    for (name, value) in like.get_envs() {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    command
+        .env("BARK_CONVERSATION", A)
+        .env("BARK_WINDOW", "true");
+    let mut session = Session::of(command);
+    session.write(&json!({"version": 1}));
+    assert_eq!(session.line(), json!({"version": 1}));
+    assert_eq!(session.name(), "web-2");
+    session.waits(true);
+    session.mail();
+    assert_eq!(session.name(), "web");
+
+    let not_typed = "This line is from bark, and your user did not type it.";
+    let named =
+        "bark: you are web now. The conversation that you go on with had this mailbox before.";
+    let unread = "bark: 1 unread from session api. The tool `inbox` lists them.";
+    let said = session.answer_to_a_prompt();
+    assert_eq!(said["text"], format!("{named} {unread} {not_typed}"));
+    assert_eq!(said["once"], format!("{named} {not_typed}"));
+    let said = session.answer_to_a_prompt();
+    assert_eq!(said["text"], format!("{unread} {not_typed}"));
+    assert_eq!(said.get("once"), None);
+}
+
+/// To ask at a prompt is what a hook does, and the node notes that hooks run where one asks. Here they still wake nobody.
+#[test]
+fn others_hear_the_same_of_a_session_that_is_not_woken_after_a_prompt() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.starts(A, false);
+    session.write(&json!({"version": 1, "wakes": false}));
+    session.line();
+    assert_eq!(session.name(), "web");
+    nothing_wakes(&mut api.0, "web");
+    let before = api.0.works("who", json!({}));
+    assert_eq!(session.prompt(), None);
+    assert_eq!(api.0.works("who", json!({})), before);
+}
+
+/// The user waits for this answer. The next prompt has the mail, and nothing of this process is worse for it.
+#[test]
+fn a_prompt_gets_an_answer_also_while_the_node_hangs() {
+    let user = User::new();
+    let mut api = Other::new(&user.place);
+    let mut session = user.window(A);
+    assert_eq!(session.name(), "web");
+    api.send("SECRET");
+    let node = user.place.the_node();
+    kill_process(node, Signal::STOP).unwrap();
+    let begun = Instant::now();
+    let said = session.prompt();
+    let took = begun.elapsed();
+    kill_process(node, Signal::CONT).unwrap();
+    assert_eq!(said, None);
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    assert!(session.prompt().is_some_and(|it| it.contains("1 unread")));
 }
 
 /// The mail and the word to stop have crossed. The session was not woken for it, so that is no try either.

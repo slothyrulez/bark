@@ -140,6 +140,22 @@ test("a process that ends in a call says that it is not certain, and the next ca
   deepEqual(opencode.started(), ["ses_a", "ses_a"]);
 }));
 
+// bark may have listed the mail by then, and announces only what is new.
+test("an inbox without an answer is to be listed again", within(async (opencode) => {
+  opencode.session("ses_a");
+  const web = await opencode.serve();
+  await web.ready();
+  await rejects(web.call("inbox", "ses_a", { ends: true }), /not certain.* List again\.$/);
+  const its = new AbortController();
+  const call = web.call("inbox", "ses_a", {}, { signal: its.signal });
+  await until("the call", () => opencode.got().length === 2);
+  its.abort();
+  await rejects(call, /not certain.* List again\.$/);
+  // Neither another tool nor what is certain.
+  await rejects(web.call("rename", "ses_a"), /not certain whether this was done\.$/);
+  await rejects(web.call("inbox", "ses_a", {}, { signal: AbortSignal.abort() }), /Nothing was done\.$/);
+}));
+
 test("a cancelled call ends, and bark hears of it", within(async (opencode) => {
   opencode.session("ses_a");
   const web = await opencode.serve();

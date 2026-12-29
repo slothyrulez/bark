@@ -18,6 +18,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep_until, timeout};
 
+use crate::unread;
 use crate::waiter::{self, TAKEN, words};
 use crate::{NOT_YET, Tries, Try, WAKE_OFF};
 
@@ -41,6 +42,10 @@ const HEARS: Duration = Duration::from_secs(75);
 const _: () = assert!(HEARS.as_secs() >= waiter::HEARS.as_secs() + 10);
 /// The same when all of this ends.
 const LAST_WORD: Duration = Duration::from_secs(3);
+/// How long what asks at a prompt may take. The plugin lets the prompt go sooner, and says what comes later and is said only once before the next one.
+const ASKS: Duration = Duration::from_secs(5);
+// Else it would be killed just when it has the answer, and the node says some things only once.
+const _: () = assert!(ASKS.as_secs() > unread::ANSWERS.as_secs());
 /// Before what waits is started again that ended without a word: at first, and at the most.
 const AGAIN: Duration = Duration::from_secs(1);
 const AT_MOST: Duration = Duration::from_secs(60);
@@ -50,10 +55,16 @@ pub fn is_never_woken() -> bool {
     std::env::var_os(WAKES).is_some_and(|word| word == "false")
 }
 
+/// For a call of `inbox` of which nobody knows whether it was done. bark may have listed the mail, and it announces only what
+/// comes after that.
+const LIST_AGAIN: &str =
+    "Mail may wait for you that nothing announces any more, so call `inbox` again.";
+
 /// What the plugin offers to its agent program, as one line: bark's instructions and tools. No session is here yet, so
-/// nobody gets a mailbox for it.
+/// nobody gets a mailbox for it. `prefix` is what stands before the name of a tool where the agent program shows it to the model,
+/// if the plugin has to give it the whole name. A call takes the name without it.
 #[tokio::main(flavor = "current_thread")]
-pub async fn tools(bark: &Path) -> Result<String, Box<dyn Error>> {
+pub async fn tools(bark: &Path, prefix: Option<&str>) -> Result<String, Box<dyn Error>> {
     let mut command = Command::new(bark);
     // An empty one: this may run in a session of another agent program, which has one.
     command.env(CONVERSATION, "").env_remove(WINDOW);
@@ -71,7 +82,17 @@ pub async fn tools(bark: &Path) -> Result<String, Box<dyn Error>> {
         }
     };
     let tools = listed["tools"].as_array().ok_or("bark lists no tools")?;
-    let tool = |it: &Value| json!({"name": it["name"], "description": it["description"], "input": it["inputSchema"]});
+    let tool = |it: &Value| {
+        let mut tool = json!({"name": it["name"], "description": it["description"], "input": it["inputSchema"]});
+        let name = it["name"].as_str().unwrap_or_default();
+        if let Some(prefix) = prefix {
+            tool["full_name"] = format!("{prefix}{name}").into();
+        }
+        if name == "inbox" {
+            tool["if_unsure"] = LIST_AGAIN.into();
+        }
+        tool
+    };
     let tools: Vec<_> = tools.iter().map(tool).collect();
     server.ends().await;
     Ok(json!({"version": VERSION, "instructions": instructions, "tools": tools}).to_string())
@@ -108,11 +129,17 @@ pub async fn session_with(
     if wakes {
         waker.says_that_it_runs();
     }
+    let mut prompts = JoinSet::new();
     let ended = loop {
         tokio::select! {
             line = plugin.recv() => {
                 let Some(line) = line else { break Ok(()) };
                 let line = object(&line);
+                if let Some(prompt) = line.get("prompt").and_then(Value::as_u64) {
+                    let asks = program(waits, bark, "unread");
+                    prompts.spawn(before(prompt, asks));
+                    continue;
+                }
                 if let Err(error) = hears(&line, &mut server, &mut waker).await {
                     break Err(error);
                 }
@@ -131,6 +158,7 @@ pub async fn session_with(
                     Ok(_) => {}
                 }
             }
+            Some(Ok(answer)) = prompts.join_next() => say(&answer)?,
             news = waker.next() => match news {
                 Woken::Mail(number, line) => say(&json!({"mail": number, "line": line}))?,
                 Woken::Off => say(&json!({"off": true}))?,
@@ -139,6 +167,32 @@ pub async fn session_with(
     };
     tokio::join!(waker.ends(), server.ends());
     ended
+}
+
+/// `bark-<agent>` for this session, below this process: the node takes the word for a session only from there.
+fn program(program: &Path, bark: &Path, does: &str) -> Command {
+    let mut command = Command::new(program);
+    command.arg("--bark").arg(bark).arg(does);
+    command.arg("--session").arg(std::process::id().to_string());
+    command.stderr(Stdio::null()).kill_on_drop(true);
+    command
+}
+
+/// What the session hears before a prompt, as the answer to that. Whatever goes wrong, it hears nothing: its user waits.
+async fn before(prompt: u64, mut asks: Command) -> Value {
+    let mut answer = json!({"answer": prompt});
+    let asked = asks.stdin(Stdio::null()).output();
+    if let Ok(Ok(ran)) = timeout(ASKS, asked).await
+        && ran.status.success()
+    {
+        let said = object(&String::from_utf8_lossy(&ran.stdout));
+        for key in ["text", "once"] {
+            if let Some(text) = said.get(key).filter(|it| it.is_string()) {
+                answer[key] = text.clone();
+            }
+        }
+    }
+    answer
 }
 
 /// A line of the plugin.
@@ -372,20 +426,16 @@ impl Waker {
     }
 
     fn start(&self) -> io::Result<Waiting> {
-        let mut command = Command::new(&self.program);
-        command.arg("--bark").arg(&self.bark).arg("wait");
-        command.arg("--session").arg(std::process::id().to_string());
+        let mut command = program(&self.program, &self.bark, "wait");
         if let Some(id) = std::env::var_os(CONVERSATION).filter(|id| !id.is_empty()) {
             command.arg("--conversation").arg(id);
         }
         if self.gave_up {
             command.arg("--gave-up");
         }
-        command.kill_on_drop(true);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
             .spawn()?;
         let lines = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
         Ok(Waiting {
