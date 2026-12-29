@@ -37,6 +37,9 @@ if sys.argv[3] == "tools":
     if has("hangs"): time.sleep(60)
     if has("broken"): sys.exit(1)
     names = ["send", "inbox", "ack", "who", "rename"]
+    if has("older"):
+        say(version=version, instructions="The rule.", tools=[{"name": it, "description": "Does " + it, "input": {"type": "object"}} for it in names])
+        sys.exit()
     say(version=version, instructions="The rule.", tools=[{"name": it, "full_name": "full_" + it, "description": "Does " + it, "input": {"type": "object"}, **({"if_unsure": "List again."} if it == "inbox" else {})} for it in names])
     sys.exit()
 if has("dies"): sys.exit(1)

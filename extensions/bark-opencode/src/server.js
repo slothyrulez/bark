@@ -21,8 +21,8 @@ const KEPT = 600_000;
 const PAUSE = 60_000;
 // How long bark may take to say which tools it has.
 const LIST = 10_000;
-// How long a call waits for the last process of its session. That takes up to 15 seconds to end, unless it hangs.
-const LEFT = 20_000;
+// How long the next process of a session waits for the end of the last one. That takes up to 10 seconds, unless it hangs.
+const LEFT = 12_000;
 // How long a prompt of the user waits for what bark has to say before it.
 const PROMPT = 1_000;
 
@@ -46,9 +46,6 @@ const CANCELLED = "The call was cancelled. It is not certain whether this was do
 // After these, a tool may have a sentence of its own.
 const UNSURE = [NOT_CERTAIN, CANCELLED];
 const NOT_BEGUN = "The call was cancelled. Nothing was done.";
-const STAYS =
-  "What bark ran for this session before does not end. Nothing was done. Try it again in a minute. " +
-  "If it stays so, ask your user to run `bark report`.";
 
 // The same words are in `tui.js`.
 const OBJECT = { type: "object" };
@@ -58,7 +55,8 @@ const WINDOWS = { id: "bark", methods: { shows: { input: OBJECT, output: OBJECT 
 const { windows, leaving } = (globalThis[Symbol.for("bark.opencode.1")] ??= {
   // What the windows have said last. Each copy hears only some of them.
   windows: new Map(),
-  // The sessions whose process is ending. With another one beside it, the session would get another mailbox.
+  // The sessions whose process is ending. With another one beside it, the session may get another mailbox. bark gives the next one that
+  // of a process that hangs, but an older bark does not, nor one that runs outside of the container that OpenCode is in.
   leaving: new Map(),
 });
 
@@ -130,7 +128,12 @@ export default {
       sessions.delete(its.id);
       const { id, child } = its;
       if (child) {
-        const left = new Promise((ready) => child.once("close", ready)).then(() => leaving.delete(id));
+        const left = new Promise((ready) => {
+          child.once("close", ready);
+          setTimeout(ready, LEFT).unref();
+        }).then(() => {
+          if (leaving.get(id) === left) leaving.delete(id);
+        });
         leaving.set(id, left);
         child.stdin.end();
       }
@@ -231,14 +234,11 @@ export default {
       });
       const root = await rootOf(sessionID);
       if (!isPlain(root.id)) throw new Error("bark cannot use the id of this session. Nothing was done.");
-      const since = Date.now();
       let its;
       for (;;) {
         its = await session(root.id);
         if (over.signal.aborted || signal?.aborted) throw new Error(NOT_BEGUN);
         if (!leaving.has(root.id)) break;
-        // Never another one beside it.
-        if (Date.now() - since > LEFT) throw new Error(STAYS);
         await Promise.race([leaving.get(root.id), pause(LOOK)]);
       }
       its.used = Date.now();

@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use bark_node::{
     Broadcast, Change, Client, Elsewhere, End, Load, Machine, MachineKey, Missed, NOT_KNOWN,
-    Notice, Notices, Outcome, Page, PairingNews, Presence, Reason, Refusal, Renamed, Reply,
-    Request, Sent, Status, Step, Track, Unread, Waiting,
+    Notice, Notices, Outcome, Page, PairingNews, Presence, Process, Reason, Refusal, Renamed,
+    Reply, Request, Sent, Status, Step, Track, Unread, Waiting,
 };
 use bark_proto::{Draft, Message, MessageId, SigningKey, Text};
 use bark_testkit::process::{LIMIT, ended};
@@ -564,13 +564,22 @@ fn a_session_in_the_background_enters_an_older_node_too() {
         started: 70,
     };
     let claude = Some("claude".parse().unwrap());
+    let unknown = Reply::Failed(format!("{} (column 99)", bark_node::NOT_KNOWN));
     assert!(
-        matches!(&asked, Request::Enter { window: Some(window), agent, .. }
-            if *window == expected && *agent == claude),
+        matches!(&asked, Request::Enter {
+                window: Some(window), agent, starters: Some(_), conversation: Some(_), ..
+            } if *window == expected && *agent == claude),
         "{asked:?}"
     );
     // It leaves out the newest part first, and the node may know the rest.
-    let unknown = Reply::Failed(format!("{} (column 99)", bark_node::NOT_KNOWN));
+    line.say(&unknown);
+    let again = line.hear();
+    assert!(
+        matches!(&again, Request::Enter {
+                window: Some(window), agent, starters: None, conversation: Some(_), ..
+            } if *window == expected && *agent == claude),
+        "{again:?}"
+    );
     line.say(&unknown);
     let again = line.hear();
     assert!(
@@ -588,6 +597,7 @@ fn a_session_in_the_background_enters_an_older_node_too() {
                 conversation: Some(_),
                 agent: None,
                 shares_parent: false,
+                starters: None,
                 ..
             }
         ),
@@ -1516,6 +1526,20 @@ fn what_failed_on_the_way_may_have_been_done_in_part() {
     assert!(!said.contains("Nothing was done"), "{said}");
 }
 
+/// Its session is over. Its mailbox may have gone to the next one, and it would get another one, for which nobody reads.
+#[test]
+fn a_server_whose_input_is_closed_does_not_enter_again() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    web.write(INBOX);
+    assert_eq!(line.hear(), Request::Inbox { after: 0 });
+    drop(web.input.take());
+    std::thread::sleep(Duration::from_millis(300));
+    drop(line);
+    ended(&mut web.child);
+    assert!(stub.listener.accept().is_err(), "it has asked again");
+}
+
 #[test]
 fn a_send_that_may_have_been_done_says_so() {
     let place = Place::new();
@@ -1675,6 +1699,45 @@ fn a_session_that_an_extension_names_no_window_enters_with_its_first_call() {
         assert!(stub.listener.accept().is_err(), "{word:?}");
         session.write(INBOX);
         entered_as(&stub, &place, Some(OF_PI));
+    }
+}
+
+/// It has the mailbox of its conversation also while the last one of that still ends. So nobody else may say it.
+#[test]
+fn it_says_what_started_it_and_what_started_a_session_for_one_conversation() {
+    let test = Process::with(std::process::id().cast_signed()).unwrap();
+    let above = Process {
+        pid: 7,
+        started: 1234,
+    };
+    let word = |text| ("BARK_SESSION_STARTER", text);
+    let its = word(r#"{"pid":7,"started":1234}"#);
+    let id = ("BARK_CONVERSATION", OF_PI);
+    for (own, of_session) in [
+        (vec![id, its], Some(above)),
+        (vec![id], None),
+        (vec![id, word("true")], None),
+        (vec![id, word("7")], None),
+        (vec![id, word("")], None),
+        (vec![("BARK_CONVERSATION", ""), its], None),
+        // Then the id is that of Claude Code.
+        (vec![its], None),
+    ] {
+        let (place, claude) = (Place::new(), tempfile::tempdir().unwrap());
+        let stub = Stub::new(&place);
+        let mut session = by_an_extension(&place, claude.path(), &own);
+        session.initialize_as(json!({"name": "pi", "version": "1.11.0"}), "2025-11-25");
+        session.write(INBOX);
+        let asked = Line(BufReader::new(stub.accept())).hear();
+        let Request::Enter {
+            starters: Some(its),
+            ..
+        } = asked
+        else {
+            panic!("it did not say it: {asked:?}");
+        };
+        assert_eq!(its.server.pid, session.child.id().cast_signed());
+        assert_eq!((its.of_server, its.of_session), (test, of_session));
     }
 }
 
@@ -2950,6 +3013,7 @@ async fn an_old_name_does_not_open_the_mailbox_of_a_session_that_runs() {
         window: None,
         agent: None,
         shares_parent: false,
+        starters: None,
     };
     // Nor does it get it as a free one with a default name.
     let mut client = Client::connect(&place.folders).await.unwrap();
@@ -2979,6 +3043,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
             window: None,
             agent: None,
             shares_parent: false,
+            starters: None,
         };
         let entered = ask(&mut client, &enter).await;
         assert_eq!(
@@ -3009,6 +3074,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         window: None,
         agent: None,
         shares_parent: false,
+        starters: None,
     };
     let Reply::Entered(name) = ask(&mut unsure, &enter).await else {
         panic!("it did not enter");
@@ -3030,6 +3096,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         window: None,
         agent: None,
         shares_parent: false,
+        starters: None,
     };
     ask(&mut new, &enter).await;
     assert_eq!(ask(&mut new, &Request::IsBack).await, Reply::IsBack(false));
@@ -3592,16 +3659,18 @@ fn a_session_of_codex_enters_a_node_that_does_not_know_whose_its_parent_is() {
     let mut session = another_as(&place, "codex-mcp-client");
     session.write(INBOX);
     let mut line = Line(BufReader::new(stub.accept()));
-    for shares in [true, false] {
+    for (says_starters, shares) in [(true, true), (false, true), (false, false)] {
         let Request::Enter {
             agent,
             shares_parent,
+            starters,
             ..
         } = line.any()
         else {
             panic!("it did not enter");
         };
-        assert_eq!((agent.unwrap().as_str(), shares_parent), ("codex", shares));
+        assert_eq!(agent.unwrap().as_str(), "codex");
+        assert_eq!((starters.is_some(), shares_parent), (says_starters, shares));
         line.say_json(&json!({"failed": "not a request that this version of bark knows"}));
     }
 }

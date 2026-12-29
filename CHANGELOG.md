@@ -28,6 +28,9 @@ wait.
   send a prompt there
 - **A window that goes on with a conversation of another one gets its mailbox also when that one has only just been closed.** On a
   busy computer it could stay in its own, and was not told of the mail for that conversation
+- **A mailbox no longer stays taken after the program of its session was killed.** That could happen when bark was slow just then. The
+  next session with that conversation got another mailbox, such as `web-2`, until the computer was started again. Seen in Hermes and
+  OpenCode. **Run `bark restart` after this update:** mailboxes that are still taken so are free then
 - **`bark setup` looks once more before it puts the new settings of Claude Code or the new hooks of Antigravity in place.** What you or
   the agent program saved while it wrote is kept. Before, it was lost. Only what is saved in the very last moment, while bark reads
   the file that once more, can still be lost

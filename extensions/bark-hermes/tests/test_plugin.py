@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 import threading
 import time
 import unittest
@@ -61,12 +62,13 @@ class Tools(unittest.TestCase):
             hermes.ready()
 
     def test_those_of_another_release_are_not_offered(self):
-        with Hermes() as hermes, self.assertLogs(level="WARNING") as logs:
-            hermes.set("newer")
-            hermes.load()
-            until("the word", lambda: logs.output)
-            self.assertIn("different releases", logs.output[0])
-            self.assertEqual(hermes.tools, {})
+        for release in ["newer", "older"]:
+            with self.subTest(release), Hermes() as hermes, self.assertLogs(level="WARNING") as logs:
+                hermes.set(release)
+                hermes.load()
+                until("the word", lambda: logs.output)
+                self.assertIn("different releases", logs.output[0])
+                self.assertEqual(hermes.tools, {})
 
     def test_when_bark_is_gone_nothing_breaks(self):
         with Hermes() as hermes:
@@ -592,7 +594,7 @@ class Ends(unittest.TestCase):
             until("the end", lambda: hermes.ended() == 1)
             self.assertEqual((hermes.injected, hermes.got("told")), ([], []))
 
-    # With both alive the new one would get another mailbox, and mail for that would stay there.
+    # With both alive the new one may get another mailbox, and mail for that would stay there.
     def test_a_conversation_that_comes_back_waits_for_the_end_of_its_old_process(self):
         with Hermes(ENDS=60).load().ready() as hermes, ThreadPoolExecutor(1) as calls:
             hermes.set("lingers", "60")
@@ -636,15 +638,48 @@ class Ends(unittest.TestCase):
             tools = {it["pid"] for it in hermes.lines() if it.get("start", [""] * 3)[2] == "tools"}
             self.assertEqual([what for what, pid in its if pid not in tools], ["start", "end", "start"], its)
 
-    def test_an_old_process_that_does_not_end_is_ended(self):
-        # The second one is not to end while it would linger too.
+    # bark gives the next one the mailbox of the last one then.
+    def test_an_old_process_that_does_not_end_is_waited_for_only_for_some_time(self):
         with Hermes(ENDS=0.2, KEPT=60).load().ready() as hermes:
             hermes.set("lingers", "60")
-            hermes.turn("a").call("who")
-            hermes.finalize("a")
-            self.assertEqual(hermes.turn("a").call("who"), "you are a")
-            self.assertEqual(hermes.ended(), 0)
+            for _ in range(3):
+                self.assertEqual(hermes.turn("a").call("who"), "you are a")
+                hermes.finalize("a")
+            self.assertEqual((hermes.started(), hermes.ended()), (["a"] * 3, 0))
             hermes.unset("lingers")
+            # Nobody has killed them.
+            until("the ends", lambda: hermes.ended() == 3)
+
+    # It was started after the next one then, and would take the mailbox from that with its first line.
+    def test_a_process_that_starts_only_after_its_end_hears_no_line(self):
+        for how in ["finalized", "loaded anew"]:
+            with self.subTest(how), Hermes(ENDS=0.2).load().ready() as hermes:
+                may, start, late = threading.Event(), subprocess.Popen, []
+                self.addCleanup(may.set)
+
+                def starts(*its, **more):
+                    if late:
+                        return start(*its, **more)
+                    late.append(None)
+                    may.wait()
+                    late[0] = start(*its, **more)
+                    return late[0]
+
+                with patch("subprocess.Popen", starts):
+                    hermes.open("a")
+                    hermes.turn("a").begin()
+                    until("the first one", lambda: late)
+                    if how == "finalized":
+                        hermes.finalize("a")
+                    else:
+                        hermes.unload()
+                        hermes.load().ready()
+                    self.assertEqual(hermes.turn("a").call("who"), "you are a")
+                    may.set()
+                    until("its end", lambda: hermes.ended() == 1)
+                heard = [it["got"] for it in hermes.lines() if "got" in it and it["pid"] == late[0].pid]
+                self.assertEqual(heard, [])
+                self.assertEqual(hermes.turn("a").call("who"), "you are a")
 
     def test_one_that_a_window_shows_stays(self):
         with Hermes(KEPT=0.1).load().ready() as hermes:

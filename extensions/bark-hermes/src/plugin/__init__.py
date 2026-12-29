@@ -47,8 +47,8 @@ LIST = 10
 # How long a call may take, and how often it looks whether the user has stopped it.
 CALL = 120
 STOPS = 0.5
-# How long a process may take to end once its input is closed. bark's own limits are shorter.
-ENDS = 30
+# How long the next process of a conversation waits for the end of the last one. That takes up to 10 seconds, unless it hangs.
+ENDS = 12
 
 # Which conversations are woken: a turn costs, and `hermes chat` would not show it, nor a question for permission in it.
 WOKEN = ("tui", "acp")
@@ -92,7 +92,7 @@ def _thread(run, *its):
 def _processes():
     """The last process of each conversation, by its id. It may run on for a while after its conversation has ended, also when
     Hermes has loaded this file anew meanwhile: then it throws away all that was in the old copy. So they are not in here, and
-    another release of this file may find them. It uses of each only `ended` and `runs`."""
+    another release of this file may find them. It uses of each only `ended`."""
     its = types.ModuleType("bark_processes")
     its.lock, its.last = threading.Lock(), {}
     return sys.modules.setdefault(its.__name__, its)
@@ -312,10 +312,10 @@ class Bark:
         # For a fault in here.
         words = NOT_CERTAIN
         try:
-            # While the old one has the mailbox, a new one would get another, and mail for that would never be read.
-            while old and not old.ended.wait(ENDS):
-                if old.runs:
-                    old.runs.kill()
+            # While the old one has the mailbox, a new one may get another, and mail for that would never be read. bark gives the new one
+            # the mailbox of one that hangs, but an older bark does not, nor one that runs outside of the container that Hermes is in.
+            if old:
+                old.ended.wait(ENDS)
             # It may have been ended before it began.
             if its.child is child:
                 words = self._run(its, child, folder, environment)
@@ -357,10 +357,14 @@ class Bark:
         try:
             while (next := child.lines.get()) is not None:
                 call, line = next
-                if call:
-                    with self.lock:
+                with self.lock:
+                    # After its end it hears nothing more, also not its first line, without which it asks for no mailbox. If it was
+                    # slow to start, the next one may be there already, and bark would take this one for the newer of the two.
+                    if its.child is not child:
+                        continue
+                    if call:
                         # It was taken back.
-                        if its.child is not child or call not in its.calls:
+                        if call not in its.calls:
                             continue
                         child.got.add(call)
                 input.write(line)
@@ -478,7 +482,8 @@ class Bark:
                     for it in its["tools"]
                 ]
             except Exception as error:
-                self._warns("bark's tools are missing: %s", str(error))
+                # Of a word that is missing the error says only which.
+                self._warns("bark's tools are missing: %s", OTHER_VERSION if isinstance(error, KeyError) else str(error))
                 self.over.wait(PAUSE)
                 continue
             try:
