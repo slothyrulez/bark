@@ -15,8 +15,8 @@ use bark_proto::{
     Verified,
 };
 use bark_store::{
-    Break, Checked, Comer, Held, Here, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
-    Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Told, Unended,
+    Anew, Break, Checked, Comer, Held, Here, Load, Notices, Paired, Pairing, PairingNews, Part,
+    Partner, Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Told, Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -98,6 +98,7 @@ const ITSELF: &str = "that machine has the signing key of this one, so they cann
 
 const NOT_ITS_SESSION: &str = "the session that it names did not start it";
 const NO_SESSION_OF_ITS_OWN: &str = "no session of this process has a mailbox";
+const OTHER_CONVERSATION: &str = "the session is not known to be in that conversation";
 const SEVERAL_MAILBOXES: &str = "the sessions of this process have more than one mailbox";
 
 #[derive(Debug, thiserror::Error)]
@@ -755,6 +756,13 @@ impl Node {
         }
     }
 
+    /// The session of this process, for a hook that it has started, and notes that the hook has reported.
+    fn hooked_by(&mut self, peer: &Peer, session: i32) -> Option<Process> {
+        let process = Process::above(session, peer.pid?)?;
+        self.reported(process, false);
+        Some(process)
+    }
+
     /// A hook of this process has said something: they run there. One that `waits` shows too that whoever turned waking
     /// off has turned it on again.
     fn reported(&mut self, process: Process, waits: bool) {
@@ -994,18 +1002,19 @@ impl Node {
         self.wake().await;
     }
 
-    /// Names the mailbox of that session after its title. The new name, if there is one.
+    /// Names this mailbox after the title of its session. The name, if there is one to say. `hears` if the session is told
+    /// so now.
     async fn titled(
         &mut self,
-        process: Process,
+        own: &SessionName,
         title: &str,
+        hears: bool,
     ) -> Result<Option<SessionName>, StoreError> {
-        let Some(own) = self.mailbox(process).cloned() else {
-            return Ok(None);
-        };
-        let named = self.store.entitle(&own, title).await?;
-        if let Some(name) = &named {
-            self.moved(&own, name).await;
+        let named = self.store.entitle(own, title, hears).await?;
+        if let Some(name) = &named
+            && name != own
+        {
+            self.moved(own, name).await;
         }
         Ok(named)
     }
@@ -1020,15 +1029,6 @@ impl Node {
     fn hears_that_it_went_on(&mut self, process: Process) -> bool {
         let mut sessions = self.sessions.values_mut();
         sessions.any(|its| its.process() == Some(process) && std::mem::take(&mut its.went_on))
-    }
-
-    /// The name of this mailbox, if its session does not know it yet. It hears it once.
-    async fn has_to_hear(
-        &mut self,
-        mailbox: &SessionName,
-    ) -> Result<Option<SessionName>, StoreError> {
-        let is_new = self.store.is_named_anew(mailbox).await?;
-        Ok(is_new.then(|| mailbox.clone()))
     }
 
     /// The hook on this connection names each pairing once, and says `Heard` when it has done so.
@@ -1196,10 +1196,9 @@ impl Node {
     async fn answer(&mut self, peer: Peer, request: Request) -> Result<Reply, StoreError> {
         let number = peer.number;
         if let Request::Runs { session } = request {
-            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+            if self.hooked_by(&peer, session).is_none() {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
-            };
-            self.reported(process, false);
+            }
             return Ok(Reply::Noted);
         }
         if let Request::InConversation {
@@ -1207,10 +1206,9 @@ impl Node {
             conversation,
         } = request
         {
-            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+            let Some(process) = self.hooked_by(&peer, session) else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process, false);
             if is_conversation(&conversation)
                 && let Some(session) = self.newest(process)
             {
@@ -1219,11 +1217,9 @@ impl Node {
             return Ok(Reply::Noted);
         }
         if let Request::Unread { session } = request {
-            let process = peer.pid.and_then(|pid| Process::above(session, pid));
-            let Some(process) = process else {
+            let Some(process) = self.hooked_by(&peer, session) else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process, false);
             let Some(mailbox) = self.mailbox(process).cloned() else {
                 return Ok(Reply::Unread(Unread::default()));
             };
@@ -1234,23 +1230,46 @@ impl Node {
             // Not every hook names pairings. For one that does not, they are news at each prompt.
             let has_a_line = !unread.from.is_empty() || unread.notices > 0;
             let reminds = unread.listed > 0 && self.reminds(process, has_a_line);
+            // It hears that once.
+            let anew = self.store.named_anew(&mailbox).await?;
             return Ok(Reply::Unread(Unread {
                 from: self.named(unread.from).await?,
                 notices: unread.notices,
                 listed: if reminds { unread.listed } else { 0 },
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
                 went_on: self.hears_that_it_went_on(process),
-                went_to: self.has_to_hear(&mailbox).await?,
+                went_to: (anew == Some(Anew::Moved)).then(|| mailbox.clone()),
+                titled: (anew == Some(Anew::Titled)).then_some(mailbox),
                 newest: None,
             }));
         }
         if let Request::Titled { session, title } = request {
-            let process = peer.pid.and_then(|pid| Process::above(session, pid));
-            let Some(process) = process else {
+            let Some(process) = self.hooked_by(&peer, session) else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process, false);
-            return Ok(Reply::Titled(self.titled(process, &title).await?));
+            let Some(own) = self.mailbox(process).cloned() else {
+                return Ok(Reply::Titled(None));
+            };
+            return Ok(Reply::Titled(self.titled(&own, &title, true).await?));
+        }
+        if let Request::Called {
+            session,
+            conversation,
+            title,
+        } = request
+        {
+            let Some(process) = self.hooked_by(&peer, session) else {
+                return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
+            };
+            let Some(its) = self.newest_session(process) else {
+                return Ok(Reply::Failed(NO_SESSION_OF_ITS_OWN.into()));
+            };
+            if its.conversation != Some(conversation) {
+                return Ok(Reply::Failed(OTHER_CONVERSATION.into()));
+            }
+            let own = its.mailbox.clone();
+            self.titled(&own, &title, false).await?;
+            return Ok(Reply::Noted);
         }
         if let Request::IsBack = request {
             let session = self.sessions.get(&peer.number);
@@ -1479,6 +1498,7 @@ impl Node {
             | Request::Runs { .. }
             | Request::GaveUp { .. }
             | Request::Titled { .. }
+            | Request::Called { .. }
             | Request::IsBack
             | Request::Status
             | Request::Processes
@@ -1569,7 +1589,7 @@ impl Node {
                 };
                 // Whoever says its conversation itself has no hook that would tell it.
                 let went = match went {
-                    None => self.has_to_hear(&name).await?,
+                    None => self.store.named_anew(&name).await?.map(|_| name),
                     went => went,
                 };
                 Ok(went.map_or(Reply::Noted, Reply::Entered))

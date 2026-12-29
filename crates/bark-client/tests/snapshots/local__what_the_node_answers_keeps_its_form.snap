@@ -19,7 +19,7 @@ expression: lines(replies())
 {"titled":"web"}
 {"is_back":true}
 {"unread":{"from":[],"notices":0}}
-{"unread":{"from":[["api@nook",2]],"notices":1,"listed":1,"pairings":[["paired","nook"]],"went_on":true,"went_to":"web","newest":7}}
+{"unread":{"from":[["api@nook",2]],"notices":1,"listed":1,"pairings":[["paired","nook"]],"went_on":true,"went_to":"web","titled":"web","newest":7}}
 "replaced"
 "noted"
 "test"
