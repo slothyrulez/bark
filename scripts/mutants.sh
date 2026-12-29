@@ -9,7 +9,7 @@
 # where there is one). Its copy of the tree and its results go in MUTANTS_SCRATCH (default: this
 # checkout's .scratch/mutants), never in /tmp, which may be RAM.
 #
-# Each mutant runs the tests of its crate, and then those of the crates that use it directly, see
+# Each mutant runs the tests of its crate, and then most often those of the crates that use it directly, see
 # tests_for. The tests of bark itself and of its extensions are left out: they start whole programs and
 # wait for minutes. What only they would notice is reported as missed, and a test nearer to it is due.
 #
@@ -28,11 +28,12 @@ set -euo pipefail
 
 crates=(bark-proto bark-files bark-store bark-link)
 
-# The crates whose tests a mutant of this one runs: itself, and those with it in their Cargo.toml.
+# The crates whose tests a mutant of this one runs: itself, and those with it in their Cargo.toml. bark-files has
+# hundreds, and its own tests take seconds, not the minutes of those of the node.
 tests_for() {
   case $1 in
     bark-proto) echo bark-proto bark-client bark-files bark-store bark-link bark-node ;;
-    bark-files) echo bark-files bark-node ;;
+    bark-files) echo bark-files ;;
     bark-store) echo bark-store bark-node ;;
     bark-link) echo bark-link bark-node ;;
   esac

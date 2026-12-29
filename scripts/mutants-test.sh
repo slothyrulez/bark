@@ -104,7 +104,7 @@ runs() { # crate, crates whose tests run
     "cargo: mutants --dir $scratch/copy --in-place --baseline skip --package=$crate ${*/#/--test-package=} --test-tool nextest " "$out"
 }
 runs bark-proto bark-proto bark-client bark-files bark-store bark-link bark-node
-runs bark-files bark-files bark-node
+runs bark-files bark-files
 runs bark-store bark-store bark-node
 runs bark-link bark-link bark-node
 check "...no test of bark itself or of an extension" lacks "package=bark[ -]*\(agy\|claude\|codex\|pi\)\? " "$out"

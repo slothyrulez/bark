@@ -136,6 +136,8 @@ fn no_name_is_in_what_is_printed_for_debugging() {
     let printed = format!("{:?}", signed());
     assert!(!printed.contains("plan"), "{printed}");
     assert!(printed.contains("12 bytes"), "{printed}");
+    let hash = FileHash::from([0xab; 32]);
+    assert_eq!(format!("{hash:?}"), format!("FileHash({hash})"));
 }
 
 #[test]
