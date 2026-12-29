@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use tokio::time::sleep;
 
-use crate::{CALL_INBOX, Client, ClientError, Folders, Reply, Request, Unread, started_by};
+use crate::{
+    CALL_INBOX, Client, ClientError, Folders, NOT_TYPED, Reply, Request, Unread, started_by,
+};
 
 /// How many senders it names.
 pub const NAMED: usize = 5;
@@ -27,7 +29,7 @@ pub struct Told {
 
 /// How the waiting ended.
 pub enum Waited {
-    Told(Told),
+    Told(Box<Told>),
     /// Another one waits for the session now.
     Replaced,
     /// The session has ended, or it did not start this program.
@@ -88,7 +90,7 @@ pub async fn wait_for_news(
     // Nobody else waits for this session, so whatever is wrong with the node, it goes on.
     while started_by(session) {
         if let Ok(mut node) = Client::connect_or_start(folders, program, patience).await {
-            let told = |news, node| Waited::Told(Told { news, node });
+            let told = |news, node| Waited::Told(Box::new(Told { news, node }));
             match node.ask(&request).await {
                 Ok(Reply::Unread(unread)) => return told(News::Mail(unread), node),
                 Ok(Reply::Test) => return told(News::Test, node),
@@ -130,7 +132,6 @@ impl News {
 impl News {
     /// For an agent program that gives it to the model as if the user had typed it.
     pub fn as_typed(&self) -> String {
-        const NOT_TYPED: &str = "This line is from bark, and your user did not type it.";
         match self {
             Self::Mail(unread) => {
                 let (number, from) = (unread.total(), unread.names());

@@ -2070,6 +2070,11 @@ async fn a_hook_speaks_only_for_a_session_that_started_it() {
                 session,
                 title: "mine".into(),
             },
+            Request::Called {
+                session,
+                conversation: "mine".into(),
+                title: "mine".into(),
+            },
         ] {
             let reply = hook.ask(&request).await.unwrap();
             assert!(matches!(reply, Reply::Failed(_)), "{session}: {reply:?}");
@@ -2368,9 +2373,106 @@ async fn has_now(node: &Running, conversation: &str) {
 /// What the hook at a prompt tells the agent about its name.
 async fn went_to(node: &Running) -> Option<String> {
     match at_prompt(node).await {
-        Reply::Unread(unread) => unread.went_to.map(|name| name.to_string()),
+        Reply::Unread(unread) => {
+            assert_eq!(unread.titled, None, "it would hear its name twice");
+            unread.went_to.map(|name| name.to_string())
+        }
         other => panic!("{other:?}"),
     }
+}
+
+/// The same, if the name is from the title of the session.
+async fn titled(node: &Running) -> Option<String> {
+    match at_prompt(node).await {
+        Reply::Unread(unread) => {
+            assert_eq!(unread.went_to, None, "it did not go anywhere");
+            unread.titled.map(|name| name.to_string())
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn called(title: &str) -> Request {
+    called_in("1", title)
+}
+
+fn called_in(conversation: &str, title: &str) -> Request {
+    Request::Called {
+        session: session(),
+        conversation: conversation.into(),
+        title: title.into(),
+    }
+}
+
+/// A hook that waits passes the title on, and has no way to say anything to the session without waking it.
+#[tokio::test]
+async fn a_session_that_got_the_name_of_its_title_while_idle_hears_it_at_the_next_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let mut hook = node.client().await;
+    // Not `Noted`: whoever asks has to ask again.
+    let early = in_time(hook.ask(&called("Front"))).await.unwrap();
+    assert!(matches!(early, Reply::Failed(_)), "{early:?}");
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut web, _) = node.session("/src/web").await;
+    has_now(&node, "1").await;
+    for _ in 0..2 {
+        assert_eq!(hook.ask(&called("Front")).await.unwrap(), Reply::Noted);
+        assert_eq!(others(&mut api).await, ["front"]);
+    }
+    assert_eq!(titled(&node).await.as_deref(), Some("front"));
+    assert_eq!(titled(&node).await, None, "once");
+    // The hook at a prompt knows the title too, and then can say where the name is from.
+    assert_eq!(hook.ask(&called("Back")).await.unwrap(), Reply::Noted);
+    let title = Request::Titled {
+        session: session(),
+        title: "Back".into(),
+    };
+    let said = Reply::Titled(Some("back".parse().unwrap()));
+    assert_eq!(hook.ask(&title).await.unwrap(), said);
+    assert_eq!(hook.ask(&title).await.unwrap(), Reply::Titled(None), "once");
+    assert_eq!(titled(&node).await, None);
+    // One that has a name already is not taken over, and one that was chosen stays.
+    assert_eq!(hook.ask(&called("api")).await.unwrap(), Reply::Noted);
+    assert_eq!(titled(&node).await.as_deref(), Some("api-2"));
+    let mine = Request::Rename("mine".parse().unwrap());
+    web.ask(&mine).await.unwrap();
+    assert_eq!(hook.ask(&called("Front")).await.unwrap(), Reply::Noted);
+    assert_eq!(others(&mut api).await, ["mine"]);
+    assert_eq!(titled(&node).await, None);
+}
+
+/// It goes back to a conversation from before. The hook that waits says so, and passes the title of that one on, on another
+/// connection, which may be the faster one.
+#[tokio::test]
+async fn a_title_names_no_mailbox_but_that_of_its_conversation() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let mut hook = node.client().await;
+    let mut web = node.client().await;
+    resume(&mut web, "/src/web", "1").await;
+    has_now(&node, "1").await;
+    assert_eq!(hook.ask(&called("front")).await.unwrap(), Reply::Noted);
+    send(&mut api, "front", "for the first", None).await;
+    let old = std::mem::replace(&mut web, node.client().await);
+    let second = resume(&mut web, "/src/web", "2").await;
+    drop(old);
+    until(&mut api, "front", Presence::Away).await;
+    has_now(&node, "2").await;
+    let before = others(&mut api).await;
+    assert_eq!(before, ["front", second.as_str()]);
+    let early = hook.ask(&called("front")).await.unwrap();
+    assert!(matches!(early, Reply::Failed(_)), "{early:?}");
+    assert_eq!(others(&mut api).await, before);
+    has_now(&node, "1").await;
+    assert_eq!(hook.ask(&called("front")).await.unwrap(), Reply::Noted);
+    assert_eq!(inbox(&mut web).await.len(), 1, "it is in the first one");
+    assert!(others(&mut api).await.contains(&"front".into()));
+    // One that still waits from before does not name it either.
+    let old = hook.ask(&called_in("2", "other")).await.unwrap();
+    assert!(matches!(old, Reply::Failed(_)), "{old:?}");
+    assert!(!others(&mut api).await.contains(&"other".into()));
 }
 
 /// Every mailbox but the one of this client, by name.
@@ -4712,7 +4814,7 @@ fn no_hook(name: &str) -> Vec<(String, Unwoken)> {
 }
 
 /// Whatever a hook says to the node, it runs.
-fn reports() -> [Request; 5] {
+fn reports() -> [Request; 6] {
     [
         Request::Unread { session: session() },
         Request::Titled {
@@ -4728,6 +4830,11 @@ fn reports() -> [Request; 5] {
         Request::InConversation {
             session: session(),
             conversation: "1".into(),
+        },
+        Request::Called {
+            session: session(),
+            conversation: "1".into(),
+            title: "web".into(),
         },
     ]
 }

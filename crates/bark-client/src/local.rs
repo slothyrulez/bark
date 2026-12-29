@@ -167,6 +167,16 @@ pub enum Request {
         session: i32,
         title: String,
     },
+    /// The same from a hook that waits: it cannot say anything to the session without waking it. So the session hears its
+    /// new name at the next prompt, in the answer to `Titled`, or to `Unread` if the hook there knows no title. The answer is `Noted`, also if nothing
+    /// changed, and `Failed` as long as the session has no mailbox. A node that does not know this refuses it.
+    Called {
+        session: i32,
+        /// The title is that of this conversation, and the session may have the mailbox of another one until `Wait` says
+        /// this one. Until then the answer is `Failed` too.
+        conversation: String,
+        title: String,
+    },
     /// Whether the mailbox that it entered is one that its session had before, maybe with another name.
     IsBack,
     /// For the user, as `Log` is. Neither needs a mailbox, changes anything or holds a text.
@@ -418,7 +428,7 @@ pub enum Reply {
     /// One for each id, in the same order.
     Acked(Vec<Acked>),
     Renamed(Renamed),
-    /// The new name, if it changed.
+    /// The new name, if it changed or the session has not heard it yet.
     Titled(Option<SessionName>),
     IsBack(bool),
     Unread(Unread),
@@ -536,6 +546,9 @@ pub struct Unread {
     /// its name, if it has not heard it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub went_to: Option<SessionName>,
+    /// The name that the mailbox got after the title of its session, if that has not heard it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titled: Option<SessionName>,
     /// The position of the newest message among these that is to wake. A later one has a higher position, also after
     /// others have ended. Only for `WaitForNewestMail`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

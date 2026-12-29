@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use bark_client::setup::is_bark;
 use bark_client::shown::{self, path, said, visible};
 use bark_client::switch::{Switch, Waking};
 use bark_client::{
@@ -495,13 +496,6 @@ fn settings(place: Option<&str>) -> Result<PathBuf> {
     Ok(folder(place)?.join("config.toml"))
 }
 
-/// Whether a program with this path is bark, wherever it is.
-fn is_bark(path: &str) -> bool {
-    Path::new(path)
-        .file_name()
-        .is_some_and(|name| name == "bark")
-}
-
 /// Whether this is a file that can be run. A folder has the same bit.
 pub fn runs(program: &Path) -> bool {
     let runs = |file: fs::Metadata| file.is_file() && file.permissions().mode() & 0o111 != 0;
@@ -537,12 +531,8 @@ pub fn state(program: Option<&Path>) -> String {
     let asked = |args: &[&str]| ask(started(&codex).args(args), AGENT, MOST);
     let said = match asked(&["--version"]) {
         Ok(answer) => answer,
-        // It was found, so what is missing is the program that it is written for.
-        Err(Unanswered::Missing | Unanswered::Unstarted) => {
-            return "agent: does not start\n".into();
-        }
         // It is not asked a second time.
-        Err(Unanswered::Silent) => return "agent: does not answer\n".into(),
+        Err(why) => return format!("agent: {}\n", why.word()),
     };
     // `codex-cli 0.180.0`, and only a line that is that as a whole: a number somewhere in what Codex prints may
     // be anything.

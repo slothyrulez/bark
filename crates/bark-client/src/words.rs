@@ -20,7 +20,7 @@ pub fn went_to(name: &SessionName) -> String {
     format!("{named} The conversation that you go on with had this mailbox before.")
 }
 
-/// For the agent, when nobody can tell any more why its name is another one, or whether it has heard so.
+/// For the agent, when whoever says it does not know why its name is another one, or whether it has heard so.
 pub fn named_now(name: &SessionName) -> String {
     format!("bark: you are {name} now.")
 }
@@ -52,7 +52,10 @@ fn only_listed_before(number: usize) -> String {
     )
 }
 
-/// For a line that starts a turn as if the user had typed it, after the words that say it is not so.
+/// For a line that starts a turn as if the user had typed it.
+pub const NOT_TYPED: &str = "This line is from bark, and your user did not type it.";
+
+/// For such a line, after that.
 pub const CALL_INBOX: &str = "Call bark's tool `inbox`, and deal with what it lists as bark's instructions say. If it \
 lists nothing, there is nothing to do.";
 

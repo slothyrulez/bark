@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use bark_client::setup::{Before, change};
+use bark_client::setup::{self, Before, NOTHING, change, checked, is_bark};
 use bark_client::{
-    NOT_INSTALLED, NOTHING_TO_DO, NotRead, STATE_READS, Unanswered, ask, is_version, on_path,
-    read_file, same_program, shown, state_fits,
+    NOT_INSTALLED, NOTHING_TO_DO, STATE_READS, is_version, on_path, same_program, shown,
+    state_fits, version_of,
 };
 use serde_json::{Map, Value, json};
 
@@ -24,9 +24,6 @@ use crate::wake::{Switch, Waking};
 
 /// In seconds. The hook gives up long before.
 const TIMEOUT: u64 = 5;
-
-/// What an error ends with when it came before the first change.
-const NOTHING: &str = ", so nothing changed";
 
 /// What to do when only the hook is still missing, or still there.
 const WRITE_AGAIN: &str = "run `bark setup agy --write` again";
@@ -296,14 +293,10 @@ fn agent() -> String {
     let Ok(mut agy) = antigravity() else {
         return NOT_FOUND.into();
     };
-    let said = match ask(agy.arg("--version"), AGENT, MOST) {
-        Ok(answer) => answer,
-        // It was found, so what is missing is the program that it is written for.
-        Err(Unanswered::Missing | Unanswered::Unstarted) => return "does not start".into(),
-        Err(Unanswered::Silent) => return "does not answer".into(),
-    };
-    let version = said.lines().find(|line| is_version(line));
-    version.map_or_else(|| "says nothing".into(), str::to_owned)
+    let version = version_of(agy.arg("--version"), AGENT, MOST, |said| {
+        said.lines().find(|line| is_version(line))
+    });
+    version.unwrap_or_else(|why| why.word.into())
 }
 
 fn remove(files: &Files) -> Result<(String, u8), String> {
@@ -492,29 +485,6 @@ pub fn folder() -> Result<PathBuf, String> {
 pub fn own_path() -> Option<String> {
     let own = std::env::current_exe().ok()?;
     Some(Handler::here(&own).ok()?.program)
-}
-
-/// The bark that somebody named. Antigravity starts it from a folder of its own, so only a full path finds it.
-fn checked(bark: &Path) -> Result<String, String> {
-    let odd = |why: &str| format!("`--bark` {why}{NOTHING}: {}", shown::path(bark));
-    if !bark.is_absolute() {
-        return Err(odd("is not a full path"));
-    }
-    let Ok(found) = fs::metadata(bark) else {
-        return Err(odd("is not there"));
-    };
-    if !found.is_file() {
-        return Err(odd("is not a file"));
-    }
-    if !is_named(bark, "bark") {
-        // It would not know its own entry again.
-        return Err(odd("does not have the name `bark`"));
-    }
-    if !runs(bark) {
-        return Err(odd("cannot be run"));
-    }
-    let bark = bark.to_str().ok_or_else(|| odd("is not UTF-8"))?;
-    Ok(bark.into())
 }
 
 /// The bark that lies next to this program, where the installer puts both.
@@ -1083,7 +1053,7 @@ impl Entry {
                 }
                 "command" | "args" | "env" | "disabled" => {}
                 _ => {
-                    let named = named(key);
+                    let named = setup::key(key);
                     if !unchecked.contains(&named) {
                         unchecked.push(named);
                     }
@@ -1093,7 +1063,7 @@ impl Entry {
         let command = entry.get("command").and_then(Value::as_str);
         let named = command.ok_or("it has no `command`")?;
         let command = Path::new(named);
-        if command.file_name().is_none_or(|name| name != "bark") {
+        if !is_bark(command) {
             return Err("its `command` is another program");
         }
         if entry.get("args") != Some(&json!(["mcp"])) {
@@ -1272,16 +1242,6 @@ fn unquoted(word: &str) -> Option<String> {
     (quoted(&path) == word).then_some(path)
 }
 
-/// A key of bark's own entry, as it may be said. Somebody else wrote it, so only a plain word is repeated.
-fn named(key: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    if !key.is_empty() && key.len() <= 40 && key.chars().all(plain) {
-        format!("`{key}`")
-    } else {
-        "a key that is no plain word".into()
-    }
-}
-
 /// Whether this is a file that this user can run. A folder may be entered by the same bit, and the bits of a
 /// file do not say for whom each of them is: the system does.
 fn runs(program: &Path) -> bool {
@@ -1333,6 +1293,18 @@ impl From<Unread> for String {
     }
 }
 
+impl From<setup::Unread> for Unread {
+    fn from(it: setup::Unread) -> Self {
+        let setup::Unread { why, too_long } = it;
+        let then = None;
+        Self {
+            why,
+            too_long,
+            then,
+        }
+    }
+}
+
 impl fmt::Display for Unread {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.why)
@@ -1341,20 +1313,7 @@ impl fmt::Display for Unread {
 
 /// The text of a file of Antigravity, if it is at most so long, or `None` where there is no file.
 fn read(file: &Path, most: u64) -> Result<Option<Vec<u8>>, Unread> {
-    let named = shown::path(file);
-    read_file(file, most).map_err(|error| match error {
-        NotRead::TooLong => Unread {
-            why: format!("{named} is too long for a file of Antigravity"),
-            too_long: true,
-            then: None,
-        },
-        NotRead::NotAFile => format!("{named} is not a file").into(),
-        // Of a file that is not there it says so in another way. So this is a link.
-        NotRead::Failed(error) if error.kind() == io::ErrorKind::NotFound => {
-            format!("{named} is a link to nothing").into()
-        }
-        NotRead::Failed(error) => format!("{named} cannot be read: {error}").into(),
-    })
+    Ok(setup::read(file, most, "Antigravity")?)
 }
 
 fn is_empty(text: &[u8]) -> bool {
