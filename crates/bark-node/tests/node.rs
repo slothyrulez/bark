@@ -5682,9 +5682,10 @@ async fn what_a_session_says_of_its_starter_counts_only_against_it() {
     }
 }
 
-/// Of one that has lost what started it before it could look.
+/// Of one that has lost what started it before it could look. That counts as ended with its first thread, and is the parent
+/// until the last one has ended.
 fn adopted(orphan: Process) -> Process {
-    let by = Process::parent(orphan.pid).expect("somebody has adopted it");
+    let by = poll_for("somebody has adopted it", || Process::parent(orphan.pid));
     assert!(
         by.adopts(),
         "this test does not know who adopts here: {by:?}"
