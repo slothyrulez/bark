@@ -1,5 +1,4 @@
-//! What the setups of extensions share that put files of bark's own into the folder of an agent program, which loads
-//! them by itself. bark knows such a file by its whole text. Whatever else lies there is somebody's, and stays.
+//! What the setups of extensions have in common, and what they say of bark in `state`.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -11,99 +10,49 @@ use std::time::Duration;
 use rustix::fs::{Access, access};
 use tokio::time::timeout;
 
-use crate::{Client, Folders, Load, NotRead, Reply, Request, read_file, shown};
+use crate::own::{Lies, Texts, not_written};
+use crate::switch::{Removed, Switch};
+use crate::{Client, Folders, Load, NotRead, Reply, Request, read_file, same_program, shown};
 
 /// What an error ends with when it came before the first change.
 pub const NOTHING: &str = ", so nothing changed";
 pub const AGAIN: &str = ", and then run this again";
+/// The longest file of an agent program that a setup reads: far more than anybody keeps there.
+pub const LONGEST: u64 = 64 * 1024 * 1024;
 
-/// What stands in a text for the path of bark.
-const PATH: &str = "\"/the/path/of/bark\"";
-
-/// A file that a bark wrote.
-pub struct Script {
-    /// The bark that it starts.
-    pub bark: String,
-    /// It has the text of now.
-    pub is_now: bool,
-}
-
-/// Each text that a bark has written into one file, the one of now first. When it changes, the old one goes to the end
-/// of the list: a bark that did not know it any more would leave its own file behind, and take it for somebody else's. One
-/// that went out with a release stays there word for word, so take it from the tag, not from the branch that you began on.
-pub struct Texts(pub &'static [&'static str]);
-
-impl Texts {
-    /// The file for this bark. The path is in it as JSON, which JavaScript reads as the same text, and Python too once
-    /// it has put the halves of a character together: no path can end the text and go on as code. What a terminal does
-    /// not show is written out, so that a plan shows what is written.
-    pub fn render(&self, bark: &str) -> String {
-        rendered(self.0[0], bark)
-    }
-
-    /// `None` for whatever no bark has written, also if only a sign of it is another one.
-    pub fn parse(&self, file: &[u8]) -> Option<Script> {
-        let file = std::str::from_utf8(file).ok()?;
-        self.0.iter().enumerate().find_map(|(number, text)| {
-            let (before, after) = text.split_once(PATH)?;
-            let path = file.strip_prefix(before)?.strip_suffix(after)?;
-            let bark: String = serde_json::from_str(path).ok()?;
-            let is_barks = Path::new(&bark).is_absolute()
-                && Path::new(&bark)
-                    .file_name()
-                    .is_some_and(|name| name == "bark");
-            (is_barks && rendered(text, &bark) == file).then_some(Script {
-                bark,
-                is_now: number == 0,
-            })
-        })
-    }
-
-    /// For a file that names no bark: whether it has the text of now, or an older one.
-    pub fn is_now(&self, file: &[u8]) -> Option<bool> {
-        let number = self.0.iter().position(|text| text.as_bytes() == file)?;
-        Some(number == 0)
-    }
-}
-
-fn rendered(text: &str, bark: &str) -> String {
-    let path = serde_json::Value::from(bark).to_string();
-    text.replacen(PATH, &shown::json(&path), 1)
-}
-
-/// What lies in the place of a file of bark's.
-pub enum Lies<T> {
-    Nothing,
-    Own {
-        its: T,
-        /// It is behind a link.
-        is_link: bool,
+/// What a setup is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Show,
+    /// And turn waking on, whatever was said before.
+    Write {
+        wake: bool,
     },
-    /// Not what bark writes, or no file at all.
-    Foreign,
+    Remove,
 }
 
-impl<T> Lies<T> {
-    /// `longest` is more than any of bark's own ever has.
-    pub fn at(
-        file: &Path,
-        longest: u64,
-        parse: impl FnOnce(&[u8]) -> Option<T>,
-    ) -> Result<Self, Unread> {
-        let is_link = file.is_symlink();
-        let text = match read_file(file, longest) {
-            Ok(None) => return Ok(Self::Nothing),
-            Ok(Some(text)) => text,
-            Err(NotRead::NotAFile | NotRead::TooLong) => return Ok(Self::Foreign),
-            // Of a file that is not there it says so in another way. So this is a link to nothing.
-            Err(NotRead::Failed(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self::Foreign);
-            }
-            Err(NotRead::Failed(error)) => {
-                return Err(format!("{} cannot be read: {error}", shown::path(file)).into());
-            }
-        };
-        Ok(parse(&text).map_or(Self::Foreign, |its| Self::Own { its, is_link }))
+impl Change {
+    /// By the options with these names. Nobody gives both of the first two.
+    pub fn of(write: bool, remove: bool, wake: bool) -> Self {
+        match (write, remove) {
+            (true, _) => Self::Write { wake },
+            (_, true) => Self::Remove,
+            _ => Self::Show,
+        }
+    }
+}
+
+/// Whether a program with this path is bark, wherever it is.
+pub fn is_bark(path: impl AsRef<Path>) -> bool {
+    path.as_ref().file_name().is_some_and(|name| name == "bark")
+}
+
+/// The folder that a variable of the environment names. A path that is not full would mean another one from each folder.
+pub fn full(name: &str, path: impl Into<PathBuf>) -> Result<PathBuf, String> {
+    let path = path.into();
+    match path.is_absolute() {
+        true => Ok(path),
+        false => Err(format!("{name} is not a full path{NOTHING}")),
     }
 }
 
@@ -124,6 +73,40 @@ impl From<String> for Unread {
 impl fmt::Display for Unread {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.why)
+    }
+}
+
+/// The text of a file of the agent program with this name, if it is at most so long, or `None` where there is no file.
+pub fn read(file: &Path, most: u64, agent: &str) -> Result<Option<Vec<u8>>, Unread> {
+    let named = shown::path(file);
+    read_file(file, most).map_err(|error| match error {
+        NotRead::TooLong => Unread {
+            why: format!("{named} is too long for a file of {agent}"),
+            too_long: true,
+        },
+        NotRead::NotAFile => format!("{named} is not a file").into(),
+        // Of a file that is not there it says so in another way. So this is a link.
+        NotRead::Failed(error) if error.kind() == io::ErrorKind::NotFound => {
+            format!("{named} is a link to nothing").into()
+        }
+        NotRead::Failed(error) => format!("{named} cannot be read: {error}").into(),
+    })
+}
+
+/// What an entry does that starts another bark, and what it did, once it is gone.
+pub(crate) const OTHER_BARK: (&str, &str) = ("starts another bark", "started another bark");
+
+/// The same of an entry that starts the bark with this path, if that is not this one.
+pub fn other_bark(path: &str, bark: &str) -> Option<(&'static str, &'static str)> {
+    if path == bark {
+        None
+    } else if Path::new(path).is_absolute() {
+        Some(OTHER_BARK)
+    } else {
+        Some((
+            "starts a bark without a full path",
+            "started a bark without a full path",
+        ))
     }
 }
 
@@ -150,6 +133,99 @@ impl Blocker {
     }
 }
 
+/// What becomes of bark while `--remove` takes it out. Each part goes on its own: nothing is worse half done.
+pub struct Removal {
+    /// What of bark is out.
+    pub out: Vec<&'static str>,
+    /// What is not or may not be, and why.
+    pub left: Vec<String>,
+    /// What is to say when all went well.
+    pub said: String,
+    /// What is to say of a no to waking, only where there is something else to say.
+    pub no: String,
+    /// Something is or may be another way now, also when nothing is out.
+    pub has_changed: bool,
+}
+
+impl Removal {
+    /// The switch goes first: nobody shall have to mend something else before bark stops waking.
+    pub fn of(switch: &Switch) -> Self {
+        let mut its = Self {
+            out: Vec::new(),
+            left: Vec::new(),
+            said: String::new(),
+            no: String::new(),
+            has_changed: false,
+        };
+        match switch.remove() {
+            Ok(Removed::Nothing) => {}
+            Ok(Removed::Said(text)) => {
+                its.said = text;
+                its.has_changed = true;
+            }
+            Ok(Removed::No(text)) => its.no = text,
+            Err(error) => its.left.push(error.to_string()),
+        }
+        its
+    }
+
+    /// Takes a file of bark's own out, and says whether it did. What somebody else has there stays.
+    pub fn take(&mut self, texts: &Texts, file: &Path) -> bool {
+        let is_link = match texts.lies(file) {
+            Err(why) => {
+                self.cannot_tell(&why);
+                return false;
+            }
+            Ok(Lies::Nothing) => return false,
+            Ok(Lies::Foreign) => {
+                self.said += &not_written(file).stays();
+                return false;
+            }
+            Ok(Lies::Own { is_link, .. }) => is_link,
+        };
+        // The link, where it is one, and not what it leads to.
+        if let Err(error) = fs::remove_file(file) {
+            let file = shown::path(file);
+            self.left.push(format!("cannot take out {file}: {error}"));
+            return false;
+        }
+        if is_link {
+            self.was_link(file);
+        }
+        true
+    }
+
+    /// Of a file in the place of one of bark's.
+    pub fn cannot_tell(&mut self, why: &Unread) {
+        let why = format!("{why}, so bark cannot tell whether it is bark's");
+        self.left.push(why);
+    }
+
+    pub fn was_link(&mut self, file: &Path) {
+        self.said += &format!(
+            "{} was a link. The file that it led to is still there.\n",
+            shown::path(file)
+        );
+    }
+
+    /// The error, if something is left.
+    pub fn failed(&self) -> Option<String> {
+        if self.left.is_empty() {
+            return None;
+        }
+        let out = match self.out.as_slice() {
+            [] if self.has_changed => String::new(),
+            [] => ". Nothing changed".into(),
+            out => format!(". {}", out.join(". ")),
+        };
+        let said = match self.said.trim_end() {
+            "" => String::new(),
+            said => format!(". {}", said.replace('\n', " ")),
+        };
+        Some(format!("{}{out}{said}", self.left.join(". ")))
+    }
+}
+
 /// The bark that somebody named. An agent program starts it from the folder of the session, so only a full path finds it.
 pub fn checked(bark: &Path) -> Result<String, String> {
     let odd = |why: &str| format!("`--bark` {why}{NOTHING}: {}", shown::path(bark));
@@ -162,7 +238,7 @@ pub fn checked(bark: &Path) -> Result<String, String> {
     if !found.is_file() {
         return Err(odd("is not a file"));
     }
-    if bark.file_name().is_none_or(|name| name != "bark") {
+    if !is_bark(bark) {
         // It would not know its own file again.
         return Err(odd("does not have the name `bark`"));
     }
@@ -197,6 +273,47 @@ pub fn beside() -> Result<String, String> {
 /// The bark to work with.
 pub fn named_or_beside(bark: Option<&Path>) -> Result<String, String> {
     bark.map_or_else(beside, checked)
+}
+
+/// The bark that asks for `state`, or the one next to this program. Whether it is a program at its place is not for a report
+/// to judge. What is said of it is only from here: `bark report` has these sentences from every extension.
+pub struct Asks(Option<String>);
+
+impl Asks {
+    pub fn of(bark: Option<&Path>) -> Self {
+        Self(match bark {
+            Some(bark) => bark.to_str().map(str::to_owned),
+            None => beside().ok(),
+        })
+    }
+
+    /// Of something that starts the bark with this path. A setup goes by the text of a path. But a report says how things are,
+    /// and a link to this bark starts it.
+    pub fn starts(&self, named: &str) -> &'static str {
+        match self.0.as_deref() {
+            Some(asks) if named == asks => "starts this bark",
+            Some(asks) if same_program(named, asks) => "starts this bark, by another path",
+            _ => "starts another bark than this one",
+        }
+    }
+
+    /// How a file of bark's stands. `passed` is for the end, where the agent program may pass over the file.
+    pub fn stands(&self, lies: Result<Lies, Unread>, passed: &str) -> String {
+        match lies {
+            Err(_) => "cannot be read".into(),
+            Ok(Lies::Nothing) => format!("missing{passed}"),
+            Ok(Lies::Foreign) => "another file has the name".into(),
+            Ok(Lies::Own { its, .. }) => {
+                let stands = its.bark.map_or("is there", |bark| self.starts(&bark));
+                let older = if its.is_now {
+                    ""
+                } else {
+                    ", with an older text"
+                };
+                format!("{stands}{older}{passed}")
+            }
+        }
+    }
 }
 
 /// How long the node may take to say what waits.
@@ -276,6 +393,17 @@ pub fn can_write_beside(file: &Path) -> Result<(), Blocker> {
     };
     let then = format!("{first}{AGAIN}");
     Err(Blocker { what, then })
+}
+
+/// Whether this user can put something else into this file, which is written under another name first.
+pub fn can_write(file: &Path) -> Result<(), Blocker> {
+    match access(file, Access::WRITE_OK) {
+        Ok(()) => Ok(()),
+        Err(_) => Err(Blocker {
+            what: format!("cannot write {}", shown::path(file)),
+            then: format!("give yourself the right to write it{AGAIN}"),
+        }),
+    }
 }
 
 /// So often in all it begins with a file that others write at the same time.

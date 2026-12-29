@@ -1,11 +1,10 @@
 //! Where Hermes keeps what its user set, and what its own commands say of that and change there. They keep the comments in the
 //! file and whatever else is in it, so bark neither reads nor writes it itself.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use bark_client::setup::{NOTHING, key, keys};
+use bark_client::setup::{NOTHING, full, is_bark, key, keys};
 use bark_client::{is_version, on_path, read_file, same_file, shown};
 use serde_json::Value;
 
@@ -56,11 +55,8 @@ pub fn folder_of_the_session() -> Result<PathBuf, String> {
 }
 
 fn named(name: &str) -> Result<Option<PathBuf>, String> {
-    let path = std::env::var_os(name).filter(|path: &OsString| !path.is_empty());
-    match path.map(PathBuf::from) {
-        Some(path) if !path.is_absolute() => Err(format!("{name} is not a full path{NOTHING}")),
-        path => Ok(path),
-    }
+    let path = std::env::var_os(name).filter(|path| !path.is_empty());
+    path.map(|path| full(name, path)).transpose()
 }
 
 /// The file with the settings.
@@ -241,10 +237,7 @@ pub struct Entry {
 impl Server {
     fn of(entry: &Value) -> Self {
         let command = entry["command"].as_str().unwrap_or_default();
-        let is_bark = Path::new(command)
-            .file_name()
-            .is_some_and(|name| name == "bark");
-        if !is_bark || entry["args"] != serde_json::json!(["mcp"]) {
+        if !is_bark(command) || entry["args"] != serde_json::json!(["mcp"]) {
             return Self::Foreign;
         }
         let all = entry.as_object().into_iter().flatten();

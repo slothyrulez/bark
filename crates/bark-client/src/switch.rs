@@ -6,10 +6,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read as _, Seek as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use rustix::fs::OFlags;
 
-use crate::{NoTable, shown, table};
+use crate::{NoTable, WAKE_OFF, shown, table};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -97,6 +98,15 @@ impl Switch {
         matches!(self.holds(), Ok(None))
     }
 
+    /// How `bark-<agent> wake` ends where something else wakes the session, and `how` says what. bark asks only to hear whether
+    /// waking is turned off.
+    pub fn wakes_elsewhere(&self, how: &str) -> Result<ExitCode> {
+        match self.stands() {
+            Waking::On => Err(how.into()),
+            _ => Ok(WAKE_OFF.into()),
+        }
+    }
+
     pub fn stands(&self) -> Waking {
         let says = match self.holds() {
             Ok(None) => Some(false),
@@ -164,6 +174,14 @@ impl Switch {
             `bark-{word} setup --write --no-wake` turns that off, {when}, in {}.\n",
             self.shown()
         )
+    }
+
+    /// What a yes to the plan means for waking. A no from before stays.
+    pub fn after_a_yes(&self) -> String {
+        match self.stays_off() {
+            true => self.means(&self.stands()),
+            false => self.will_wake(),
+        }
     }
 
     /// Turns it off, whatever else is wrong with the agent program or with bark, and says how it stands then.

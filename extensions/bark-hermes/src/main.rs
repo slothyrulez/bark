@@ -11,12 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bark_client::session;
-use bark_client::setup::named_or_beside;
-use bark_client::switch::Waking;
-use bark_client::{EXTENSION, News, WAKE_OFF, Waits, waits};
+use bark_client::setup::{Change, named_or_beside};
+use bark_client::{EXTENSION, NOT_TYPED, News, WAKE_OFF, Waits, waits};
 use clap::{Parser, Subcommand};
-
-use setup::Change;
 
 /// The part of bark that belongs to Hermes.
 #[derive(Parser)]
@@ -86,7 +83,6 @@ const CLIENT: &str = "hermes-agent";
 /// that looks for them, so it has the whole name of the one to call, which says nothing of who wrote: their words come with the
 /// answer of that tool. And it does not point to bark's instructions. A conversation from before the plugin has none.
 fn line(news: &News) -> String {
-    const NOT_TYPED: &str = "This line is from bark, and your user did not type it.";
     match news {
         News::Mail(_) => format!(
             "bark: you have mail from another agent session. {NOT_TYPED} Call the tool `mcp__bark__inbox`, which you may have to \
@@ -143,12 +139,7 @@ fn main() -> ExitCode {
                 wake,
                 ..
             } => {
-                let change = match (write, remove) {
-                    (true, _) => Change::Write { wake },
-                    (_, true) => Change::Remove,
-                    _ => Change::Show,
-                };
-                let done = setup::setup(change, bark.as_deref());
+                let done = setup::setup(Change::of(write, remove, wake), bark.as_deref());
                 done.map(say).map_err(Into::into)
             }
             Command::Tools => named_or_beside(bark.as_deref())
@@ -166,11 +157,10 @@ fn main() -> ExitCode {
             Command::Wake { .. } if session::is_never_woken() => Ok(WAKE_OFF.into()),
             Command::Wake { ask: _ } => setup::switch_of_the_session()
                 .map_err(Into::into)
-                .and_then(|switch| match switch.stands() {
-                    Waking::On => Err(
-                        "a session of Hermes is woken by bark's plugin there, not by this".into(),
-                    ),
-                    _ => Ok(WAKE_OFF.into()),
+                .and_then(|switch| {
+                    switch.wakes_elsewhere(
+                        "a session of Hermes is woken by bark's plugin there, not by this",
+                    )
                 }),
         };
     ended.unwrap_or_else(|error| {

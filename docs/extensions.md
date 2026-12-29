@@ -156,7 +156,7 @@ So an extension without its agent program still looks into the files that it can
   `***`, and takes out what a terminal would not show as it is. But the extension is the one that knows what is private there.
 - **A path that names bark is this bark's by its text, or because it leads there through a link.** Then the entry starts this
   bark, and the report says so, and that it does by another path, since `setup` would replace it: `Server: starts this bark,
-  by another path`. `same_program` tells. A second name of the file, a hard link, is another bark: the extensions do not lie
+  by another path`. `same_program` tells, and `Asks` has these sentences. A second name of the file, a hard link, is another bark: the extensions do not lie
   beside it. `setup` goes by the text alone, because it writes the path that it was given.
 - **At most 20 lines of 200 characters.** bark cuts the rest. It reads 16 KiB at most, and the report says
   `cut after 16 KiB` when there was more. A last line that ends there
@@ -298,6 +298,11 @@ whether a path in a file names the bark that asks, by its text or because both l
 the second. `read_file` reads only what is a file, and no more than you allow: it gives an error for a longer one, never
 its start, and it never waits, also when a pipe takes the place of the file. `STATE_READS` is the 4 MiB that `state` allows it. An answer of `ask` says whether its text or its errors were cut: the last line of what was kept is then not the
 program's last line.
+
+Its module `setup` has what the setups have in common: the look at the bark that `--bark` names, a change of a file that others
+write too, what is said when a part of bark stays after `--remove`, and the sentences for `state`. `own` is for a file of bark's
+own that the agent program loads by itself, `plugin` for more than one of them in a folder of their own, and `switch` for
+whether bark may wake a session. Look there before you copy from another extension.
 
 Its module `shown` is for every text that the extension did not write and prints among its own words: a value from a file of the
 agent, the name of a folder, what the agent's program says. `said` gives it as one word, in quotes unless it is plain, with line
