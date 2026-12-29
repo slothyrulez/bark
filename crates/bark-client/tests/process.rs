@@ -222,6 +222,17 @@ fn a_process_has_ended_when_it_is_gone_or_another_one_has_its_number() {
     assert!(its.has_ended() && Process::is_gone(its.pid));
 }
 
+/// It is not of the user, and a Mac says of it only its name. What has lost its parent leads there all the same.
+#[test]
+fn the_first_process_is_seen_and_adopts() {
+    let first = Process::with(1).unwrap();
+    assert!(first.adopts() && first.runs() && !first.has_ended() && !Process::is_gone(1));
+    assert_eq!(Process::parent(1), None);
+    let own = i32::try_from(std::process::id()).unwrap();
+    assert_eq!(Process::upwards(own).last(), Some(first));
+    assert_eq!(Process::above(1, own), None, "everybody is below it");
+}
+
 /// The system says 0 for one that it cannot name here, as from another container.
 #[test]
 fn of_what_is_no_process_nobody_knows_whether_it_is_gone() {

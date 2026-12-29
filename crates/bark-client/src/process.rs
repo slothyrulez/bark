@@ -305,6 +305,10 @@ fn look(pid: i32) -> Option<(Process, i32)> {
 #[cfg(target_os = "macos")]
 fn find(pid: i32) -> Option<(Process, i32, bool)> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+    // A user may not read when it was started. It runs for as long as the system does, so its pid is never another one's.
+    if pid == 1 {
+        return Some((Process { pid, started: 0 }, 0, false));
+    }
     let id = Pid::from_u32(pid.try_into().ok()?);
     let mut system = System::new().ok()?;
     let nothing_more = ProcessRefreshKind::nothing();
