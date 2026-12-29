@@ -8,15 +8,16 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt as _;
+use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use bark_testkit::process;
-use bark_testkit::wait::{poll_until, poll_until_for};
+use bark_testkit::wait::{DEADLINE, poll_for, poll_until, poll_until_for};
 use place::{BARK, Place};
 use rustix::process::{Signal, kill_process};
 use serde_json::{Value, json};
-use server::{Other, Server, test_of};
+use server::{Other, Server, only_runs, test_of};
 
 fn hook(place: &Place, what: &str) -> Command {
     place::extension("claude");
@@ -27,11 +28,17 @@ fn hook(place: &Place, what: &str) -> Command {
         .env("CLAUDE_CODE_ENTRYPOINT", "cli")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDE_JOB_DIR")
+        .env("CLAUDE_CONFIG_DIR", claude_folder(place))
         .env("CLAUDE_PID", std::process::id().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     command
+}
+
+/// Where Claude Code keeps its own files.
+fn claude_folder(place: &Place) -> PathBuf {
+    place.folders.data.with_file_name("claude")
 }
 
 /// Its exit code, and what it wrote to stdout and to stderr.
@@ -645,9 +652,12 @@ fn a_session_hears_its_new_name_also_if_the_node_starts_again_before_that() {
     let mut two = resumed(&place, "two");
     assert_eq!(two.name(), "web-2");
     has_now(&place, "web-2", "two");
+    // With other words for that, the wait below would wait for nothing.
+    only_runs(&mut two, "web");
     one.end();
     poll_until("the session of web is gone", || {
-        !two.works("who", json!({})).contains("Running: web")
+        !two.works("who", json!({}))
+            .contains("Running, sees a message later: web.")
     });
     has_now(&place, "web", "one");
     place.kill();
@@ -664,15 +674,20 @@ fn a_session_hears_its_new_name_also_if_the_node_starts_again_before_that() {
     assert!(has.contains(&("web".into(), Some("one".into()))), "{has:?}");
 }
 
-/// The hook before a prompt, as Claude Code runs it in a session with this name.
-fn prompt(place: &Place, title: &str) -> String {
+/// This hook, as Claude Code runs it in a session with this title.
+fn titled(place: &Place, what: &str, title: &str) -> Child {
     let input = json!({"session_id": "1", "session_title": title, "prompt": "SECRET"});
-    let mut command = hook(place, "unread");
+    let mut command = hook(place, what);
+    let command = command.env("CLAUDE_CODE_SESSION_ID", "1");
     let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(input.to_string().as_bytes()).unwrap();
-    drop(stdin);
-    let (code, out, error) = said(child.wait_with_output().unwrap());
+    child
+}
+
+/// What the hook before a prompt says in a session with this title.
+fn prompt(place: &Place, title: &str) -> String {
+    let (code, out, error) = end(titled(place, "unread", title));
     assert_eq!((code, error.as_str()), (Some(0), ""));
     out
 }
@@ -696,6 +711,224 @@ fn a_session_gets_the_name_that_it_has_in_claude_code() {
     web.works("rename", json!({"name": "mine"}));
     assert_eq!(prompt(&place, "front"), "", "it chose another");
     assert_eq!(web.name(), "mine");
+}
+
+/// Until `api` could wake a session with this name.
+fn until_known(api: &mut Other, name: &str) {
+    let expected = format!("Your message wakes: {name}.");
+    poll_until(&expected, || {
+        api.0.works("who", json!({})).contains(&expected)
+    });
+}
+
+/// Nobody has to prompt it before others can write to it by the name that its user sees.
+#[test]
+fn a_session_that_is_started_with_a_name_has_it_before_any_prompt() {
+    let place = Place::new();
+    let mut api = Other::new(&place);
+    // The hook is there before the mailbox.
+    let waits = titled(&place, "wait", "Fix the login!");
+    std::thread::sleep(Duration::from_millis(300));
+    let mut web = Server::ready(&place, "/src/web");
+    until_known(&mut api, "fix-the-login");
+    assert_eq!(web.name(), "fix-the-login");
+    let expected = "bark: you are fix-the-login now, after the name of your session.\n";
+    assert_eq!(prompt(&place, "Fix the login!"), expected);
+    assert_eq!(prompt(&place, "Fix the login!"), "", "only once");
+    let to = json!({"to": "fix-the-login", "text": "SECRET"});
+    let (sent, failed) = api.0.call("send", to);
+    assert!(!failed, "{sent}");
+    let expected = "bark: 1 new from session api. The tool `inbox` lists them.\n";
+    assert_eq!(end(waits), (Some(2), String::new(), expected.into()));
+}
+
+/// What Claude Code 2.1.358 was seen to write about a session with this title that somebody chose, in the conversation "1".
+fn its_file(title: &str) -> Value {
+    json!({
+        "pid": std::process::id(), "sessionId": "1", "cwd": "/src/web", "kind": "interactive",
+        "name": title, "nameSource": "user", "nameSince": 1_798_459_784_261_u64, "status": "idle",
+    })
+}
+
+/// Nobody could tell then which conversation has that title.
+#[test]
+fn a_hook_that_gets_no_conversation_leaves_the_title_to_the_next_prompt() {
+    let place = Place::new();
+    let mut api = Other::new(&place);
+    let mut web = Server::ready(&place, "/src/web");
+    let mut waits = hook(&place, "wait");
+    let mut waits = waits.stdin(Stdio::piped()).spawn().unwrap();
+    let mut stdin = waits.stdin.take().unwrap();
+    writeln!(stdin, "{}", json!({"session_title": "front"})).unwrap();
+    drop(stdin);
+    api.until_web_listens();
+    // More than it takes with a conversation.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(web.name(), "web");
+    assert!(prompt(&place, "front").contains("you are front now"));
+    let to = json!({"to": "front", "text": "SECRET"});
+    api.0.works("send", to);
+    assert_eq!(end(waits).0, Some(2));
+}
+
+/// Writes that file, in one step.
+fn writes(place: &Place, text: &str) {
+    let folder = claude_folder(place).join("sessions");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("new"), text).unwrap();
+    let its = folder.join(format!("{}.json", std::process::id()));
+    fs::rename(folder.join("new"), its).unwrap();
+}
+
+fn waits_in(place: &Place, conversation: &str) -> Child {
+    let mut waits = hook(place, "wait");
+    let waits = waits.env("CLAUDE_CODE_SESSION_ID", conversation);
+    waits.spawn().unwrap()
+}
+
+/// After a `/rename`, or a name given to a session in the background, no hook runs before the next prompt.
+#[test]
+fn a_session_that_is_named_while_it_is_idle_has_that_name_soon() {
+    let place = Place::new();
+    let mut api = Other::new(&place);
+    let mut web = Server::ready(&place, "/src/web");
+    let waits = waits_in(&place, "1");
+    api.until_web_listens();
+    writes(&place, &its_file("Alpha").to_string());
+    until_known(&mut api, "alpha");
+    // As one is named that was started with a name in the background.
+    let mut beta = its_file("beta");
+    beta["nameSource"] = "peer".into();
+    writes(&place, &beta.to_string());
+    until_known(&mut api, "beta");
+    let expected = "bark: you are beta now, after the name of your session.\n";
+    assert_eq!(prompt(&place, "beta"), expected);
+    // One that it chose itself stays.
+    web.works("rename", json!({"name": "mine"}));
+    writes(&place, &its_file("gamma").to_string());
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(web.name(), "mine");
+    api.0.works("send", json!({"to": "mine", "text": "SECRET"}));
+    assert_eq!(end(waits).0, Some(2));
+}
+
+/// The hook before a prompt may get no title, or one that nothing can be named after. The conversation is the same one.
+#[test]
+fn a_session_hears_a_new_name_also_at_a_prompt_that_brings_no_title() {
+    for title in [None, Some("日本")] {
+        let place = Place::new();
+        let mut api = Other::new(&place);
+        let mut web = Server::ready(&place, "/src/web");
+        assert_eq!(web.name(), "web");
+        writes(&place, &its_file("Alpha").to_string());
+        let mut waits = waits_in(&place, "1");
+        until_known(&mut api, "alpha");
+        let says = || match title {
+            Some(title) => prompt(&place, title),
+            None => said(process::run(&mut hook(&place, "unread"))).1,
+        };
+        assert_eq!(says(), "bark: you are alpha now.\n", "{title:?}");
+        assert_eq!(says(), "", "once");
+        waits.kill().unwrap();
+        waits.wait().unwrap();
+    }
+}
+
+/// Nobody describes that file, so it may look different after an update of Claude Code. And bark uses no name that Claude
+/// Code made up: the hook before a prompt would not get it either.
+#[test]
+fn a_file_of_a_session_that_is_not_as_expected_names_nothing() {
+    let with = |key: &str, value: Value| {
+        let mut file = its_file("front");
+        file[key] = value;
+        Some(file.to_string())
+    };
+    let without = |key: &str| {
+        let mut file = its_file("front");
+        file.as_object_mut().unwrap().remove(key).unwrap();
+        Some(file.to_string())
+    };
+    let files = [
+        None,
+        Some(String::new()),
+        Some(its_file("front").to_string().replace('}', "")),
+        Some(json!([its_file("front")]).to_string()),
+        with("nameSource", "auto".into()),
+        with("nameSource", "derived".into()),
+        with("nameSource", "another".into()),
+        with("nameSource", Value::Null),
+        with("name", json!(["front"])),
+        with("pid", 1.into()),
+        with("sessionId", "2".into()),
+        with("status", "x".repeat(70_000).into()),
+        without("nameSource"),
+        without("name"),
+        without("pid"),
+        without("sessionId"),
+    ];
+    let sessions = files.map(|file| {
+        let place = Place::new();
+        if let Some(file) = &file {
+            writes(&place, file);
+        }
+        let mut web = Server::ready(&place, "/src/web");
+        assert_eq!(web.name(), "web");
+        let waits = waits_in(&place, "1");
+        (file, place, web, waits)
+    });
+    // Each has looked at its file by then.
+    std::thread::sleep(Duration::from_millis(3000));
+    let sessions = sessions.map(|(file, place, mut web, waits)| {
+        assert_eq!(web.name(), "web", "{file:?}");
+        writes(&place, &its_file("back").to_string());
+        (file, place, web, waits)
+    });
+    // They go on, and look again.
+    for (file, _place, mut web, mut waits) in sessions {
+        poll_until(&format!("the name after {file:?}"), || web.name() == "back");
+        waits.kill().unwrap();
+        waits.wait().unwrap();
+    }
+}
+
+/// Such a node may run on after an update. It refuses the title, and the hook wakes the session as before.
+#[test]
+fn a_hook_waits_also_when_an_older_node_does_not_take_the_title() {
+    use std::io::{BufRead as _, BufReader};
+    let place = Place::new();
+    place.folders.prepare().unwrap();
+    let listener = UnixListener::bind(place.folders.socket()).unwrap();
+    // A hook that asks no more is to fail this at once, not when somebody ends the test.
+    listener.set_nonblocking(true).unwrap();
+    let waits = titled(&place, "wait", "front");
+    let mut waiting = None;
+    let mut refused = 0;
+    // The hook may ask in any order. After the second refusal there is mail.
+    while refused < 2 || waiting.is_none() {
+        let (mut client, _) = poll_for("the hook asks", || listener.accept().ok());
+        // On a Mac it is like the listener.
+        client.set_nonblocking(false).unwrap();
+        client.set_read_timeout(Some(DEADLINE)).unwrap();
+        let mut request = String::new();
+        let mut lines = BufReader::new(client.try_clone().unwrap());
+        lines.read_line(&mut request).unwrap();
+        if request.starts_with("{\"wait\"") {
+            waiting = Some((client, lines));
+        } else {
+            assert!(request.starts_with("{\"called\""), "{request}");
+            let unknown = "not a request that this version of bark knows (column 9)";
+            writeln!(client, "{}", json!({"failed": unknown})).unwrap();
+            refused += 1;
+        }
+    }
+    let (mut client, mut lines) = waiting.unwrap();
+    let mail = json!({"unread": {"from": [["api", 1]], "notices": 0}});
+    writeln!(client, "{mail}").unwrap();
+    let mut heard = String::new();
+    lines.read_line(&mut heard).unwrap();
+    assert_eq!(heard, "\"heard\"\n");
+    writeln!(client, "\"noted\"").unwrap();
+    assert_eq!(end(waits).0, Some(2));
 }
 
 /// Choosing the name that it has keeps it too.

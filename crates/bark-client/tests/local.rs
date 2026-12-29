@@ -154,6 +154,11 @@ fn requests() -> Vec<Request> {
             session: 42,
             title: "Web".into(),
         },
+        Request::Called {
+            session: 42,
+            conversation: "c1".into(),
+            title: "Web".into(),
+        },
         Request::IsBack,
         Request::Status,
         Request::Processes,
@@ -199,6 +204,7 @@ fn requests() -> Vec<Request> {
             | Request::Runs { .. }
             | Request::GaveUp { .. }
             | Request::Titled { .. }
+            | Request::Called { .. }
             | Request::IsBack
             | Request::Status
             | Request::Processes
@@ -447,6 +453,7 @@ fn replies() -> Vec<Reply> {
             pairings: vec![(Change::Paired, label())],
             went_on: true,
             went_to: Some(name("web")),
+            titled: Some(name("web")),
             newest: Some(7),
         }),
         Reply::Replaced,

@@ -111,9 +111,15 @@ pub fn run_stopped_when(
 
 /// [`Child::wait_with_output`], but not for ever.
 #[track_caller]
-pub fn output(mut child: Child) -> Output {
+pub fn output(child: Child) -> Output {
+    output_within(child, LIMIT)
+}
+
+/// [`output`], with its own limit. A process that is still there then is killed.
+#[track_caller]
+pub fn output_within(mut child: Child, limit: Duration) -> Output {
     let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
-    let status = ended(&mut child);
+    let status = ended_within(&mut child, limit);
     let all = |from: Receiver<Vec<u8>>| {
         let read = from.recv_timeout(LIMIT);
         read.expect("the process ended, but something else holds its output open")
