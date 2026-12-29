@@ -5189,6 +5189,11 @@ const BELOW: &str = "BARK_TEST_BELOW";
 fn program_of_a_session() {
     let below = std::env::var(BELOW).expect("only the tests below start this");
     let below: u32 = below.parse().unwrap();
+    #[cfg(target_os = "linux")]
+    if below == AGENT && std::env::var_os(ADOPTS).is_some() {
+        let own = rustix::process::getpid();
+        rustix::process::set_child_subreaper(Some(own)).unwrap();
+    }
     println!("\npid {}", std::process::id());
     if below > 0 {
         let mut next = this_program("program_of_a_session");
@@ -5235,9 +5240,15 @@ struct Programs {
 
 const SESSION: u32 = 1;
 const AGENT: u32 = 2;
+/// The agent program gets what those below it leave behind.
+#[cfg(target_os = "linux")]
+const ADOPTS: &str = "BARK_TEST_ADOPTS";
 
 fn programs(node: &Running, below: u32) -> Programs {
-    let mut first = this_program("program_of_a_session");
+    programs_of(node, below, this_program("program_of_a_session"))
+}
+
+fn programs_of(node: &Running, below: u32, mut first: Command) -> Programs {
     first.env(BELOW, below.to_string());
     first.env(SOCKET, node.folders.socket());
     first.stdin(Stdio::piped()).stdout(Stdio::piped());
@@ -5409,6 +5420,32 @@ async fn a_mailbox_remembers_who_started_its_session() {
         assert_eq!(its, "web", "{is_back} {ends}");
         assert!(last.server().runs());
         assert_eq!(last.session().runs(), ends == PROGRAM);
+    }
+}
+
+/// On Linux any program can ask for what those below it leave behind, and the node cannot see that it did.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_that_was_adopted_by_a_program_that_runs_on_has_the_mailbox_only_until_its_own_end()
+ {
+    for stands_for_it in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let node = start(&folders(&root));
+        let mut agent = this_program("program_of_a_session");
+        agent.env(ADOPTS, "true");
+        let mut last = programs_of(&node, AGENT, agent);
+        let server = last.server();
+        last.kill(last.session());
+        poll_until("the agent program has adopted it", || {
+            Process::parent(server.pid) == Some(last.all[0])
+        });
+        let enter = enter_for("/src/web", None, "1", stands_for_it);
+        assert_eq!(last.enters(&enter), "web");
+        drop(last.input.take());
+        poll_until("the end of the server", || server.has_ended());
+        let mut next = programs(&node, SESSION);
+        assert_eq!(next.enters(&enter), "web", "{stands_for_it}");
+        assert!(last.all[0].runs());
     }
 }
 
