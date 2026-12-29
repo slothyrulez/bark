@@ -248,18 +248,25 @@ settings, for the folder `files` in bark's data folder. There lie the files that
   files with a certain name or ending in any folder, such as `Read(//**/*.pem)`. In Antigravity only `read_file(*)` and `read_file` with
   a full path count: it was seen to do nothing for `read_file` alone, `*`, a `~` or a pattern. If `deny` or `ask` is not a list of rules,
   bark cannot tell, and says that
-- **It is that one text to the letter.** `--write` puts it at the end of `allow`, and `--remove` takes it out, and `allow` and
-  `permissions` too if nothing else is in them then. A line that you wrote yourself and that is the same is bark's, too
-- **All else in Antigravity's settings comes back to the letter, or setup does not touch them.** It writes the whole file, in the indent
-  that it has. Some JSON would not come back the same, such as a very long number, a key that is there twice, or a list on one line. Then
-  setup says so and shows the rule for you to add. `--remove` leaves the rule there then, tells you to take it out, and ends with 1
+- **It is that one text to the letter.** `--write` puts it at the end of `allow`, and `--remove` takes it out. If `allow` is empty then, it
+  goes too, and so does `permissions`, also if they were there and empty before. A file that was not there before stays, with `{}` in it. A
+  line that you wrote yourself and that is the same is bark's, too
+- **All else in Antigravity's settings stays to the letter, or setup does not touch them.** It writes the whole file, in the indent that it
+  has. Some JSON would not come back the same, such as a very long number, a key that is there twice, or a list on one line. Then setup
+  says so and shows the rule for you to add. If bark's rule is in a file that setup cannot change, `--remove` leaves it there, tells you to
+  take it out, and ends with 1
 - **The rule names the real data folder**, with all links resolved, as `inbox` does. If you move bark's data, `--write` adds a new one. The
   old one stays. Setup names each rule in `allow` that has the same form and is for a folder `files`, up to five of them: if it is an old
   one of bark's, take it out by hand
-- **`files` itself must not be a link.** It may lead anywhere, also to bark's keys. Then there is no rule, setup says why, and `--write`
-  takes out the one that was there
+- **`files` itself must not be a link.** It may lead anywhere, also to bark's keys. Then there is no rule, and setup says why. One that was
+  there has to go, as it may let sessions read more than received files: `bark status` says so, setup names it before all else, and `--write`
+  takes it out. For Antigravity it does that first, and needs no `agy` for it. If it cannot, it tells you to take the rule out by hand, puts
+  the rest of bark in, and ends with 1
+- **The path must be one that bark can follow.** With a `..` or a link behind a folder that is not there yet, nobody can say which folder it
+  will be. Then there is no rule, and setup says why. Start bark once, so that its folders are there, and run setup again
 - **For some paths there is no rule in Claude Code,** and setup says why: with a `?` or a `\`, with a folder whose name ends with a dot or
-  white space, or with a `~` before a digit. The rest of bark goes in as always, and Claude Code asks you before each file
+  white space, or with a `~` before a digit. The rest of bark goes in as always, and Claude Code asks you before each file. A rule for such
+  a path is none of bark's, so setup only names it
 - **It never stops the rest.** If the permissions are not as Claude Code or Antigravity write them, or if Antigravity's settings cannot be
   read or written, setup says so and goes on without the rule
 

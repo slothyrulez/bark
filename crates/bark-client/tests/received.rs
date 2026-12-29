@@ -62,6 +62,14 @@ fn a_letter_that_stands_for_more_gets_a_backslash() {
 fn for_a_path_that_no_rule_can_name_there_is_none_and_it_says_why() {
     let its = rule("/no/a?b");
     assert!(its.is_refused());
+    // bark never wrote such a line, so one that is there is somebody else's. It is named, and stays.
+    let theirs = object(json!({"permissions": {"allow": ["may-read /no/a?b/files all"]}}));
+    let mut settings = theirs.clone();
+    let found = its.look(&settings);
+    assert!(!found.is_there);
+    assert_eq!(found.others, ["may-read /no/a?b/files all"]);
+    assert!(!its.put(&mut settings) && !its.take(&mut settings));
+    assert_eq!(settings, theirs);
     assert_eq!(
         its.look(&Map::new()).notes(Path::new("/etc/settings.json")),
         "bark adds no rule for the files that other agents send: '/no/a?b/files' has a `?` in it, which no rule of Zebra can name. \
@@ -100,10 +108,40 @@ fn it_is_the_same_before_and_after_the_folder_is_there_however_its_path_is_writt
                 .to_owned()
         })
     };
-    assert_eq!(texts(), [(); 4].map(|()| plain.clone()));
+    // Except behind a `..` that nobody can follow yet.
+    let mut before = [(); 4].map(|()| plain.clone());
+    before[2].clear();
+    assert_eq!(texts(), before);
     fs::create_dir_all(root.join("new/bark/files")).unwrap();
     fs::create_dir(root.join("new/x")).unwrap();
     assert_eq!(texts(), [(); 4].map(|()| plain.clone()));
+}
+
+/// The system goes through a link before it goes up from there. By the text alone it would be the rule for another folder.
+#[test]
+fn a_path_that_nobody_can_follow_yet_gets_no_rule() {
+    let root = TempDir::new().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("t/deep")).unwrap();
+    symlink(root.join("t/deep"), root.join("link")).unwrap();
+    symlink(root.join("later"), root.join("nowhere")).unwrap();
+    for (data, missing, then) in [
+        ("new/../link/../y", "new", "t/y"),
+        ("nowhere/bark", "later", "later/bark"),
+    ] {
+        let data = root.join(data);
+        let its = ReadRule::for_data(&FORM, &data);
+        assert!(its.is_refused() && its.text().is_empty());
+        let notes = its.look(&Map::new()).notes(Path::new("/etc/settings.json"));
+        let why = format!(
+            "bark adds no rule for the files that other agents send: {} leads through something that is not there yet",
+            data.display()
+        );
+        assert!(notes.starts_with(&why), "{notes}");
+        fs::create_dir(root.join(missing)).unwrap();
+        let text = format!("may-read {}/files all", root.join(then).display());
+        assert_eq!(ReadRule::for_data(&FORM, &data).text(), text);
+    }
 }
 
 /// A link may lead to the database, to the keys, which lie in the folder of the configuration, or to a folder above them.
@@ -127,7 +165,7 @@ fn only_a_folder_of_barks_own_gets_a_rule_and_never_a_link() {
         assert!(found.is_there);
         let notes = found.notes(Path::new("/etc/settings.json"));
         assert!(notes.contains(what), "{notes}");
-        assert_eq!(Reads::of_found(&found, || true), Reads::Asks);
+        assert_eq!(Reads::of_found(&found, || true), Reads::HasToGo);
         assert!(its.put(&mut settings));
         assert_eq!(
             Value::Object(settings.clone()),
@@ -365,8 +403,7 @@ fn what_may_be_barks_from_another_data_folder_is_named_and_stays() {
     let file = Path::new("/etc/settings.json");
     let says = |rule: &str| {
         format!(
-            "This rule in /etc/settings.json may be an older one of bark's, for another data folder. It stays: take it out by \
-            hand if it is. {rule}\n"
+            "This rule in /etc/settings.json may be an older one of bark's. It stays: take it out by hand if it is. {rule}\n"
         )
     };
     for (theirs, is_named) in [
@@ -391,6 +428,10 @@ fn what_may_be_barks_from_another_data_folder_is_named_and_stays() {
             assert!(!its.take(&mut settings));
         }
     }
+    // Whoever is to take it out has to know all of it.
+    let long = format!("may-read /{}/files all", "long/".repeat(200));
+    let said = found(&FORM, json!({"allow": [long]})).stays(file);
+    assert!(said.contains(&long), "{said}");
     let many: Vec<_> = (0..402)
         .map(|n| format!("may-read /{n}/files all"))
         .collect();
@@ -429,7 +470,7 @@ fn bark_hears_in_one_word_whether_sessions_can_read() {
     let none = rule("/no/a?b").look(&Map::new());
     assert_eq!(none.word(), "none, for this path");
     assert_eq!(Reads::of_found(&none, || true), Reads::Asks);
-    for reads in [Reads::Free, Reads::NoRule, Reads::Asks] {
+    for reads in [Reads::Free, Reads::NoRule, Reads::Asks, Reads::HasToGo] {
         assert_eq!(Reads::of(reads.word()), Some(reads));
     }
     assert_eq!(Reads::of("free "), None);

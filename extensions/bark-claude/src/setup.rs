@@ -460,21 +460,19 @@ pub fn state(program: &Path) -> Vec<String> {
     lines
 }
 
-/// For `bark status`: whether sessions can read what other agents sent, where bark's server is in Claude Code.
+/// For `bark status`: whether sessions can read what other agents sent, where bark's server is in Claude Code. A rule that has to
+/// go is said wherever it is. Of the same settings as `setup`, so that the two cannot say different things.
 pub fn reads(program: &Path) -> Option<Reads> {
     let (servers, settings) = files().ok()?;
-    let read = |file: &Path| read_at_most(file, STATE_READS).ok();
-    let all = read(&servers)??;
-    let server = server_in(&all, &servers, &program.to_string_lossy()).ok()?;
-    if !matches!(server, Server::Current | Server::Old { .. }) {
-        return None;
-    }
-    let all = read(&settings)?.unwrap_or_default();
+    let all = read(&settings).ok()?.unwrap_or_default();
     let can_add = || place(&settings).is_ok_and(|place| can_write_beside(&place).is_ok());
-    Some(Reads::of_found(
-        &ReadRule::of(&rule::FORM).look(&all),
-        can_add,
-    ))
+    let reads = Reads::of_found(&ReadRule::of(&rule::FORM).look(&all), can_add);
+    if reads == Reads::HasToGo {
+        return Some(reads);
+    }
+    let all = read(&servers).ok()??;
+    let server = server_in(&all, &servers, &program.to_string_lossy()).ok()?;
+    matches!(server, Server::Current | Server::Old { .. }).then_some(reads)
 }
 
 /// The version in what `claude --version` says, `2.1.7 (Claude Code)`, or why there is none. Only a line that is

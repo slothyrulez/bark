@@ -195,6 +195,7 @@ and `bark status` asks the extension, with `reads`, how that stands. It answers 
 | `free` | The rule is there, and no other one that the extension sees goes before it |
 | `no rule` | It is missing, and `setup --write` adds it |
 | `asks` | A rule of the user goes before it or may do so, or `setup` cannot add it. `setup` says why |
+| `has to go` | A rule of bark's is there for a folder that gets none now, such as a link, so sessions may read more than received files. This one is said also where the rest of bark is not in |
 | an empty one | bark is not in this agent program, or the extension cannot tell |
 
 bark asks only the extensions of these two. In Rust, `received` of `bark-client` has the rule, how it goes into the settings and comes

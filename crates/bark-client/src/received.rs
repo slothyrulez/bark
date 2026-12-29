@@ -60,16 +60,19 @@ pub enum Reads {
     NoRule,
     /// A rule of somebody else goes before it, or setup cannot add it.
     Asks,
+    /// One of bark's is there for a folder that gets none now, so it may open more than received files.
+    HasToGo,
 }
 
 impl Reads {
-    const ALL: [Self; 3] = [Self::Free, Self::NoRule, Self::Asks];
+    const ALL: [Self; 4] = [Self::Free, Self::NoRule, Self::Asks, Self::HasToGo];
 
     pub fn word(self) -> &'static str {
         match self {
             Self::Free => "free",
             Self::NoRule => "no rule",
             Self::Asks => "asks",
+            Self::HasToGo => "has to go",
         }
     }
 
@@ -80,6 +83,11 @@ impl Reads {
     /// `can_add` is only asked where the rule is missing.
     pub fn of_found(found: &Found, can_add: impl FnOnce() -> bool) -> Self {
         match found {
+            Found {
+                refused: Some(Refused::Always(_)),
+                is_there: true,
+                ..
+            } => Self::HasToGo,
             Found {
                 refused: Some(_), ..
             }
@@ -93,8 +101,8 @@ impl Reads {
     }
 }
 
-/// The one rule of bark's. Which text that is does not depend on whether bark gives it today: one that is there must be found
-/// and taken out also where a new one would be refused.
+/// The one rule of bark's. One that is there must be found and taken out also where bark gives none today, such as for a link.
+/// Where bark never gave one, as for a path that no rule can name, there is no such text: a line like that is somebody else's.
 pub struct ReadRule {
     form: &'static Form,
     /// As the variables of the environment name it, and where it really is. None if that is not known.
@@ -154,10 +162,9 @@ impl Found {
     pub fn stays(&self, file: &Path) -> String {
         let file = shown::path(file);
         let shown = self.others.iter().take(SHOWN).map(|rule| {
-            let rule = shown::said(rule, true);
+            let rule = shown::whole(rule);
             format!(
-                "This rule in {file} may be an older one of bark's, for another data folder. It stays: take it out by hand if it \
-                is. {rule}\n"
+                "This rule in {file} may be an older one of bark's. It stays: take it out by hand if it is. {rule}\n"
             )
         });
         let shown: String = shown.collect();
@@ -197,20 +204,30 @@ impl ReadRule {
     pub fn for_data(form: &'static Form, data: &Path) -> Self {
         let named = Folders::received_in(data);
         // The one that `inbox` names. An agent program may go by the real place alone.
-        let real = Folders::received_in(&real(data));
-        let path = real.to_str();
+        let (place, is_known) = place(data);
+        let real = Folders::received_in(&place);
         let shows = shown::path(&real);
-        let why = match (is_plain(&real), path) {
-            (Err(what), _) => Some(format!("{shows} {what}")),
-            (Ok(()), None) => Some(format!("{shows} is not UTF-8")),
-            (Ok(()), Some(path)) => (form.cannot)(path).map(|what| {
-                let agent = form.agent;
-                format!("{shows} has {what}, which no rule of {agent} can name")
-            }),
+        let text = match real.to_str() {
+            _ if !is_known => Err(format!(
+                "{} leads through something that is not there yet, so nobody knows which folder that will be",
+                shown::path(data)
+            )),
+            None => Err(format!("{shows} is not UTF-8")),
+            Some(path) => match (form.cannot)(path) {
+                Some(what) => Err(format!(
+                    "{shows} has {what}, which no rule of {} can name",
+                    form.agent
+                )),
+                None => Ok(text(form, path)),
+            },
+        };
+        let (text, why) = match text {
+            Ok(text) => (Some(text), is_plain(&real).err()),
+            Err(why) => (None, Some(why)),
         };
         Self {
             form,
-            text: path.map(|path| text(form, path)),
+            text,
             refused: why.map(|why| no_rule(&why)),
             folders: vec![named, real],
         }
@@ -341,14 +358,15 @@ impl ReadRule {
 
 /// A rule only for a folder of bark's own, or for one that is not there yet. A link there may lead anywhere, now or later: to
 /// the database, to the keys, to all that somebody has.
-fn is_plain(folder: &Path) -> Result<(), &'static str> {
-    match fs::symlink_metadata(folder) {
-        Ok(it) if it.is_dir() => Ok(()),
-        Ok(it) if it.is_symlink() => Err("is a link, which may lead anywhere"),
-        Ok(_) => Err("is not a folder"),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(_) => Err("cannot be looked at"),
-    }
+fn is_plain(folder: &Path) -> Result<(), String> {
+    let what = match fs::symlink_metadata(folder) {
+        Ok(it) if it.is_dir() => return Ok(()),
+        Ok(it) if it.is_symlink() => "is a link, which may lead anywhere",
+        Ok(_) => "is not a folder",
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(_) => "cannot be looked at",
+    };
+    Err(format!("{} {what}", shown::path(folder)))
 }
 
 /// Whether this is to the letter how bark writes its rule, for the received files of any data folder.
@@ -400,11 +418,19 @@ pub fn lies_in(inner: &Path, outer: &Path, ignores_case: bool) -> bool {
     inner.any(|inner| outer.iter().any(|outer| inner.starts_with(outer)))
 }
 
-/// Where a folder really is, or will be: what is there of its path without links, and then the rest. The same before the folder
-/// is there and after, however its path was written.
 fn real(folder: &Path) -> PathBuf {
+    place(folder).0
+}
+
+/// Where a folder really is, or will be: what is there of its path without links, and then the rest. The same before the folder
+/// is there and after, however its path was written. And whether that is known: a `..` or a link behind what is not there yet leads
+/// where nobody can say.
+fn place(folder: &Path) -> (PathBuf, bool) {
     for there in folder.ancestors() {
         if let (Ok(mut real), Ok(rest)) = (there.canonicalize(), folder.strip_prefix(there)) {
+            let goes_up = rest.components().any(|part| part == Component::ParentDir);
+            let first = rest.components().next();
+            let is_link = first.is_some_and(|first| real.join(first).is_symlink());
             for part in rest.components() {
                 match part {
                     Component::Normal(name) => real.push(name),
@@ -414,8 +440,8 @@ fn real(folder: &Path) -> PathBuf {
                     _ => {}
                 }
             }
-            return real;
+            return (real, !goes_up && !is_link);
         }
     }
-    folder.to_path_buf()
+    (folder.to_path_buf(), true)
 }

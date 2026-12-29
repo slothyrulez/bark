@@ -1183,6 +1183,8 @@ fn status_says_where_a_received_file_leads_to_a_question() {
     let no_rule = "Claude Code will ask you before a session reads a file that another agent sent. `bark setup claude --write` \
         adds the rule that is missing.\n";
     let asks = "Antigravity may ask you before a session reads a file that another agent sent. `bark setup agy` says why.\n";
+    let goes = "Antigravity has a rule of bark's that may let sessions read more than the files that other agents sent. `bark setup \
+        agy` shows it, and `bark setup agy --write` takes it out or says why it cannot.\n";
     for (claude, agy, expected) in [
         (
             ("no rule\n", 0),
@@ -1190,6 +1192,7 @@ fn status_says_where_a_received_file_leads_to_a_question() {
             format!("\n{no_rule}{asks}"),
         ),
         (("no rule\n", 0), ("free\n", 0), format!("\n{no_rule}")),
+        (("free\n", 0), ("has to go\n", 0), format!("\n{goes}")),
         (("\n", 0), ("", 0), String::new()),
         (("no rule\n", 1), ("zebra\n", 0), String::new()),
         (("no rule\nfree\n", 0), ("no rules\n", 0), String::new()),

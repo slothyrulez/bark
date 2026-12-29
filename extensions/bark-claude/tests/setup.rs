@@ -1240,8 +1240,17 @@ fn a_folder_that_no_rule_can_name_gets_none_and_it_says_why() {
         assert!(said.ends_with(&why), "{said}");
         run(&["--write"]);
         assert_eq!(user.has().get("permissions"), None);
-        let ran = run(&["--remove"]);
-        assert!(!String::from_utf8(ran.stdout).unwrap().contains("rule"));
+        // bark never wrote such a line, so this is the user's own.
+        let theirs = json!({"allow": [format!("Read(/{}/files/**)", data.display())]});
+        let mut settings = user.has();
+        settings["permissions"] = theirs.clone();
+        fs::write(user.settings(), settings.to_string()).unwrap();
+        for args in [&["--write"][..], &["--remove"]] {
+            let ran = run(args);
+            let said = String::from_utf8(ran.stdout).unwrap();
+            assert!(!said.contains("is out now"), "{said}");
+            assert_eq!(user.has()["permissions"], theirs);
+        }
     }
 }
 
@@ -1276,7 +1285,7 @@ fn the_rule_names_the_real_folder_and_an_older_one_is_named_and_stays() {
     assert_eq!(user.has()["permissions"], json!({"allow": [old]}));
     // Whoever moves the data gets a new one.
     let stays = format!(
-        "This rule in {} may be an older one of bark's, for another data folder. It stays: take it out by hand if it is. '{old}'\n",
+        "This rule in {} may be an older one of bark's. It stays: take it out by hand if it is. '{old}'\n",
         display(&user.settings())
     );
     let plan = user.works(BARK, &[]);
@@ -1325,6 +1334,7 @@ fn a_rule_that_is_there_goes_when_its_folder_is_a_link_now() {
         bark put it:\n\n{entry:#}\n{why}"
     );
     assert_eq!(user.works(BARK, &[]), plan);
+    assert_eq!(reads(&user), "has to go\n");
     let _node = user.node();
     let out = format!("The one that was in {file} is out now.\n");
     assert_eq!(user.works(BARK, &["--write"]), format!("{DONE}{why}{out}"));
@@ -1343,24 +1353,26 @@ fn a_rule_that_is_there_goes_when_its_folder_is_a_link_now() {
     assert_eq!(user.has(), json!({}));
 }
 
+/// What `bark status` hears.
+fn reads(user: &User) -> String {
+    let mut command = user.command(BARK, &[]);
+    let mut asked = Command::new(PROGRAM);
+    asked.args(["--bark", BARK, "reads"]).env_clear();
+    for (name, value) in command.env("LANG", "C").get_envs() {
+        if let Some(value) = value {
+            asked.env(name, value);
+        }
+    }
+    let ran = run(&mut asked);
+    assert!(ran.status.success() && ran.stderr.is_empty(), "{ran:?}");
+    String::from_utf8(ran.stdout).unwrap()
+}
+
 /// `bark status` asks for one word, and shows only what it knows.
 #[test]
 fn it_says_in_a_word_whether_sessions_can_read() {
     let user = User::new();
-    let reads = || {
-        let mut command = user.command(BARK, &[]);
-        let args = ["--bark", BARK, "reads"];
-        let mut asked = Command::new(PROGRAM);
-        asked.args(args).env_clear();
-        for (name, value) in command.env("LANG", "C").get_envs() {
-            if let Some(value) = value {
-                asked.env(name, value);
-            }
-        }
-        let ran = run(&mut asked);
-        assert!(ran.status.success() && ran.stderr.is_empty(), "{ran:?}");
-        String::from_utf8(ran.stdout).unwrap()
-    };
+    let reads = || reads(&user);
     // Not where bark is not in.
     assert_eq!(reads(), "\n");
     user.before_the_rule();
@@ -1368,6 +1380,11 @@ fn it_says_in_a_word_whether_sessions_can_read() {
     user.setup(BARK, &["--write"]);
     assert_eq!(reads(), "free\n");
     let mut settings = user.has();
+    // As much as setup reads.
+    settings["long"] = "zebra".repeat(1024 * 1024).into();
+    fs::write(user.settings(), settings.to_string()).unwrap();
+    assert_eq!(reads(), "free\n");
+    settings.as_object_mut().unwrap().remove("long");
     settings["permissions"]["ask"] = json!(["Read"]);
     fs::write(user.settings(), settings.to_string()).unwrap();
     assert_eq!(reads(), "asks\n");

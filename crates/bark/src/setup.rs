@@ -91,7 +91,7 @@ fn writes(part: &str) -> (Result<u8, Box<dyn std::error::Error>>, bool) {
 /// ends the line.
 ///
 /// And each one that bark is in and whose sessions stop at a question when they get a file. Whoever had bark before there was a
-/// rule for that would not hear of it in another way.
+/// rule for that would not hear of it in another way. A rule that opens too much is said also where bark is not in any more.
 pub fn missing() -> String {
     let path = std::env::var_os("PATH");
     let lines = AGENTS.iter().filter_map(|agent| {
@@ -108,6 +108,12 @@ pub fn missing() -> String {
                 return Some(format!(
                     "{name} may ask you before a session reads a file that another agent sent. `bark setup {word}` says \
                     why.\n"
+                ));
+            }
+            Some(Reads::HasToGo) => {
+                return Some(format!(
+                    "{name} has a rule of bark's that may let sessions read more than the files that other agents sent. `bark setup \
+                    {word}` shows it, and `bark setup {word} --write` takes it out or says why it cannot.\n"
                 ));
             }
             Some(Reads::Free) | None => {}
