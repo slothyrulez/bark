@@ -1677,13 +1677,18 @@ fn the_real_parts_go_together() {
     let text = fs::read_to_string(&code).unwrap();
     assert!(text.contains(bark.to_str().unwrap()), "{text}");
 
-    // Without its program, the part takes out its hook and says what stays. The others are out all the same.
+    // Without its program, the part takes out its hook and its rule, and says what stays. The others are out all the same.
     fs::rename(home.path("bin/agy"), home.path("agy")).unwrap();
     let ran = run(&mut setup(&["--remove"]));
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
     let left = why(ran);
     assert!(left.starts_with("bark: `agy` is not on the PATH"), "{left}");
-    assert!(left.ends_with(". The hook is out"), "{left}");
+    let rule = home.path(".gemini/antigravity-cli/settings.json");
+    let gone = format!(
+        ". The hook is out. bark's rule for received files is out of {}",
+        rule.display()
+    );
+    assert!(left.ends_with(&gone), "{left}");
     assert_eq!(home.read(), SETTINGS);
     assert!(!home.path(".codex/bark.json").exists());
     fs::rename(home.path("agy"), home.path("bin/agy")).unwrap();

@@ -4159,7 +4159,8 @@ fn a_rule_that_has_to_go_and_cannot_is_the_first_thing_to_say_and_a_fault() {
     let closed = |home: &Home| {
         fs::set_permissions(folder(home), fs::Permissions::from_mode(0o500)).unwrap();
     };
-    let ways: [(&str, &dyn Fn(&Home)); 3] = [
+    type Makes<'a> = &'a dyn Fn(&Home);
+    let ways: [(&str, Makes); 3] = [
         ("bark would change more in ", &one_line),
         ("/", &no_json),
         ("cannot write into the folder ", &closed),
