@@ -208,7 +208,7 @@ async fn another_protocol_is_refused() {
     let link = Link::open(&own, anywhere(), [(secret.key(), anywhere())])
         .await
         .unwrap();
-    for version in [b"bark/4", b"bark/6"] {
+    for version in [b"bark/3", b"bark/5"] {
         let other = stranger([9; 32], BOTH, version).await;
         let said = timeout(SOON, first_byte(&other, address(&link), version)).await;
         assert_eq!(said.unwrap(), None);
@@ -257,7 +257,7 @@ async fn it_says_when_the_other_side_speaks_another_protocol() {
     let link = Link::open(&own, anywhere(), [(secret.key(), anywhere())])
         .await
         .unwrap();
-    let newer = stranger([10; 32], BOTH, b"bark/6").await;
+    let newer = stranger([10; 32], BOTH, b"bark/5").await;
     let at = newer.bound_sockets()[0];
     let answering = async {
         while let Some(incoming) = newer.accept().await {
@@ -900,10 +900,17 @@ async fn what_is_no_frame_ends_the_connection() {
     let to = address(&link);
     let good = confirmed().encode().unwrap();
     let unknown = br#"{"approve":{}}"#;
+    // As from a version of bark that knows more of a message. So that one has another `ALPN`.
+    let more = br#"{"message":{"text":"a","files":[]}}"#;
     // Whether its stream ends there. If not, a good frame follows, which nobody may get.
     for (bytes, ends, expected) in [
         (
             sent(2, b"{}"),
+            false,
+            LinkError::Frame(FrameError::WrongShape),
+        ),
+        (
+            sent(more.len(), more),
             false,
             LinkError::Frame(FrameError::WrongShape),
         ),
