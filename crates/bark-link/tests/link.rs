@@ -208,8 +208,8 @@ async fn another_protocol_is_refused() {
     let link = Link::open(&own, anywhere(), [(secret.key(), anywhere())])
         .await
         .unwrap();
-    let newer = stranger([9; 32], BOTH, b"bark/6").await;
-    let said = timeout(SOON, first_byte(&newer, address(&link), b"bark/6")).await;
+    let newer = stranger([9; 32], BOTH, b"bark/5").await;
+    let said = timeout(SOON, first_byte(&newer, address(&link), b"bark/5")).await;
     assert_eq!(said.unwrap(), None);
 }
 
@@ -255,7 +255,7 @@ async fn it_says_when_the_other_side_speaks_another_protocol() {
     let link = Link::open(&own, anywhere(), [(secret.key(), anywhere())])
         .await
         .unwrap();
-    let newer = stranger([10; 32], BOTH, b"bark/6").await;
+    let newer = stranger([10; 32], BOTH, b"bark/5").await;
     let at = newer.bound_sockets()[0];
     let answering = async {
         while let Some(incoming) = newer.accept().await {

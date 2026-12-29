@@ -8,8 +8,6 @@ wait.
 
 ## Not released yet
 
-**The link between machines changes.** Update all paired machines together: until then, messages between them wait.
-
 - **A message can take files and folders along:** `send` has a new field, `files`, and `inbox` names the path of each copy. Only from
   the folder that the session works in, and nothing whose name begins with a dot: [the rules](docs/reference.md#kinds-of-message).
   **To send files, start a new conversation:** one that began before the update keeps the old description of bark's tools. A
