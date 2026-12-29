@@ -8,6 +8,8 @@ mod client;
 mod files;
 mod folders;
 mod local;
+pub mod own;
+pub mod plugin;
 mod process;
 mod program;
 pub mod session;
@@ -21,8 +23,8 @@ mod waiter;
 mod words;
 
 pub use ask::{
-    ASK_SLACK, Answer, STATE_PATIENCE, STATE_READS, STATE_WITHIN, Unanswered, WAKE_PATIENCE,
-    WOULD_WAKE_PATIENCE, ask, ask_while, state_fits, tell,
+    ASK_SLACK, Answer, NoVersion, STATE_PATIENCE, STATE_READS, STATE_WITHIN, Unanswered,
+    WAKE_PATIENCE, WOULD_WAKE_PATIENCE, ask, ask_while, state_fits, tell, version_of,
 };
 pub use client::{Client, ClientError, launch};
 pub use files::{NoTable, NotRead, read_file, same_file, same_program, table};
@@ -41,7 +43,7 @@ pub use version::{
 pub use wait::{NAMED, News, Told, Waited, says_that_it_gave_up, says_that_it_runs, wait_for_news};
 pub use waiter::{Waits, waits};
 pub use words::{
-    CALL_INBOX, WENT_ON, ago, before_now, before_prompt, named_now, unexpected, went_to,
+    CALL_INBOX, NOT_TYPED, WENT_ON, ago, before_now, before_prompt, named_now, unexpected, went_to,
 };
 
 // Parts of requests and replies.

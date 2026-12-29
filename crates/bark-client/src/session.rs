@@ -22,7 +22,7 @@ use crate::waiter::{self, TAKEN, words};
 use crate::{NOT_YET, Tries, Try, WAKE_OFF};
 
 /// Of the lines. It is the first word of both sides, and who reads another one does nothing.
-const VERSION: u32 = 1;
+pub const VERSION: u32 = 1;
 /// The version of MCP that it asks for. bark's server may choose another, and nothing here depends on that.
 const MCP: &str = "2025-11-25";
 const ENDED: &str = "bark's server has ended";
