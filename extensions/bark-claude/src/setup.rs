@@ -78,7 +78,8 @@ struct Stands<'a> {
 
 /// What the settings are to have of bark, and nothing more of it.
 struct Wanted {
-    hooks: Vec<(&'static str, Value)>,
+    /// None if they are to stay as they are.
+    hooks: Option<Vec<(&'static str, Value)>>,
     /// The one that lets sessions read what other agents sent, or why there is none.
     rule: ReadRule,
     /// `--remove`: then the rule is to be out.
@@ -117,10 +118,10 @@ fn stands(change: Change, program: &Path) -> Result<Stands<'_>> {
     }
     let nothing = change == Change::Remove;
     let wanted = Wanted {
-        hooks: match nothing {
+        hooks: Some(match nothing {
             true => Vec::new(),
             false => hooks(program),
-        },
+        }),
         rule: ReadRule::of(&rule::FORM),
         nothing,
     };
@@ -149,6 +150,31 @@ fn stands(change: Change, program: &Path) -> Result<Stands<'_>> {
     })
 }
 
+/// Not "is not installed": somebody may reach theirs in another way, and then `--write` fails as well.
+const NO_CLAUDE: &str = "bark finds no Claude Code: `claude` is not on the PATH.";
+const HAS_TO_GO: &str = "bark has a rule in Claude Code that has to go";
+
+/// Shows the rule that has to go or takes it out, where nothing else can be done without a `claude`.
+fn only_the_rule(change: Change, stands: &Stands) -> Result<ExitCode> {
+    let Stands {
+        settings, notes, ..
+    } = stands;
+    if change == Change::Show {
+        let rule = stands.wanted.rule.plan(settings);
+        return say(&format!(
+            "{HAS_TO_GO}. Nothing has changed yet.\n\n{rule}\n{notes}\n{NO_CLAUDE}\n"
+        ));
+    }
+    let wanted = Wanted {
+        hooks: None,
+        rule: ReadRule::of(&rule::FORM),
+        nothing: false,
+    };
+    write(settings, &wanted)?;
+    // Not 0: bark takes that for "bark is in".
+    say(&format!("{notes}{NO_CLAUDE} Nothing else changed.\n")).map(|_| NOT_INSTALLED.into())
+}
+
 pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
     // Looked for once, and then started by this path.
     let claude = on_path("claude", std::env::var_os("PATH").as_deref());
@@ -164,10 +190,17 @@ pub fn setup(change: Change, program: &Path) -> Result<ExitCode> {
             ..
         })
     );
-    if change == Change::Show && claude.is_none() && !needs_none {
-        // Not "is not installed": somebody may reach theirs in another way, and then `--write` fails as well.
-        let absent = say("bark finds no Claude Code: `claude` is not on the PATH.\n");
-        return absent.map(|_| NOT_INSTALLED.into());
+    if change != Change::Remove && claude.is_none() && !needs_none {
+        // A rule that has to go is bark's to take out, and needs no Claude Code.
+        if let Ok(stands) = &stands
+            && stands.missing.rule
+            && stands.wanted.rule.is_refused()
+        {
+            return only_the_rule(change, stands);
+        }
+        if change == Change::Show {
+            return say(&format!("{NO_CLAUDE}\n")).map(|_| NOT_INSTALLED.into());
+        }
     }
     let Stands {
         program,
@@ -516,7 +549,7 @@ fn plan(
     ];
     let needs: Vec<_> = needs.iter().filter(|it| it.0).map(|it| it.1).collect();
     let first = match needs.as_slice() {
-        [] => "bark has a rule in Claude Code that has to go".to_owned(),
+        [] => HAS_TO_GO.to_owned(),
         [first, second, third] => {
             format!("bark needs {first}, {second} and {third} in Claude Code")
         }
@@ -543,6 +576,7 @@ fn plan(
         let hooks: Object = wanted
             .hooks
             .iter()
+            .flatten()
             .map(|(event, group)| ((*event).into(), json!([group])))
             .collect();
         // The path of bark is in it, and JSON alone writes out only some of what a terminal does not show.
@@ -749,7 +783,10 @@ fn understood(file: &Path, text: &[u8]) -> Result<Object> {
 
 /// The settings that were read from this file, with exactly this of bark, or nothing if that is what they have.
 fn with_ours(settings: Object, file: &Path, wanted: &Wanted) -> Result<Option<Changed>> {
-    let (mut settings, had, hooks) = with_hooks(settings, file, &wanted.hooks)?;
+    let (mut settings, had, hooks) = match &wanted.hooks {
+        Some(hooks) => with_hooks(settings, file, hooks)?,
+        None => (settings, false, false),
+    };
     let had = had || wanted.rule.look(&settings).is_there;
     let rule = match wanted.nothing {
         true => wanted.rule.take(&mut settings),

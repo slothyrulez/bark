@@ -4236,7 +4236,12 @@ fn a_rule_that_has_to_go_goes_first_and_without_an_agy() {
         let first = "bark has a rule in Antigravity that has to go. Nothing has changed yet.\n\nThe rule that would go from ";
         assert!(shown.starts_with(first), "{shown}");
         assert_eq!(shown.contains(none), !is_in, "{shown}");
-        let said = home.works(&["--write"]);
+        let ran = run(&mut home.command(&["--write"]));
+        // bark takes a 0 for "bark is in", and must not here.
+        let code = if is_in { 0 } else { 4 };
+        assert_eq!(ran.status.code(), Some(code), "{ran:?}");
+        assert!(ran.stderr.is_empty(), "{ran:?}");
+        let said = String::from_utf8(ran.stdout).unwrap();
         let rest = said.strip_prefix(&went(&home)).expect(&said);
         match is_in {
             true => assert!(rest.starts_with(ALREADY), "{said}"),

@@ -27,7 +27,7 @@ starts the extension in the folder that its user is in, which may be a project w
 | `--version` | Two lines: `bark-<agent>` and its version, then `bark extension 1` | 0 |
 | `state` | First `agent: ` and the version of the agent program. Then sentences of its own about how bark is set up there | 0, also when the agent program is not installed |
 | `setup` | What bark needs in the agent program, or that nothing is missing. It changes nothing | 0, 3 or 4, or 1 with the reason on stderr: see below |
-| `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
+| `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr, or 4 in one case: see below |
 | `setup --remove` | What it took out, or that there was nothing | 0 or 4, or 1 with the reason on stderr: see below |
 | `wake --ask` | Nothing that bark reads | 0 if it wakes sessions, 3 if it would but its user turned that off, or if what wakes the others does not run in this session, 5 if not yet, anything else if it does not |
 | `wake` | Nothing that bark reads | 0 if the session was told that it has mail, 3 if its user turned that off, 5 if it cannot for now, anything else if it could not |
@@ -97,8 +97,11 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
 - **4 only where the agent program is needed.** `bark-codex` always needs `codex`, which keeps the server, so, started by
   bark, it says 4 first of all, whatever else is wrong. Started by hand without `--bark`, it first looks for the bark beside
   it. `bark-claude` needs `claude` only when the server has to change: where the server is there, it shows a plan for the
-  hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold.
-- **`--write` never ends with 4.** Without an agent program that it needs it ends with 1, before it changes anything.
+  hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold, but for a rule that has to go:
+  that is a plan, and ends with 0.
+- **Without an agent program that it needs, `--write` ends with 1,** before it changes anything. The one exception is a rule that
+  has to go, see [`reads`](#reads): the extension takes that out itself, says that nothing else changed, and ends with 4.
+  Not with 0, as bark takes that for "bark is in" and keeps it. `bark setup` ends with 0 then, as nothing is wrong.
 - **4 says what was looked for**, such as that `codex` is not on the PATH, and not that the agent program is not installed:
   somebody may start theirs in another way.
 - **Look for the agent program once, and start the file that was found.** `bark_client::on_path` gives it: the first file

@@ -52,7 +52,11 @@ fn one(part: &str, does: Does) -> Done {
             }
             0
         }
-        Does::Write => writes(part).0?,
+        Does::Write => match writes(part).0? {
+            // It has done what it could, and said so.
+            NOT_INSTALLED => 0,
+            code => code,
+        },
         Does::Remove => match extension::waits(part, &["setup", "--remove"])? {
             // Also where neither bark nor the agent program was there: somebody said that they do not want it.
             0 | NOT_INSTALLED => {
@@ -77,6 +81,10 @@ fn writes(part: &str) -> (Result<u8, Box<dyn std::error::Error>>, bool) {
     if let Ok(0) = ended {
         set(part, Stands::In);
         return (ended, true);
+    }
+    if let Ok(NOT_INSTALLED) = ended {
+        absent(part);
+        return (ended, false);
     }
     let stands = extension::looks(part).stands();
     if let Some(stands) = stands {
@@ -335,11 +343,13 @@ fn write(
             None | Some(Look::Plan(_)) => {
                 let (ended, is_in) = writes(agent.word);
                 let well = matches!(ended, Ok(0));
+                let is_absent = matches!(ended, Ok(NOT_INSTALLED));
                 if let Err(why) = ended {
                     fault(&format!("bark: {why}"));
                 }
                 match is_in {
                     true => came.added.push(agent.name),
+                    false if is_absent => {}
                     false => came.failed.push((agent, mends)),
                 }
                 if is_in && !well {
@@ -357,9 +367,8 @@ fn write(
         }
     }
     let mut sum = Vec::new();
-    if titles {
-        sum.push(came.said());
-    }
+    // Nothing, where each only took something out.
+    sum.extend(Some(came.said()).filter(|said| titles && !said.is_empty()));
     if !left.is_empty() {
         let names = list(left.iter().map(|agent| agent.name));
         let was = if left.len() == 1 { "was" } else { "were" };

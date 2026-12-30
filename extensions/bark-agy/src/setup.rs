@@ -101,7 +101,7 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
             ));
             let lacks_agy = || matches!(set_up(Change::Show, bark), Ok((_, NOT_INSTALLED)));
             if change == Change::Write && lacks_agy() {
-                return Ok((format!("{NO_AGY} Nothing else changed.\n"), 0));
+                return Ok((format!("{NO_AGY} Nothing else changed.\n"), NOT_INSTALLED));
             }
             steps(change, bark).map_err(|why| nothing_else(&why))
         }

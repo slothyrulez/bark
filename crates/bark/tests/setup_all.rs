@@ -997,6 +997,49 @@ fn each_word_is_kept_at_once_and_alone() {
     assert_eq!(parts.kept(), all);
 }
 
+/// A part can have something to take out where its agent program is not on this computer. Then it says after `--write` that nothing
+/// of bark is there: no fault, and not that bark is in.
+#[test]
+fn what_only_went_out_where_no_agent_program_is_does_not_count_as_in() {
+    let goes = "bark has a rule in Antigravity that has to go.\n";
+    let went = "The rule is out. bark finds no Antigravity. Nothing else changed.\n";
+    let only_goes = |parts: &Parts| {
+        parts.is_not_found("agy");
+        parts.says("agy", "plan", 0, goes, "");
+        parts.says("agy", "write", 4, went, "");
+    };
+    for before in [None, Some("in"), Some("not_found")] {
+        let parts = Parts::new(&["agy"]);
+        only_goes(&parts);
+        if let Some(before) = before {
+            fs::write(parts.record(), record(&[("agy", before)]).to_string()).unwrap();
+        }
+        let ended = parts.run(&["agy", "--write"]);
+        assert_eq!(ended, (went.into(), String::new(), Some(0)));
+        assert_eq!(parts.kept(), record(&[("agy", "not_found")]));
+    }
+    // Together with one that bark goes into.
+    let parts = Parts::new(&["claude", "agy"]);
+    parts.is_new("claude");
+    only_goes(&parts);
+    let (said, faults, code) = parts.run(&["--write"]);
+    assert_eq!((faults.as_str(), code), ("", Some(0)), "{said}");
+    assert!(said.contains(went), "{said}");
+    assert!(said.ends_with("\nbark is in Claude Code now.\n"), "{said}");
+    let all = record(&[("claude", "in"), ("agy", "not_found")]);
+    assert_eq!(parts.kept(), all);
+    // And with another one of that kind: then bark is in nowhere, and nothing is left to say.
+    let parts = Parts::new(&["claude", "agy"]);
+    only_goes(&parts);
+    parts.says("claude", "plan", 0, "A rule has to go.\n", "");
+    parts.says("claude", "write", 4, "It is out.\n", "");
+    let (said, faults, code) = parts.run(&["--write"]);
+    assert_eq!((faults.as_str(), code), ("", Some(0)), "{said}");
+    assert!(said.ends_with(&format!("{went}\n")), "{said:?}");
+    let all = record(&[("claude", "not_found"), ("agy", "not_found")]);
+    assert_eq!(parts.kept(), all);
+}
+
 /// Somebody may press keys while bark still asks the parts. That is no answer to a question that was not there.
 #[test]
 fn what_was_typed_before_the_question_is_no_answer() {

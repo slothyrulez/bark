@@ -1353,6 +1353,83 @@ fn a_rule_that_is_there_goes_when_its_folder_is_a_link_now() {
     assert_eq!(user.has(), json!({}));
 }
 
+/// `bark status` names the commands that show such a rule and take it out. They need no `claude` for it, and do nothing else then.
+#[test]
+fn a_rule_that_has_to_go_goes_without_a_claude() {
+    let none = "bark finds no Claude Code: `claude` is not on the PATH.";
+    let user = User::new();
+    fs::remove_file(user.root.path().join("bin/claude")).unwrap();
+    let theirs = json!({"model": "opus", "permissions": {"allow": ["Bash(ls)", user.rule()]}});
+    fs::write(user.settings(), theirs.to_string()).unwrap();
+    // As long as the folder is bark's own, there is nothing to say but that.
+    let shown = |user: &User| {
+        let ran = user.setup(BARK, &[]);
+        assert!(ran.stderr.is_empty(), "{ran:?}");
+        (String::from_utf8(ran.stdout).unwrap(), ran.status.code())
+    };
+    assert_eq!(shown(&user), (format!("{none}\n"), Some(4)));
+
+    let root = user.root.path().canonicalize().unwrap();
+    for folder in ["bark/config", "bark/data"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    symlink(root.join("bark/config"), root.join("bark/data/files")).unwrap();
+    assert_eq!(reads(&user), "has to go\n");
+    let (said, code) = shown(&user);
+    assert_eq!(code, Some(0), "{said}");
+    let first = "bark has a rule in Claude Code that has to go. Nothing has changed yet.\n\nThe rule that would go from ";
+    assert!(said.starts_with(first), "{said}");
+    assert!(
+        said.contains(&user.rule()) && said.ends_with(&format!("\n{none}\n")),
+        "{said}"
+    );
+    assert!(
+        !said.contains("hooks") && !said.contains("mcp add"),
+        "{said}"
+    );
+
+    let ran = user.setup(BARK, &["--write"]);
+    assert_eq!(ran.status.code(), Some(4), "{ran:?}");
+    assert!(ran.stderr.is_empty(), "{ran:?}");
+    let said = String::from_utf8(ran.stdout).unwrap();
+    let out = format!(
+        "The one that was in {} is out now.\n",
+        display(&user.settings())
+    );
+    assert!(
+        said.ends_with(&format!("{out}{none} Nothing else changed.\n")),
+        "{said}"
+    );
+    assert_eq!(
+        user.has(),
+        json!({"model": "opus", "permissions": {"allow": ["Bash(ls)"]}})
+    );
+    assert!(!user.servers().exists());
+    assert_eq!(reads(&user), "\n");
+    assert_eq!(shown(&user), (format!("{none}\n"), Some(4)));
+    // And from then on `--write` is a fault as before.
+    assert!(user.fails(&["--write"]).contains("so nothing changed"));
+}
+
+/// Where it cannot go, it is a fault, and the file is as it was.
+#[test]
+fn a_rule_that_has_to_go_and_cannot_is_a_fault_without_a_claude_too() {
+    let user = User::new();
+    fs::remove_file(user.root.path().join("bin/claude")).unwrap();
+    let theirs = json!({"permissions": {"allow": [user.rule()]}}).to_string();
+    fs::write(user.settings(), &theirs).unwrap();
+    let root = user.root.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("bark/data")).unwrap();
+    symlink(&root, root.join("bark/data/files")).unwrap();
+    let folder = user.home.join(".claude");
+    fs::set_permissions(&folder, Permissions::from_mode(0o500)).unwrap();
+    let why = user.fails(&["--write"]);
+    fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
+    assert!(why.contains("cannot write"), "{why}");
+    assert!(!why.contains("is out now"), "{why}");
+    assert_eq!(fs::read_to_string(user.settings()).unwrap(), theirs);
+}
+
 /// What `bark status` hears.
 fn reads(user: &User) -> String {
     let mut command = user.command(BARK, &[]);

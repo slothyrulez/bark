@@ -260,8 +260,8 @@ settings, for the folder `files` in bark's data folder. There lie the files that
   one of bark's, take it out by hand
 - **`files` itself must not be a link.** It may lead anywhere, also to bark's keys. Then there is no rule, and setup says why. One that was
   there has to go, as it may let sessions read more than received files: `bark status` says so, setup names it before all else, and `--write`
-  takes it out. For Antigravity it does that first, and needs no `agy` for it. If it cannot, it tells you to take the rule out by hand, puts
-  the rest of bark in, and ends with 1
+  takes it out, also where the agent program is not on the `PATH`. For Antigravity it does that first. If it cannot, it tells you to take the
+  rule out by hand, puts the rest of bark in, and ends with 1
 - **The path must be one that bark can follow.** With a `..` or a link behind a folder that is not there yet, nobody can say which folder it
   will be. Then there is no rule, and setup says why. Start bark once, so that its folders are there, and run setup again
 - **For some paths there is no rule in Claude Code,** and setup says why: with a `?` or a `\`, with a folder whose name ends with a dot or
