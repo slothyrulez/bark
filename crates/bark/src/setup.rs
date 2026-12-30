@@ -367,8 +367,11 @@ fn write(
         }
     }
     let mut sum = Vec::new();
-    // Nothing, where each only took something out.
-    sum.extend(Some(came.said()).filter(|said| titles && !said.is_empty()));
+    let said = came.said();
+    // Empty where each only took something out.
+    if titles && !said.is_empty() {
+        sum.push(said);
+    }
     if !left.is_empty() {
         let names = list(left.iter().map(|agent| agent.name));
         let was = if left.len() == 1 { "was" } else { "were" };

@@ -1405,6 +1405,9 @@ fn a_rule_that_has_to_go_goes_without_a_claude() {
         json!({"model": "opus", "permissions": {"allow": ["Bash(ls)"]}})
     );
     assert!(!user.servers().exists());
+    // The copy is for settings from before bark, and these are not.
+    let copy = user.settings().with_file_name("settings.json.before-bark");
+    assert!(!copy.exists());
     assert_eq!(reads(&user), "\n");
     assert_eq!(shown(&user), (format!("{none}\n"), Some(4)));
     // And from then on `--write` is a fault as before.
@@ -1428,6 +1431,8 @@ fn hooks_that_are_there_stay_when_only_the_rule_goes() {
     assert_eq!(ran.status.code(), Some(4), "{ran:?}");
     left.as_object_mut().unwrap().remove("permissions");
     assert_eq!(user.has(), left);
+    let copy = user.settings().with_file_name("settings.json.before-bark");
+    assert!(!copy.exists());
 }
 
 /// Where it cannot go, it is a fault, and the file is as it was.
