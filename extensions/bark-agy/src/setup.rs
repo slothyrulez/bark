@@ -1954,7 +1954,8 @@ fn rendered(file: &Path, all: &Object, form: Written) -> Result<String, String> 
         return Ok(text);
     }
     let text = as_numbers(&text);
-    match text.len() > most {
+    // Here the end of the last line is in it.
+    match text.len() > most + 1 {
         true => Err(too_long()),
         false => Ok(text),
     }

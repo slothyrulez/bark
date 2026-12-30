@@ -1411,6 +1411,25 @@ fn a_rule_that_has_to_go_goes_without_a_claude() {
     assert!(user.fails(&["--write"]).contains("so nothing changed"));
 }
 
+/// Then it says that nothing else changed, so bark's hooks stay too.
+#[test]
+fn hooks_that_are_there_stay_when_only_the_rule_goes() {
+    let user = User::new();
+    user.before_the_rule();
+    user.setup(BARK, &["--write"]);
+    let mut left = user.has();
+    assert!(left["hooks"].is_object() && left["permissions"].is_object());
+    fs::write(user.servers(), "{\"mcpServers\":{}}").unwrap();
+    fs::remove_file(user.root.path().join("bin/claude")).unwrap();
+    let data = user.root.path().join("bark/data");
+    fs::create_dir_all(&data).unwrap();
+    symlink(&user.home, data.join("files")).unwrap();
+    let ran = user.setup(BARK, &["--write"]);
+    assert_eq!(ran.status.code(), Some(4), "{ran:?}");
+    left.as_object_mut().unwrap().remove("permissions");
+    assert_eq!(user.has(), left);
+}
+
 /// Where it cannot go, it is a fault, and the file is as it was.
 #[test]
 fn a_rule_that_has_to_go_and_cannot_is_a_fault_without_a_claude_too() {

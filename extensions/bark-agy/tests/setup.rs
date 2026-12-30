@@ -4251,6 +4251,19 @@ fn a_rule_that_has_to_go_goes_first_and_without_an_agy() {
         let code = run(&mut home.command(&[])).status.code();
         assert_eq!(code, Some(if is_in { 3 } else { 4 }));
     }
+    // Whoever wanted waking too has not got it.
+    let home = Home::new();
+    fs::remove_file(home.path("bin/agy")).unwrap();
+    links(&home);
+    let ran = run(&mut home.command(&["--write", "--wake"]));
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), went(&home));
+    let why = String::from_utf8(ran.stderr).unwrap();
+    assert!(
+        why.contains("`agy` is not on the PATH") && why.contains("Waking is as it was before"),
+        "{why}"
+    );
+    assert_eq!(fs::read_to_string(home.settings()).unwrap(), "{}\n");
     // Something else is in the way.
     let home = Home::new();
     links(&home);
@@ -4311,6 +4324,47 @@ fn letters_that_antigravity_writes_as_numbers_stay_so() {
     );
     home.works(&["--remove"]);
     assert_eq!(fs::read_to_string(home.settings()).unwrap(), theirs);
+}
+
+/// Such a letter takes six bytes in the file, so how long it gets is known only after they are written so.
+#[test]
+fn with_letters_as_numbers_it_may_be_as_long_as_what_it_reads_and_no_longer() {
+    let home = Home::new();
+    home.write("mcp_config.json", &servers(&[home.own()]));
+    let text = |long: usize| {
+        format!(
+            "{{\n  \"long\": \"{}\",\n  \"permissions\": {{\n    \"allow\": [\n      \"command({})\"\n    ]\n  }}\n}}\n",
+            "x".repeat(long),
+            "\\u0026".repeat(100)
+        )
+    };
+    let added = format!(",\n      \"{}\"", home.rule()).len();
+    let room = usize::try_from(LONGEST).unwrap() - text(0).len() - added;
+    for (long, reads) in [(room, "no rule\n"), (room + 1, "asks\n")] {
+        fs::write(home.settings(), text(long)).unwrap();
+        assert_eq!(home.reads(), reads);
+    }
+}
+
+/// In a file that bark does not understand it knows its rule by the letters, also as Antigravity writes them.
+#[test]
+fn a_rule_that_has_to_go_is_found_with_letters_as_numbers_in_a_file_that_is_no_json() {
+    let home = Home::new();
+    let data = home.path("a&b");
+    fs::create_dir(&data).unwrap();
+    symlink(home.path("other"), data.join("files")).unwrap();
+    let rule = format!("read_file({}/a\\u0026b/files)", home.root.path().display());
+    let text = format!("{{ // zebra\n\"allow\": [\"{rule}\"]}}");
+    fs::write(home.settings(), &text).unwrap();
+    let mut command = home.command(&["--write"]);
+    let ran = run(command.env("BARK_DATA_DIR", &data));
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let why = String::from_utf8(ran.stderr).unwrap();
+    assert!(
+        why.contains("take it out there by hand") && why.contains("a&b/files)"),
+        "{why}"
+    );
+    assert_eq!(fs::read_to_string(home.settings()).unwrap(), text);
 }
 
 /// `reads` and setup look at the same settings, so one cannot say what the other does not.
