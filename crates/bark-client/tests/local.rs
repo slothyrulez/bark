@@ -9,8 +9,8 @@ use bark_client::{
     Acked, Break, Broadcast, Change, Checked, Elsewhere, End, History, LinkState, Load, Machine,
     MachineKey, MachineName, Message, MessageId, Missed, Notice, Notices, Outcome, Page,
     PairingCode, PairingNews, Presence, Process, Queue, Reason, Refusal, Renamed, Reply, Request,
-    Sent, SessionAddress, SessionName, Share, Status, Step, Text, Track, Unread, Unwoken, Waiting,
-    Why,
+    Sent, SessionAddress, SessionName, Share, Starters, Status, Step, Text, Track, Unread, Unwoken,
+    Waiting, Why,
 };
 use bark_proto::{Draft, SigningKey};
 use serde::Serialize;
@@ -78,6 +78,7 @@ fn requests() -> Vec<Request> {
             window: None,
             agent: None,
             shares_parent: false,
+            starters: None,
         },
         Request::Enter {
             folder: "/home/me".into(),
@@ -86,6 +87,7 @@ fn requests() -> Vec<Request> {
             window: Some(PROCESS),
             agent: None,
             shares_parent: false,
+            starters: None,
         },
         Request::Enter {
             folder: "/home/me".into(),
@@ -94,6 +96,11 @@ fn requests() -> Vec<Request> {
             window: Some(PROCESS),
             agent: Some("codex".parse().unwrap()),
             shares_parent: true,
+            starters: Some(Starters {
+                server: PROCESS,
+                of_server: PROCESS,
+                of_session: Some(PROCESS),
+            }),
         },
         Request::Send {
             to: vec![("api".parse().unwrap(), id(1))],
@@ -161,6 +168,11 @@ fn requests() -> Vec<Request> {
             session: 42,
             title: "Web".into(),
         },
+        Request::Called {
+            session: 42,
+            conversation: "c1".into(),
+            title: "Web".into(),
+        },
         Request::IsBack,
         Request::Status,
         Request::Processes,
@@ -206,6 +218,7 @@ fn requests() -> Vec<Request> {
             | Request::Runs { .. }
             | Request::GaveUp { .. }
             | Request::Titled { .. }
+            | Request::Called { .. }
             | Request::IsBack
             | Request::Status
             | Request::Processes
@@ -454,6 +467,7 @@ fn replies() -> Vec<Reply> {
             pairings: vec![(Change::Paired, label())],
             went_on: true,
             went_to: Some(name("web")),
+            titled: Some(name("web")),
             newest: Some(7),
         }),
         Reply::Replaced,
@@ -907,6 +921,13 @@ fn a_line_before_a_prompt_has_all_that_the_node_says() {
         Some(format!("{moved} {named} {not_typed}"))
     );
     assert_eq!(only_named.only_once().as_typed(), only_named.as_typed());
+    let titled = Unread {
+        titled: Some(name("login")),
+        ..Unread::default()
+    };
+    let named = "bark: you are login now.";
+    assert_eq!(titled.as_typed(), Some(format!("{named} {not_typed}")));
+    assert_eq!(titled.only_once().as_typed(), titled.as_typed());
     // It could not tell the node that it has named them, and would name them at each prompt.
     let paired = Unread {
         pairings: vec![(Change::Paired, label())],

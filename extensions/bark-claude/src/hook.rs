@@ -1,17 +1,16 @@
 //! What Claude Code runs on its events. Its exit code 2 has a meaning: from a hook in the background
 //! it starts a turn, but from the hook of a prompt it rejects what the user wrote.
 
-use std::io::IsTerminal as _;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use bark_client::{
     Change, Client, ClientError, Folders, MachineName, NAMED, Reply, Request, WENT_ON, Waited,
-    before_prompt, unexpected, wait_for_news, went_to,
+    before_prompt, named_now, unexpected, wait_for_news, went_to,
 };
 
-use crate::PATIENCE;
+use crate::{PATIENCE, title};
 
 const WAKE: u8 = 2;
 
@@ -36,7 +35,20 @@ pub async fn wait(program: &Path) -> Result<ExitCode, Box<dyn std::error::Error>
     }
     let folders = Folders::locate(|name| std::env::var_os(name))?;
     let session = session()?;
-    match wait_for_news(&folders, program, PATIENCE, session, conversation()).await {
+    let conversation = conversation();
+    let news = wait_for_news(&folders, program, PATIENCE, session, conversation.clone());
+    let titles = async {
+        match &conversation {
+            Some(its) => title::passes_on(&folders, session, its).await,
+            // The node could not tell whose title it is. The hook before a prompt passes it on.
+            None => std::future::pending().await,
+        }
+    };
+    let waited = tokio::select! {
+        waited = news => waited,
+        never = titles => match never {},
+    };
+    match waited {
         Waited::Told(told) => {
             let line = told.news.line();
             told.heard().await;
@@ -57,7 +69,8 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let session = session()?;
     let asked = async {
         let mut node = Client::connect(&folders).await?;
-        if let Some(title) = title().await {
+        let input = title::input().await;
+        if let Some(title) = input.and_then(|it| it.session_title) {
             let titled = node.ask(&Request::Titled { session, title }).await?;
             // An older node does not know it.
             if let Reply::Titled(Some(name)) = titled {
@@ -83,6 +96,9 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             if let Some(name) = &unread.went_to {
                 println!("{}", went_to(name));
+            }
+            if let Some(name) = &unread.titled {
+                println!("{}", named_now(name));
             }
             let mut parts = Vec::new();
             if !unread.from.is_empty() {
@@ -120,24 +136,6 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
         Ok((_, other)) => Err(unexpected(other).into()),
         Err(error) => Err(error.into()),
     }
-}
-
-/// What somebody called this session, with `/rename` for example. Claude Code writes it to the hook.
-async fn title() -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct Input {
-        session_title: Option<String>,
-    }
-    if std::io::stdin().is_terminal() {
-        return None;
-    }
-    let (sender, input) = tokio::sync::oneshot::channel();
-    // On a thread of its own: nothing else could give up on it.
-    std::thread::spawn(move || {
-        let _ = sender.send(serde_json::from_reader::<_, Input>(std::io::stdin().lock()));
-    });
-    let input = tokio::time::timeout(Duration::from_millis(500), input).await;
-    input.ok()?.ok()?.ok()?.session_title
 }
 
 /// Claude Code tells it to hooks and MCP servers. `claude --resume` goes on with the same one.

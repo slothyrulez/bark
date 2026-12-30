@@ -359,6 +359,7 @@ async fn a_session_cannot_pair() {
         window: None,
         agent: None,
         shares_parent: false,
+        starters: None,
     };
     ask(&mut session, enter).await;
     let label = || "desk".parse().unwrap();
@@ -649,6 +650,7 @@ async fn every_session_hears_of_a_new_pairing_once() {
         window: None,
         agent: None,
         shares_parent: false,
+        starters: None,
     };
     ask(&mut session, enter).await;
     let before = std::time::SystemTime::now();
@@ -689,6 +691,7 @@ impl Computer {
             window: None,
             agent: None,
             shares_parent: false,
+            starters: None,
         };
         match ask(&mut client, request).await {
             Reply::Entered(_) => client,
@@ -916,15 +919,15 @@ async fn a_message_that_waited_at_its_sender_lives_only_what_is_left() {
     one.start_with(|node| node.clock(clock)).await;
     let mut other = Computer::new().await;
     pair(&one, &other).await;
+    // The message may come as soon as the other computer is there again, and before any session. Its mailbox has to be there.
+    drop(other.session("/src/web").await);
     other.stop().await;
     let mut api = one.session("/src/api").await;
     let request = send_to("web@laptop", MessageId::random(), "an hour late");
     assert_eq!(state(&mut api, &request).await, Sent::Queued);
     ahead.store(HOUR, Ordering::Relaxed);
     other.start().await;
-    let web = other.session("/src/web").await;
     until_sent(&mut api, &request, Sent::Delivered).await;
-    drop(web);
     other.stop().await;
 
     let key = store_key(&other.folders, None).unwrap();

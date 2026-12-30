@@ -15,8 +15,8 @@ use bark_proto::{
     Verified,
 };
 use bark_store::{
-    Break, Checked, Comer, Held, Here, Load, Notices, Paired, Pairing, PairingNews, Part, Partner,
-    Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Told, Unended,
+    Anew, Break, Checked, Comer, Held, Here, Load, Notices, Paired, Pairing, PairingNews, Part,
+    Partner, Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Told, Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -34,8 +34,9 @@ use crate::machines::{self, Machines};
 use crate::sleep::{Clocks, Sleep};
 use crate::{
     Config, ConfigError, Elsewhere, Exposed, FolderError, Folders, History, Holder, KeyError,
-    LinkState, Machine, Missed, NOT_KNOWN, Outcome, PairingCode, Process, Reply, Request, Status,
-    Unread, Unwoken, before_now, check, line, link_secret, open_private, signing_key, store_key,
+    LinkState, Machine, Missed, NOT_KNOWN, Outcome, PairingCode, Process, Reply, Request, Starters,
+    Status, Unread, Unwoken, before_now, check, line, link_secret, open_private, signing_key,
+    store_key,
 };
 
 /// The most messages in one answer to `Request::Log`.
@@ -96,8 +97,10 @@ const SILENT: Duration = Duration::from_secs(60);
 
 const ITSELF: &str = "that machine has the signing key of this one, so they cannot be told apart";
 
+const HAS_ENDED: &str = "the program that asks has ended";
 const NOT_ITS_SESSION: &str = "the session that it names did not start it";
 const NO_SESSION_OF_ITS_OWN: &str = "no session of this process has a mailbox";
+const OTHER_CONVERSATION: &str = "the session is not known to be in that conversation";
 const SEVERAL_MAILBOXES: &str = "the sessions of this process have more than one mailbox";
 
 #[derive(Debug, thiserror::Error)]
@@ -225,6 +228,76 @@ fn is_conversation(text: &str) -> bool {
     (1..=CONVERSATION_MAX).contains(&text.len())
 }
 
+/// Who asks for a mailbox. When a process ends, the system gives what that has started to another one, which may run on for
+/// ever: who adopts is neither a session nor the starter of one. So of what has ended by now the word of the server counts,
+/// which it noted at its start. Of what runs only that of the system.
+///
+/// `None` if the node cannot look. That is no reason to refuse anybody.
+fn comes(
+    pid: Option<i32>,
+    shares_parent: bool,
+    starters: Option<Starters>,
+) -> Result<Option<Holder>, &'static str> {
+    let Some(pid) = pid else {
+        return Ok(None);
+    };
+    let not_there = || match Process::is_gone(pid) {
+        true => Err(HAS_ENDED),
+        false => Ok(None),
+    };
+    let mut above = Process::upwards(pid);
+    let Some(server) = above.next() else {
+        return not_there();
+    };
+    let above_it = above.next();
+    // In a container it sees others. Another start time alone would say that it has ended, but it may be by chance that one
+    // in a container has the same pid out here.
+    let starters = starters.filter(|its| its.server == server);
+    let of_session = starters.and_then(|its| its.of_session);
+    // Asked after the system: any of them may end at any time.
+    let is_orphan = above_it.is_some_and(Process::adopts)
+        || starters.is_some_and(|its| its.of_server.has_ended());
+    if is_orphan {
+        // No session of its own is left above it. So the mailbox is in use until this ends, and not longer.
+        return Ok(Some(Holder {
+            session: server,
+            server: Some(server),
+            parent: of_session.and(Some(Process::ENDED)),
+        }));
+    }
+    let session = match shares_parent {
+        true => Some(server),
+        false => above_it,
+    };
+    let Some(session) = session else {
+        return not_there();
+    };
+    let parent = of_session.and_then(|said| {
+        let now = match shares_parent {
+            true => above_it,
+            false => above.next(),
+        };
+        let is_orphan = now.is_some_and(Process::adopts) || (now != Some(said) && said.has_ended());
+        match is_orphan {
+            true => Some(Process::ENDED),
+            false => now,
+        }
+    });
+    Ok(Some(Holder {
+        session,
+        server: Some(server),
+        parent,
+    }))
+}
+
+/// As an older node left it, which took who adopts for the session: it has the mailbox for ever then. `None` if that is not so.
+fn without_who_adopts(its: Holder) -> Option<Holder> {
+    its.session.adopts().then(|| Holder {
+        session: its.server.unwrap_or(Process::ENDED),
+        ..its
+    })
+}
+
 /// The mailboxes of sessions that run, other than the one that asks. After a start of the node they come
 /// back one by one, and until then nobody gets theirs.
 fn held(all: &[(SessionName, Holder)], own: Option<Holder>) -> Vec<SessionName> {
@@ -322,6 +395,14 @@ impl Node {
         };
         let mut store = Store::open(&path, &store_key).await.map_err(failed)?;
         store.invite_ended().await.map_err(failed)?;
+        for (mailbox, its) in store.processes().await.map_err(failed)? {
+            if let Some(its) = Holder::restored(&its).and_then(without_who_adopts) {
+                store
+                    .is_held_by(&mailbox, &its.stored())
+                    .await
+                    .map_err(failed)?;
+            }
+        }
         let machines = match config.listen {
             Some(at) => {
                 let paired = store.machines().await.map_err(failed)?;
@@ -646,6 +727,47 @@ impl Node {
         }
     }
 
+    /// The mailbox that a session gets from the last one of its conversation, which may run on. An extension with many
+    /// sessions in one process starts the next one while the last one still ends. All of this has to be so, and otherwise
+    /// it gets the mailbox only if that is free:
+    ///
+    /// 1. Both say that they stand for their conversation. Who does not has no `parent` here.
+    /// 2. It had no mailbox `before`. The last one names its mailbox when it comes back, so the two cannot take it in turns.
+    /// 3. Folder and conversation lead to that mailbox, and the last one is still with that conversation.
+    /// 4. The last one has ended, or what started it has. Or one program started both, and this one not before the last one. So
+    ///    another agent program that runs the same conversation does not take the mailbox of the first one.
+    async fn takes_from_the_last_one(
+        &self,
+        folder: &Path,
+        before: Option<&SessionName>,
+        conversation: Option<&str>,
+        own: Option<Holder>,
+        others: &[(SessionName, Holder)],
+    ) -> Result<Option<SessionName>, StoreError> {
+        let own = own.filter(|own| before.is_none() && own.parent.is_some());
+        let (Some(own), Some(conversation)) = (own, conversation) else {
+            return Ok(None);
+        };
+        let its = self.store.is_with(folder, conversation).await?;
+        Ok(its.filter(|its| {
+            let last = others.iter().find(|(name, _)| name == its);
+            last.is_some_and(|(_, last)| last.is_followed_by(own))
+        }))
+    }
+
+    /// Whoever is in this mailbox has none any more. If its server waits for mail, it hears of none: the mail there is
+    /// that of the next one.
+    fn is_taken_from(&mut self, mailbox: &SessionName) {
+        let ended = self
+            .sessions
+            .extract_if(|_, session| session.mailbox == *mailbox);
+        for (number, _) in ended {
+            self.ended.insert(number);
+            self.claims.retain(|(session, _), _| *session != number);
+        }
+        self.store.is_left(mailbox);
+    }
+
     /// Usually the hook is there a moment before the MCP server, and then waits for that too.
     async fn wait(&mut self, peer: Peer, session: i32, waiting: Waiting) {
         let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
@@ -762,6 +884,13 @@ impl Node {
         if let Some(old) = self.claims.insert((session, why), claim) {
             let _ = old.waiting.reply.send(Reply::Replaced);
         }
+    }
+
+    /// The session of this process, for a hook that it has started, and notes that the hook has reported.
+    fn hooked_by(&mut self, peer: &Peer, session: i32) -> Option<Process> {
+        let process = Process::above(session, peer.pid?)?;
+        self.reported(process, false);
+        Some(process)
     }
 
     /// A hook of this process has said something: they run there. One that `waits` shows too that whoever turned waking
@@ -1004,18 +1133,19 @@ impl Node {
         self.wake().await;
     }
 
-    /// Names the mailbox of that session after its title. The new name, if there is one.
+    /// Names this mailbox after the title of its session. The name, if there is one to say. `hears` if the session is told
+    /// so now.
     async fn titled(
         &mut self,
-        process: Process,
+        own: &SessionName,
         title: &str,
+        hears: bool,
     ) -> Result<Option<SessionName>, StoreError> {
-        let Some(own) = self.mailbox(process).cloned() else {
-            return Ok(None);
-        };
-        let named = self.store.entitle(&own, title).await?;
-        if let Some(name) = &named {
-            self.moved(&own, name).await;
+        let named = self.store.entitle(own, title, hears).await?;
+        if let Some(name) = &named
+            && name != own
+        {
+            self.moved(own, name).await;
         }
         Ok(named)
     }
@@ -1030,15 +1160,6 @@ impl Node {
     fn hears_that_it_went_on(&mut self, process: Process, conversation: Option<&str>) -> bool {
         let mut sessions = self.sessions.values_mut();
         sessions.any(|its| its.is(process, conversation) && std::mem::take(&mut its.went_on))
-    }
-
-    /// The name of this mailbox, if its session does not know it yet. It hears it once.
-    async fn has_to_hear(
-        &mut self,
-        mailbox: &SessionName,
-    ) -> Result<Option<SessionName>, StoreError> {
-        let is_new = self.store.is_named_anew(mailbox).await?;
-        Ok(is_new.then(|| mailbox.clone()))
     }
 
     /// The hook on this connection names each pairing once, and says `Heard` when it has done so.
@@ -1217,10 +1338,9 @@ impl Node {
     async fn answer(&mut self, peer: Peer, request: Request) -> Result<Reply, StoreError> {
         let number = peer.number;
         if let Request::Runs { session } = request {
-            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+            if self.hooked_by(&peer, session).is_none() {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
-            };
-            self.reported(process, false);
+            }
             return Ok(Reply::Noted);
         }
         if let Request::InConversation {
@@ -1228,10 +1348,9 @@ impl Node {
             conversation,
         } = request
         {
-            let Some(process) = peer.pid.and_then(|pid| Process::above(session, pid)) else {
+            let Some(process) = self.hooked_by(&peer, session) else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process, false);
             if is_conversation(&conversation)
                 && let Some(session) = self.hooked_in(process, Some(&conversation))
             {
@@ -1244,11 +1363,9 @@ impl Node {
             conversation,
         } = request
         {
-            let process = peer.pid.and_then(|pid| Process::above(session, pid));
-            let Some(process) = process else {
+            let Some(process) = self.hooked_by(&peer, session) else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process, false);
             // What is said once stays for the one that it is for.
             let conversation = conversation.as_deref();
             let session = self.newest_that(process, conversation);
@@ -1264,23 +1381,47 @@ impl Node {
             // Not every hook names pairings. For one that does not, they are news at each prompt.
             let has_a_line = !unread.from.is_empty() || unread.notices > 0;
             let reminds = unread.listed > 0 && self.reminds(session, has_a_line);
+            // It hears that once.
+            let anew = self.store.named_anew(&mailbox).await?;
             return Ok(Reply::Unread(Unread {
                 from: self.named(unread.from).await?,
                 notices: unread.notices,
                 listed: if reminds { unread.listed } else { 0 },
                 pairings: pairings.map(|news| (news.change, news.label)).collect(),
                 went_on: self.hears_that_it_went_on(process, conversation),
-                went_to: self.has_to_hear(&mailbox).await?,
+                went_to: (anew == Some(Anew::Moved)).then(|| mailbox.clone()),
+                titled: (anew == Some(Anew::Titled)).then_some(mailbox),
                 newest: None,
             }));
         }
         if let Request::Titled { session, title } = request {
-            let process = peer.pid.and_then(|pid| Process::above(session, pid));
-            let Some(process) = process else {
+            let Some(process) = self.hooked_by(&peer, session) else {
                 return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
             };
-            self.reported(process, false);
-            return Ok(Reply::Titled(self.titled(process, &title).await?));
+            let Some(own) = self.mailbox(process).cloned() else {
+                return Ok(Reply::Titled(None));
+            };
+            return Ok(Reply::Titled(self.titled(&own, &title, true).await?));
+        }
+        if let Request::Called {
+            session,
+            conversation,
+            title,
+        } = request
+        {
+            let Some(process) = self.hooked_by(&peer, session) else {
+                return Ok(Reply::Failed(NOT_ITS_SESSION.into()));
+            };
+            if self.newest(process).is_none() {
+                return Ok(Reply::Failed(NO_SESSION_OF_ITS_OWN.into()));
+            }
+            let its = self.newest_that(process, Some(&conversation));
+            let Some(its) = its.and_then(|it| self.sessions.get(&it)) else {
+                return Ok(Reply::Failed(OTHER_CONVERSATION.into()));
+            };
+            let own = its.mailbox.clone();
+            self.titled(&own, &title, false).await?;
+            return Ok(Reply::Noted);
         }
         if let Request::IsBack = request {
             let session = self.sessions.get(&peer.number);
@@ -1380,18 +1521,20 @@ impl Node {
                 window,
                 agent,
                 shares_parent,
+                starters,
             } = request
             else {
                 return Ok(Reply::Failed("enter a mailbox first".into()));
             };
             let folder = Path::new(&folder);
             let conversation = conversation.filter(|it| is_conversation(it));
-            let server = peer.pid.and_then(Process::with);
-            let process = match shares_parent {
-                true => server,
-                false => peer.pid.and_then(Process::parent),
+            let came = match comes(peer.pid, shares_parent, starters) {
+                Ok(came) => came,
+                // It asked while the node was busy or stopped. The mailbox would be in use until its connection ends, and
+                // that comes after the next session of its conversation.
+                Err(why) => return Ok(Reply::Failed(why.into())),
             };
-            let holder = process.map(|session| Holder { session, server });
+            let process = came.map(|its| its.session);
             // Its hook may have been there first, and knows better.
             let hook = process.and_then(|process| self.waiting.get(&Woken::Hook(process)));
             let hook = hook.filter(|hook| !hook.reply.is_closed());
@@ -1417,13 +1560,21 @@ impl Node {
                 }
                 None => false,
             };
-            let written = holder.map(Holder::stored);
             self.ended_leave().await;
             let all = self.holders().await?;
+            let is_own = |its: &Holder| Some(its.session) == process;
+            // What counted as its starter first stays so, whatever it says later.
+            let noted = all
+                .iter()
+                .filter(|(_, its)| is_own(its))
+                .find_map(|(_, its)| its.parent);
+            let holder = came.map(|its| Holder {
+                parent: its.parent.map(|now| noted.unwrap_or(now)),
+                ..its
+            });
+            let written = holder.map(Holder::stored);
             let mut held = held(&all, holder);
-            let (own, others): (Vec<_>, Vec<_>) = all
-                .into_iter()
-                .partition(|(_, its)| Some(its.session) == process);
+            let (own, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, its)| is_own(its));
             let own = own.into_iter().map(|(name, _)| name);
             let own: Vec<_> = own.filter(|name| !held.contains(name)).collect();
             // Its name from before may be nobody's or another's by now, if a hook renamed the mailbox. An older
@@ -1451,17 +1602,13 @@ impl Node {
                 let written = written.as_deref();
                 self.store.comes(conversation, written, left).await?;
             }
-            if let Some(left) = left {
-                // Its connection has no mailbox any more.
-                let ended = self
-                    .sessions
-                    .extract_if(|_, session| session.mailbox == *left);
-                // If its server waits for mail, it hears of none any more: the mail there is the new owner's.
-                for (number, _) in ended {
-                    self.ended.insert(number);
-                    self.claims.retain(|(session, _), _| *session != number);
-                }
-                held.retain(|name| name != left);
+            let its = conversation.as_deref();
+            let from_the_last_one = self
+                .takes_from_the_last_one(folder, before.as_ref(), its, holder, &others)
+                .await?;
+            if let Some(taken) = left.or(from_the_last_one.as_ref()) {
+                self.is_taken_from(taken);
+                held.retain(|name| name != taken);
             }
             let comer = Comer {
                 before: before.as_ref().filter(|_| !is_lost),
@@ -1521,6 +1668,7 @@ impl Node {
             | Request::Runs { .. }
             | Request::GaveUp { .. }
             | Request::Titled { .. }
+            | Request::Called { .. }
             | Request::IsBack
             | Request::Status
             | Request::Processes
@@ -1617,7 +1765,7 @@ impl Node {
                 };
                 // Whoever says its conversation itself has no hook that would tell it.
                 let went = match went {
-                    None => self.has_to_hear(&name).await?,
+                    None => self.store.named_anew(&name).await?.map(|_| name),
                     went => went,
                 };
                 Ok(went.map_or(Reply::Noted, Reply::Entered))

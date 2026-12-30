@@ -425,6 +425,35 @@ fn mail_that_comes_with_another_node_during_the_third_wake_has_its_own() {
     });
 }
 
+/// The same during the first wake, so it takes a minute. The second message is new mail, and the first wake for it says that
+/// it cannot. Only after a later one for the same mail would that be a reason to ask whether the extension wakes at all.
+#[test]
+fn mail_that_comes_with_another_node_during_a_wake_is_new() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let mut here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    waits(&mut here, &mut api, Some(THREAD));
+    let before = questions(&extension).len();
+    extension.ends("wake", 5);
+    extension.holds();
+    sends(&mut api, "here", "1");
+    poll_until("the first wake", || extension.is_held());
+    extension.ends("wake", 1);
+    extension.ends("ask", 1);
+    // Until that wake has ended, nobody asks the next node for mail. So it tells of both at once.
+    api.end();
+    place.kill();
+    api = other(&place);
+    sends(&mut api, "here", "2");
+    extension.lets_go();
+    poll_until_for("the wake for the second message", ASKED_AGAIN, || {
+        extension.woke().last().is_some_and(|code| code == "1")
+    });
+    listens(&mut api, "here");
+    assert_eq!(questions(&extension)[before..], ["wake", "wake"]);
+}
+
 /// The extension said that it cannot. So nobody is promised that a message wakes the session before it has said anew that
 /// it would.
 #[test]
@@ -997,6 +1026,9 @@ fn where_the_extension_wakes_nobody_it_is_known_at_once() {
         extension.ends("ask", 1);
         let mut here = extension.session(&place, client);
         calls(&mut here, "who", &json!({}), Some(THREAD));
+        poll_until_for("the answer of the extension", ASKED_AGAIN, || {
+            !extension.asked().is_empty()
+        });
         nothing_wakes(&mut other(&place), "here");
     }
 }

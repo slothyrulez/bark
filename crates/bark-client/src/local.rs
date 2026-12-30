@@ -47,6 +47,9 @@ pub enum Request {
         /// this connection. A node that does not know this refuses it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shares_parent: bool,
+        /// `None` if it could not read them. A node that does not know this refuses it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        starters: Option<Starters>,
     },
     /// All of it is done, or nothing. Asked again with the same ids, it sends nothing again.
     Send {
@@ -159,6 +162,16 @@ pub enum Request {
         session: i32,
         title: String,
     },
+    /// The same from a hook that waits: it cannot say anything to the session without waking it. So the session hears its
+    /// new name at the next prompt, in the answer to `Titled`, or to `Unread` if the hook there knows no title. The answer is `Noted`, also if nothing
+    /// changed, and `Failed` as long as the session has no mailbox. A node that does not know this refuses it.
+    Called {
+        session: i32,
+        /// The title is that of this conversation, and the session may have the mailbox of another one until `Wait` says
+        /// this one. Until then the answer is `Failed` too.
+        conversation: String,
+        title: String,
+    },
     /// Whether the mailbox that it entered is one that its session had before, maybe with another name.
     IsBack,
     /// For the user, as `Log` is. Neither needs a mailbox, changes anything or holds a text.
@@ -225,18 +238,17 @@ impl Request {
         {
             return Some(older);
         }
-        if let Self::Enter { shares_parent, .. } = &mut older
-            && std::mem::take(shares_parent)
-        {
-            return Some(older);
-        }
-        if let Self::Enter { agent, .. } = &mut older
-            && agent.take().is_some()
-        {
-            return Some(older);
-        }
-        if let Self::Enter { window, .. } = &mut older
-            && window.take().is_some()
+        if let Self::Enter {
+            starters,
+            shares_parent,
+            agent,
+            window,
+            ..
+        } = &mut older
+            && (starters.take().is_some()
+                || std::mem::take(shares_parent)
+                || agent.take().is_some()
+                || window.take().is_some())
         {
             return Some(older);
         }
@@ -256,6 +268,20 @@ impl Request {
             Self::Invite(_) | Self::Invited | Self::Join { .. } | Self::Unpair(_)
         )
     }
+}
+
+/// What is above the server that asks for a mailbox, as that noted it at its start: when one of them ends, the system gives
+/// what it started another parent. Which processes they are counts only once they have ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Starters {
+    /// The server itself. In a container it sees other pids than a node outside, and then the node uses nothing of this.
+    pub server: Process,
+    /// What started the server: its session, or what several sessions share.
+    pub of_server: Process,
+    /// What started the session. **That this is here says that the session stands for its conversation:** whoever started it
+    /// closes it when it starts the next one for that. So the next one gets the mailbox also while this one still ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of_session: Option<Process>,
 }
 
 /// Why nothing wakes a session.
@@ -372,7 +398,7 @@ pub enum Reply {
     /// One for each id, in the same order.
     Acked(Vec<Acked>),
     Renamed(Renamed),
-    /// The new name, if it changed.
+    /// The new name, if it changed or the session has not heard it yet.
     Titled(Option<SessionName>),
     IsBack(bool),
     Unread(Unread),
@@ -490,6 +516,9 @@ pub struct Unread {
     /// its name, if it has not heard it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub went_to: Option<SessionName>,
+    /// The name that the mailbox got after the title of its session, if that has not heard it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titled: Option<SessionName>,
     /// The position of the newest message among these that is to wake. A later one has a higher position, also after
     /// others have ended. Only for `WaitForNewestMail`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -14,7 +14,9 @@ import types
 from pathlib import Path
 
 PLUGIN = Path(__file__).parent.parent / "src" / "plugin" / "__init__.py"
-TIMES = {"VERSION": 1, "LOOK": 0.01, "KEPT": 0.4, "PAUSE": 0.3, "LIST": 2, "CALL": 0.4, "ENDS": 5}
+# Short is only what a test waits for. What ends something is long, as a slow computer needs its time: a test that is about such an end
+# makes it short itself, once all before it has happened.
+TIMES = {"VERSION": 1, "LOOK": 0.01, "KEPT": 60, "PAUSE": 0.3, "LIST": 2, "CALL": 20, "ENDS": 5}
 
 # It writes down how it was started and each line that it got. Files beside its log say what it does. A copy of it also stands
 # in for bark when the plugin is tried in the real Hermes.
@@ -35,6 +37,9 @@ if sys.argv[3] == "tools":
     if has("hangs"): time.sleep(60)
     if has("broken"): sys.exit(1)
     names = ["send", "inbox", "ack", "who", "rename"]
+    if has("older"):
+        say(version=version, instructions="The rule.", tools=[{"name": it, "description": "Does " + it, "input": {"type": "object"}} for it in names])
+        sys.exit()
     say(version=version, instructions="The rule.", tools=[{"name": it, "full_name": "full_" + it, "description": "Does " + it, "input": {"type": "object"}, **({"if_unsure": "List again."} if it == "inbox" else {})} for it in names])
     sys.exit()
 if has("dies"): sys.exit(1)

@@ -33,6 +33,9 @@ wait.
   the window. The window was then woken for their mail, and found none
 - **A window that goes on with a conversation of another one gets its mailbox also when that one has only just been closed.** On a
   busy computer it could stay in its own, and was not told of the mail for that conversation
+- **A mailbox no longer stays taken after the program of its session was killed.** That could happen when bark was slow just then. The
+  next session with that conversation got another mailbox, such as `web-2`, until the computer was started again. Seen in Hermes and
+  OpenCode. **Run `bark restart` after this update:** mailboxes that are still taken so are free then
 - **`bark setup` looks once more before it puts the new settings of Claude Code or the new hooks of Antigravity in place.** What you or
   the agent program saved while it wrote is kept. Before, it was lost. Only what is saved in the very last moment, while bark reads
   the file that once more, can still be lost
@@ -63,6 +66,10 @@ wait.
 - In such a session `who`, and once `send`, tells the agent that no message is announced to it, so that it does not end its turn to wait for an answer
 - **The node starts in a container whose session began outside of it.** Before, it could stop at once there
 - On a Mac, the name of a session that has ended is free at once. Before, that could wait until the program that started it had looked
+- **A session that you name in Claude Code has that name some seconds later**, with `claude --name`, `claude --bg --name` or
+  `/rename`. Before, others could write to it by that name only after its next prompt, and until then `send` said that no session
+  has it. For that, the node has to be the new one too: `bark restart` after the update. A session that is open then does so from its
+  next turn on
 
 ## 0.3.0 — 2026-12-28
 

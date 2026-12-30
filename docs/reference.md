@@ -372,6 +372,17 @@ Tells a Claude Code session about its mail. Claude Code runs it.
 - `bark hook wait` waits in the background until there is mail, and then wakes the session
 - `bark hook unread` says before a prompt how much is unread
 
+Both also pass on what you called the session in Claude Code, and its mailbox gets that name: `bark hook unread` at each prompt,
+and `bark hook wait` when the session starts and while it waits. So others can write to the session by that name some seconds
+later, also if nobody prompts it. For that, `bark hook wait` looks every two seconds into the file that Claude Code keeps of the
+session, `sessions/<process>.json` in `~/.claude` or `CLAUDE_CONFIG_DIR`. Claude Code does not describe that file. If it looks
+different one day, a session that you rename gets its name at the next prompt. A title that Claude Code made up itself is
+never used.
+
+The agent hears its new name at the next prompt. If you name the session again before that, the name in between is free at once,
+for the session that you meant for example, unless a message was sent to it or from it. Any other old name works for 7 more days.
+A title is only for the mailbox of the conversation that has it: after a `/resume` bark waits until the session is in that one.
+
 ```
 bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
 ```
@@ -853,9 +864,8 @@ Is one session of OpenCode for bark: it has the mailbox, passes on the calls of 
 starts one for each session, with `--bark PATH` naming the bark that it starts, and speaks with it in [lines](extensions.md); you do not
 need it. It ends when its input closes. `bark-opencode --version` says which one this is.
 
-A session gets another one only when its last one has ended, for example after OpenCode has loaded the plugin again. A call waits up to 20
-seconds for that, and then says that nothing was done. That limit is only for one that is to end: a call to one that hangs otherwise waits
-until somebody cancels it.
+When a session gets another one, for example after OpenCode has loaded the plugin again, that one starts when the last one has ended, or
+after 12 seconds if that hangs. It has the same mailbox then. A call to one that hangs waits until somebody cancels it.
 
 ### `bark-opencode wait`
 
@@ -992,8 +1002,8 @@ Is one session of Hermes for bark: it has the mailbox, passes on the calls of th
 starts one for each session, with `--bark PATH` naming the bark that it starts, and speaks with it in [lines](extensions.md); you do not
 need it. It ends when its input closes. `bark-hermes --version` says which one this is.
 
-A session gets another one only when its last one has ended, for example after Hermes has loaded the plugin again. If that takes longer than
-30 seconds, the plugin ends the last one. A call takes two minutes at most, and less if you stop it. If bark has not got it by then, it is
+When a session gets another one, for example after Hermes has loaded the plugin again, that one starts when the last one has ended, or after
+12 seconds if that hangs. It has the same mailbox then. A call takes two minutes at most, and less if you stop it. If bark has not got it by then, it is
 taken back, and the answer says that nothing was done. If bark has got it, bark is told to cancel it, and the answer says that it is not
 certain whether it was done.
 

@@ -5,6 +5,7 @@
 
 mod hook;
 mod setup;
+mod title;
 
 use std::io::{self, Write as _};
 use std::path::PathBuf;

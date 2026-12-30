@@ -15,6 +15,7 @@ mod store;
 mod tracks;
 mod values;
 
+pub use closing::Anew;
 pub use here::{Done, Here};
 pub use history::Entry;
 pub use key::StoreKey;

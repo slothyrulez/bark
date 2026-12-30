@@ -193,6 +193,21 @@ impl Store {
         owned(&self.connection, &folder, conversation).await
     }
 
+    /// The open mailbox of this folder that is that of this conversation, unless its session has gone on with another
+    /// one since.
+    pub async fn is_with(
+        &self,
+        folder: &Path,
+        conversation: &str,
+    ) -> Result<Option<SessionName>, StoreError> {
+        let sql = "SELECT name FROM mailboxes WHERE conversation = ?1
+            AND position = (SELECT mailbox FROM owners WHERE conversation = ?1 AND folder = ?2)";
+        let row = (conversation, folder.as_os_str().as_bytes().to_vec());
+        let mut rows = self.connection.query(sql, row).await?;
+        let row = rows.next().await?;
+        row.map(|row| parsed(row.get(0)?)).transpose()
+    }
+
     /// The session in this mailbox says which agent program it is, after it entered. No step of a message.
     pub async fn says(&mut self, name: &SessionName, agent: &AgentName) -> Result<(), StoreError> {
         let sql = "UPDATE mailboxes SET agent = ?2 WHERE name = ?1";
@@ -235,7 +250,7 @@ impl Store {
         })
         .await?;
         if let Some(left) = left {
-            self.live.remove(left);
+            self.is_left(left);
         }
         Ok(())
     }
@@ -277,7 +292,7 @@ impl Store {
     ///
     /// What it leaves waits for the conversation from before. If no hook has ever named that one, nobody comes
     /// back with it, and everything goes along. `ended` stands for a process that does not run. `hears` if whoever
-    /// asks tells the session. Otherwise `is_named_anew` does.
+    /// asks tells the session. Otherwise `named_anew` does.
     pub async fn goes_on(
         &mut self,
         own: &SessionName,
@@ -311,6 +326,7 @@ impl Store {
             }
             let sql = "SELECT 1 FROM owners WHERE mailbox = ?1 AND confirmed = 1";
             let stays = first(step.query(sql, (mailbox,)).await?).await?.is_some();
+            let is_known = is_known(step, mailbox, own).await?;
             let sql = "SELECT 1 FROM inbox WHERE mailbox = ?1
                 UNION ALL SELECT 1 FROM outbox WHERE from_mailbox = ?1
                 UNION ALL SELECT 1 FROM forwards WHERE mailbox = ?1 LIMIT 1";
@@ -326,13 +342,15 @@ impl Store {
             let is_new = name != *own;
             let sql = "UPDATE mailboxes
                 SET conversation = ?2, unheard = ?3, used_at = ?4, process = ?5, agent = ?6 WHERE position = ?1";
-            let unheard = i64::from(!hears && is_new);
+            let unheard = if !hears && is_new { MOVED } else { HEARD };
             let row = (other, conversation, unheard, used_at, process, agent);
             step.execute(sql, row).await?;
             own_it(step, other, conversation, true).await?;
             // If it was not used, nobody needs its name any more, and the next session can have it.
             if !stays && is_used && is_new {
-                forward(step, now, own, other).await?;
+                if is_known {
+                    forward(step, now, own, other).await?;
+                }
                 renaming(step, now, own, &name).await?;
             }
             Ok(Some(name))
@@ -344,6 +362,11 @@ impl Store {
             self.live.insert(name.clone());
         }
         Ok(went)
+    }
+
+    /// Another session goes on in this mailbox. Until that has entered nobody is there.
+    pub fn is_left(&mut self, name: &SessionName) {
+        self.live.remove(name);
     }
 
     /// The session is gone. Its mailbox keeps its messages, and waits for it.
@@ -396,7 +419,7 @@ impl Store {
     ) -> Result<Renamed, StoreError> {
         let now = self.now();
         let renamed = whole(&mut self.connection, async |step| {
-            change(step, now, from, to, CHOSEN).await
+            change(step, now, from, to, CHOSEN, true).await
         })
         .await?;
         if renamed == Renamed::Done && self.live.remove(from) {
@@ -421,6 +444,7 @@ impl Store {
             let Some((own, other)) = side_by_side(step, from, to).await? else {
                 return Ok(Renamed::Taken);
             };
+            let is_known = is_known(step, own, from).await?;
             let sql = "UPDATE mailboxes SET titled = '', unheard = 0, (used_at, conversation, process, agent) =
                 (SELECT used_at, conversation, process, agent FROM mailboxes WHERE position = ?1)
                 WHERE position = ?2";
@@ -428,7 +452,9 @@ impl Store {
             // It is no longer that of whoever had it.
             disown(step, other).await?;
             pour(step, own, other).await?;
-            forward(step, now, from, other).await?;
+            if is_known {
+                forward(step, now, from, other).await?;
+            }
             renaming(step, now, from, to).await?;
             Ok(Renamed::Done)
         })
@@ -477,6 +503,15 @@ impl Store {
         Ok(absent)
     }
 
+    /// Another process than [`Self::processes`] says.
+    pub async fn is_held_by(&self, name: &SessionName, process: &str) -> Result<(), StoreError> {
+        let sql = "UPDATE mailboxes SET process = ?2 WHERE name = ?1";
+        self.connection
+            .execute(sql, (name.to_string(), process))
+            .await?;
+        Ok(())
+    }
+
     /// The process of each mailbox, where it is known.
     pub async fn processes(&self) -> Result<Vec<(SessionName, String)>, StoreError> {
         let sql = "SELECT name, process FROM mailboxes WHERE process IS NOT NULL";
@@ -494,34 +529,48 @@ impl Store {
     /// Names the mailbox after the title of its session, unless somebody chose its name. The new name, if
     /// it changed. It never gets a name that another mailbox has, also of a closed session: that may
     /// come back for its mail.
+    ///
+    /// `hears` if whoever asks tells the session. Then the answer is also a name that did not change now, if the
+    /// session has not heard it yet. Otherwise `named_anew` tells it.
     pub async fn entitle(
         &mut self,
         own: &SessionName,
         title: &str,
+        hears: bool,
     ) -> Result<Option<SessionName>, StoreError> {
         let Some(wanted) = title_name(title, 1) else {
             return Ok(None);
         };
         let now = self.now();
         let named = whole(&mut self.connection, async |step| {
-            let sql = "SELECT folder, titled FROM mailboxes WHERE name = ?1";
+            let sql = "SELECT folder, titled, unheard FROM mailboxes WHERE name = ?1";
             let mut rows = step.query(sql, (own.to_string(),)).await?;
             let Some(row) = rows.next().await? else {
                 return Ok(None);
             };
             let (folder, titled): (Vec<u8>, Option<String>) = (row.get(0)?, row.get(1)?);
+            let is_unheard = row.get::<i64>(2)? != HEARD;
             drop(rows);
             let is_given = match &titled {
                 None => is_default(Path::new(OsStr::from_bytes(&folder)), own),
                 Some(titled) => !titled.is_empty(),
             };
-            // `front-2` stays that when `front` ends.
-            if !is_given || titled.is_some_and(|titled| titled == wanted.as_str()) {
+            if !is_given {
                 return Ok(None);
             }
+            // `front-2` stays that when `front` ends.
+            if titled.is_some_and(|titled| titled == wanted.as_str()) {
+                if !(hears && is_unheard) {
+                    return Ok(None);
+                }
+                let sql = "UPDATE mailboxes SET unheard = ?2 WHERE name = ?1";
+                step.execute(sql, (own.to_string(), HEARD)).await?;
+                return Ok(Some(own.clone()));
+            }
             for name in (1..=TITLED).map_while(|number| title_name(title, number)) {
-                if change(step, now, own, &name, wanted.as_str()).await? == Renamed::Done {
-                    return Ok((name != *own).then_some(name));
+                let is_new = name != *own;
+                if change(step, now, own, &name, wanted.as_str(), hears).await? == Renamed::Done {
+                    return Ok((is_new || hears && is_unheard).then_some(name));
                 }
             }
             Ok(None)
@@ -718,12 +767,34 @@ async fn side_by_side(
 /// In `titled`.
 const CHOSEN: &str = "";
 
+/// In `unheard`: the session knows the name of its mailbox.
+pub const HEARD: i64 = 0;
+/// It is in another mailbox than it knows, or that opened with another name.
+pub const MOVED: i64 = 1;
+/// The mailbox got a new name after the title of the session, and nobody could tell it so.
+pub const TRIED: i64 = 2;
+/// The same, with a name that it had before.
+pub const TAKEN_BACK: i64 = 3;
+
+/// Whether anybody may know the mailbox by its name. One that was only tried leads nowhere when the next one comes: the user
+/// may have named the wrong session, and the right one is to get it. Whoever saw it in a list in between, and writes to it
+/// later, hears that nobody has it.
+async fn is_known(step: &Connection, mailbox: i64, name: &SessionName) -> Result<bool, StoreError> {
+    let sql = "SELECT 1 FROM mailboxes WHERE position = ?1 AND unheard <> ?3
+        UNION ALL SELECT 1 FROM inbox WHERE mailbox = ?1 AND to_session = ?2
+        UNION ALL SELECT 1 FROM outbox WHERE from_mailbox = ?1 AND from_session = ?2 LIMIT 1";
+    let row = (mailbox, name.to_string(), TRIED);
+    Ok(first(step.query(sql, row).await?).await?.is_some())
+}
+
+/// `hears` if whoever asks says the name to the session.
 async fn change(
     step: &Connection,
     now: i64,
     from: &SessionName,
     to: &SessionName,
     titled: &str,
+    hears: bool,
 ) -> Result<Renamed, StoreError> {
     let Some(mailbox) = named(step, from).await? else {
         return Ok(Renamed::Unknown);
@@ -731,12 +802,25 @@ async fn change(
     if from != to && !may_have(step, now, Some(mailbox), to).await? {
         return Ok(Renamed::Taken);
     }
-    // Whoever asks says the name.
-    let sql = "UPDATE mailboxes SET name = ?2, titled = ?3, unheard = 0 WHERE position = ?1";
-    step.execute(sql, (mailbox, to.to_string(), titled)).await?;
+    let unheard = if hears {
+        Some(HEARD)
+    } else if from == to {
+        None
+    } else if resolve(step, now, to).await? == Some(mailbox) {
+        Some(TAKEN_BACK)
+    } else {
+        Some(TRIED)
+    };
+    let is_known = is_known(step, mailbox, from).await?;
+    let sql = "UPDATE mailboxes SET name = ?2, titled = ?3, unheard = coalesce(?4, unheard)
+        WHERE position = ?1";
+    let row = (mailbox, to.to_string(), titled, unheard);
+    step.execute(sql, row).await?;
     if from != to {
         leads_nowhere(step, to).await?;
-        forward(step, now, from, mailbox).await?;
+        if is_known {
+            forward(step, now, from, mailbox).await?;
+        }
         renaming(step, now, from, to).await?;
     }
     Ok(Renamed::Done)

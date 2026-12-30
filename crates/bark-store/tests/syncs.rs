@@ -100,7 +100,7 @@ async fn a_question_that_changes_nothing_does_not_wait_for_the_disk() {
                 assert_eq!(page.messages.len(), 1);
             }
             "pass on" => drop(store.to_pass_on(&web, id).await.unwrap()),
-            "name" => assert!(!store.is_named_anew(&web).await.unwrap()),
+            "name" => assert!(!store.named_anew(&web).await.unwrap().is_some()),
             "closing" => assert_eq!(store.close_empty(from_ref(&web)).await.unwrap(), 0),
             _ => drop(store.ack(&web, &own, MessageId::random()).await.unwrap()),
         }
