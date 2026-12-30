@@ -1008,7 +1008,13 @@ fn what_only_went_out_where_no_agent_program_is_does_not_count_as_in() {
         parts.says("agy", "plan", 0, goes, "");
         parts.says("agy", "write", 4, went, "");
     };
-    for before in [None, Some("in"), Some("not_found")] {
+    // An older bark may still be in, which a shell without the agent program cannot renew. And whoever took bark out wants it again.
+    for (before, after) in [
+        (None, "not_found"),
+        (Some("in"), "in"),
+        (Some("not_found"), "not_found"),
+        (Some("not_wanted"), "not_found"),
+    ] {
         let parts = Parts::new(&["agy"]);
         only_goes(&parts);
         if let Some(before) = before {
@@ -1016,7 +1022,7 @@ fn what_only_went_out_where_no_agent_program_is_does_not_count_as_in() {
         }
         let ended = parts.run(&["agy", "--write"]);
         assert_eq!(ended, (went.into(), String::new(), Some(0)));
-        assert_eq!(parts.kept(), record(&[("agy", "not_found")]));
+        assert_eq!(parts.kept(), record(&[("agy", after)]), "{before:?}");
     }
     // Together with one that bark goes into.
     let parts = Parts::new(&["claude", "agy"]);

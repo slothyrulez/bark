@@ -82,8 +82,9 @@ fn writes(part: &str) -> (Result<u8, Box<dyn std::error::Error>>, bool) {
         set(part, Stands::In);
         return (ended, true);
     }
+    // Only a rule went out. Of the rest it knows no more than a look.
     if let Ok(NOT_INSTALLED) = ended {
-        absent(part);
+        failed(part, Stands::NotFound);
         return (ended, false);
     }
     let stands = extension::looks(part).stands();
