@@ -181,6 +181,7 @@ impl Place {
             window: None,
             agent: None,
             shares_parent: false,
+            starters: None,
         };
         let reply = ask(&mut client, &request).await;
         assert!(matches!(reply, Reply::Entered(_)), "{reply:?}");
@@ -289,6 +290,7 @@ pub async fn enter_here(store: &mut bark_store::Store) -> bark_proto::SessionNam
     let session = bark_node::Holder {
         session: bark_node::Process::with(std::process::id().cast_signed()).unwrap(),
         server: None,
+        parent: None,
     };
     let session = session.stored();
     let comer = bark_store::Comer {

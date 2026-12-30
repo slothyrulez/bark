@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 import threading
 import time
 import unittest
@@ -17,12 +18,12 @@ def later(times=12):
 
 
 class Tools(unittest.TestCase):
-    # The names are those that the tools of an MCP server `bark` have. So a user's rules for them in `approvals.tools` still hold.
+    # `bark-hermes` says what they are called in Hermes, and a call has the short name.
     def test_the_tools_of_bark_are_there_with_the_rule_about_messages(self):
         with Hermes().load().ready() as hermes:
-            self.assertEqual(list(hermes.tools), [f"mcp__bark__{it}" for it in ["send", "inbox", "ack", "who", "rename"]])
-            who = hermes.tools["mcp__bark__who"]
-            schema = {"name": "mcp__bark__who", "description": "Does who", "parameters": {"type": "object"}}
+            self.assertEqual(list(hermes.tools), [f"full_{it}" for it in ["send", "inbox", "ack", "who", "rename"]])
+            who = hermes.tools["full_who"]
+            schema = {"name": "full_who", "description": "Does who", "parameters": {"type": "object"}}
             self.assertEqual((who["toolset"], who["schema"]), ("bark", schema))
             self.assertEqual(hermes.sections, {"bark": "The rule."})
             self.assertEqual(hermes.started(), [])
@@ -61,12 +62,13 @@ class Tools(unittest.TestCase):
             hermes.ready()
 
     def test_those_of_another_release_are_not_offered(self):
-        with Hermes() as hermes, self.assertLogs(level="WARNING") as logs:
-            hermes.set("newer")
-            hermes.load()
-            until("the word", lambda: logs.output)
-            self.assertIn("different releases", logs.output[0])
-            self.assertEqual(hermes.tools, {})
+        for release in ["newer", "older"]:
+            with self.subTest(release), Hermes() as hermes, self.assertLogs(level="WARNING") as logs:
+                hermes.set(release)
+                hermes.load()
+                until("the word", lambda: logs.output)
+                self.assertIn("different releases", logs.output[0])
+                self.assertEqual(hermes.tools, {})
 
     def test_when_bark_is_gone_nothing_breaks(self):
         with Hermes() as hermes:
@@ -262,11 +264,18 @@ class Calls(unittest.TestCase):
                     hermes.plugin.CALL = 0.4 if what == "hangs" else 20
                     said = json.loads(turn.call("inbox"))["error"]
                     self.assertIn(why, said)
-                    self.assertIn("call `inbox` again", said)
+                    self.assertTrue(said.endswith(" List again."), said)
                     hermes.unset("inbox")
             self.assertEqual(turn.call("inbox"), "empty")
+            # Neither what is certain nor another tool.
             hermes.plugin.CALL = 0.4
-            self.assertNotIn("inbox", json.loads(turn.call("send"))["error"])
+            self.assertNotIn("List again", json.loads(turn.call("rename"))["error"])
+            hermes.plugin.CALL = 20
+            other = hermes.turn("b", cwd="gone")
+            hermes.folder("gone").rmdir()
+            said = json.loads(other.call("inbox"))["error"]
+            self.assertIn("Nothing was done", said)
+            self.assertNotIn("List again", said)
 
     # The folder decides about the mailbox, so no other one takes its place.
     def test_when_the_folder_of_the_conversation_is_missing_it_says_so(self):
@@ -546,7 +555,7 @@ class Faults(unittest.TestCase):
 
     def test_a_tool_that_hermes_refuses_costs_no_other(self):
         with Hermes() as hermes, self.assertLogs(level="WARNING"):
-            hermes.refuses = "mcp__bark__send"
+            hermes.refuses = "full_send"
             hermes.load()
             until("the others", lambda: len(hermes.tools) == 4)
 
@@ -585,7 +594,7 @@ class Ends(unittest.TestCase):
             until("the end", lambda: hermes.ended() == 1)
             self.assertEqual((hermes.injected, hermes.got("told")), ([], []))
 
-    # With both alive the new one would get another mailbox, and mail for that would stay there.
+    # With both alive the new one may get another mailbox, and mail for that would stay there.
     def test_a_conversation_that_comes_back_waits_for_the_end_of_its_old_process(self):
         with Hermes(ENDS=60).load().ready() as hermes, ThreadPoolExecutor(1) as calls:
             hermes.set("lingers", "60")
@@ -629,15 +638,48 @@ class Ends(unittest.TestCase):
             tools = {it["pid"] for it in hermes.lines() if it.get("start", [""] * 3)[2] == "tools"}
             self.assertEqual([what for what, pid in its if pid not in tools], ["start", "end", "start"], its)
 
-    def test_an_old_process_that_does_not_end_is_ended(self):
-        # The second one is not to end while it would linger too.
+    # bark gives the next one the mailbox of the last one then.
+    def test_an_old_process_that_does_not_end_is_waited_for_only_for_some_time(self):
         with Hermes(ENDS=0.2, KEPT=60).load().ready() as hermes:
             hermes.set("lingers", "60")
-            hermes.turn("a").call("who")
-            hermes.finalize("a")
-            self.assertEqual(hermes.turn("a").call("who"), "you are a")
-            self.assertEqual(hermes.ended(), 0)
+            for _ in range(3):
+                self.assertEqual(hermes.turn("a").call("who"), "you are a")
+                hermes.finalize("a")
+            self.assertEqual((hermes.started(), hermes.ended()), (["a"] * 3, 0))
             hermes.unset("lingers")
+            # Nobody has killed them.
+            until("the ends", lambda: hermes.ended() == 3)
+
+    # It was started after the next one then, and would take the mailbox from that with its first line.
+    def test_a_process_that_starts_only_after_its_end_hears_no_line(self):
+        for how in ["finalized", "loaded anew"]:
+            with self.subTest(how), Hermes(ENDS=0.2).load().ready() as hermes:
+                may, start, late = threading.Event(), subprocess.Popen, []
+                self.addCleanup(may.set)
+
+                def starts(*its, **more):
+                    if late:
+                        return start(*its, **more)
+                    late.append(None)
+                    may.wait()
+                    late[0] = start(*its, **more)
+                    return late[0]
+
+                with patch("subprocess.Popen", starts):
+                    hermes.open("a")
+                    hermes.turn("a").begin()
+                    until("the first one", lambda: late)
+                    if how == "finalized":
+                        hermes.finalize("a")
+                    else:
+                        hermes.unload()
+                        hermes.load().ready()
+                    self.assertEqual(hermes.turn("a").call("who"), "you are a")
+                    may.set()
+                    until("its end", lambda: hermes.ended() == 1)
+                heard = [it["got"] for it in hermes.lines() if "got" in it and it["pid"] == late[0].pid]
+                self.assertEqual(heard, [])
+                self.assertEqual(hermes.turn("a").call("who"), "you are a")
 
     def test_one_that_a_window_shows_stays(self):
         with Hermes(KEPT=0.1).load().ready() as hermes:

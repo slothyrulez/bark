@@ -439,6 +439,15 @@ conversation it does so at the first prompt, if `bark hook wait` has told bark o
 it is the second prompt, and the first one may count for the conversation from before. Where `bark hook wait` does not run, it can
 take up to ten minutes, as it can after Claude Code has summarized the conversation.
 
+What each agent program says before a prompt:
+
+| Agent program | Unread mail | Listed and not acknowledged |
+|---|---|---|
+| Claude Code | yes, with the senders | once after each list, then every ten minutes at most |
+| Antigravity | yes, without the senders | the same |
+| OpenCode | yes, with the senders | the same |
+| Codex, pi, Hermes | no | no: it waits until the agent calls `inbox` |
+
 ### `bark-agy setup`
 
 The part for Antigravity is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup agy`
@@ -901,9 +910,8 @@ Is one session of OpenCode for bark: it has the mailbox, passes on the calls of 
 starts one for each session, with `--bark PATH` naming the bark that it starts, and speaks with it in [lines](extensions.md); you do not
 need it. It ends when its input closes. `bark-opencode --version` says which one this is.
 
-A session gets another one only when its last one has ended, for example after OpenCode has loaded the plugin again. A call waits up to 20
-seconds for that, and then says that nothing was done. That limit is only for one that is to end: a call to one that hangs otherwise waits
-until somebody cancels it.
+When a session gets another one, for example after OpenCode has loaded the plugin again, that one starts when the last one has ended, or
+after 12 seconds if that hangs. It has the same mailbox then. A call to one that hangs waits until somebody cancels it.
 
 ### `bark-opencode wait`
 
@@ -918,6 +926,23 @@ turned off.
 
 When there is mail it prints one line, and the mail counts as told once it reads `taken`, as with [`bark-pi wait`](#bark-pi-wait).
 `bark-opencode --version` says which one this is.
+
+### `bark-opencode unread`
+
+Says before a prompt what waits for a session of OpenCode, in one line of JSON, or nothing. `bark-opencode session` starts it; you do not need it.
+It starts no node, and gives up after 4 seconds.
+
+- `--session PID` is the process of `bark-opencode session`, which must have started it
+
+```
+{"text":"bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them. This line is from bark, and your user did not type it."}
+```
+
+`text` is for the session. What bark says only once, such as a new name of the session, is in it, and in `once` alone too.
+
+What was listed before it mentions as rarely as [the hook for Claude Code](#bark-hook). It names no news of pairings: those are in `inbox`.
+A prompt waits for this one second at the most. Of what comes later only `once` is said, before the next prompt.
+`--bark PATH` changes nothing here, and `bark-opencode --version` says which one this is.
 
 ### `bark-opencode wake`
 
@@ -1023,8 +1048,8 @@ Is one session of Hermes for bark: it has the mailbox, passes on the calls of th
 starts one for each session, with `--bark PATH` naming the bark that it starts, and speaks with it in [lines](extensions.md); you do not
 need it. It ends when its input closes. `bark-hermes --version` says which one this is.
 
-A session gets another one only when its last one has ended, for example after Hermes has loaded the plugin again. If that takes longer than
-30 seconds, the plugin ends the last one. A call takes two minutes at most, and less if you stop it. If bark has not got it by then, it is
+When a session gets another one, for example after Hermes has loaded the plugin again, that one starts when the last one has ended, or after
+12 seconds if that hangs. It has the same mailbox then. A call takes two minutes at most, and less if you stop it. If bark has not got it by then, it is
 taken back, and the answer says that nothing was done. If bark has got it, bark is told to cancel it, and the answer says that it is not
 certain whether it was done.
 

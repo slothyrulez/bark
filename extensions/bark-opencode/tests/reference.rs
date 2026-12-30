@@ -11,7 +11,9 @@ fn the_reference_has_each_command_with_its_options() {
     let commands = listed(&help, "Commands:");
     assert_eq!(
         commands,
-        ["setup", "state", "tools", "session", "wait", "wake"]
+        [
+            "setup", "state", "tools", "session", "wait", "unread", "wake"
+        ]
     );
     for command in &commands {
         let part = part(&page, &format!("### `bark-opencode {command}`"));

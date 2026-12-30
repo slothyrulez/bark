@@ -19,6 +19,8 @@ wait.
   any more what still waits in the shared mailbox. That one stays in `who` until OpenCode's service has ended
 - **bark wakes an idle session of OpenCode** that a window shows, when mail comes for it. Each time is a turn on your account.
   `bark-opencode setup --write --no-wake` turns that off, also before you add bark.
+- **In OpenCode bark says before each prompt what waits,** as in Claude Code: what is unread, and what the agent has listed and not
+  acknowledged. So a session hears of its mail also when waking is turned off, and of a message that wakes nobody. No turn starts for it
 - **`bark setup` puts bark into Hermes,** as a plugin of two files. Each session has a mailbox of its own now, and gets it back when you go
   on with it. Before, all sessions shared one. Setup has Hermes take out the server that these pages told you to add. **If you added it,
   have Hermes read its bark inbox before you run setup:** nobody sees any more what still waits in the shared mailbox
@@ -31,6 +33,9 @@ wait.
   send a prompt there
 - **A window that goes on with a conversation of another one gets its mailbox also when that one has only just been closed.** On a
   busy computer it could stay in its own, and was not told of the mail for that conversation
+- **A mailbox no longer stays taken after the program of its session was killed.** That could happen when bark was slow just then. The
+  next session with that conversation got another mailbox, such as `web-2`, until the computer was started again. Seen in Hermes and
+  OpenCode. **Run `bark restart` after this update:** mailboxes that are still taken so are free then
 - **`bark setup` looks once more before it puts the new settings of Claude Code or the new hooks of Antigravity in place.** What you or
   the agent program saved while it wrote is kept. Before, it was lost. Only what is saved in the very last moment, while bark reads
   the file that once more, can still be lost

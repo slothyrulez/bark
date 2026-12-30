@@ -123,6 +123,23 @@ impl Drop for Session {
     }
 }
 
+/// A model sees these names, and the plugin takes them from here. A call has the short ones.
+#[test]
+fn it_says_what_the_tools_are_called_in_hermes() {
+    let user = User::new();
+    let mut command = Command::new(place::extension("hermes"));
+    command.args(["--bark", BARK, "tools"]);
+    let ran = run(command.envs(user.place.environment()));
+    assert!(ran.status.success(), "{ran:?}");
+    let said: Value = serde_json::from_slice(&ran.stdout).unwrap();
+    let tools = said["tools"].as_array().unwrap();
+    assert!(!tools.is_empty());
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert_eq!(tool["full_name"], format!("mcp__bark__{name}"));
+    }
+}
+
 /// Although all of them run below one gateway. And the line names the tool as Hermes does, and nobody who wrote.
 #[test]
 fn each_session_has_a_mailbox_of_its_own_and_is_woken_with_a_line_for_hermes() {
