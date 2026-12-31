@@ -64,6 +64,7 @@ fn changing_any_field_breaks_the_signature() {
         sent_at_ms: _,
         content_type: _,
         text: _,
+        files: _, // They have tests of their own.
         signature: _,
         forward: _,
     } = signed();

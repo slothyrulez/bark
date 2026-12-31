@@ -4,6 +4,7 @@
 
 mod address;
 mod content_type;
+mod file;
 mod frame;
 mod keys;
 mod message;
@@ -15,6 +16,7 @@ mod text;
 
 pub use address::{Address, AddressError, SessionAddress, Wildcard};
 pub use content_type::{ContentType, ContentTypeError};
+pub use file::{FileHash, FileHashError, SentFile, is_hard_to_read};
 pub use frame::{
     ALPN, EXPIRY_MAX, End, FRAME_MAX, Frame, FrameError, FrameReader, Presence, Refusal,
     SESSIONS_MAX,
@@ -32,7 +34,7 @@ pub use state::{
     Acked, Break, Change, Checked, Load, Notice, Notices, Page, PairingNews, Queue, Reason,
     Renamed, Sent, Share, Step, Track, Waiting, Why,
 };
-pub use text::{TEXT_MAX, Text};
+pub use text::{TEXT_MAX, Text, is_invisible};
 
 /// Puts a type in a frame as the text that `Display` writes and `FromStr` checks.
 macro_rules! travels_as_text {
@@ -54,6 +56,7 @@ macro_rules! travels_as_text {
 
 travels_as_text!(AgentName);
 travels_as_text!(ContentType);
+travels_as_text!(FileHash);
 travels_as_text!(MachineKey);
 travels_as_text!(MachineName);
 travels_as_text!(MessageId);

@@ -19,6 +19,7 @@ disallowed_methods = "allow"
 # Pre-1.0 crates are pinned exactly and upgraded deliberately.
 [workspace.dependencies]
 bark-client = { path = "crates/bark-client" }
+bark-files = { path = "crates/bark-files" }
 bark-link = { path = "crates/bark-link" }
 bark-node = { path = "crates/bark-node" }
 bark-proto = { path = "crates/bark-proto" }

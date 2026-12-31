@@ -76,7 +76,7 @@ fmt: ## Format the workspace
 fmt-check: ## Verify formatting
 	cargo fmt --all -- --check
 
-mutants: ## Mutation tests on the changed code of proto, store and link (or ARGS="--file crates/…")
+mutants: ## Mutation tests on the changed code of proto, files, store and link (or ARGS="--file crates/…")
 	scripts/mutants.sh $(ARGS)
 
 fuzz: ## Fuzz what reads another machine's bytes, FUZZ_SECONDS=60 per target (or ARGS="frame")

@@ -4,6 +4,7 @@
 
 mod closing;
 mod compare;
+mod files;
 mod here;
 mod history;
 mod key;
@@ -16,6 +17,7 @@ mod tracks;
 mod values;
 
 pub use closing::Anew;
+pub use files::Kept;
 pub use here::{Done, Here};
 pub use history::Entry;
 pub use key::StoreKey;

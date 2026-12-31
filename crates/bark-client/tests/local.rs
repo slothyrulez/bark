@@ -6,11 +6,11 @@ use std::fmt::Debug;
 use std::net::SocketAddr;
 
 use bark_client::{
-    Acked, Break, Broadcast, Change, Checked, Elsewhere, End, History, LinkState, Load, Machine,
-    MachineKey, MachineName, Message, MessageId, Missed, Notice, Notices, Outcome, Page,
-    PairingCode, PairingNews, Presence, Process, Queue, Reason, Refusal, Renamed, Reply, Request,
-    Sent, SessionAddress, SessionName, Share, Starters, Status, Step, Text, Track, Unread, Unwoken,
-    Waiting, Why,
+    Acked, Break, Broadcast, Change, Checked, Elsewhere, End, FromFolder, History, LeftOut,
+    LinkState, Load, Machine, MachineKey, MachineName, Message, MessageId, Missed, Notice, Notices,
+    Outcome, Page, PairingCode, PairingNews, Presence, Process, Queue, Reason, Refusal, Renamed,
+    Reply, Request, Sent, SessionAddress, SessionName, Share, Starters, Status, Step, Text, Track,
+    Unread, Unwoken, Waiting, Why,
 };
 use bark_proto::{Draft, SigningKey};
 use serde::Serialize;
@@ -121,6 +121,18 @@ fn requests() -> Vec<Request> {
             forward: Some(id(3)),
             no_hurry: true,
         },
+        Request::SendFiles {
+            to: vec![("api".parse().unwrap(), id(1))],
+            text: text(),
+            content_type: None,
+            in_reply_to: Some(id(2)),
+            no_hurry: true,
+            files: FromFolder {
+                folder: "/home/me".into(),
+                is: Some((1, 2)),
+                paths: vec!["src/a.rs".into(), "docs".into()],
+            },
+        },
         Request::ToAll {
             id: id(1),
             text: text(),
@@ -202,6 +214,7 @@ fn requests() -> Vec<Request> {
         match request {
             Request::Enter { .. }
             | Request::Send { .. }
+            | Request::SendFiles { .. }
             | Request::ToAll { .. }
             | Request::Broadcast { .. }
             | Request::Who
@@ -436,11 +449,22 @@ fn replies() -> Vec<Reply> {
             outcomes,
             answered: Some(Acked::Now),
             too_deep: true,
+            left_out: None,
         },
         Reply::Sent {
             outcomes: Vec::new(),
             answered: None,
             too_deep: false,
+            left_out: None,
+        },
+        Reply::Sent {
+            outcomes: vec![outcome(Sent::Delivered, None)],
+            answered: None,
+            too_deep: false,
+            left_out: Some(LeftOut {
+                names: vec!["src/.env".into()],
+                more: 2,
+            }),
         },
         Reply::ToAll {
             copies: vec![("api@nook".parse().unwrap(), outcome(Sent::Queued, None))],

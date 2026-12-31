@@ -26,7 +26,7 @@ mkdir -p "$bin"
 cat > "$bin/cargo" << 'EOS'
 #!/bin/bash
 if [[ "$*" == *--list* ]]; then
-  for crate in ${MUTANTS-bark-proto bark-store bark-link}; do
+  for crate in ${MUTANTS-bark-proto bark-files bark-store bark-link}; do
     if [[ " $* " == *" --package=$crate "* ]]; then echo "a mutant of $crate"; fi
   done
   exit
@@ -103,7 +103,8 @@ runs() { # crate, crates whose tests run
   check "...$crate: then the same tests for each mutant" has \
     "cargo: mutants --dir $scratch/copy --in-place --baseline skip --package=$crate ${*/#/--test-package=} --test-tool nextest " "$out"
 }
-runs bark-proto bark-proto bark-client bark-store bark-link bark-node
+runs bark-proto bark-proto bark-client bark-files bark-store bark-link bark-node
+runs bark-files bark-files
 runs bark-store bark-store bark-node
 runs bark-link bark-link bark-node
 check "...no test of bark itself or of an extension" lacks "package=bark[ -]*\(agy\|claude\|codex\|pi\)\? " "$out"
@@ -172,13 +173,14 @@ if command -v cargo-mutants > /dev/null && command -v cargo-nextest > /dev/null;
   cp "$root/.config/nextest.toml" "$small/.config/"
   printf '[workspace]\nresolver = "3"\nmembers = ["crates/*"]\n' > "$small/Cargo.toml"
   printf '/target/\n/.scratch/\n' > "$small/.gitignore"
-  for crate in bark bark-proto bark-client bark-store bark-link bark-node; do
+  for crate in bark bark-proto bark-client bark-files bark-store bark-link bark-node; do
     mkdir -p "$small/crates/$crate/src" "$small/crates/$crate/tests"
     printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition = "2024"\n' "$crate" > "$small/crates/$crate/Cargo.toml"
     echo '#[test] fn passes() {}' > "$small/crates/$crate/tests/all.rs"
     touch "$small/crates/$crate/src/lib.rs"
   done
-  # The settings of nextest name it.
+  # The settings of nextest name these.
+  cp "$small/crates/bark/tests/all.rs" "$small/crates/bark/tests/opencode.rs"
   mv "$small/crates/bark/tests/all.rs" "$small/crates/bark/tests/wake.rs"
   cat > "$small/crates/bark-store/src/lib.rs" << 'EOS'
 pub fn noticed() -> bool {

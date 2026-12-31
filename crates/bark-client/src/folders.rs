@@ -137,6 +137,16 @@ impl Folders {
         self.data.join("bark.db")
     }
 
+    /// For the files of messages that have arrived. Sessions may read what is in it, so nothing else is.
+    pub fn files(&self) -> PathBuf {
+        Self::received_in(&self.data)
+    }
+
+    /// For those that are not whole yet.
+    pub fn half_files(&self) -> PathBuf {
+        self.data.join("half")
+    }
+
     /// The files that other agents sent, and nothing else: agent programs are told that their sessions may read all of it.
     pub fn received_in(data: &Path) -> PathBuf {
         data.join("files")

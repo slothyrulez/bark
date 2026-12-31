@@ -15,8 +15,8 @@ use bark_proto::{
     Verified,
 };
 use bark_store::{
-    Anew, Break, Checked, Comer, Held, Here, Load, Notices, Paired, Pairing, PairingNews, Part,
-    Partner, Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Told, Unended,
+    Anew, Break, Checked, Comer, Held, Here, Kept, Load, Notices, Paired, Pairing, PairingNews,
+    Part, Partner, Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Told, Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -28,6 +28,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until};
 use crate::address::has_address;
 use crate::asking::{Asked, Asking, Other, ToAll, What};
 use crate::closing::Closing;
+use crate::files::{self, Copies, Done, Files, ToSend};
 use crate::line::AT_ONCE;
 use crate::log::{self, log};
 use crate::machines::{self, Machines};
@@ -97,6 +98,9 @@ const SILENT: Duration = Duration::from_secs(60);
 
 const ITSELF: &str = "that machine has the signing key of this one, so they cannot be told apart";
 
+const FILES_STAY_HERE: &str =
+    "files go only to sessions on this machine so far: send it without `files`";
+
 const HAS_ENDED: &str = "the program that asks has ended";
 const NOT_ITS_SESSION: &str = "the session that it names did not start it";
 const NO_SESSION_OF_ITS_OWN: &str = "no session of this process has a mailbox";
@@ -137,6 +141,7 @@ pub struct Node {
     /// `None` without an address to listen on.
     machines: Option<Machines>,
     asking: Asking,
+    files: Files,
     /// When each machine may again leave a line in the log about a message it handed on.
     quiet: HashMap<MachineKey, Instant>,
     listener: UnixListener,
@@ -378,12 +383,28 @@ enum Event {
 }
 
 /// What a session sends, besides to whom.
-struct Sending {
-    text: Text,
-    content_type: Option<ContentType>,
-    in_reply_to: Option<MessageId>,
-    forward: Option<MessageId>,
-    no_hurry: bool,
+#[derive(Clone)]
+pub struct Sending {
+    pub text: Text,
+    pub content_type: Option<ContentType>,
+    pub in_reply_to: Option<MessageId>,
+    pub forward: Option<MessageId>,
+    pub no_hurry: bool,
+}
+
+/// What is known of it before anything is done.
+struct Looked {
+    /// Those that were sent before: the client did not hear the answer.
+    sent: HashSet<MessageId>,
+    held: Option<Message>,
+    /// Where each name leads.
+    found: Vec<Option<(Target, MachineKey)>>,
+}
+
+impl Looked {
+    fn is_known(&self) -> bool {
+        !self.sent.is_empty()
+    }
 }
 
 impl Node {
@@ -404,6 +425,8 @@ impl Node {
         };
         let mut store = Store::open(&path, &store_key).await.map_err(failed)?;
         store.invite_ended().await.map_err(failed)?;
+        let files = Files::open(folders, &config, key.machine_key(), &store);
+        let files = files.await.map_err(failed)?;
         for (mailbox, its) in store.processes().await.map_err(failed)? {
             if let Some(its) = Holder::restored(&its).and_then(without_who_adopts) {
                 store
@@ -433,6 +456,7 @@ impl Node {
             config_file,
             machines,
             asking: Asking::default(),
+            files,
             quiet: HashMap::new(),
             listener,
             socket,
@@ -550,6 +574,10 @@ impl Node {
                 () = &mut stop => break,
                 Some(event) = next.recv() => self.handle(event).await,
                 event = machines::next(&mut self.machines) => self.pairing(event).await,
+                done = self.files.next() => {
+                    self.is_done(done).await;
+                    self.files.go_on();
+                }
                 _ = sweep.tick() => self.tidy().await,
                 _ = check.tick() => self.check_or_log().await,
                 _ = look.tick() => self.after_sleep(),
@@ -587,6 +615,7 @@ impl Node {
         if let Some(machines) = self.machines.take() {
             machines.end().await;
         }
+        self.files.end().await;
         if let Err(error) = self.store.close().await {
             log(&format!("cannot close the database: {error}"));
         }
@@ -671,6 +700,31 @@ impl Node {
                             reply,
                         };
                         return self.send_to_all(all).await;
+                    }
+                    Request::SendFiles {
+                        to,
+                        text,
+                        content_type,
+                        in_reply_to,
+                        no_hurry,
+                        files,
+                    } => {
+                        let what = Sending {
+                            text,
+                            content_type,
+                            in_reply_to,
+                            forward: None,
+                            no_hurry,
+                        };
+                        let number = peer.number;
+                        let send = ToSend {
+                            number,
+                            to,
+                            what,
+                            from: files,
+                            reply,
+                        };
+                        return self.send_files(send).await;
                     }
                     request => request,
                 };
@@ -1708,6 +1762,7 @@ impl Node {
             | Request::Join { .. }
             | Request::Elsewhere
             | Request::ToAll { .. }
+            | Request::SendFiles { .. }
             | Request::Unpair(_)
             | Request::Log { .. } => Ok(Reply::Failed("it has a mailbox already".into())),
             Request::Who => {
@@ -1826,7 +1881,7 @@ impl Node {
                     forward,
                     no_hurry,
                 };
-                self.send(&name, to, what).await
+                self.send(&name, to, what, None).await
             }
             Request::Broadcast {
                 id,
@@ -1846,48 +1901,43 @@ impl Node {
         }
     }
 
-    async fn send(
+    /// Looks up each of the names. The answer is why it cannot be sent, if it cannot.
+    async fn look(
         &mut self,
         name: &SessionName,
-        to: Vec<(SessionAddress, MessageId)>,
-        what: Sending,
-    ) -> Result<Reply, StoreError> {
-        let Sending {
-            text,
-            content_type,
-            in_reply_to,
-            forward,
-            no_hurry,
-        } = what;
+        to: &[(SessionAddress, MessageId)],
+        what: &Sending,
+    ) -> Result<Result<Looked, String>, StoreError> {
         // First, because each of them is looked up.
         if to.len() > RECIPIENTS {
             let reason = format!("a message goes to at most {RECIPIENTS} sessions at once");
-            return Ok(Reply::Rejected(reason));
+            return Ok(Err(reason));
         }
         let ids: HashSet<_> = to.iter().map(|(_, id)| id).collect();
         if ids.len() < to.len() {
-            return Ok(Reply::Rejected("two of its names have the same id".into()));
+            return Ok(Err("two of its names have the same id".into()));
         }
         // Asked again: the client did not hear the answer.
         let mut sent = HashSet::new();
-        for (_, id) in &to {
+        for (_, id) in to {
             if self.store.fate(name, *id).await?.is_some() {
                 sent.insert(*id);
             }
         }
-        let known = !sent.is_empty();
-        let held = match forward {
-            Some(id) if !known => match self.held(name, id, in_reply_to).await? {
+        let is_known = !sent.is_empty();
+        let in_reply_to = what.in_reply_to;
+        let held = match what.forward {
+            Some(id) if !is_known => match self.held(name, id, in_reply_to).await? {
                 Ok(held) => Some(held),
-                Err(why) => return Ok(Reply::Rejected(why)),
+                Err(why) => return Ok(Err(why)),
             },
             _ => None,
         };
-        let bytes = text.as_str().len() + held.as_ref().map_or(0, Message::bytes);
+        let bytes = what.text.as_str().len() + held.as_ref().map_or(0, Message::bytes);
         let own = self.key.machine_key();
         let paired = self.store.machines().await?;
         let mut found = Vec::new();
-        for (to, _) in &to {
+        for (to, _) in to {
             found.push(match &to.machine {
                 None => {
                     let mailbox = self.store.goes_to(&to.session, &own, in_reply_to).await?;
@@ -1902,12 +1952,38 @@ impl Node {
                 }),
             });
         }
-        if !known {
-            let wrong = self.wrong(name, &to, &found, &paired, bytes, in_reply_to);
+        if !is_known {
+            let wrong = self.wrong(name, to, &found, &paired, bytes, in_reply_to);
             if let Some(wrong) = wrong.await? {
-                return Ok(Reply::Rejected(wrong));
+                return Ok(Err(wrong));
             }
         }
+        Ok(Ok(Looked { sent, held, found }))
+    }
+
+    /// `files` are the copies that go with it.
+    async fn send(
+        &mut self,
+        name: &SessionName,
+        to: Vec<(SessionAddress, MessageId)>,
+        what: Sending,
+        mut files: Option<Copies>,
+    ) -> Result<Reply, StoreError> {
+        let looked = match self.look(name, &to, &what).await? {
+            Ok(looked) => looked,
+            Err(why) => return Ok(Reply::Rejected(why)),
+        };
+        let known = looked.is_known();
+        let Looked { sent, held, found } = looked;
+        let left_out = files.as_mut().and_then(|it| it.left_out.take());
+        let own = self.key.machine_key();
+        let Sending {
+            text,
+            content_type,
+            in_reply_to,
+            no_hurry,
+            ..
+        } = what;
         let mut depth = None;
         if let Some(id) = in_reply_to {
             for author in self.store.authors(name, id).await? {
@@ -1957,12 +2033,19 @@ impl Node {
                     content_type: content_type.clone(),
                     text: text.clone(),
                 };
-                match &held {
-                    Some(held) => self.key.forward(draft, held.clone()),
-                    None => self.key.sign(draft),
+                match (&held, &files) {
+                    (Some(held), _) => self.key.forward(draft, held.clone()),
+                    (None, Some(its)) => self.key.sign_with_files(draft, its.files.clone()),
+                    (None, None) => self.key.sign(draft),
                 }
             };
             let messages: Vec<_> = copies.into_iter().map(sign).collect();
+            if let Some(files) = &mut files {
+                let ids = messages.iter().map(|it| it.message().id);
+                if let Err(why) = files.place(ids) {
+                    return Ok(Reply::Rejected(why));
+                }
+            }
             let expires_in = self.config.message_ttl;
             let sent = match self.store.send(&here, None, &messages, expires_in).await {
                 Err(used @ StoreError::IdUsed) => return Ok(Reply::Rejected(used.to_string())),
@@ -1985,7 +2068,125 @@ impl Node {
             outcomes,
             answered,
             too_deep: depth > DEPTH_MAX,
+            left_out,
         })
+    }
+
+    /// To sessions of this machine, with files. They are copied first, and everybody else is answered meanwhile.
+    async fn send_files(&mut self, send: ToSend) {
+        let answer = match self.may_send_files(&send).await {
+            Ok(None) => {
+                let until = SystemTime::now() + self.config.message_ttl;
+                return self.files.copy(send, until);
+            }
+            Ok(Some(answer)) => answer,
+            Err(error) => {
+                log(&error.to_string());
+                Reply::Failed(error.to_string())
+            }
+        };
+        let _ = send.reply.send(answer);
+    }
+
+    /// Before any file is read. The answer is for one that is not sent now.
+    async fn may_send_files(&mut self, send: &ToSend) -> Result<Option<Reply>, StoreError> {
+        let rejected = |why: &str| Ok(Some(Reply::Rejected(why.into())));
+        let Some(session) = self.sessions.get(&send.number) else {
+            return Ok(Some(Reply::Failed("enter a mailbox first".into())));
+        };
+        let name = session.mailbox.clone();
+        if send.to.iter().any(|(to, _)| to.machine.is_some()) {
+            return rejected(FILES_STAY_HERE);
+        }
+        match self.look(&name, &send.to, &send.what).await? {
+            Ok(looked) if looked.is_known() => {
+                let sent = self.send(&name, send.to.clone(), send.what.clone(), None);
+                return Ok(Some(sent.await?));
+            }
+            Ok(_) => {}
+            Err(why) => return rejected(&why),
+        }
+        let own = self.key.machine_key();
+        for id in send.ids() {
+            // Its files would be put where those of the other one are.
+            if self.store.kept(&own, &own, id).await? != Kept::No {
+                return rejected(&StoreError::IdUsed.to_string());
+            }
+        }
+        Ok(None)
+    }
+
+    async fn is_done(&mut self, done: Done) {
+        let done = match done {
+            Done::Copied(send, copies) => {
+                self.copied(*send, copies).await;
+                Ok(())
+            }
+            Done::Seen { arrived, left } => self.clear(arrived, left).await,
+            Done::Settled => Ok(()),
+        };
+        if let Err(error) = done {
+            log(&error.to_string());
+        }
+    }
+
+    /// Everything is looked at again: that took a while.
+    async fn copied(&mut self, send: ToSend, copies: Result<Copies, String>) {
+        let ids = send.ids();
+        let ToSend {
+            number,
+            to,
+            what,
+            reply,
+            ..
+        } = send;
+        let name = self.sessions.get(&number).map(|it| it.mailbox.clone());
+        let answer = match (name.filter(|_| !reply.is_closed()), copies) {
+            // Nobody waits for it any more.
+            (None, _) => None,
+            (Some(_), Err(why)) => Some(Reply::Rejected(why)),
+            (Some(name), Ok(copies)) => {
+                let sent = self.send(&name, to, what, Some(copies)).await;
+                Some(sent.unwrap_or_else(|error| {
+                    log(&error.to_string());
+                    Reply::Failed(error.to_string())
+                }))
+            }
+        };
+        // Whatever was said, it counts what the store has.
+        self.settle(ids).await;
+        if let Some(answer) = answer {
+            let _ = reply.send(answer);
+        }
+    }
+
+    /// For messages of this machine whose files are here. When the store cannot say it, they stay for the next time.
+    async fn settle(&mut self, ids: Vec<MessageId>) {
+        let own = self.key.machine_key();
+        let mut all = Vec::new();
+        for id in ids {
+            match self.store.kept(&own, &own, id).await {
+                Ok(kept) => all.push((id, kept)),
+                Err(error) => log(&error.to_string()),
+            }
+        }
+        self.files.settle(all);
+    }
+
+    /// Deletes the files that nobody needs any more.
+    async fn clear(
+        &mut self,
+        mut arrived: Vec<MessageId>,
+        left: Vec<MessageId>,
+    ) -> Result<(), StoreError> {
+        self.settle(left).await;
+        if !arrived.is_empty() {
+            let own = self.key.machine_key();
+            let needed = self.store.needs_files(&own, self.config.files_kept).await?;
+            arrived.retain(|id| !needed.contains(id));
+            self.files.delete(arrived);
+        }
+        Ok(())
     }
 
     /// To all sessions, once the paired machines have said who is there.
@@ -2244,6 +2445,12 @@ impl Node {
                 )));
             }
         };
+        if files::has_any(&message) {
+            return Ok(Err(format!(
+                "the message {id} has files, and such a message cannot be forwarded. Send a message of your own, with \
+                 a copy of them from your folder"
+            )));
+        }
         let (hops, most) = (message.hops() + 1, self.config.forward_hops_max);
         if hops > most {
             return Ok(Err(format!(
@@ -2367,6 +2574,7 @@ impl Node {
         if let Err(error) = self.store.sweep().await {
             log(&error.to_string());
         }
+        self.files.look();
         self.deliver_or_log().await;
     }
 
@@ -2971,8 +3179,9 @@ async fn serve(stream: UnixStream, number: u64, node: mpsc::Sender<Event>) {
                         | Request::NothingWakes(_)
                         | Request::GaveUp { .. }
                 ) || request.pairs();
-                // A broadcast is not sent for whoever has left.
-                let may_leave = waits || matches!(request, Request::ToAll { .. });
+                // A broadcast is not sent for whoever has left, and neither are files.
+                let may_leave =
+                    waits || matches!(request, Request::ToAll { .. } | Request::SendFiles { .. });
                 is_unheard = waits;
                 says_heard = matches!(
                     request,

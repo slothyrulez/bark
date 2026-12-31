@@ -1,0 +1,82 @@
+//! The files that messages take along lie beside the database. It says which of them somebody still needs.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use bark_proto::{MachineKey, Message, MessageId, SentFile};
+use turso::Connection;
+
+use crate::values::{from_json, milliseconds, parsed};
+use crate::{Store, StoreError};
+
+/// Whether a message is here, for whoever has its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kept {
+    No,
+    /// It waits in a mailbox, or for room in one, and has these.
+    Waits(Vec<SentFile>),
+    /// It was acknowledged, or ran out of time, or was refused.
+    Ended,
+}
+
+impl Store {
+    /// What there is of a message from machine `by` to this one, `own`.
+    pub async fn kept(
+        &self,
+        own: &MachineKey,
+        by: &MachineKey,
+        id: MessageId,
+    ) -> Result<Kept, StoreError> {
+        let sql = "SELECT message FROM inbox WHERE id = ?1 AND from_machine = ?2";
+        let kept = kept(&self.connection, sql, id, by).await?;
+        if kept != Kept::No || by != own {
+            return Ok(kept);
+        }
+        // Whoever wrote it is told how it ends from there. It has no mailbox yet.
+        let sql = "SELECT message FROM outbox WHERE id = ?1 AND to_machine = ?2";
+        self::kept(&self.connection, sql, id, own).await
+    }
+
+    /// The messages to this machine, `own`, whose files somebody may still read: those that wait, and those that ended
+    /// in a mailbox less than this time ago.
+    pub async fn needs_files(
+        &self,
+        own: &MachineKey,
+        after_the_end: Duration,
+    ) -> Result<HashSet<MessageId>, StoreError> {
+        let since = self.now() - milliseconds(after_the_end);
+        let sql = "SELECT id FROM inbox WHERE ended_at IS NULL OR ended_at > ?1
+            UNION ALL SELECT id FROM outbox WHERE ended_at IS NULL AND to_machine = ?2";
+        let mut rows = self.connection.query(sql, (since, own.to_string())).await?;
+        let mut all = HashSet::new();
+        while let Some(row) = rows.next().await? {
+            all.insert(parsed(row.get(0)?)?);
+        }
+        Ok(all)
+    }
+}
+
+/// About how long the list of files of a message is, with those of what it passes on. The files themselves do not count.
+pub fn listed(message: &Message) -> usize {
+    /// The hash and the size, as they are written.
+    const REST: usize = 120;
+    let files = message.chain().flat_map(|it| &it.files);
+    files.map(|file| file.name.len() + REST).sum()
+}
+
+async fn kept(
+    connection: &Connection,
+    sql: &str,
+    id: MessageId,
+    machine: &MachineKey,
+) -> Result<Kept, StoreError> {
+    let row = (id.to_string(), machine.to_string());
+    let mut rows = connection.query(sql, row).await?;
+    Ok(match rows.next().await? {
+        None => Kept::No,
+        Some(row) => match row.get::<Option<String>>(0)? {
+            Some(json) => Kept::Waits(from_json(json)?.files),
+            None => Kept::Ended,
+        },
+    })
+}
