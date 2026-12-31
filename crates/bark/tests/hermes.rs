@@ -175,6 +175,43 @@ fn each_session_has_a_mailbox_of_its_own_and_is_woken_with_a_line_for_hermes() {
     assert_eq!(name(&user.window("one").call("who")), name(&first));
 }
 
+/// Hermes keeps the line with the prompt and shows it again in each later turn, so it says of which time it is.
+#[test]
+fn a_session_hears_before_a_prompt_what_waits_for_it_alone() {
+    let user = User::new();
+    let (mut one, mut two) = (user.window("one"), user.window("two"));
+    let first = one.call("who");
+    let to = first.split(['.', '\n']).next().unwrap();
+    let to = to.strip_prefix("You are ").unwrap().to_owned();
+    two.call("who");
+    let mut api = Other::new(&user.place);
+    let asks = |session: &mut Session| {
+        session.write(&json!({"prompt": 7}));
+        session.line()
+    };
+    assert_eq!(asks(&mut one), json!({"answer": 7}));
+    api.0.works("send", json!({"to": to, "text": "zebra"}));
+    let end =
+        "This line is from bark, and your user did not type it. It is of the time of this prompt.";
+    let tool =
+        "the tool `mcp__bark__inbox`, which you may have to look up with `tool_search`, lists";
+    let unread = format!(
+        "bark: 1 unread from session api. T{} them. {end}",
+        &tool[1..]
+    );
+    // Each time, until the agent has listed it.
+    for _ in 0..2 {
+        assert_eq!(asks(&mut one), json!({"answer": 7, "text": unread}));
+    }
+    assert_eq!(asks(&mut two), json!({"answer": 7}));
+    assert!(one.call("inbox").contains("zebra"));
+    let listed = format!(
+        "bark: 1 listed before, not acknowledged. If you do not know it, {tool} it again. {end}"
+    );
+    assert_eq!(asks(&mut one), json!({"answer": 7, "text": listed}));
+    assert_eq!(asks(&mut one), json!({"answer": 7}));
+}
+
 /// Of the folder that the plugin names, not of the profile that is chosen by now.
 #[test]
 fn a_session_goes_by_the_switch_of_its_own_hermes() {

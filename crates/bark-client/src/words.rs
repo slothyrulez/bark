@@ -33,11 +33,16 @@ pub const WENT_ON: &str =
 /// For the agent, before a prompt: what waits, in these parts. `listed` is how many were listed before. If it is not 0, one of
 /// the parts says so.
 pub fn before_prompt(parts: &[String], listed: usize) -> Option<String> {
+    before_prompt_with(parts, listed, "`inbox`")
+}
+
+/// The same with what is said for the name of the tool.
+pub(crate) fn before_prompt_with(parts: &[String], listed: usize, inbox: &str) -> Option<String> {
     match parts.len() {
         0 => None,
-        1 if listed > 0 => Some(only_listed_before(listed)),
+        1 if listed > 0 => Some(only_listed_before(listed, inbox)),
         _ => Some(format!(
-            "bark: {}. The tool `inbox` lists them.",
+            "bark: {}. The tool {inbox} lists them.",
             parts.join(", ")
         )),
     }
@@ -45,10 +50,10 @@ pub fn before_prompt(parts: &[String], listed: usize) -> Option<String> {
 
 /// The agent may not know that mail: its call was cancelled, or another session has listed it. So this does not say that
 /// nothing is new. An agent that does know it has no reason to call `inbox`, and is not sent there.
-fn only_listed_before(number: usize) -> String {
+fn only_listed_before(number: usize, inbox: &str) -> String {
     let them = if number == 1 { "it" } else { "them" };
     format!(
-        "bark: {number} listed before, not acknowledged. If you do not know {them}, the tool `inbox` lists {them} again."
+        "bark: {number} listed before, not acknowledged. If you do not know {them}, the tool {inbox} lists {them} again."
     )
 }
 

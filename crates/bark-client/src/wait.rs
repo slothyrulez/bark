@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use tokio::time::sleep;
 
+use crate::words::before_prompt_with;
 use crate::{
     CALL_INBOX, Client, ClientError, Folders, NOT_TYPED, Reply, Request, Unread, WENT_ON,
-    before_prompt, named_now, started_by, went_to,
+    named_now, started_by, went_to,
 };
 
 /// How many senders it names.
@@ -147,6 +148,11 @@ impl Unread {
     /// What the agent hears before a prompt, in one line, for an agent program that gives it to the model as if the user had typed
     /// it. News of pairings are not in it: the node would have to hear that they were said.
     pub fn as_typed(&self) -> Option<String> {
+        self.as_typed_with("`inbox`")
+    }
+
+    /// The same, where the tool has another name for the model.
+    pub fn as_typed_with(&self, inbox: &str) -> Option<String> {
         let mut parts = Vec::new();
         if !self.from.is_empty() {
             parts.push(format!("{} unread from {}", self.total(), self.names()));
@@ -163,7 +169,7 @@ impl Unread {
         let went_on = self.went_on.then(|| WENT_ON.to_owned());
         let went_to = self.went_to.as_ref().map(went_to);
         let titled = self.titled.as_ref().map(named_now);
-        let mail = before_prompt(&parts, self.listed);
+        let mail = before_prompt_with(&parts, self.listed, inbox);
         let said = [went_on, went_to, titled, mail];
         let said: Vec<_> = said.into_iter().flatten().collect();
         (!said.is_empty()).then(|| format!("{} {NOT_TYPED}", said.join(" ")))

@@ -447,7 +447,8 @@ What each agent program says before a prompt:
 | Antigravity | yes, without the senders | the same |
 | pi | yes, with the senders | the same |
 | OpenCode | yes, with the senders | the same |
-| Codex, Hermes | no | no: it waits until the agent calls `inbox` |
+| Hermes | yes, with the senders | the same |
+| Codex | no | no: it waits until the agent calls `inbox` |
 
 ### `bark-agy setup`
 
@@ -1086,6 +1087,24 @@ off.
 
 When there is mail it prints one line, and the mail counts as told once it reads `taken`, as with [`bark-pi wait`](#bark-pi-wait).
 `bark-hermes --version` says which one this is.
+
+### `bark-hermes unread`
+
+Says before a prompt what waits for a session of Hermes, in one line of JSON, or nothing. `bark-hermes session` starts it; you do not need it.
+It starts no node, and gives up after 4 seconds.
+
+- `--session PID` is the process of `bark-hermes session`, which must have started it
+
+```
+{"text":"bark: 2 unread from sessions api, tests@laptop. The tool `mcp__bark__inbox`, which you may have to look up with `tool_search`, lists them. This line is from bark, and your user did not type it. It is of the time of this prompt."}
+```
+
+`text` is for the session. What bark says only once, such as a new name of the session, is in it, and in `once` alone too. Hermes keeps the
+line with the prompt and shows it to the model again in later turns, so it says of which time it is.
+
+What was listed before it mentions as rarely as [the hook for Claude Code](#bark-hook). It names no news of pairings: those are in `inbox`.
+A prompt waits for this one second at the most. Of what comes later only `once` is said, before the next prompt.
+`--bark PATH` changes nothing here, and `bark-hermes --version` says which one this is.
 
 ### `bark-hermes wake`
 

@@ -57,7 +57,7 @@ The 30 days begin when the session was there last. A message or an answer that o
 and ends with it if nobody comes back in time.
 
 **The agent hears its new name once**, when its mailbox has another one than it knew: at the next prompt in Claude Code,
-Antigravity, pi and OpenCode, and in the answer to its next call in Codex. In all others, only `who` shows it. So it is
+Antigravity, pi, OpenCode and Hermes, and in the answer to its next call in Codex. In all others, only `who` shows it. So it is
 everywhere for a session that you go on with after another one has taken over its mailbox: it gets a new one, and is not told.
 
 - After `/clear`, or a new conversation in the same window, it is still the same session. Whoever goes on with any of its

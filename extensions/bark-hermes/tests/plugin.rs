@@ -70,6 +70,7 @@ classes! {
     each_conversation_has_a_process: "Conversations",
     calls_are_answered: "Calls",
     an_idle_conversation_is_woken: "Waking",
+    a_prompt_hears_what_waits: "Prompts",
     a_fault_costs_no_conversation: "Faults",
     the_processes_end: "Ends",
 }

@@ -16,7 +16,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).parent.parent / "src" / "plugin" / "__init__.py"
 # Short is only what a test waits for. What ends something is long, as a slow computer needs its time: a test that is about such an end
 # makes it short itself, once all before it has happened.
-TIMES = {"VERSION": 1, "LOOK": 0.01, "KEPT": 60, "PAUSE": 0.3, "LIST": 2, "CALL": 20, "ENDS": 5}
+TIMES = {"VERSION": 1, "LOOK": 0.01, "KEPT": 60, "PAUSE": 0.3, "LIST": 2, "CALL": 20, "ENDS": 5, "PROMPT": 5}
 
 # It writes down how it was started and each line that it got. Files beside its log say what it does. A copy of it also stands
 # in for bark when the plugin is tried in the real Hermes.
@@ -55,6 +55,11 @@ def mail():
             os.remove(LOG + ".mail")
             say(mail=last, line=line)
 threading.Thread(target=mail, daemon=True).start()
+def prompt(number):
+    # What waits when it is asked. It may take a while to say so.
+    its = json.load(open(LOG + ".unread")) if has("unread") else {}
+    while has("slow"): time.sleep(0.005)
+    say(answer=number, **its)
 for line in open(0, encoding="utf-8"):
     got = json.loads(line)
     # As in Rust, where half a character makes the whole line unreadable. bark passes over such a line.
@@ -65,12 +70,14 @@ for line in open(0, encoding="utf-8"):
         waits = got["wait"] and not has("off")
         if not waits and has("crosses"): say(mail=7, line="crossed")
         if got["wait"] and has("off"): say(off=True)
+    if "prompt" in got: threading.Thread(target=prompt, args=(got["prompt"],), daemon=True).start()
     tool = got.get("tool")
     if tool == "who": say(answer=got["call"], text="you are " + os.environ["BARK_CONVERSATION"], news="unknown")
     if tool == "send" and "long" in got["input"]: say(answer=got["call"], text="x" * 3_000_000)
     if tool == "send" and "text" in got["input"]: say(answer=got["call"], text="sent " + got["input"]["text"])
     if tool == "ack": say(answer=got["call"], text="no such message", failed=True)
-    if tool == "rename": sys.exit(1)
+    if tool == "rename" and has("renames"): say(answer=got["call"], text="renamed")
+    elif tool == "rename": sys.exit(1)
     if tool == "inbox" and has("inbox"):
         if open(LOG + ".inbox").read() == "dies": sys.exit(1)
         continue
@@ -121,6 +128,8 @@ class Hermes:
         self.hooks, self.tools, self.sections, self.unloads = {}, {}, {}, []
         self.viewers, self.injected, self.accepts, self.turns = {}, [], True, 0
         self.refuses = None
+        # The messages of each session, as its model sees them in each later turn too.
+        self.history = {}
         # What happens before `inject_message` comes back.
         self.meanwhile = lambda: None
         (self.home / "bin").mkdir()
@@ -251,6 +260,8 @@ class Turn:
         self.context.run(_child.set, child)
         self.context.run(_turn.set, {"session": session, "surface": surface, "cwd": hermes.folder(cwd)})
         self.first, self.text = first, text
+        # What the plugin had to say before the prompt.
+        self.context_given = None
 
     def _run(self, call):
         found = []
@@ -260,8 +271,21 @@ class Turn:
         return found[0]
 
     def begin(self):
-        hook = self.hermes.hooks["pre_llm_call"]
-        self._run(lambda: hook(session_id=self.session, turn_id=self.id, is_first_turn=self.first, user_message=self.text))
+        hook, history = self.hermes.hooks["pre_llm_call"], self.hermes.history.setdefault(self.session, [])
+        said = self._run(
+            lambda: hook(
+                session_id=self.session,
+                turn_id=self.id,
+                is_first_turn=self.first,
+                user_message=self.text,
+                conversation_history=list(history),
+            )
+        )
+        # Anything else that it gives back would do something else, such as end the turn.
+        if said is not None:
+            assert list(said) == ["context"] and said["context"], said
+            self.context_given = said["context"]
+        history.append(f"{self.text}\n\n{self.context_given}" if said else self.text)
         return self
 
     def call(self, tool, **input):
