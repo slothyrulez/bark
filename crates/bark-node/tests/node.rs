@@ -1306,7 +1306,41 @@ async fn one_message_comes_in_full_by_its_id_and_counts_as_given_then() {
     assert_eq!(given(&mut web).await, [true]);
 }
 
-/// A message that is fetched before the list has shown it was not in any reminder yet.
+/// Its session has not acknowledged it, and no reminder has counted it.
+#[tokio::test]
+async fn a_message_that_was_first_shown_by_its_id_is_in_the_next_reminder() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut web, _) = node.session("/src/web").await;
+    send(&mut api, "web", "1", None).await;
+    inbox(&mut web).await;
+    for listed in [1, 0] {
+        assert_eq!(at_prompt(&node).await, listed_before(listed));
+    }
+    let second = MessageId::random();
+    let request = Request::Send {
+        to: vec![("web".parse().unwrap(), second)],
+        text: Text::from("2"),
+        content_type: None,
+        in_reply_to: None,
+        forward: None,
+        no_hurry: false,
+    };
+    api.ask(&request).await.unwrap();
+    in_full(&mut web, second).await;
+    for listed in [2, 0] {
+        assert_eq!(at_prompt(&node).await, listed_before(listed));
+    }
+    in_full(&mut web, second).await;
+    assert_eq!(
+        at_prompt(&node).await,
+        listed_before(0),
+        "it was shown before"
+    );
+}
+
+/// The one that was fetched is no news any more, and the other one still is.
 #[tokio::test]
 async fn a_message_that_was_not_listed_yet_comes_by_its_id_and_leaves_the_others_unread() {
     let root = tempfile::tempdir().unwrap();
