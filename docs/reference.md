@@ -1151,8 +1151,8 @@ fill the context each time:
 
 - **`begins`** is there in place of the text: its first 80 characters. What the message passed on, its files and `verified` are left
   out too
-- **`inbox {"id": "d217763f-…"}`** gives that message in full again, as often as you like. Also one that was not listed yet: then it
-  counts as listed, and no other does. Not together with `after` or `sent`
+- **With `id`**, as in `inbox {"id": "d217763f-…"}`, it gives that message in full again, as often as you like. Also one that was not
+  listed yet: then it counts as listed, and no other does. Not together with `after` or `sent`
 - **It stays in full** where a line would save less than 400 bytes, in a new conversation, and once more after bark or
   the session's server has started again
 - bark does not know when an agent program has summarized a conversation. The answer tells the agent how to get the text back
