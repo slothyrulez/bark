@@ -77,7 +77,12 @@ pub async fn unread() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 println!("bark: you are {name} now, after the name of your session.");
             }
         }
-        let reply = node.ask(&Request::Unread { session }).await?;
+        let reply = node
+            .ask(&Request::Unread {
+                session,
+                conversation: None,
+            })
+            .await?;
         Ok((node, reply))
     };
     let Ok(asked) = tokio::time::timeout(Duration::from_secs(2), asked).await else {

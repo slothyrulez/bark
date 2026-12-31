@@ -361,7 +361,13 @@ fn asked_by_the_hook() -> [String; 2] {
         session,
         conversation,
     };
-    [text(&is_in), text(&Request::Unread { session })]
+    [
+        text(&is_in),
+        text(&Request::Unread {
+            session,
+            conversation: None,
+        }),
+    ]
 }
 
 /// The answer to the first of them.
