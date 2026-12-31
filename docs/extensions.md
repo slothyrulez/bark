@@ -217,6 +217,9 @@ the server and not for the agent program itself:
 
 - **With `BARK_CONVERSATION`, also an empty one, nothing counts that Claude Code says.** An agent program that somebody starts in
   a terminal of Claude Code has the variables of that session, and hands them on to its servers. `BARK_WINDOW` alone does nothing.
+- **An id holds for as long as the server runs.** What waits for mail, or asks at a prompt, names its session too, and never moves a
+  server that was started with another id. If the agent program goes on with another session, start another server for that. With an empty
+  one, bark goes by what waits for mail.
 - **It is a hint and proves nothing.** Every program can set it. A session gets only a mailbox that no other one uses. The one exception is
   [the next `bark-<agent> session` of the same session](#an-agent-program-with-many-sessions-in-one-process).
 - **Look at the id before you hand it on.** Some agent programs read it from a file that somebody else may have written, or run

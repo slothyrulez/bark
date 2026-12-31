@@ -79,6 +79,7 @@ fn requests() -> Vec<Request> {
             agent: None,
             shares_parent: false,
             starters: None,
+            is_certain: false,
         },
         Request::Enter {
             folder: "/home/me".into(),
@@ -88,6 +89,7 @@ fn requests() -> Vec<Request> {
             agent: None,
             shares_parent: false,
             starters: None,
+            is_certain: false,
         },
         Request::Enter {
             folder: "/home/me".into(),
@@ -101,6 +103,7 @@ fn requests() -> Vec<Request> {
                 of_server: PROCESS,
                 of_session: Some(PROCESS),
             }),
+            is_certain: true,
         },
         Request::Send {
             to: vec![("api".parse().unwrap(), id(1))],

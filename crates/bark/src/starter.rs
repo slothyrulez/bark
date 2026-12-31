@@ -36,6 +36,11 @@ pub fn conversation() -> Option<String> {
     claude::conversation()
 }
 
+/// Whether an extension had this server started for this conversation, and for no other.
+pub fn is_only_for(its: Option<&str>) -> bool {
+    is_named() && its.is_some() && its == conversation().as_deref()
+}
+
 /// What is above this server. To ask at once: any of it may end.
 pub fn starters() -> Option<Starters> {
     let [server, of_server] = Process::this_and_its_starter()?;
@@ -47,7 +52,7 @@ pub fn starters() -> Option<Starters> {
 }
 
 fn of_session() -> Option<Process> {
-    let is_for_one = is_named() && conversation().is_some();
+    let is_for_one = is_only_for(conversation().as_deref());
     let its = std::env::var(SESSION_STARTER).ok().filter(|_| is_for_one)?;
     serde_json::from_str(&its).ok()
 }

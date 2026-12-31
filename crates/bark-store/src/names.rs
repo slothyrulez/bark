@@ -24,6 +24,9 @@ pub struct Comer<'a> {
     pub before: Option<&'a SessionName>,
     /// What it goes on with, if its program tells.
     pub conversation: Option<&'a str>,
+    /// It is for that conversation and no other. So no hook knows a newer one, and if its window had several mailboxes, those
+    /// can be of other sessions in it.
+    pub is_certain: bool,
     /// Mailboxes that are not free: their sessions run, and are only not back yet.
     pub held: &'a [SessionName],
     /// Mailboxes that the same window had last. It may start another MCP server at any time.
@@ -70,7 +73,8 @@ impl Comer<'_> {
     fn of_window<'a>(&self, free: &'a [&'a Free]) -> Option<&'a &'a Free> {
         let is_same = |it: &Free| it.conversation.as_deref() == self.conversation;
         let its = || free.iter().filter(|it| self.was_in(it));
-        let is_clear = self.before.is_none() && (!self.is_lost || its().count() == 1);
+        let is_any = !self.is_lost && !self.is_certain;
+        let is_clear = self.before.is_none() && (is_any || its().count() == 1);
         its()
             .filter(|_| is_clear)
             .max_by_key(|it| (is_same(it), it.used_at))
@@ -136,10 +140,16 @@ impl Store {
             // It says what it was started with. The hooks of its window may have told a newer one since, and moved
             // it to the mailbox of that.
             let by_hook = of_window.filter(|its| its.is_confirmed);
-            let knows_newer = is_back.or(by_hook).is_some() || comer.is_lost && of_window.is_some();
-            let own = match comer.is_lost {
-                true => of_window.or(of_conversation),
-                false => is_back.or(by_hook).or(of_conversation).or(of_window),
+            let knows_newer = match comer.is_certain {
+                // Its own is in use. As long as the one that it is in does not say this conversation, a hook brings it home later.
+                true => of_conversation.is_none() && is_back.is_some(),
+                false => is_back.or(by_hook).is_some() || comer.is_lost && of_window.is_some(),
+            };
+            let own = match comer {
+                // An older node may have given it that of another session.
+                Comer { is_certain: true, .. } => of_conversation.or(is_back).or(of_window),
+                Comer { is_lost: true, .. } => of_window.or(of_conversation),
+                _ => is_back.or(by_hook).or(of_conversation).or(of_window),
             };
             let mailbox = own.or_else(|| free.iter().find(|it| comer.follows(folder, it)));
             let (position, name) = match mailbox {

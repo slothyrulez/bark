@@ -513,7 +513,8 @@ fn pi_hears_its_new_name_before_a_prompt_and_apart_from_the_rest() {
     // The conversation is in another window, of another pi. That closes, and this one goes on with it.
     let mut window = Window::opened(&["sh", "-c", "\"$0\" mcp; exit $?", BARK]);
     window.api.send("SECRET");
-    let here = opens(&window.place, &[BARK, "mcp"], "another-conversation");
+    // Its server cannot tell which one it has. Only what waits for its mail does.
+    let here = opens(&window.place, &[BARK, "mcp"], "");
     std::mem::replace(&mut window.server, here).end();
     assert_eq!(window.server.name(), "web-2");
     let waiter = window.waits();

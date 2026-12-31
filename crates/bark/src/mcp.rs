@@ -408,11 +408,13 @@ impl Session {
         let agent = self.agent.get().cloned().flatten();
         let Conversation { now, heard, .. } = &self.conversation;
         let first = heard.as_ref().or(now.as_ref()).cloned();
+        let conversation = first.or_else(starter::conversation);
         self.conversation.is_new = true;
         let enter = Request::Enter {
             folder: self.folder.clone().into(),
             before: self.name.clone(),
-            conversation: first.or_else(starter::conversation),
+            is_certain: starter::is_only_for(conversation.as_deref()),
+            conversation,
             window,
             shares_parent: agent.as_ref().is_some_and(agents::shares_parent),
             starters: self.starters,
