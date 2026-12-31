@@ -12,7 +12,7 @@ use bark_link::{Code, JoinError, Joined, LinkError};
 use bark_proto::{
     Broadcast, ContentType, DEPTH_MAX, Draft, FRAME_MAX, Frame, MachineKey, MachineName, Message,
     MessageId, Page, Presence, Refusal, SESSIONS_MAX, SessionAddress, SessionName, SigningKey,
-    Text, Verified, Waiting as Listed,
+    Text, Verified,
 };
 use bark_store::{
     Anew, Break, Checked, Comer, Held, Here, Kept, Load, Notices, Paired, Pairing, PairingNews,
@@ -210,8 +210,9 @@ struct Session {
     /// When its hook has mentioned last what was listed before, in each conversation. One that is not in here has to hear of
     /// that at its next prompt.
     reminded: HashMap<Option<String>, Instant>,
-    /// Which messages its server has got in full, for each conversation. Another conversation has none of their texts.
-    given: HashMap<Option<String>, HashSet<(MachineKey, MessageId)>>,
+    /// Which messages its server has got in full, by their positions, for each conversation. Another conversation has none of
+    /// their texts.
+    given: HashMap<Option<String>, HashSet<i64>>,
 }
 
 impl Session {
@@ -1199,26 +1200,25 @@ impl Node {
         }
     }
 
-    /// Notes that this session gets these in full, and marks those that its conversation has had before.
-    fn gives(&mut self, session: u64, messages: &mut [Listed]) {
+    /// Notes that this session gets this page in full, and marks what its conversation has had before.
+    fn gives(&mut self, session: u64, after: i64, page: &mut Page) {
         let Some(session) = self.sessions.get_mut(&session) else {
             return;
         };
+        let here: HashSet<_> = page.messages.iter().map(|it| it.position).collect();
+        let last = match page.more {
+            0 => i64::MAX,
+            _ => here.iter().copied().max().unwrap_or(after),
+        };
+        // What is not on the page although its place is has ended.
+        let waits = |at: &i64| *at <= after || *at > last || here.contains(at);
+        for given in session.given.values_mut() {
+            given.retain(waits);
+        }
         let given = session.given.entry(session.conversation.clone());
         let given = given.or_default();
-        for it in messages {
-            it.given = !given.insert((it.message.from_machine, it.message.id));
-        }
-    }
-
-    /// Forgets all but these, which are all that wait for the session.
-    fn has_only(&mut self, session: u64, messages: &[Listed]) {
-        let of = |it: &Listed| (it.message.from_machine, it.message.id);
-        let waiting: HashSet<_> = messages.iter().map(of).collect();
-        if let Some(session) = self.sessions.get_mut(&session) {
-            for given in session.given.values_mut() {
-                given.retain(|it| waiting.contains(it));
-            }
+        for it in &mut page.messages {
+            it.given = !given.insert(it.position);
         }
     }
 
@@ -1840,10 +1840,7 @@ impl Node {
                     bytes: LISTED_BYTES,
                 };
                 let mut page = self.store.mailbox(&name, part).await?;
-                if after == 0 && page.more == 0 {
-                    self.has_only(number, &page.messages);
-                }
-                self.gives(number, &mut page.messages);
+                self.gives(number, after, &mut page);
                 let (notices, pairings) = match after {
                     0 => (
                         self.store.notices(&name, LISTED).await?,
@@ -1858,7 +1855,7 @@ impl Node {
                 Ok(self.listed(own, page, notices, pairings).await?)
             }
             Request::InFull(id) => {
-                let Some(mut messages) = self.store.with_id(&name, id).await? else {
+                let Some(messages) = self.store.with_id(&name, id).await? else {
                     let why = format!("no message {id} is in your mailbox");
                     return Ok(Reply::Rejected(why));
                 };
@@ -1869,9 +1866,10 @@ impl Node {
                 if messages.iter().any(|it| !it.seen) {
                     self.has_to_be_reminded(&name);
                 }
-                self.gives(number, &mut messages);
-                for it in &mut messages {
-                    it.given = false;
+                if let Some(session) = self.sessions.get_mut(&number) {
+                    let given = session.given.entry(session.conversation.clone());
+                    let positions = messages.iter().map(|it| it.position);
+                    given.or_default().extend(positions);
                 }
                 let page = Page { messages, more: 0 };
                 let (notices, pairings) = (Notices::default(), Vec::new());
