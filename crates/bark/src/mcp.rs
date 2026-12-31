@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bark_node::{
     AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
-    Unwoken, named_now, unexpected, went_to,
+    Starters, Unwoken, named_now, unexpected, went_to,
 };
 use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
@@ -16,6 +16,7 @@ use tokio::time::{sleep, timeout};
 use crate::{agents, starter};
 
 mod arrival;
+mod input;
 mod look_up;
 mod own;
 mod shown;
@@ -53,11 +54,14 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let news = News::default();
     let said = Said::default();
     let seen = Arc::new(wake::Seen::default());
+    let closed = input::Closed::default();
     let folders = Folders::locate(|name| std::env::var_os(name))?;
     let session = Arc::new(Mutex::new(Session {
         folders: folders.clone(),
         program: std::env::current_exe()?,
         folder: starter::folder()?,
+        starters: starter::starters(),
+        closed: closed.clone(),
         name: None,
         moved: None,
         conversation: Conversation::default(),
@@ -72,7 +76,7 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if starter::is_interactive() {
         tokio::spawn(stay(Arc::clone(&session), Arc::clone(&seen)));
     }
-    let served = tools::serve(session, folders, news, said, Arc::clone(&seen)).await;
+    let served = tools::serve(session, folders, news, said, Arc::clone(&seen), closed).await;
     seen.end().await;
     served
 }
@@ -192,6 +196,10 @@ struct Session {
     program: PathBuf,
     /// Where the session works.
     folder: PathBuf,
+    /// As they were when this began.
+    starters: Option<Starters>,
+    /// Its input. The session is over then.
+    closed: input::Closed,
     /// The mailbox it had last, to get the same one back.
     name: Option<SessionName>,
     /// It came back to another mailbox, and the agent does not know yet.
@@ -262,6 +270,12 @@ impl Session {
             }
         }
         let before = self.name.clone();
+        // The next session of the conversation may have its mailbox now. This one would get another one, and nobody would
+        // read there. Nobody reads this answer either.
+        if before.is_some() && self.closed.is_so() {
+            let why = std::io::ErrorKind::BrokenPipe.into();
+            return Err(failed(ClientError::Lost(why), asked));
+        }
         let entered = self.enter().await;
         let (mut client, name) = entered.map_err(|error| failed(error, asked))?;
         if cancelled() {
@@ -363,6 +377,7 @@ impl Session {
             conversation: first.or_else(starter::conversation),
             window,
             shares_parent: agent.as_ref().is_some_and(agents::shares_parent),
+            starters: self.starters,
             agent,
         };
         let name = match client.ask(&enter).await? {

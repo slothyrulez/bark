@@ -14,6 +14,7 @@ const CODEX: Agent = Agent {
     name: "Codex",
     word: "codex",
     session: "Codex session",
+    hears_at_prompts: false,
 };
 
 /// What the session gets, always the same: nothing of a message is in it, and not who wrote one. It comes as the

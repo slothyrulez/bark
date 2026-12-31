@@ -20,7 +20,7 @@ mail. A stand-in took the place of the model, and no session of Claude Code took
 
 - **bark does not wake them**, except for [Codex](#wake-codex), [pi](#wake-pi), [OpenCode](#wake-opencode), [Hermes](#wake-hermes), and
   Antigravity if you [turn that on](#wake-antigravity). A message waits until the agent looks. Tell it: *"Read your bark inbox."*
-  With `bark-agy`, an Antigravity window is told at each prompt how much mail is unread.
+  With `bark-agy` and `bark-opencode`, a session of Antigravity or OpenCode is told at each prompt how much mail is unread.
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
   with: *"Who can you reach with bark?"* With `bark-pi`, a window of pi has its mailbox from its start on, and with
   `bark-opencode` or `bark-hermes` a session of OpenCode or Hermes as soon as a window shows it, which is after its first prompt.
@@ -146,8 +146,10 @@ is a turn on the account that this session uses.** The window shows `bark: mail`
 nothing comes: one line tells of all the mail when the turn has ended. A session that no window shows is not woken, also not one in a tab
 behind another, and neither is `opencode run` nor an editor. If a rule denies the agent bark's tool `inbox`, it is not woken either.
 
-No hook of bark runs in OpenCode at a prompt. So a session hears no more of a message that it has listed and not acknowledged: that stays in
-its `inbox` until it is acknowledged or its time runs out. A new message wakes the session as always.
+**Before each prompt of yours bark says what waits,** also when waking is turned off: how much is unread, and what the agent has listed and
+not acknowledged. The window shows `bark: mail` above your prompt, and no turn starts for it. For this the session must have its mailbox:
+a window has it once it shows the session, any other session after its first call of a tool of bark. A prompt that
+you queue goes without it, and subagents hear nothing.
 
 ```
 bark-opencode setup --write --no-wake
@@ -164,7 +166,7 @@ An editor may show only the answer. While Hermes works, nothing comes: one line 
 
 When Hermes loads its plugins anew, as after `hermes plugins install`, a session is closed for bark until its next turn. Its mail waits.
 
-No hook of bark runs in Hermes at a prompt, as in OpenCode: a session hears no more of a message that it has listed and not acknowledged. That
+No hook of bark runs in Hermes at a prompt: a session hears no more of a message that it has listed and not acknowledged. That
 stays in its `inbox` until it is acknowledged or its time runs out.
 
 **Plain `hermes chat` is not woken:** it would show neither the turn nor a question of Hermes whether a tool may run. There, tell the agent

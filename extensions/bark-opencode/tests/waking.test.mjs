@@ -1,20 +1,10 @@
 // When bark's part in OpenCode's service wakes a session. Run with `node --test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pause, until, within } from "./opencode.mjs";
+import { OPEN, pause, shown, until, within } from "./opencode.mjs";
 
 const { deepEqual, equal, rejects } = assert;
 const later = () => pause(120);
-
-const shown = async (opencode, more) => {
-  opencode.session("ses_a", "web", more);
-  const web = await opencode.serve();
-  await web.ready();
-  await web.shows("w1", "ses_a", ["ses_a"]);
-  await until("started", () => opencode.started().length);
-  return web;
-};
-const OPEN = { GONE: 60_000, KEPT: 60_000 };
 
 test("mail wakes an idle session in a window, and bark hears that it did", within(async (opencode) => {
   await shown(opencode);

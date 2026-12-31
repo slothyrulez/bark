@@ -37,7 +37,10 @@ if sys.argv[3] == "tools":
     if has("hangs"): time.sleep(60)
     if has("broken"): sys.exit(1)
     names = ["send", "inbox", "ack", "who", "rename"]
-    say(version=version, instructions="The rule.", tools=[{"name": it, "description": "Does " + it, "input": {"type": "object"}} for it in names])
+    if has("older"):
+        say(version=version, instructions="The rule.", tools=[{"name": it, "description": "Does " + it, "input": {"type": "object"}} for it in names])
+        sys.exit()
+    say(version=version, instructions="The rule.", tools=[{"name": it, "full_name": "full_" + it, "description": "Does " + it, "input": {"type": "object"}, **({"if_unsure": "List again."} if it == "inbox" else {})} for it in names])
     sys.exit()
 if has("dies"): sys.exit(1)
 say(version=version)
@@ -266,7 +269,7 @@ class Turn:
             self.hermes.hooks["pre_tool_call"](
                 session_id=self.session, conversation_id=self.root, turn_id=self.id, tool_name=tool
             )
-            return self.hermes.tools[f"mcp__bark__{tool}"]["handler"](input, session_id=self.session, task_id="t")
+            return self.hermes.tools[f"full_{tool}"]["handler"](input, session_id=self.session, task_id="t")
 
         return self._run(run)
 

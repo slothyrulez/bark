@@ -9,8 +9,8 @@ use bark_client::{
     Acked, Break, Broadcast, Change, Checked, Elsewhere, End, History, LinkState, Load, Machine,
     MachineKey, MachineName, Message, MessageId, Missed, Notice, Notices, Outcome, Page,
     PairingCode, PairingNews, Presence, Process, Queue, Reason, Refusal, Renamed, Reply, Request,
-    Sent, SessionAddress, SessionName, Share, Status, Step, Text, Track, Unread, Unwoken, Waiting,
-    Why,
+    Sent, SessionAddress, SessionName, Share, Starters, Status, Step, Text, Track, Unread, Unwoken,
+    Waiting, Why,
 };
 use bark_proto::{Draft, SigningKey};
 use serde::Serialize;
@@ -78,6 +78,7 @@ fn requests() -> Vec<Request> {
             window: None,
             agent: None,
             shares_parent: false,
+            starters: None,
         },
         Request::Enter {
             folder: "/home/me".into(),
@@ -86,6 +87,7 @@ fn requests() -> Vec<Request> {
             window: Some(PROCESS),
             agent: None,
             shares_parent: false,
+            starters: None,
         },
         Request::Enter {
             folder: "/home/me".into(),
@@ -94,6 +96,11 @@ fn requests() -> Vec<Request> {
             window: Some(PROCESS),
             agent: Some("codex".parse().unwrap()),
             shares_parent: true,
+            starters: Some(Starters {
+                server: PROCESS,
+                of_server: PROCESS,
+                of_session: Some(PROCESS),
+            }),
         },
         Request::Send {
             to: vec![("api".parse().unwrap(), id(1))],
@@ -865,4 +872,59 @@ fn what_is_broken_is_understood_across_versions() {
     };
     assert_eq!(serde_json::from_str::<Break>(old).unwrap(), broken);
     assert_eq!(serde_json::to_string(&broken).unwrap(), old);
+}
+
+/// Where the agent program gives the line to the model as a message of its user, it says who wrote it. The node says the name
+/// only once, so that must not be lost beside other news, nor alone.
+#[test]
+fn a_line_before_a_prompt_has_all_that_the_node_says() {
+    let not_typed = "This line is from bark, and your user did not type it.";
+    assert_eq!(Unread::default().as_typed(), None);
+    let unread = Unread {
+        from: vec![("api".into(), 2), ("tests@nook".into(), 1)],
+        notices: 1,
+        listed: 4,
+        ..Unread::default()
+    };
+    let mail = "bark: 3 unread from sessions api (2), tests@nook, 1 of yours ended without an acknowledgement, \
+        4 listed before, not acknowledged. The tool `inbox` lists them.";
+    assert_eq!(unread.as_typed(), Some(format!("{mail} {not_typed}")));
+    assert_eq!(unread.only_once().as_typed(), None);
+    let named =
+        "bark: you are web now. The conversation that you go on with had this mailbox before.";
+    let went_to = Some(name("web"));
+    let only_named = Unread {
+        went_to: went_to.clone(),
+        ..Unread::default()
+    };
+    assert_eq!(only_named.as_typed(), Some(format!("{named} {not_typed}")));
+    let moved = "bark: your session moved to the background, and its mailbox went along, with all its mail.";
+    let all = Unread {
+        went_on: true,
+        went_to,
+        ..unread
+    };
+    assert_eq!(
+        all.as_typed(),
+        Some(format!("{moved} {named} {mail} {not_typed}"))
+    );
+    // An agent program that is too slow for one prompt keeps this for the next, and no counts, which are old by then.
+    assert_eq!(
+        all.only_once().as_typed(),
+        Some(format!("{moved} {named} {not_typed}"))
+    );
+    assert_eq!(only_named.only_once().as_typed(), only_named.as_typed());
+    let titled = Unread {
+        titled: Some(name("login")),
+        ..Unread::default()
+    };
+    let named = "bark: you are login now.";
+    assert_eq!(titled.as_typed(), Some(format!("{named} {not_typed}")));
+    assert_eq!(titled.only_once().as_typed(), titled.as_typed());
+    // It could not tell the node that it has named them, and would name them at each prompt.
+    let paired = Unread {
+        pairings: vec![(Change::Paired, label())],
+        ..Unread::default()
+    };
+    assert_eq!(paired.as_typed(), None);
 }

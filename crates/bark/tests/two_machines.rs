@@ -202,6 +202,7 @@ async fn session(node: &Node, folder: &str) -> Client {
         window: None,
         agent: None,
         shares_parent: false,
+        starters: None,
     };
     let reply = client.ask(&request).await.unwrap();
     assert!(matches!(reply, Reply::Entered(_)), "{reply:?}");
