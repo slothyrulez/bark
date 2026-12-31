@@ -12,8 +12,8 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use bark_client::EXTENSION;
 use bark_client::setup::{Change, named_or_beside};
+use bark_client::{EXTENSION, Unread, says_unread};
 use clap::{Parser, Subcommand};
 
 /// The part of bark that belongs to pi.
@@ -60,6 +60,15 @@ enum Command {
         #[arg(long)]
         gave_up: bool,
     },
+    /// Say what waits for a session of pi, before a prompt of its user. bark's file in pi starts it.
+    Unread {
+        /// The process of pi.
+        #[arg(long, value_name = "PID")]
+        session: i32,
+        /// The id of pi's session.
+        #[arg(long, value_name = "ID")]
+        conversation: Option<String>,
+    },
     /// Say with 3 that waking is turned off. Anything else is a no: bark wakes no window of pi with this, because `wait`
     /// does. bark asks for it.
     Wake {
@@ -105,6 +114,10 @@ fn main() -> ExitCode {
         } => named_or_beside(bark.as_deref())
             .map_err(Into::into)
             .and_then(|bark| wait::wait(bark.as_ref(), session, conversation, gave_up)),
+        Command::Unread {
+            session,
+            conversation,
+        } => says_unread(session, conversation, Unread::as_typed),
         Command::Wake { ask: _ } => setup::switch().map_err(Into::into).and_then(|switch| {
             switch.wakes_elsewhere("a window of pi is woken by `bark-pi wait`, not by this")
         }),

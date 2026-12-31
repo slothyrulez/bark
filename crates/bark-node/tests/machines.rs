@@ -679,11 +679,15 @@ async fn every_session_hears_of_a_new_pairing_once() {
 
 impl Computer {
     async fn session(&self, folder: &str) -> Client {
+        self.session_in(folder, None).await
+    }
+
+    async fn session_in(&self, folder: &str, conversation: Option<&str>) -> Client {
         let mut client = self.client().await;
         let request = Request::Enter {
             folder: folder.into(),
             before: None,
-            conversation: None,
+            conversation: conversation.map(Into::into),
             window: None,
             agent: None,
             shares_parent: false,
@@ -1517,10 +1521,7 @@ async fn a_hook_names_each_pairing_once_and_the_inbox_keeps_it() {
     let session = std::os::unix::process::parent_id().cast_signed();
     let hears = async |says_heard: bool| {
         let mut hook = one.client().await;
-        let pairings = match ask(&mut hook, Request::Unread { session }).await {
-            Reply::Unread(Unread { pairings, .. }) => pairings,
-            other => panic!("{other:?}"),
-        };
+        let pairings = at_prompt(&mut hook).await.pairings;
         if says_heard {
             assert_eq!(ask(&mut hook, Request::Heard).await, Reply::Noted);
         }
@@ -1575,24 +1576,47 @@ async fn a_pairing_that_no_hook_names_does_not_repeat_what_was_listed_before() {
     let (code, mut inviting) = one.invite("laptop").await;
     other.join(&code, "desk").await;
     ask(&mut inviting, Request::Invited).await;
-    let session = std::os::unix::process::parent_id().cast_signed();
     for listed in [1, 0, 0] {
-        match ask(&mut one.client().await, Request::Unread { session }).await {
-            Reply::Unread(unread) => {
-                assert_eq!((unread.pairings.len(), unread.listed), (1, listed));
-            }
-            other => panic!("{other:?}"),
-        }
+        let unread = at_prompt(&mut one.client().await).await;
+        assert_eq!((unread.pairings.len(), unread.listed), (1, listed));
     }
 }
 
-/// What a hook of the test's session hears now.
-async fn unread(computer: &Computer) -> Vec<(String, usize)> {
-    let session = std::os::unix::process::parent_id().cast_signed();
-    match ask(&mut computer.client().await, Request::Unread { session }).await {
-        Reply::Unread(Unread { from, .. }) => from,
+/// Each of them has an agent of its own.
+#[tokio::test]
+async fn each_session_in_one_process_hears_once_of_a_pairing() {
+    let (one, other) = two().await;
+    let _first = one.session_in("/src/web", Some("1")).await;
+    let _second = one.session_in("/src/web", Some("2")).await;
+    let (code, mut inviting) = one.invite("laptop").await;
+    other.join(&code, "desk").await;
+    ask(&mut inviting, Request::Invited).await;
+    for (conversation, expected) in [("1", 1), ("1", 0), ("2", 1), ("2", 0), ("1", 0)] {
+        let mut hook = one.client().await;
+        let unread = at_prompt_of(&mut hook, Some(conversation)).await;
+        assert_eq!(unread.pairings.len(), expected, "{conversation}");
+        assert_eq!(ask(&mut hook, Request::Heard).await, Reply::Noted);
+    }
+}
+
+/// What a hook of the test's session hears now, on this connection.
+async fn at_prompt(hook: &mut Client) -> Unread {
+    at_prompt_of(hook, None).await
+}
+
+async fn at_prompt_of(hook: &mut Client, conversation: Option<&str>) -> Unread {
+    let unread = Request::Unread {
+        session: std::os::unix::process::parent_id().cast_signed(),
+        conversation: conversation.map(Into::into),
+    };
+    match ask(hook, unread).await {
+        Reply::Unread(unread) => unread,
         other => panic!("{other:?}"),
     }
+}
+
+async fn unread(computer: &Computer) -> Vec<(String, usize)> {
+    at_prompt(&mut computer.client().await).await.from
 }
 
 async fn inbox_labels(client: &mut Client) -> Vec<(MachineKey, bark_node::MachineName)> {
