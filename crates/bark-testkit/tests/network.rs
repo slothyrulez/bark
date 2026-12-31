@@ -127,18 +127,25 @@ fn a_slow_line_holds_up_what_comes_too_fast_and_loses_what_is_too_much() {
         ..Weather::GOOD
     });
     let since = Instant::now();
-    for _ in 0..200 {
+    for number in 1..=200 {
         let to = ends.network.to_other.at();
         ends.one.send_to(&[0; 1000], to).unwrap();
-        // Ten times as fast as the line, but no burst that the system itself would lose some of.
-        std::thread::sleep(Duration::from_millis(1));
+        // Ten times as fast as the line, but no burst that the system itself would lose some of. By the clock, as a busy
+        // computer sleeps longer than it is told.
+        let next = since + Duration::from_millis(number);
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
     }
+    // The 64 KiB that wait, and what the line carried meanwhile.
+    let at_most = 76 + (since.elapsed().as_secs_f64() * 100.0) as usize;
     let mut arrived = 0;
     while ends.other.recv(&mut [0; 2048]).is_ok() {
         arrived += 1;
     }
     let took = since.elapsed();
-    assert!((60..120).contains(&arrived), "{arrived} of 200");
+    assert!(
+        (60..=at_most).contains(&arrived),
+        "{arrived} of 200, not {at_most}"
+    );
     assert_eq!(ends.network.to_other.lost(), 200 - arrived);
     assert!(took >= Duration::from_millis(600), "{took:?}");
 }
