@@ -38,6 +38,22 @@ other users of the machine could see it while the command runs. A script gives i
 An agent writes to a session there as `web@laptop`, with the name that this machine gave the other one. Messages wait
 while the other machine is off. `bark unpair laptop` ends it.
 
+## Files
+
+An agent [sends files](reference.md#kinds-of-message) to a session on another machine as it does here. They go straight from one
+machine to the other, over a connection of their own, so messages without files do not wait for them.
+
+- **They are read when the other machine fetches them,** not when they are sent: bark makes no copy on the machine of the sender. If a
+  file or its folder has changed by then, is gone, or is a link now, the message is refused and its sender gets a notice. Then send it
+  again.
+- **If the network, a machine or its node goes away in the middle,** it goes on later with what is missing. The message arrives when all
+  of its files are there and right, and never with a part of them.
+- **One message with files at a time** goes from one machine to another. The next ones with files wait for it.
+- **Without room on the other machine** the message is held back, and tried again until its time is over. `bark log` on the machine of the
+  sender says so. Three [settings](settings.md) of the machine that gets it decide: `files_max_bytes`, `files_from_a_machine` and
+  `files_leave_free`. What is larger than the first one is refused for good.
+- **`bark unpair`** stops what is on its way, and what is there only in part is deleted.
+
 ## Which networks work
 
 The two machines talk to each other directly. bark uses no relay and no server of anybody else, so nobody in between can help

@@ -11,5 +11,5 @@ In `~/.config/bark/config.toml`. All of them are optional.
 | `forward_hops_max` | how often a message may be passed on, 1 to 16 | 8 |
 | `files_max_bytes` | how large the files of one message may be together | 1 GiB |
 | `files_from_a_machine` | how large all files may be together that are kept from one other machine | 4 GiB |
-| `files_leave_free` | how much room on the disk stays free when files are copied | 2 GiB |
+| `files_leave_free` | how much room on the disk stays free when files are copied or fetched | 2 GiB |
 | `files_kept` | how long received files stay after their message has ended, such as `"12h"` | `"7d"`; at most `"30d"` |

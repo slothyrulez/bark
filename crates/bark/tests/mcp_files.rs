@@ -413,6 +413,7 @@ fn the_description_names_the_limits_that_are_set_here() {
     let usual = about("");
     assert!(usual.contains("At most 1 GiB and 1000 files"), "{usual}");
     assert!(usual.contains("begins with a dot"), "{usual}");
+    assert!(usual.contains("leave them as they are"), "{usual}");
     let less = about("files_max_bytes = 5242880");
     assert!(less.contains("At most 5 MiB and"), "{less}");
 }
