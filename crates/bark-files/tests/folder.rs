@@ -84,14 +84,15 @@ fn a_folder_brings_all_that_is_in_it_in_the_order_of_the_names() {
 #[test]
 fn each_way_to_write_a_path_gives_the_same_name() {
     let place = place(&["a/b"]);
-    // As on a Mac, where /tmp is a link.
-    let link = place.path().with_extension("link");
-    symlink(place.path(), &link).unwrap();
-    for root in [place.path(), &link] {
-        for from in [place.path(), &link] {
+    // As on a Mac, where /tmp is a link. There the path of this one leads through a link too.
+    let real = place.path().canonicalize().unwrap();
+    let link = real.with_extension("link");
+    symlink(&real, &link).unwrap();
+    for root in [&real, &link] {
+        for from in [&real, &link] {
             let whole = from.join("a/b").to_str().unwrap().to_owned();
             // The path that the session has and the true one are known, not every other link to it.
-            if root == place.path() && from == link {
+            if root == &real && from == &link {
                 refuses(root, Rules::default(), &[&whole], Fault::Outside, &whole);
                 continue;
             }
@@ -702,10 +703,13 @@ fn a_folder_that_is_too_deep_or_long_is_refused_also_without_a_file() {
         Fault::Name(FileNameError::TooDeep),
         &deep,
     );
-    let long = [&"l".repeat(250); 5]
-        .map(|part| format!("{part}/"))
-        .concat();
-    let place = self::place(&["a", &long]);
+    // In two parts: no system call of a Mac takes such a path.
+    let part = "l".repeat(250) + "/";
+    let long = part.repeat(5);
+    let place = self::place(&["a", &part.repeat(2)]);
+    let rest = self::place(&[&part.repeat(3)]);
+    let below = place.path().join(part.repeat(3));
+    fs::rename(rest.path().join(&part), below).unwrap();
     refuses(
         place.path(),
         Rules::default(),
