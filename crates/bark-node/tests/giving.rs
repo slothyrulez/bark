@@ -442,6 +442,33 @@ async fn another_folder_at_its_place_is_seen_also_between_two_connections() {
     }
 }
 
+/// As on a slow disk: whatever is read waits for the one thread that there is for it, and that one is taken. After a
+/// minute without a word the other machine would give up.
+#[test]
+fn who_waits_for_long_hears_that_it_takes_a_while() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build();
+    runtime.unwrap().block_on(async {
+        let desk = Computer::new("").await;
+        let mut raw = Giver::of(&desk, "raw").await;
+        let mut api = desk.session("api").await;
+        desk.writes(&[("a", b"one".to_vec())]);
+        let id = MessageId::random();
+        sends(&mut api, &desk.send(&[("web@raw", id)])).await;
+        assert!(matches!(raw.hears().await, Frame::Message { .. }));
+        let slow = Duration::from_secs(65);
+        let start = Instant::now();
+        let taken = tokio::task::spawn_blocking(move || std::thread::sleep(slow));
+        let mut fetching = raw.fetches(id).await.unwrap();
+        fetching.ask(run(0, 0, 1)).await.unwrap();
+        assert_eq!(fetching.piece(3).await.unwrap().unwrap(), b"one");
+        assert!(start.elapsed() >= slow);
+        taken.await.unwrap();
+    });
+}
+
 /// The user's other programs, and other sessions, are not held up.
 #[tokio::test]
 async fn questions_are_answered_while_files_cross() {
