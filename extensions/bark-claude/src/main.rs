@@ -4,6 +4,7 @@
 #![deny(clippy::disallowed_methods)]
 
 mod hook;
+mod rule;
 mod setup;
 mod title;
 
@@ -45,6 +46,8 @@ enum Command {
     },
     /// What `bark report` says about Claude Code. bark asks for it.
     State,
+    /// Say in a word whether sessions can read the files that other agents sent. `bark status` asks for it.
+    Reads,
     /// Say with 3 that no hook wakes this session. Anything else is a no: bark wakes no session of Claude Code with this,
     /// because the hooks do. bark asks for it.
     Wake {
@@ -83,6 +86,11 @@ fn main() -> ExitCode {
         Command::State => {
             let lines = setup::state(&bark).join("\n");
             let said = writeln!(io::stdout(), "{lines}");
+            said.map(|()| ExitCode::SUCCESS).map_err(Into::into)
+        }
+        Command::Reads => {
+            let said = setup::reads(&bark).map_or("", |reads| reads.word());
+            let said = writeln!(io::stdout(), "{said}");
             said.map(|()| ExitCode::SUCCESS).map_err(Into::into)
         }
         Command::Wake { ask: _ } if hook::never_waits() => Ok(WAKE_OFF.into()),

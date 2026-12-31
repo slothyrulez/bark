@@ -123,8 +123,10 @@ fn said(command: &mut Command) -> String {
     String::from_utf8(ran.stdout).unwrap()
 }
 
+const NO_RULE: &str = "Rule for received files: missing\n";
+
 fn stands(server: &str, hook: &str) -> String {
-    format!("agent: 1.6.4\nServer: {server}\nHook: {hook}\nWaking: off\n")
+    format!("agent: 1.6.4\nServer: {server}\nHook: {hook}\nWaking: off\n{NO_RULE}")
 }
 
 const AS_MADE: &str = "as `bark setup agy` makes it";
@@ -364,7 +366,8 @@ fn an_antigravity_that_says_no_version_or_hangs_holds_up_nothing() {
         ),
     ] {
         user.agy(version);
-        let expected = format!("agent: {agent}\nServer: missing\nHook: missing\nWaking: off\n");
+        let expected =
+            format!("agent: {agent}\nServer: missing\nHook: missing\nWaking: off\n{NO_RULE}");
         assert_eq!(user.state(), expected, "{version}");
     }
     // The files say how bark stands there, also when Antigravity says nothing. It is asked once.
@@ -373,7 +376,7 @@ fn an_antigravity_that_says_no_version_or_hangs_holds_up_nothing() {
     user.hooks(&User::hook(&user.text("bin/bark-agy")));
     let before = Instant::now();
     let expected =
-        format!("agent: does not answer\nServer: missing\nHook: {AS_MADE}\nWaking: off\n");
+        format!("agent: does not answer\nServer: missing\nHook: {AS_MADE}\nWaking: off\n{NO_RULE}");
     assert_eq!(user.state(), expected);
     // bark ends an extension that takes longer than this for `state`. Antigravity was given all the time that
     // it gets, and an answer may come later than that by `ASK_SLACK`: both together must be over before.
@@ -388,7 +391,7 @@ fn an_antigravity_that_says_no_version_or_hangs_holds_up_nothing() {
         &format!("#!{}\n", user.text("bin/none")),
     );
     let expected =
-        format!("agent: does not start\nServer: missing\nHook: {AS_MADE}\nWaking: off\n");
+        format!("agent: does not start\nServer: missing\nHook: {AS_MADE}\nWaking: off\n{NO_RULE}");
     assert_eq!(user.state(), expected);
     // And one written for a program that is not there. `agy` itself was found, so it is not "not found", and
     // the files still say how bark stands.
@@ -534,4 +537,33 @@ fn a_link_to_this_bark_is_this_bark_and_a_copy_is_not() {
     let mut command = user.command();
     command.args(["--bark", &user.text("links/bark")]);
     assert_eq!(said(&mut command), stands("starts this bark", NOT_AS_MADE));
+}
+
+#[test]
+fn it_says_how_the_rule_for_received_files_stands() {
+    let user = User::with_agy();
+    let settings = user.path(".gemini/antigravity-cli/settings.json");
+    fs::create_dir(settings.parent().unwrap()).unwrap();
+    let ours = format!(
+        "read_file({}/.local/share/bark/files)",
+        user.text("").trim_end_matches('/')
+    );
+    for (text, says) in [
+        (
+            json!({"permissions": {"allow": [ours]}}).to_string(),
+            "there",
+        ),
+        (
+            json!({"permissions": {"allow": [ours], "ask": ["read_file(*)"]}}).to_string(),
+            "there, but another rule goes before it",
+        ),
+        (json!({"permissions": 7}).to_string(), "not understood"),
+        (SECRET.to_owned(), "not understood"),
+        (" ".repeat(usize::try_from(LONGEST).unwrap() + 1), TOO_LONG),
+    ] {
+        fs::write(&settings, text).unwrap();
+        let state = user.state();
+        let last = state.lines().last().unwrap();
+        assert_eq!(last, format!("Rule for received files: {says}"));
+    }
 }

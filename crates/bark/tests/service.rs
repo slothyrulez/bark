@@ -119,10 +119,10 @@ impl Home {
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.path("bin").display()),
             )
+            .envs(self.place.environment())
             .env("HOME", self.root.path())
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("BARK", BARK)
-            .envs(self.place.environment())
             .stdin(Stdio::null());
         command
     }
@@ -567,9 +567,9 @@ impl Home {
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.path("bin").display()),
             )
+            .envs(self.place.environment())
             .env("HOME", self.path(""))
             .env("XDG_CONFIG_HOME", self.path("config"))
-            .envs(self.place.environment())
             .env("BARK_DATA_DIR", data);
         run(&mut command)
     }

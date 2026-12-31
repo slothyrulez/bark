@@ -8,6 +8,11 @@ wait.
 
 ## Not released yet
 
+- **Sessions of Claude Code and Antigravity may read the files that other agents send them, without asking you, once you say yes to one
+  rule.** Run `bark setup` to see it and `bark setup --write` to add it. Without it a session stops at a question when it gets a file,
+  also one that the message has just woken, and `bark status` says so. The rule is for the one folder in which received files lie. It
+  allows no writing, and `bark setup --remove` takes it out again. If that folder is a link, there is no rule. Start open
+  windows of Antigravity again afterwards
 - **`bark setup` puts bark into OpenCode,** as a plugin of two files. Each session has a mailbox of its own now, and gets it back when you
   go on with it. Before, all sessions in one folder shared one. Setup takes out the server that these pages told you to add, and keeps
   the file from before. **If you added that server, have OpenCode read its bark inbox in each folder before you run setup:** nobody sees
