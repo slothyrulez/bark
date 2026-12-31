@@ -75,6 +75,7 @@ impl Two {
                 match event.expect("it is open") {
                     Event::Connected(connection) => held[side] = Some(connection),
                     Event::Apart { why, .. } => println!("{side}: {why}"),
+                    Event::Asked(giving) => panic!("nobody fetches files: {giving:?}"),
                 }
             }
         };

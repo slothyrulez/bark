@@ -118,3 +118,27 @@ fn it_holds_packets_back_and_changes_their_order() {
     arrived.sort_unstable();
     assert_eq!(arrived, Vec::from_iter(0..50), "but all of them");
 }
+
+#[test]
+fn a_slow_line_holds_up_what_comes_too_fast_and_loses_what_is_too_much() {
+    let ends = ends();
+    ends.network.to_other.set(Weather {
+        bytes_a_second: Some(100_000),
+        ..Weather::GOOD
+    });
+    let since = Instant::now();
+    for _ in 0..200 {
+        let to = ends.network.to_other.at();
+        ends.one.send_to(&[0; 1000], to).unwrap();
+        // Ten times as fast as the line, but no burst that the system itself would lose some of.
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut arrived = 0;
+    while ends.other.recv(&mut [0; 2048]).is_ok() {
+        arrived += 1;
+    }
+    let took = since.elapsed();
+    assert!((60..120).contains(&arrived), "{arrived} of 200");
+    assert_eq!(ends.network.to_other.lost(), 200 - arrived);
+    assert!(took >= Duration::from_millis(600), "{took:?}");
+}
