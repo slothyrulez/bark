@@ -36,6 +36,10 @@ wait.
   send a prompt there
 - **Mail for one session no longer wakes another one in the same process.** An extension of pi may open more sessions in the process of
   the window. The window was then woken for their mail, and found none
+- **Two sessions in one window of pi no longer swap their mailboxes** after `/reload`, `/new` or a restart of bark's node. Each then got
+  the other's mail, or one heard nothing of its own
+- **A window of pi that goes on with a session of a closed one has the mailbox of that at once,** also when waking was turned off since.
+  It could stay in the one that it had
 - **A window that goes on with a conversation of another one gets its mailbox also when that one has only just been closed.** On a
   busy computer it could stay in its own, and was not told of the mail for that conversation
 - **A mailbox no longer stays taken after the program of its session was killed.** That could happen when bark was slow just then. The

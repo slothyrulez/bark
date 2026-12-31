@@ -1660,16 +1660,37 @@ fn entered_as(stub: &Stub, place: &Place, id: Option<&str>) {
         folder,
         conversation,
         window,
+        is_certain,
         ..
     } = &asked
     else {
         panic!("it did not enter: {asked:?}");
     };
+    // Without an id a hook may know better.
+    assert_eq!(*is_certain, id.is_some(), "{asked:?}");
     let here = place.folders.data.with_file_name("here");
     let here = here.canonicalize().unwrap();
     assert_eq!(*folder, here, "{asked:?}");
     assert_eq!(conversation.as_deref(), id, "{asked:?}");
     assert_eq!(*window, None, "{asked:?}");
+}
+
+/// The user may update the extension and bark while an older node still runs.
+#[test]
+fn a_session_that_an_extension_names_enters_an_older_node_too() {
+    let (place, claude) = (Place::new(), tempfile::tempdir().unwrap());
+    let stub = Stub::new(&place);
+    let own = [("BARK_CONVERSATION", OF_PI), ("BARK_WINDOW", "true")];
+    let _session = by_an_extension(&place, claude.path(), &own);
+    let mut line = Line(BufReader::new(stub.accept()));
+    let mut asked = line.hear();
+    let Request::Enter { is_certain, .. } = &mut asked else {
+        panic!("it did not enter: {asked:?}");
+    };
+    assert!(std::mem::take(is_certain));
+    let unknown = format!("{} (column 99)", bark_node::NOT_KNOWN);
+    line.say(&Reply::Failed(unknown));
+    assert_eq!(line.hear(), asked, "the newest part goes first, and alone");
 }
 
 /// Somebody can write to it and wake it from its start on, as in Claude Code.
@@ -1757,7 +1778,7 @@ fn the_word_for_a_window_alone_says_nothing() {
     session.write(INBOX);
     let asked = Line(BufReader::new(stub.accept())).hear();
     assert!(
-        matches!(&asked, Request::Enter { conversation: Some(id), .. } if id == "4f6147ba-6f13"),
+        matches!(&asked, Request::Enter { conversation: Some(id), is_certain: false, .. } if id == "4f6147ba-6f13"),
         "{asked:?}"
     );
 }
@@ -3014,6 +3035,7 @@ async fn an_old_name_does_not_open_the_mailbox_of_a_session_that_runs() {
         agent: None,
         shares_parent: false,
         starters: None,
+        is_certain: false,
     };
     // Nor does it get it as a free one with a default name.
     let mut client = Client::connect(&place.folders).await.unwrap();
@@ -3044,6 +3066,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
             agent: None,
             shares_parent: false,
             starters: None,
+            is_certain: false,
         };
         let entered = ask(&mut client, &enter).await;
         assert_eq!(
@@ -3075,6 +3098,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         agent: None,
         shares_parent: false,
         starters: None,
+        is_certain: false,
     };
     let Reply::Entered(name) = ask(&mut unsure, &enter).await else {
         panic!("it did not enter");
@@ -3097,6 +3121,7 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         agent: None,
         shares_parent: false,
         starters: None,
+        is_certain: false,
     };
     ask(&mut new, &enter).await;
     assert_eq!(ask(&mut new, &Request::IsBack).await, Reply::IsBack(false));

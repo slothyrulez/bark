@@ -920,6 +920,48 @@ async fn a_session_that_lost_its_mailbox_gets_the_only_one_of_its_window() {
     }
 }
 
+/// Its server was started for one conversation. So what a hook of its window has said counts for nothing, and of several
+/// mailboxes that its window had, any could be that of another session there. One alone it keeps for a new conversation.
+#[tokio::test]
+async fn a_session_that_is_certain_gets_the_mailbox_of_its_conversation() {
+    let (one, both) = (["web-2"].as_slice(), ["web-2", "web-3"].as_slice());
+    for (conversation, own, if_certain, otherwise) in [
+        ("one", one, "web", "web-2"),
+        ("one", both, "web", "web-3"),
+        ("two", both, "web-2", "web-2"),
+        ("three", both, "web-3", "web-3"),
+        ("new", one, "web-2", "web-2"),
+        ("new", both, "web-4", "web-3"),
+    ] {
+        for (is_certain, expected) in [(true, if_certain), (false, otherwise)] {
+            let mut node = Node::new().await;
+            for conversation in ["one", "two", "three"] {
+                node.resume("/src/web", conversation).await;
+                node.wait(Duration::from_secs(1)).await;
+            }
+            assert_eq!(node.goes_on("web-2", "two", &[]).await, None);
+            assert_eq!(node.goes_on("web-3", "three", &[]).await, None);
+            node = node.reopen().await;
+            let own: Vec<_> = own.iter().copied().map(name).collect();
+            let comer = Comer {
+                conversation: Some(conversation),
+                is_certain,
+                own: &own,
+                ..Comer::default()
+            };
+            let entered = node.store.enter_as(Path::new("/src/web"), &comer).await;
+            let case = format!("{conversation}, {own:?}, {is_certain}");
+            assert_eq!(entered.unwrap(), name(expected), "{case}");
+            let all = node.store.unended(&other()).await.unwrap().mailboxes;
+            let has = all.iter().find(|it| it.name == name(expected)).unwrap();
+            let has = has.conversation.as_deref();
+            // Otherwise the hook knew better.
+            let is_so = is_certain || if_certain == otherwise;
+            assert_eq!(has == Some(conversation), is_so, "{case}: {has:?}");
+        }
+    }
+}
+
 /// It says what it was started with. After a `/clear` its window has told a newer conversation, which its mailbox
 /// keeps, but only a hook is believed more than what a server says when it starts. One that is not in its mailbox yet
 /// says the newest that anybody knows.

@@ -199,6 +199,9 @@ struct Session {
     /// Whether its own server has said that conversation. What only a hook has said may be about another session of the
     /// process, which has not entered yet.
     says_itself: bool,
+    /// The one that its server was started for, if it was for that alone. No hook gives it another one. It may not have this
+    /// one yet: then another session had the mailbox of that as this one entered.
+    stands_for: Option<String>,
     /// When its hook has mentioned last what was listed before, in each conversation. One that is not in here has to hear of
     /// that at its next prompt.
     reminded: HashMap<Option<String>, Instant>,
@@ -213,6 +216,12 @@ impl Session {
     fn is(&self, of: Process, conversation: Option<&str>) -> bool {
         self.process() == Some(of)
             && (conversation.is_none() || conversation == self.conversation.as_deref())
+    }
+
+    /// Whether a hook that names this conversation cannot be of another session.
+    fn is_the_one_for(&self, conversation: &str) -> bool {
+        self.stands_for.as_deref() == Some(conversation)
+            || self.says_itself && self.conversation.as_deref() == Some(conversation)
     }
 
     /// On the other side of its connection.
@@ -1188,15 +1197,26 @@ impl Node {
 
     /// The same of those that have this conversation, if one is named: a process may have several sessions.
     fn newest_that(&self, of: Process, conversation: Option<&str>) -> Option<u64> {
-        let its = self.sessions.iter();
-        let its = its.filter(|(_, session)| session.is(of, conversation));
+        self.newest_of(|session| session.is(of, conversation))
+    }
+
+    fn newest_of(&self, is_one: impl Fn(&Session) -> bool) -> Option<u64> {
+        let its = self.sessions.iter().filter(|(_, session)| is_one(session));
         its.map(|(number, _)| *number).max()
     }
 
-    /// The session whose hook says this. If none has that conversation yet, the newest one goes on with it.
+    /// The session whose hook says this. If none has that conversation yet, the one that stands for it goes on with it, or else
+    /// the newest of those that stand for none. If there is no such one either, then its own is still to come.
     fn hooked_in(&self, process: Process, conversation: Option<&str>) -> Option<u64> {
+        let stands_for = |conversation: Option<&str>| {
+            self.newest_of(|its| {
+                its.process() == Some(process) && its.stands_for.as_deref() == conversation
+            })
+        };
         let has_it = self.newest_that(process, conversation);
-        has_it.or_else(|| self.newest(process))
+        has_it
+            .or_else(|| stands_for(conversation))
+            .or_else(|| stands_for(None))
     }
 
     fn mailbox_of(&self, woken: Woken) -> Option<&SessionName> {
@@ -1522,6 +1542,7 @@ impl Node {
                 agent,
                 shares_parent,
                 starters,
+                is_certain,
             } = request
             else {
                 return Ok(Reply::Failed("enter a mailbox first".into()));
@@ -1539,16 +1560,16 @@ impl Node {
             let hook = process.and_then(|process| self.waiting.get(&Woken::Hook(process)));
             let hook = hook.filter(|hook| !hook.reply.is_closed());
             let by_hook = hook.and_then(|hook| hook.conversation.clone());
-            // Unless it is the hook of another session in the same process, which is here already.
-            let by_hook = by_hook.filter(|its| {
-                let has_it = |other: &Session| {
-                    other.says_itself
-                        && other.process() == process
-                        && other.conversation.as_ref() == Some(its)
-                };
-                !self.sessions.values().any(has_it)
-            });
             let said = conversation.clone();
+            let stands_for = conversation.clone().filter(|_| is_certain);
+            // Unless it is the hook of another session in the same process, which is here already or still to come.
+            let by_hook = by_hook.filter(|its| match &stands_for {
+                Some(own) => own == its,
+                None => {
+                    let mut others = self.sessions.values();
+                    !others.any(|it| it.process() == process && it.is_the_one_for(its))
+                }
+            });
             let conversation = match before {
                 None => by_hook.clone().or(conversation),
                 Some(_) => conversation,
@@ -1613,9 +1634,11 @@ impl Node {
             let comer = Comer {
                 before: before.as_ref().filter(|_| !is_lost),
                 conversation: conversation.as_deref(),
+                is_certain: stands_for.is_some(),
                 held: &held,
                 own: &own,
-                is_lost,
+                // Who stands for a conversation knows it.
+                is_lost: is_lost && stands_for.is_none(),
                 process: written.as_deref(),
                 ended: Some(&Holder::ENDED.stored()),
                 agent: agent.as_ref(),
@@ -1643,6 +1666,7 @@ impl Node {
                 conversation,
                 is_confirmed: false,
                 says_itself,
+                stands_for,
                 reminded: HashMap::new(),
             };
             self.sessions.insert(number, session);
