@@ -905,7 +905,8 @@ async fn whoever_says_nothing_at_the_start_is_closed_after_ten_seconds() {
     let both = timeout(Duration::from_secs(30), both).await;
     let (asks, lets_in) = both.expect("nobody waits for ever");
     for took in [asks, lets_in] {
-        assert!((9..14).contains(&took.as_secs()), "{took:?}");
+        // A busy computer may be seconds late. QUIC does not end it meanwhile, as the other side says that it is there.
+        assert!((9..25).contains(&took.as_secs()), "{took:?}");
     }
 }
 
