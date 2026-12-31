@@ -851,6 +851,22 @@ async fn one_that_says_not_yet_again_and_again_loses_the_connection() {
     assert!(begun.elapsed() < Duration::from_secs(10), "at once");
 }
 
+/// One that means well is heard too. Nothing else shows that it has said anything.
+#[tokio::test]
+async fn not_yet_reaches_the_other_side() {
+    let mut two = Two::new().await;
+    let (mut fetching, mut giving) = two.fetch().await;
+    soon(fetching.ask(run(0, 0, 1))).await.unwrap();
+    let says = async {
+        for _ in 0..1000 {
+            // The other side has closed it by then.
+            let _ = giving.not_yet().await;
+        }
+    };
+    let (got, ()) = soon(async { tokio::join!(fetching.piece(1), says) }).await;
+    assert_eq!(got, Err(LinkError::OtherProtocol), "it was too often");
+}
+
 /// Nothing gets through to the other side. It hears nothing for 15 seconds, gives up, and says nothing more
 /// from then on. 15 seconds later this side gives up too. So it is QUIC that ends it, before the 60 seconds
 /// for one that is there and does nothing.
