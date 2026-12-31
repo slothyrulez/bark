@@ -182,6 +182,16 @@ async fn questions_and_pieces_arrive_in_their_order() {
     soon(async { tokio::join!(give, fetch) }).await;
 }
 
+/// Two hashes for each fork in the tree above groups of 16 KiB: all forks in the piece, and those from there up to the root.
+#[test]
+fn a_piece_has_room_for_the_hashes_of_the_largest_file() {
+    const PART: usize = 1024 * 1024;
+    let in_it = PART / (16 * 1024) - 1;
+    let above = u64::BITS - PART.ilog2();
+    let hashes = (in_it + above as usize) * 2 * 32;
+    assert!(PIECE_MAX >= PART + hashes, "{hashes}");
+}
+
 #[tokio::test]
 async fn the_largest_piece_arrives() {
     let mut two = Two::new().await;
