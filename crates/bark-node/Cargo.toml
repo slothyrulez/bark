@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 bark-client.workspace = true
+bark-files.workspace = true
 bark-link.workspace = true
 bark-proto.workspace = true
 bark-store.workspace = true
@@ -25,6 +26,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 bark-testkit.workspace = true
+blake3.workspace = true
 iroh.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

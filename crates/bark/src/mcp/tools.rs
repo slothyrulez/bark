@@ -13,6 +13,7 @@ use bark_node::{
     SessionAddress, SessionName, Text, Unwoken, WENT_ON, Waiting, ago,
 };
 use jiff::Timestamp;
+use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolResult, ContentBlock, ErrorData, Implementation, InitializeRequestParams,
@@ -26,6 +27,7 @@ use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep, timeout};
 
 use super::arrival::{Absent, ended, settle};
+use super::files::{self, FILES_NOTE, Files, OneFiles, WorksIn, describe};
 use super::input::{Closed, Input};
 use super::look_up::look_up;
 use super::own::{Own, start};
@@ -75,14 +77,23 @@ const NEWEST: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 pub async fn serve(
     session: Arc<Mutex<Session>>,
     folders: Folders,
+    works_in: WorksIn,
     news: News,
     agent: Said,
     wake: Arc<Seen>,
     closed: Closed,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let received = Files::of(&folders);
+    let mut tools = Server::tool_router();
+    if let Some(send) = tools.map.get_mut("send") {
+        describe(&mut send.attr, &received.limits());
+    }
     let server = Server {
+        tools,
         session,
         folders,
+        works_in,
+        received,
         news,
         agent,
         wake,
@@ -98,10 +109,14 @@ pub async fn serve(
 }
 
 struct Server {
+    /// With the limits of this machine in their descriptions.
+    tools: ToolRouter<Self>,
     /// Another call may hold it for as long as the node is silent.
     session: Arc<Mutex<Session>>,
     /// For connections besides that of the session.
     folders: Folders,
+    works_in: WorksIn,
+    received: Files,
     news: News,
     /// Which agent program the first handshake was from.
     agent: Said,
@@ -144,6 +159,9 @@ struct ToSend {
     /// their user's next prompt, or with the next message that wakes them.
     #[serde(default)]
     no_hurry: bool,
+    /// Files and folders to send along.
+    #[serde(default)]
+    files: Vec<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -240,7 +258,7 @@ impl Server {
                     labels,
                 };
                 Ok(list(
-                    after, &machines, &self.own, page, newer, &notices, &pairings,
+                    self, after, &machines, page, newer, &notices, &pairings,
                 ))
             }
             other => Err(unexpected(other)),
@@ -299,7 +317,7 @@ impl Server {
             if let Some(conversation) = self.conversation(context) {
                 session.is_in(conversation, self.hook_names());
             }
-            session.call(request, || context.ct.is_cancelled()).await
+            session.call(request, context).await
         };
         // Only now: mail that came before this list must not wake the session after it.
         if let Ok(Reply::Inbox { .. }) = asked {
@@ -345,14 +363,14 @@ impl Server {
 
     fn result(&self, answer: Answer) -> CallToolResult {
         let mut result = match answer {
-            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
-            Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
+            Ok(text) => CallToolResult::success(vec![shown(&text)]),
+            Err(text) => CallToolResult::error(vec![shown(&text)]),
         };
         let Unheard { went_on, named } = std::mem::take(&mut *self.news.unheard());
         let went_on = went_on.then(|| WENT_ON.to_owned());
         for news in went_on.into_iter().chain(named) {
             // The agent sees both parts in one line otherwise.
-            result.content.push(ContentBlock::text(format!("\n{news}")));
+            result.content.push(shown(&format!("\n{news}")));
         }
         result
     }
@@ -462,6 +480,9 @@ impl Server {
             if send.forward.is_some() {
                 return Err("Nothing was done: a forward goes to names, not to `*`.".into());
             }
+            if !send.files.is_empty() {
+                return Err("Nothing was done: files go to names, not to `*`.".into());
+            }
             let request = Request::ToAll {
                 id: MessageId::random(),
                 text,
@@ -521,13 +542,30 @@ impl Server {
         if to.is_empty() && !no_names.is_empty() {
             return Err(no_names.join("\n"));
         }
-        let request = Request::Send {
-            to: to.clone(),
-            text,
-            content_type,
-            in_reply_to: send.in_reply_to.as_deref().map(id).transpose()?,
-            forward: send.forward.as_deref().map(id).transpose()?,
-            no_hurry: send.no_hurry,
+        let in_reply_to = send.in_reply_to.as_deref().map(id).transpose()?;
+        let forward = send.forward.as_deref().map(id).transpose()?;
+        let (no_hurry, to_all) = (send.no_hurry, to.clone());
+        let request = match (send.files.is_empty(), forward) {
+            (true, forward) => Request::Send {
+                to: to_all,
+                text,
+                content_type,
+                in_reply_to,
+                forward,
+                no_hurry,
+            },
+            (false, None) => Request::SendFiles {
+                to: to_all,
+                text,
+                content_type,
+                in_reply_to,
+                no_hurry,
+                files: self.works_in.files(send.files),
+            },
+            (false, Some(_)) => {
+                let why = "Nothing was done: a forward takes no files along. Send them in a message of their own.";
+                return Err(why.into());
+            }
         };
         // Before it is known whether it was sent: that may stay uncertain, and then an answer still comes.
         let ids: Vec<_> = to.iter().map(|(_, id)| *id).collect();
@@ -542,6 +580,7 @@ impl Server {
                 mut outcomes,
                 answered,
                 too_deep,
+                left_out,
             }) => {
                 // What wakes nobody has words of its own.
                 let wakes = !send.no_hurry && !too_deep;
@@ -570,6 +609,10 @@ impl Server {
                     too_deep,
                     send.no_hurry,
                 )
+                .map(|said| match left_out {
+                    Some(it) => format!("{said}\n{}", files::left_out(&it)),
+                    None => said,
+                })
             }
             other => {
                 no_names.insert(0, unexpected(other));
@@ -659,7 +702,7 @@ impl Server {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tools)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -694,6 +737,12 @@ impl ServerHandler for Server {
         context.peer.set_peer_info(request.clone());
         self.negotiate_initialize(&request)
     }
+}
+
+/// The only way in which a tool says something. Names, paths and texts in it may come from anybody. `rmcp` itself answers
+/// arguments of a wrong form, and repeats only those, which the agent has just written.
+fn shown(text: &str) -> ContentBlock {
+    ContentBlock::text(without_tags(text))
 }
 
 /// Otherwise Claude Code hides a tool until the agent searches for it.
@@ -976,7 +1025,7 @@ pub const ENDED_THERE: &str = "your user ended the pairing with that machine. Yo
 #[derive(Serialize)]
 struct Listed {
     #[serde(skip_serializing_if = "Option::is_none")]
-    note: Option<&'static str>,
+    note: Option<Cow<'static, str>>,
     messages: Vec<OneMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     not_shown: Option<String>,
@@ -1035,6 +1084,8 @@ struct OneMessage {
     invisible_characters_removed: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<OneFiles>,
     /// What it passes on, then what that one passed on, back to where it was first written.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     forwarded: Vec<OneHop>,
@@ -1131,7 +1182,7 @@ fn exact(sent_at_ms: u64) -> Option<String> {
     Some(at.to_string())
 }
 
-fn one_message(machines: &Machines, own: &Own, waiting: Waiting) -> OneMessage {
+fn one_message(machines: &Machines, own: &Own, received: &Files, waiting: Waiting) -> OneMessage {
     let id = waiting.message.id.to_string();
     // The node did this too, before it kept the message.
     let Ok(verified) = waiting.message.verify() else {
@@ -1172,14 +1223,15 @@ fn one_message(machines: &Machines, own: &Own, waiting: Waiting) -> OneMessage {
         content_type: message.content_type.as_ref().map(ContentType::to_string),
         invisible_characters_removed,
         text: Some(text),
+        files: received.of_message(message),
         forwarded: machines.hops(message),
     }
 }
 
 fn list(
+    server: &Server,
     after: i64,
     machines: &Machines,
-    own: &Own,
     page: Page,
     newer: Vec<i64>,
     notices: &Notices,
@@ -1195,7 +1247,11 @@ fn list(
             _ => "Nothing waits after that. Without `after` it starts from the oldest.".into(),
         };
     }
-    let note = page.messages.first().map(|_| NOTE);
+    let has_files = page.messages.iter().any(|it| !it.message.files.is_empty());
+    let note = page.messages.first().map(|_| match has_files {
+        true => format!("{NOTE} {FILES_NOTE}").into(),
+        false => NOTE.into(),
+    });
     let positions = page.messages.iter().map(|waiting| waiting.position);
     let last = positions.chain(newer.iter().copied()).max();
     let more = last.filter(|_| page.more > 0).map(|next| More {
@@ -1213,7 +1269,8 @@ fn list(
         )
     });
     let messages = page.messages.into_iter();
-    let messages = messages.map(|waiting| one_message(machines, own, waiting));
+    let messages =
+        messages.map(|waiting| one_message(machines, &server.own, &server.received, waiting));
     let told = notices.notices.iter().map(|notice| OneNotice {
         id: notice.id.to_string(),
         to: machines
@@ -1275,5 +1332,5 @@ fn list(
         pairings: pairings.collect(),
     };
     let listed = serde_json::to_string(&listed);
-    without_tags(&listed.unwrap_or_else(|_| unreachable!("it holds only what JSON can")))
+    listed.unwrap_or_else(|_| unreachable!("it holds only what JSON can"))
 }

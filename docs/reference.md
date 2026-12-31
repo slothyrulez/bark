@@ -1131,6 +1131,7 @@ answer says when that was.
 | `in_reply_to` | the id of the message that this answers. That one is then done with |
 | `forward` | the id of a message to pass on. The text is a comment on it |
 | `no_hurry` | `true`: it wakes nobody |
+| `files` | a list of files and folders to send along: [With files](#kinds-of-message) |
 
 Only `to` and `text` are needed. An answer cannot be a forward too, and `*` stands alone.
 Examples of each: [Kinds of message](#kinds-of-message).
@@ -1168,6 +1169,8 @@ A message may also have:
 - **`no_hurry`**: its sender said that nobody waits for it
 - **`listed_before`**: an earlier call has shown it
 - **`content_type`**, **`forwarded`**: see [Kinds of message](#kinds-of-message)
+- **`files`**: the files that came with it. `list` has the `path` and the `bytes` of each, `more` says how many are not listed and
+  in which folder all of them are, and `kept` says how long they stay
 - **`invisible_characters_removed`**: how many characters bark took out, because nobody would see them
 
 And beside the messages:
@@ -1273,6 +1276,36 @@ send {"to": "web", "text": "Thanks, that helped.", "no_hurry": true}
 web: delivered, maybe not seen yet, id 165252e8-21aa-49d7-9197-f691f0260c43
 It wakes nobody. The other side hears of it at its user's next prompt, or when it calls `inbox`.
 ```
+
+**With files.** The other side gets a copy of its own, and `inbox` names the path of each. The message is there only when all of
+its files are.
+
+```
+send {"to": "web", "text": "The new form, and its tests.", "files": ["src/form.rs", "tests"]}
+web: delivered, maybe not seen yet, id 5e0f6d0c-64c5-4bb6-8f43-0ad7f2f7a1de
+Not sent: tests/.cache. Left out is what begins with a dot, …
+```
+
+- **From where:** only from the folder that the session works in, as it was when bark's tools started. If that is your home folder or
+  one above it, nothing is sent: start the session in a project's folder.
+- **What stays out:** whatever has a name that begins with a dot. In a folder it is left out, and the answer says so. Asked for by
+  name, it is refused. A link refuses the whole message, and so does a file that changes while it is copied.
+- **Names:** there are some names that agent programs cannot read: Claude Code asks its user about such a file, or does not find
+  it. Those are names that end in a dot or a space or have a `~` with a digit after it, also of folders, and files whose name
+  ends like a device of Windows, such as `x.con`. They are left out and refused as those with a dot at the beginning. A name with a
+  backslash or a character that cannot be seen refuses the whole message. Rename such a file, bark does not.
+- **How much:** at most 1000 files and 1 GiB in one message, and 2 GiB stay free on the disk. The last two are
+  [settings](settings.md).
+- **To whom:** so far only to sessions on this machine, by name. Not with `*`, and a message with files cannot be passed on.
+- **How long:** the copies are in `files` in bark's data folder, until 7 days after the message has ended.
+- **After an update:** to send files, start a new conversation. One that began before the update keeps the old description of bark's
+  tools, in Claude Code also after `/mcp reconnect bark`.
+- **Meanwhile:** while files are copied, the other calls of the same session wait, also `inbox`. Other sessions do not. If you stop
+  the call, such as with Esc in Claude Code, nothing is sent.
+
+These rules keep an agent from sending something by mistake. They do not hold against an agent that has a shell: it can copy
+a file under another name. bark finds the home folder in `HOME` and in `/etc/passwd`. On a Mac, and for users that come from the
+network, it knows only `HOME`.
 
 **Passed on.** The other side sees the first message as its author wrote it, and that nobody changed it. Only a message that is
 still in the inbox can be passed on, so before its `ack`.

@@ -664,6 +664,7 @@ fn a_send_whose_answer_was_lost_is_repeated_as_the_same_one() {
         ],
         answered: None,
         too_deep: false,
+        left_out: None,
     });
     let said = answer(&mut web);
     let expected = format!(
@@ -692,6 +693,7 @@ fn sent_away(place: &Place) -> (Stub, Server, Line, MessageId) {
         }],
         answered: None,
         too_deep: false,
+        left_out: None,
     });
     (stub, web, line, id)
 }
@@ -835,6 +837,7 @@ fn a_send_that_wakes_nobody_says_so() {
             outcomes: vec![Outcome { id, state, reason }],
             answered: None,
             too_deep: true,
+            left_out: None,
         });
         let said = answer(&mut web);
         assert_eq!(said.contains("wakes nobody"), expected, "{said}");
@@ -864,6 +867,7 @@ fn a_send_in_no_hurry_says_that_it_wakes_nobody() {
                 outcomes: vec![Outcome { id, state, reason }],
                 answered: None,
                 too_deep,
+                left_out: None,
             });
             let said = answer(&mut web);
             let times = said.matches("wakes nobody").count();
@@ -909,6 +913,10 @@ fn a_send_that_failed_does_not_blame_the_age_of_the_node() {
 fn a_call_that_an_older_node_does_not_know_says_so_and_what_helps() {
     for (tool, arguments) in [
         ("send", json!({"to": "api", "text": "hello"})),
+        (
+            "send",
+            json!({"to": "api", "text": "hello", "files": ["a"]}),
+        ),
         ("inbox", json!({})),
         ("rename", json!({"name": "shop"})),
     ] {
@@ -2503,6 +2511,7 @@ fn what_was_not_sent_pushes_no_message_out() {
         outcomes,
         answered: None,
         too_deep: false,
+        left_out: None,
     };
     let to = json!("api");
     let first = sends(&mut web, &mut line, &to, &|id| sent(vec![delivered(id)]));
@@ -2580,6 +2589,7 @@ fn the_tools_keep_only_the_start_of_a_message() {
             outcomes: vec![delivered(to[0].1)],
             answered: None,
             too_deep: false,
+            left_out: None,
         });
         answer(web);
     };
@@ -3868,6 +3878,7 @@ fn an_older_node_does_not_hear_again_that_nothing_wakes_a_session() {
         }],
         answered: None,
         too_deep: false,
+        left_out: None,
     });
     stub.says_unwoken(&unknown);
     let said = format!("api: delivered, maybe not seen yet, id {id}");
@@ -3911,6 +3922,7 @@ fn delivers(web: &mut Server, line: &mut Line, to: &Value) {
         outcomes: outcomes.collect(),
         answered: None,
         too_deep: false,
+        left_out: None,
     });
 }
 
@@ -3996,6 +4008,7 @@ fn a_send_that_is_done_does_not_wait_for_another_call_of_the_session() {
         }],
         answered: None,
         too_deep: false,
+        left_out: None,
     });
     assert_eq!(line.hear(), Request::Inbox { after: 0 });
     let unwoken = vec![("api".parse().unwrap(), bark_node::Unwoken::NoHook)];

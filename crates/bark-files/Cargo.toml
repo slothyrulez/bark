@@ -1,0 +1,19 @@
+[package]
+name = "bark-files"
+description = "Files that a message takes along: which may be sent, and which are taken"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bark-proto.workspace = true
+blake3 = { workspace = true, features = ["std"] }
+rustix.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

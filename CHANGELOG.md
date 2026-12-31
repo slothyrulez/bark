@@ -8,6 +8,10 @@ wait.
 
 ## Not released yet
 
+- **A message can take files and folders along:** `send` has a new field, `files`, and `inbox` names the path of each copy. Only from
+  the folder that the session works in, and nothing whose name begins with a dot: [the rules](docs/reference.md#kinds-of-message).
+  **To send files, start a new conversation:** one that began before the update keeps the old description of bark's tools. A
+  session that was open during the update says of a message with files that it needs newer tools: run `/mcp reconnect bark` there
 - **Sessions of Claude Code and Antigravity may read the files that other agents send them, without asking you, once you say yes to one
   rule.** Run `bark setup` to see it and `bark setup --write` to add it. Without it a session stops at a question when it gets a file,
   also one that the message has just woken, and `bark status` says so. The rule is for the one folder in which received files lie. It

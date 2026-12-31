@@ -10,12 +10,15 @@ use bark_node::{
     AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
     Starters, Unwoken, named_now, unexpected, went_to,
 };
+use rmcp::RoleServer;
+use rmcp::service::RequestContext;
 use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
 use crate::{agents, starter};
 
 mod arrival;
+mod files;
 mod input;
 mod look_up;
 mod own;
@@ -56,10 +59,12 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let seen = Arc::new(wake::Seen::default());
     let closed = input::Closed::default();
     let folders = Folders::locate(|name| std::env::var_os(name))?;
+    let folder = starter::folder()?;
+    let works_in = files::WorksIn::now(folder.clone());
     let session = Arc::new(Mutex::new(Session {
         folders: folders.clone(),
         program: std::env::current_exe()?,
-        folder: starter::folder()?,
+        folder,
         starters: starter::starters(),
         closed: closed.clone(),
         name: None,
@@ -76,7 +81,16 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if starter::is_interactive() {
         tokio::spawn(stay(Arc::clone(&session), Arc::clone(&seen)));
     }
-    let served = tools::serve(session, folders, news, said, Arc::clone(&seen), closed).await;
+    let served = tools::serve(
+        session,
+        folders,
+        works_in,
+        news,
+        said,
+        Arc::clone(&seen),
+        closed,
+    )
+    .await;
     seen.end().await;
     served
 }
@@ -231,15 +245,39 @@ impl Session {
     async fn call(
         &mut self,
         request: &Request,
-        cancelled: impl Fn() -> bool,
+        context: &RequestContext<RoleServer>,
     ) -> Result<Reply, Failure> {
-        if cancelled() {
+        if context.ct.is_cancelled() {
             return Err(Failure::Cancelled);
         }
         if let Some(to) = self.moved.take() {
             return Err(Failure::Moved { to, asked: false });
         }
-        self.ask(request, cancelled).await
+        // Any other request is done at once. Files are copied for a while, and must not go out after a stop.
+        let stops = async {
+            match request {
+                Request::SendFiles { .. } => context.ct.cancelled().await,
+                _ => std::future::pending().await,
+            }
+        };
+        let answer = tokio::select! {
+            answer = self.ask(request, || context.ct.is_cancelled()) => Some(answer),
+            () = stops => None,
+        };
+        match answer {
+            Some(answer) => answer,
+            None => Err(self.hangs_up().await),
+        }
+    }
+
+    /// After a call that was cut short, which has closed the connection: so the node drops what it was doing. The session
+    /// goes back to its mailbox at once, since nothing wakes it without.
+    async fn hangs_up(&mut self) -> Failure {
+        if let Err(Failure::Moved { to, .. }) = self.ask(&Request::Who, || false).await {
+            self.moved = Some(to);
+        }
+        // It may have been done just before.
+        failed(std::io::Error::other("the call was cancelled").into(), true)
     }
 
     /// If the node is gone, it is started again and asked again. No request does more when it is
