@@ -69,7 +69,7 @@ impl Given {
 
     /// A piece with the hashes that show that it belongs to its file. The first one of a file takes as long as to read
     /// all of it. Nothing is given that is not as it was offered. A file that was refused once stays refused: else all of
-    /// it would be read each time, as often as the other machine asks.
+    /// it would be read each time, as often as the other machine asks. But not after a fault that says nothing of it.
     pub fn piece(&mut self, file: u32, number: u32) -> Result<Vec<u8>, Refusal> {
         let count = usize::try_from(file).unwrap_or(usize::MAX);
         let offered = self.files.get(count).ok_or(Fault::Missing)?;
@@ -79,7 +79,12 @@ impl Given {
             return Err(refusal.clone());
         }
         let piece = self.read(count, number, length);
-        piece.inspect_err(|refusal| self.refused[count] = Some(refusal.clone()))
+        if let Err(refusal) = &piece
+            && !refusal.fault().is_passing()
+        {
+            self.refused[count] = Some(refusal.clone());
+        }
+        piece
     }
 
     fn read(&mut self, count: usize, number: u32, length: usize) -> Result<Vec<u8>, Refusal> {
