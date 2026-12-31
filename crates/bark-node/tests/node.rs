@@ -1318,16 +1318,7 @@ async fn a_message_that_was_first_shown_by_its_id_is_in_the_next_reminder() {
     for listed in [1, 0] {
         assert_eq!(at_prompt(&node).await, listed_before(listed));
     }
-    let second = MessageId::random();
-    let request = Request::Send {
-        to: vec![("web".parse().unwrap(), second)],
-        text: Text::from("2"),
-        content_type: None,
-        in_reply_to: None,
-        forward: None,
-        no_hurry: false,
-    };
-    api.ask(&request).await.unwrap();
+    let second = send(&mut api, "web", "2", None).await.id;
     in_full(&mut web, second).await;
     for listed in [2, 0] {
         assert_eq!(at_prompt(&node).await, listed_before(listed));
@@ -1347,16 +1338,7 @@ async fn a_message_that_was_not_listed_yet_comes_by_its_id_and_leaves_the_others
     let node = start(&folders(&root));
     let (mut api, _) = node.session("/src/api").await;
     let (mut web, _) = node.session("/src/web").await;
-    let first = MessageId::random();
-    let request = Request::Send {
-        to: vec![("web".parse().unwrap(), first)],
-        text: Text::from("1"),
-        content_type: None,
-        in_reply_to: None,
-        forward: None,
-        no_hurry: false,
-    };
-    api.ask(&request).await.unwrap();
+    let first = send(&mut api, "web", "1", None).await.id;
     send(&mut api, "web", "2", None).await;
     let Reply::Inbox { page, .. } = in_full(&mut web, first).await else {
         panic!("no message");

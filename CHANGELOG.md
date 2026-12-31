@@ -32,7 +32,8 @@ wait.
   account. `bark-hermes setup --write --no-wake` turns that off, also before you add bark
 - **`inbox` gives a message in full once for each conversation.** While it waits, later lists have one line for it, with the first 80
   characters. `inbox` with its `id` gives it in full again. Short messages stay as they were. A session that was open during the
-  update gets all in full, as before, until its tools are new
+  update gets all in full, as before, until its tools are new. A conversation that began before the update is not shown the field `id`,
+  only told of it in the list: `/clear` or a new one has it
 - **In pi, the model reads what bark says about its tools**, as in Claude Code and Codex. pi shows it only the tools of a server. Run
   `bark setup pi --write` once more, and `/reload` in open windows
 - **In pi bark says before each prompt what waits,** as in Claude Code: what is unread, and what the agent has listed and not
