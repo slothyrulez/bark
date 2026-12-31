@@ -2468,10 +2468,18 @@ impl Node {
             Err(why) if why.fault() == bark_files::Fault::Changed && one.tries_again() => {
                 let until = one.until;
                 let kept = self.config.files_kept;
-                let its = self.store.needs_files_of(&which.from, kept).await?;
-                if let Ok(files) = files::named(&message.message().files) {
-                    self.files.begin(which, files, until, its);
+                let its = self.store.needs_files_of(&which.from, kept).await;
+                if let Err(error) = &its {
+                    log(&error.to_string());
                 }
+                let files = files::named(&message.message().files);
+                let (Ok(its), Ok(files)) = (its, files) else {
+                    // Else nothing would ever come from that machine again.
+                    self.fetches.remove(which);
+                    self.hang_up(&which.from);
+                    return Ok(());
+                };
+                self.files.begin(which, files, until, its);
                 return Ok(());
             }
             whole => whole.and_then(|whole| whole.place()),
@@ -3243,6 +3251,13 @@ impl Node {
         let Some(line) = machines.line(machine) else {
             return Ok(());
         };
+        // One with files that has ended here gets no answer: the other machine hears that when it asks for them.
+        if let Some(id) = line.with_files
+            && !matches!(self.store.to_give(machine, id).await?, ToGive::Files { .. })
+        {
+            line.with_files = None;
+            line.messages.remove(&id);
+        }
         let mut frames = Vec::new();
         let (sent, room) = (
             line.messages.len(),

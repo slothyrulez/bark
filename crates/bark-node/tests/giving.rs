@@ -301,6 +301,41 @@ async fn messages_without_files_go_on_beside_those_with() {
     }
 }
 
+/// The older one waits behind a message without files. When that is gone, it would be the first of those with files.
+#[tokio::test]
+async fn one_that_becomes_the_first_waits_for_the_one_on_its_way() {
+    let desk = Computer::new("").await;
+    let mut raw = Giver::of(&desk, "raw").await;
+    let mut api = desk.session("api").await;
+    desk.writes(&[("a", b"one".to_vec())]);
+    let [before, older, newer] = [(); 3].map(|()| MessageId::random());
+    sends(&mut api, &plain("web@raw", before)).await;
+    sends(&mut api, &desk.send(&[("web@raw", older)])).await;
+    sends(&mut api, &desk.send(&[("db@raw", newer)])).await;
+    for expected in [before, newer] {
+        assert_eq!(id_of(&raw.hears().await), expected);
+    }
+    raw.say(Frame::Accepted { id: before }).await;
+    raw.sees_nothing().await;
+    raw.say(Frame::Accepted { id: newer }).await;
+    assert_eq!(id_of(&raw.hears().await), older);
+}
+
+/// The other machine says nothing about it then.
+#[tokio::test]
+async fn one_whose_time_is_over_does_not_hold_up_the_next_one_with_files() {
+    let desk = Computer::new("message_ttl = \"2s\"").await;
+    let mut raw = Giver::of(&desk, "raw").await;
+    let mut api = desk.session("api").await;
+    desk.writes(&[("a", b"one".to_vec())]);
+    let [over, next] = [(); 2].map(|()| MessageId::random());
+    sends(&mut api, &desk.send(&[("web@raw", over)])).await;
+    assert_eq!(id_of(&raw.hears().await), over);
+    raw.sees_nothing_for(Duration::from_millis(2100)).await;
+    sends(&mut api, &desk.send(&[("db@raw", next)])).await;
+    assert_eq!(id_of(&raw.hears().await), next);
+}
+
 fn id_of(frame: &Frame) -> MessageId {
     match frame {
         Frame::Message { signed, .. } => signed.id,
