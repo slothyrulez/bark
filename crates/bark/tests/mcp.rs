@@ -971,15 +971,19 @@ fn a_send_in_no_hurry_says_that_it_wakes_nobody() {
             let place = Place::new();
             let (_stub, mut web, mut line) = entered(&place);
             let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "send",
-                "arguments": {"to": "api", "text": "thank you", "no_hurry": true}}});
+                "arguments": {"to": "api", "copy": "db", "text": "thank you", "no_hurry": true}}});
             web.write(&call.to_string());
             let Request::Send { to, no_hurry, .. } = line.hear() else {
                 panic!("no send")
             };
             assert!(no_hurry);
-            let (id, reason) = (to[0].1, None);
+            let outcome = |(_, id): &(_, MessageId)| Outcome {
+                id: *id,
+                state,
+                reason: None,
+            };
             line.say(&Reply::Sent {
-                outcomes: vec![Outcome { id, state, reason }],
+                outcomes: to.iter().map(outcome).collect(),
                 answered: None,
                 too_deep,
                 left_out: None,
@@ -988,6 +992,7 @@ fn a_send_in_no_hurry_says_that_it_wakes_nobody() {
             let times = said.matches("wakes nobody").count();
             assert_eq!(times, usize::from(expected), "{said}");
             assert!(!said.contains("replies in a row"), "{said}");
+            assert!(!said.contains("does not wake"), "{said}");
         }
     }
 }
