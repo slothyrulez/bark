@@ -140,8 +140,11 @@ impl Store {
             // It says what it was started with. The hooks of its window may have told a newer one since, and moved
             // it to the mailbox of that.
             let by_hook = of_window.filter(|its| its.is_confirmed);
-            let knows_newer = !comer.is_certain
-                && (is_back.or(by_hook).is_some() || comer.is_lost && of_window.is_some());
+            let knows_newer = match comer.is_certain {
+                // Its own is in use. As long as the one that it is in does not say this conversation, a hook brings it home later.
+                true => of_conversation.is_none() && is_back.is_some(),
+                false => is_back.or(by_hook).is_some() || comer.is_lost && of_window.is_some(),
+            };
             let own = match comer {
                 // An older node may have given it that of another session.
                 Comer { is_certain: true, .. } => of_conversation.or(is_back).or(of_window),

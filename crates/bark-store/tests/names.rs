@@ -999,26 +999,27 @@ async fn sessions_that_are_certain_do_not_come_back_swapped() {
     }
 }
 
-/// Another window may have the same conversation, and with it the mailbox.
+/// Another window may have the same conversation, and with it the mailbox. The one that it is in then goes on saying whose it was:
+/// by that a hook sees later that it has to bring the session home.
 #[tokio::test]
 async fn a_session_that_is_certain_comes_back_to_its_own_mailbox_while_that_of_its_conversation_is_in_use()
  {
     let mut node = Node::new().await;
     node.resume("/src/web", "one").await;
-    let mut before = None;
-    for _ in 0..2 {
-        let comer = Comer {
-            conversation: Some("one"),
-            before: before.as_ref(),
-            is_certain: true,
-            ..Comer::default()
-        };
-        let entered = node.store.enter_as(Path::new("/src/web"), &comer).await;
-        let entered = entered.unwrap();
-        assert_eq!(entered, name("web-2"));
-        node.leave("web-2").await;
-        before = Some(entered);
-    }
+    node.resume("/src/web", "two").await;
+    node.leave("web-2").await;
+    let before = name("web-2");
+    let comer = Comer {
+        conversation: Some("one"),
+        before: Some(&before),
+        is_certain: true,
+        ..Comer::default()
+    };
+    let entered = node.store.enter_as(Path::new("/src/web"), &comer).await;
+    assert_eq!(entered.unwrap(), before);
+    let all = node.store.unended(&other()).await.unwrap().mailboxes;
+    let has = all.iter().find(|it| it.name == before).unwrap();
+    assert_eq!(has.conversation.as_deref(), Some("two"));
 }
 
 /// It says what it was started with. After a `/clear` its window has told a newer conversation, which its mailbox
