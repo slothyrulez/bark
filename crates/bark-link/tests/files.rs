@@ -840,6 +840,24 @@ async fn an_answer_that_is_none_ends_it() {
     }
 }
 
+/// The other side does not wait for the rest of a piece.
+#[tokio::test]
+async fn one_that_is_dropped_in_the_middle_of_a_piece_closes_the_connection() {
+    let mut hostile = Hostile::new().await;
+    let (connection, _its, _hears, mut giving) = hostile.fetch().await;
+    let piece = vec![7; PIECE_MAX];
+    // Nobody reads, so sooner or later one waits in the middle.
+    let gives = async { while giving.give(&piece).await.is_ok() {} };
+    let gives = timeout(Duration::from_secs(1), gives).await;
+    assert!(gives.is_err(), "it waits");
+    drop(giving);
+    let why = soon(connection.closed()).await;
+    let endpoint::ConnectionError::ApplicationClosed(closed) = why else {
+        panic!("{why:?}");
+    };
+    assert_eq!(closed.error_code, 0_u32.into());
+}
+
 /// It costs more to read them than to send them.
 #[tokio::test]
 async fn one_that_says_not_yet_again_and_again_loses_the_connection() {
