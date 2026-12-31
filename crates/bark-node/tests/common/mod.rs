@@ -43,6 +43,17 @@ pub struct Computer {
     pub node: Option<(oneshot::Sender<()>, JoinHandle<()>)>,
 }
 
+pub async fn node(folders: &Folders, rests: Option<(Duration, Duration)>) -> Node {
+    let node = Node::start(folders, None).await.unwrap();
+    let node = node
+        .settled_after(Duration::ZERO, Duration::ZERO)
+        .files_leave();
+    match rests {
+        Some((short, long)) => node.rests_for(short, long),
+        None => node,
+    }
+}
+
 impl Computer {
     pub async fn new(config: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -74,14 +85,7 @@ impl Computer {
     }
 
     pub async fn start(&mut self) {
-        let node = Node::start(&self.folders, None).await.unwrap();
-        let node = node
-            .settled_after(Duration::ZERO, Duration::ZERO)
-            .files_leave();
-        let node = match self.rests {
-            Some((short, long)) => node.rests_for(short, long),
-            None => node,
-        };
+        let node = node(&self.folders, self.rests).await;
         let (stop, stopped) = oneshot::channel();
         let runs = tokio::spawn(node.run(async { drop(stopped.await) }));
         self.node = Some((stop, runs));
