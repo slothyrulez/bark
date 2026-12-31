@@ -30,6 +30,8 @@ pub struct Line {
     out: mpsc::Sender<Frame>,
     /// Sent over this connection, and not answered yet.
     pub messages: HashSet<MessageId>,
+    /// The last of them that has files.
+    pub with_files: Option<MessageId>,
     pub receipts: HashSet<MessageId>,
     /// Refused because their mailbox was full. They wait, but do not count as on their way.
     pub full: HashSet<MessageId>,
@@ -88,6 +90,7 @@ impl Line {
             since: Instant::now(),
             out,
             messages: HashSet::new(),
+            with_files: None,
             receipts: HashSet::new(),
             full: HashSet::new(),
             tasks: [writes.abort_handle(), reads.abort_handle()],

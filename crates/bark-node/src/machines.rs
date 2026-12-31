@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bark_link::{
-    Ask, Code, Fetching, JoinError, Joined, Keeper, LinkError, LinkKey, LinkSecret, No,
+    Ask, Code, Fetching, Giving, JoinError, Joined, Keeper, LinkError, LinkKey, LinkSecret, No,
     PairingPort, Partner, join,
 };
 use bark_proto::{Frame, MachineKey, MachineName, MessageId, SigningKey};
@@ -90,6 +90,8 @@ pub enum Event {
     /// There is a connection to these machines, and room on it.
     Ready(Vec<MachineKey>),
     Heard(MachineKey, Frame),
+    /// The machine wants the files of a message.
+    Gives(MachineKey, Box<Giving>),
     /// Store the invite and hand out its code.
     Opened {
         number: u64,
@@ -216,10 +218,11 @@ impl Machines {
                     Some(bark_link::Event::Apart { peer, why }) => {
                         self.apart.insert(peer, why);
                     }
-                    // No message has files yet. It ends as soon as the other machine knows.
-                    Some(bark_link::Event::Asked(giving)) => {
-                        tokio::spawn(giving.no(No::NotForYou));
-                    }
+                    Some(bark_link::Event::Asked(giving)) => match self.paired.get(&giving.peer()) {
+                        Some(machine) => return Event::Gives(*machine, Box::new(giving)),
+                        // Its pairing has just ended.
+                        None => drop(tokio::spawn(giving.no(No::NotForYou))),
+                    },
                     None => {
                         self.lines.clear();
                         self.strangers = None;

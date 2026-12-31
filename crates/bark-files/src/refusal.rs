@@ -63,8 +63,9 @@ pub enum Fault {
 }
 
 impl Fault {
-    /// The same as `is_passing`, by what is left of the error here.
-    pub(crate) fn is_passing(self) -> bool {
+    /// Whether it says nothing of the file, and may be over soon: no more files can be open, there is no memory, or the
+    /// disk failed.
+    pub fn is_passing(self) -> bool {
         let mut kinds = PASSING.map(|it| io::Error::from(it).kind()).into_iter();
         matches!(self, Self::Unreadable(kind) if kinds.any(|it| it == kind))
     }

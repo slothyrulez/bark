@@ -8,6 +8,7 @@ mod closing;
 mod config;
 mod fetches;
 mod files;
+mod gives;
 mod key;
 mod line;
 mod log;

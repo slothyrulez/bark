@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use bark_files::{Fault, Folder, FolderId, Found, Half, Received, Refusal, Rules, Whole};
 use bark_proto::{MachineKey, Message, MessageId, SentFile, SessionAddress};
-use bark_store::{Kept, Store, StoreError};
+use bark_store::{FilesFrom, Kept, Store, StoreError};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -55,17 +55,25 @@ impl ToSend {
     pub fn ids(&self) -> Vec<MessageId> {
         self.to.iter().map(|(_, id)| *id).collect()
     }
+
+    /// Those that stay on this machine.
+    pub fn ids_here(&self) -> Vec<MessageId> {
+        let here = self.to.iter().filter(|(to, _)| to.machine.is_none());
+        here.map(|(_, id)| *id).collect()
+    }
 }
 
-/// The files of a message that is not sent yet, once for each that it goes to.
+/// The files of a message that is not sent yet, once for each session of this machine that it goes to.
 pub struct Copies {
     pub files: Vec<SentFile>,
     pub left_out: Option<LeftOut>,
+    /// Where they were read. Other machines get them from there later.
+    pub from: FilesFrom,
     whole: HashMap<MessageId, Whole>,
 }
 
 impl Copies {
-    /// Puts those of these messages in their place. The store has to keep the messages next. If one cannot be put
+    /// Puts those of these messages in their place, all to sessions of this machine. The store has to keep the messages next. If one cannot be put
     /// there, the others may be.
     pub fn place(&mut self, messages: impl Iterator<Item = MessageId>) -> Result<(), String> {
         for id in messages {
@@ -116,6 +124,8 @@ pub enum Done {
 
 pub struct Files {
     worker: Result<Arc<Worker>, Fault>,
+    /// For what is read here.
+    pub rules: Rules,
     waiting: VecDeque<Job>,
     running: Option<JoinHandle<Done>>,
 }
@@ -151,6 +161,7 @@ impl Files {
             ],
             ..Rules::default()
         };
+        let its = rules.clone();
         let received = Received::open(&folders.files(), &folders.half_files());
         let worker = match received {
             Ok(received) => {
@@ -172,6 +183,7 @@ impl Files {
         };
         Ok(Self {
             worker,
+            rules: its,
             waiting: VecDeque::new(),
             running: None,
         })
@@ -349,12 +361,13 @@ impl Worker {
         // Asked of the open one: at its path there may be another by now. When a folder was deleted, a new one may have its
         // number, and that cannot be told here.
         let is = send.from.is.map(|(disk, number)| FolderId { disk, number });
-        if is != Some(folder.id()?) {
+        let id = folder.id()?;
+        if is != Some(id) {
             return Err(ANOTHER_FOLDER.into());
         }
         let walked = folder.walk(&send.from.paths)?;
         // All copies have to find room, before the first file is read.
-        let ids = send.ids();
+        let ids = send.ids_here();
         let bytes = walked.files.iter().map(|file| file.bytes);
         let bytes = bytes.fold(0_u64, u64::saturating_add);
         let copies = u64::try_from(ids.len()).unwrap_or(u64::MAX);
@@ -388,6 +401,11 @@ impl Worker {
         Ok(Copies {
             files: files.collect(),
             left_out: few(&walked.left_out),
+            from: FilesFrom {
+                folder: Path::new(&send.from.folder).into(),
+                disk: id.disk,
+                number: id.number,
+            },
             whole,
         })
     }

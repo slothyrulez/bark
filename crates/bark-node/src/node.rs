@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bark_files::{Next, Whole};
-use bark_link::{Code, JoinError, Joined, LinkError};
+use bark_link::{Code, Giving, JoinError, Joined, LinkError, No};
 use bark_proto::{
     Broadcast, ContentType, DEPTH_MAX, Draft, FRAME_MAX, Frame, MachineKey, MachineName, Message,
     MessageId, Page, Presence, Refusal, SESSIONS_MAX, SessionAddress, SessionName, SigningKey,
@@ -17,7 +17,8 @@ use bark_proto::{
 };
 use bark_store::{
     Anew, Break, Checked, Comer, Held, Here, Kept, Load, Notices, Paired, Pairing, PairingNews,
-    Part, Partner, Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Told, Unended,
+    Part, Partner, Receipt, Received, Renamed, Sender, Sent, Store, StoreError, ToGive, Told,
+    Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -31,6 +32,7 @@ use crate::asking::{Asked, Asking, Other, ToAll, What};
 use crate::closing::Closing;
 use crate::fetches::{Ended, Fetches, Flow, Unable, Which};
 use crate::files::{self, Copies, Done, Files, Left, ToSend};
+use crate::gives::{self, Gives};
 use crate::line::AT_ONCE;
 use crate::log::{self, log};
 use crate::machines::{self, Machines};
@@ -145,6 +147,9 @@ pub struct Node {
     asking: Asking,
     files: Files,
     fetches: Fetches,
+    gives: Gives,
+    /// Not before `bark/5`: a machine that speaks an older one closes the link at such a message.
+    files_leave: bool,
     /// When each machine may again leave a line in the log about a message it handed on.
     quiet: HashMap<MachineKey, Instant>,
     listener: UnixListener,
@@ -464,6 +469,8 @@ impl Node {
             asking: Asking::default(),
             files,
             fetches: Fetches::default(),
+            gives: Gives::default(),
+            files_leave: false,
             quiet: HashMap::new(),
             listener,
             socket,
@@ -553,6 +560,13 @@ impl Node {
         self
     }
 
+    /// Files may go to other machines.
+    #[doc(hidden)]
+    pub fn files_leave(mut self) -> Self {
+        self.files_leave = true;
+        self
+    }
+
     /// Works until `stop` is ready. Only this loop uses the store, and each step runs to its end, so
     /// neither a client that dies nor `stop` can interrupt one.
     pub async fn run(mut self, stop: impl Future<Output = ()>) {
@@ -586,6 +600,13 @@ impl Node {
                     self.files.go_on();
                 }
                 (which, ended) = self.fetches.next() => self.fetched(which, ended),
+                (machine, id) = self.gives.changed() => {
+                    // As if that machine had said so. It says nothing.
+                    let reason = Unable::Changed.word();
+                    if let Err(error) = self.heard(machine, Frame::Refused { id, reason }).await {
+                        log(&error.to_string());
+                    }
+                }
                 _ = sweep.tick() => self.tidy().await,
                 _ = check.tick() => self.check_or_log().await,
                 _ = look.tick() => self.after_sleep(),
@@ -1587,6 +1608,7 @@ impl Node {
             }
             if let Some(machine) = machine {
                 self.fetches.stop(&machine);
+                self.gives.stop(&machine);
                 // What is half of it goes.
                 self.files.look();
             }
@@ -2114,13 +2136,25 @@ impl Node {
             };
             let messages: Vec<_> = copies.into_iter().map(sign).collect();
             if let Some(files) = &mut files {
-                let ids = messages.iter().map(|it| it.message().id);
+                let here = messages.iter().map(Verified::message);
+                let here = here.filter(|it| it.to_machine == own);
+                let ids = here.map(|it| it.id);
                 if let Err(why) = files.place(ids) {
                     return Ok(Reply::Rejected(why));
                 }
             }
             let expires_in = self.config.message_ttl;
-            let sent = match self.store.send(&here, None, &messages, expires_in).await {
+            let from = files.as_ref().map(|its| &its.from);
+            let sent = match from {
+                Some(from) => {
+                    let sent = self
+                        .store
+                        .send_with_files(&here, &messages, expires_in, from);
+                    sent.await
+                }
+                None => self.store.send(&here, None, &messages, expires_in).await,
+            };
+            let sent = match sent {
                 Err(used @ StoreError::IdUsed) => return Ok(Reply::Rejected(used.to_string())),
                 sent => sent?,
             };
@@ -2168,7 +2202,7 @@ impl Node {
             return Ok(Some(Reply::Failed("enter a mailbox first".into())));
         };
         let name = session.mailbox.clone();
-        if send.to.iter().any(|(to, _)| to.machine.is_some()) {
+        if !self.files_leave && send.to.iter().any(|(to, _)| to.machine.is_some()) {
             return rejected(FILES_STAY_HERE);
         }
         match self.look(&name, &send.to, &send.what).await? {
@@ -2223,7 +2257,7 @@ impl Node {
 
     /// Everything is looked at again: that took a while.
     async fn copied(&mut self, send: ToSend, copies: Result<Copies, String>) {
-        let ids = send.ids();
+        let ids = send.ids_here();
         let ToSend {
             number,
             to,
@@ -2301,6 +2335,34 @@ impl Node {
             self.files.delete(arrived);
         }
         Ok(())
+    }
+
+    /// Another machine wants the files of a message.
+    async fn is_asked_for(&mut self, machine: MachineKey, giving: Giving) {
+        let id = giving.message();
+        match self.store.to_give(&machine, id).await {
+            Ok(ToGive::Nothing) => self.gives.no(giving, No::NotForYou),
+            Ok(ToGive::Over) => self.gives.no(giving, No::Over),
+            Ok(ToGive::Files {
+                files,
+                from,
+                expires_in,
+            }) => match files::named(&files) {
+                Ok(files) => {
+                    let rules = self.files.rules.clone();
+                    let files = gives::Files {
+                        message: id,
+                        files,
+                        from,
+                        rules,
+                    };
+                    self.gives.give(machine, giving, files, expires_in);
+                }
+                Err(_) => self.gives.no(giving, No::NotForYou),
+            },
+            // It asks again.
+            Err(error) => log(&error.to_string()),
+        }
     }
 
     /// Whether the message can be answered now. Else its files are fetched first, and the answer comes later.
@@ -3007,13 +3069,17 @@ impl Node {
                 }
                 return;
             }
+            machines::Event::Gives(machine, giving) => {
+                return self.is_asked_for(machine, *giving).await;
+            }
             event => event,
         };
         let Some(machines) = &mut self.machines else {
             return;
         };
         match event {
-            machines::Event::Ready(_) | machines::Event::Heard(..) => {}
+            machines::Event::Ready(_) | machines::Event::Heard(..) | machines::Event::Gives(..) => {
+            }
             machines::Event::Again => match self.store.machines().await {
                 Ok(paired) => machines.listen(&paired).await,
                 Err(error) => log(&error.to_string()),
@@ -3183,15 +3249,23 @@ impl Node {
             AT_ONCE.saturating_sub(line.messages.len()),
         );
         let offered = self.store.offered(machine, at_most(sent + AT_ONCE)).await?;
+        let flows = line
+            .with_files
+            .is_some_and(|id| line.messages.contains(&id));
         // An id other than the message's would never be answered.
         let new: Vec<_> = offered
             .into_iter()
             .filter(|it| !line.messages.contains(&it.id) && !line.full.contains(&it.id))
             .filter(|it| it.message.id == it.id)
+            // They come one after the other. Which one is first can change while another is on its way.
+            .filter(|it| !flows || it.message.files.is_empty())
             .take(room)
             .collect();
         for offer in new {
             line.messages.insert(offer.id);
+            if !offer.message.files.is_empty() {
+                line.with_files = Some(offer.id);
+            }
             let (expires_in, signed) = (offer.expires_in, Box::new(offer.message));
             frames.push(Frame::Message { expires_in, signed });
         }

@@ -70,6 +70,8 @@ pub enum Unable {
     /// Or something else that is over some time.
     NoRoom,
     TooLarge,
+    /// They are not any more what the message says. Its sender's own machine says this.
+    Changed,
     /// Names that are not allowed, or files that are not those of the message.
     Bad,
 }
@@ -92,14 +94,14 @@ impl Unable {
     }
 
     pub fn is_for_good(self) -> bool {
-        matches!(self, Self::TooLarge | Self::Bad)
+        matches!(self, Self::TooLarge | Self::Changed | Self::Bad)
     }
 
     /// `bark/4` has no words of its own for these, and no machine that speaks it sends files. They come with `bark/5`.
     pub fn word(self) -> Refusal {
         match self {
             Self::OneAtATime | Self::NoRoom => Refusal::MailboxFull,
-            Self::TooLarge | Self::Bad => Refusal::TooLarge,
+            Self::TooLarge | Self::Changed | Self::Bad => Refusal::TooLarge,
         }
     }
 }
