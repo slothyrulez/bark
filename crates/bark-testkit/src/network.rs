@@ -36,13 +36,20 @@ pub struct Weather {
     pub late: Duration,
     /// Each one takes up to this much longer, so later ones overtake it.
     pub mixed: Duration,
+    /// How many bytes get through in a second. What comes faster waits, and gets lost once more than
+    /// [`QUEUE`] waits. `None` for as many as come.
+    pub bytes_a_second: Option<u32>,
 }
+
+/// How many bytes wait before a line that is too slow for them, as in a router.
+const QUEUE: f64 = 65_536.0;
 
 impl Weather {
     pub const GOOD: Self = Self {
         lost: 0.0,
         late: Duration::ZERO,
         mixed: Duration::ZERO,
+        bytes_a_second: None,
     };
     /// Nothing arrives.
     pub const SILENT: Self = Self {
@@ -134,6 +141,8 @@ fn carry(
     let mut waiting: BTreeMap<(Instant, u64), Vec<u8>> = BTreeMap::new();
     let mut packet = [0; 65536];
     let mut dice = Dice(0x5EED);
+    // When the last one that waits before a slow line is through.
+    let mut through_at = Instant::now();
     for number in 0.. {
         if is_over.load(Ordering::Relaxed) {
             return;
@@ -145,9 +154,18 @@ fn carry(
             from.set_read_timeout(Some(pause)).expect("not zero");
             if let Ok(size) = from.recv(&mut packet) {
                 let weather = *weather.lock().expect("no test panics with it");
-                if dice.roll() >= weather.lost {
+                let now = Instant::now();
+                let takes = |bytes: f64| {
+                    let rate = weather.bytes_a_second.map_or(f64::INFINITY, f64::from);
+                    Duration::from_secs_f64(bytes / rate)
+                };
+                let has_room = through_at.saturating_duration_since(now) <= takes(QUEUE);
+                let is_slow = weather.bytes_a_second.is_some();
+                if dice.roll() >= weather.lost && (has_room || !is_slow) {
+                    through_at = through_at.max(now) + takes(size as f64);
                     let late = weather.late + weather.mixed.mul_f64(dice.roll());
-                    waiting.insert((Instant::now() + late, number), packet[..size].to_vec());
+                    let due = if is_slow { through_at } else { now } + late;
+                    waiting.insert((due, number), packet[..size].to_vec());
                 } else {
                     lost.fetch_add(1, Ordering::Relaxed);
                 }

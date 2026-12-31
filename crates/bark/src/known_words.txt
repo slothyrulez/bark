@@ -104,6 +104,7 @@ data
 database
 decryption
 default
+delays
 deleted
 delivered
 denied
@@ -148,6 +149,7 @@ extension
 failed
 fails
 fe
+fetch
 field
 fields
 file
@@ -278,6 +280,7 @@ needed
 needs
 neither
 network
+never
 new
 newer
 next
@@ -332,9 +335,11 @@ pass
 passed
 passes
 path
+patience
 peer
 permission
 pi
+piece
 pipe
 place
 plain

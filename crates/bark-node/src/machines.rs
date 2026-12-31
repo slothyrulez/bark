@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bark_link::{
-    Ask, Code, JoinError, Joined, Keeper, LinkError, LinkKey, LinkSecret, PairingPort, Partner,
+    Ask, Code, JoinError, Joined, Keeper, LinkError, LinkKey, LinkSecret, No, PairingPort, Partner,
     join,
 };
 use bark_proto::{Frame, MachineKey, MachineName, MessageId, SigningKey};
@@ -215,6 +215,10 @@ impl Machines {
                     }) => drop(self.apart.remove(&peer)),
                     Some(bark_link::Event::Apart { peer, why }) => {
                         self.apart.insert(peer, why);
+                    }
+                    // No message has files yet. It ends as soon as the other machine knows.
+                    Some(bark_link::Event::Asked(giving)) => {
+                        tokio::spawn(giving.no(No::NotForYou));
                     }
                     None => {
                         self.lines.clear();
