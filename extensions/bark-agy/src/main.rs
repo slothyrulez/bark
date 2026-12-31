@@ -4,6 +4,7 @@
 #![deny(clippy::disallowed_methods)]
 
 mod hook;
+mod rule;
 mod setup;
 mod wake;
 
@@ -31,7 +32,7 @@ struct Cli {
 enum Command {
     /// Show what bark needs in Antigravity, and add it only when asked.
     Setup {
-        /// Add bark's server and its hook to Antigravity.
+        /// Add bark's server, its hook and its rule for received files to Antigravity.
         #[arg(long)]
         write: bool,
         /// Take them out again.
@@ -49,6 +50,8 @@ enum Command {
     Hook,
     /// What `bark report` says about Antigravity. bark asks for it.
     State,
+    /// Say in a word whether windows can read the files that other agents sent. `bark status` asks for it.
+    Reads,
     /// Tell bark how to reach a window. Its agent runs this when bark's hook asks for it.
     Here,
     /// Tell a window that it has mail, if that is turned on. bark asks for it when mail comes.
@@ -80,6 +83,10 @@ fn main() -> ExitCode {
     let said = match command {
         Command::Hook => Ok((hook::answer(), 0)),
         Command::State => Ok((setup::state(bark.as_deref()), 0)),
+        Command::Reads => {
+            let word = setup::reads().map_or("", |reads| reads.word());
+            Ok((format!("{word}\n"), 0))
+        }
         Command::Here => wake::here().map(|said| (said.into(), 0)),
         Command::Wake { ask } => wake::wake(ask).map(|code| (String::new(), code)),
         Command::Setup {

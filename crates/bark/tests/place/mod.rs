@@ -128,7 +128,10 @@ impl Place {
 
     /// For a bark that belongs here, and the node that it may start. Nobody can write to its temporary
     /// folder: the database would put whole messages there, not encrypted.
-    pub fn environment(&self) -> [(&'static str, PathBuf); 5] {
+    ///
+    /// And with a home where nobody ever was: `bark status` asks the parts of bark how the agent programs of the user stand, and
+    /// those of whoever runs the tests are none of its business.
+    pub fn environment(&self) -> [(&'static str, PathBuf); 6] {
         let closed = self.root.path().join("closed");
         [
             ("BARK_CONFIG_DIR", self.folders.config.clone()),
@@ -136,6 +139,7 @@ impl Place {
             ("BARK_RUNTIME_DIR", self.folders.runtime.clone()),
             ("TMPDIR", closed.clone()),
             ("TURSO_TMPDIR", closed),
+            ("HOME", self.root.path().join("home")),
         ]
     }
 

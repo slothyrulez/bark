@@ -116,9 +116,9 @@ impl Home {
         let path = format!("{}:/usr/bin:/bin", self.path("bin").display());
         command
             .env("PATH", path)
+            .envs(self.place.environment())
             .env("HOME", self.root.path())
             .env("CLAUDE_CONFIG_DIR", self.path("claude"))
-            .envs(self.place.environment())
             .stdin(Stdio::null());
     }
 
@@ -201,7 +201,7 @@ fn it_adds_only_its_own_and_takes_only_that_out_again() {
     let add = format!("mcp add --scope user bark -- {BARK} mcp\n");
     assert_eq!(home.calls(), add);
 
-    assert_eq!(written(&home), with_hooks(SETTINGS));
+    assert_eq!(written(&home), with_ours(&home, SETTINGS));
     assert_eq!(fs::read_to_string(home.copy()).unwrap(), SETTINGS);
     for file in [home.settings(), home.copy()] {
         assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
@@ -317,7 +317,7 @@ fn another_path_replaces_the_old_one() {
         "Stop": [{"hooks": [wait("notify")]}, stop],
         "SessionStart": [start],
         "UserPromptSubmit": [prompt],
-    }});
+    }, "permissions": {"allow": [rule(&home)]}});
     assert_eq!(written, expected);
     assert!(!home.copy().exists(), "bark was in it before");
     let calls = home.calls();
@@ -413,13 +413,18 @@ fn what_it_shows_is_what_writing_then_does() {
             .into_iter()
             .map(|(event, group)| (event.to_owned(), json!([group])))
             .collect();
-        json!({"model": "opus", "hooks": hooks}).to_string()
+        json!({"model": "opus", "hooks": hooks})
     };
     for server in [None, Some("/old/bark"), Some(BARK)] {
         for has_hooks in [true, false] {
             for has_claude in [true, false] {
                 let case = format!("server {server:?}, hooks {has_hooks}, claude {has_claude}");
-                let home = Home::with(&if has_hooks { hooked() } else { SETTINGS.into() });
+                let home = Home::with(SETTINGS);
+                if has_hooks {
+                    let mut settings = hooked();
+                    settings["permissions"] = json!({"allow": [rule(&home)]});
+                    fs::write(home.settings(), settings.to_string()).unwrap();
+                }
                 if let Some(command) = server {
                     fs::write(home.servers(), entry(command)).unwrap();
                 }
@@ -454,9 +459,11 @@ fn what_it_shows_is_what_writing_then_does() {
                         let replaces = shown.contains("It would replace the server `bark`");
                         assert_eq!(replaces, server == Some("/old/bark"), "{case}: {shown}");
                         let needs = match (needs_claude, has_hooks) {
-                            (true, false) => "bark needs a server and hooks in Claude Code.",
+                            (true, false) => {
+                                "bark needs a server, hooks and a rule in Claude Code."
+                            }
                             (true, true) => "bark needs a server in Claude Code.",
-                            _ => "bark needs hooks in Claude Code.",
+                            _ => "bark needs hooks and a rule in Claude Code.",
                         };
                         assert!(shown.starts_with(needs), "{case}: {shown}");
                     }
@@ -581,7 +588,7 @@ fn the_server_is_not_added_when_the_hooks_cannot_be_written() {
     let home = Home::with(SETTINGS);
     fs::create_dir(home.path("claude/settings.json.bark-new")).unwrap();
     home.works(&["--write"]);
-    assert_eq!(written(&home), with_hooks(SETTINGS));
+    assert_eq!(written(&home), with_ours(&home, SETTINGS));
     fs::remove_dir(home.path("claude/settings.json.bark-new")).unwrap();
     assert_eq!(names(&home.path("claude")), IN_IT);
 
@@ -590,7 +597,7 @@ fn the_server_is_not_added_when_the_hooks_cannot_be_written() {
     write_program(&home.path("bin/claude"), &claude_that("", CHANGES));
     home.works(&["--write"]);
     let changed = SETTINGS.replace(r#""opus""#, r#""haiku""#);
-    assert_eq!(written(&home), with_hooks(&changed));
+    assert_eq!(written(&home), with_ours(&home, &changed));
     // Nothing was kept while `claude` ran, so the copy is of what bark's hooks were put into.
     assert_eq!(fs::read_to_string(home.copy()).unwrap(), changed);
     assert_eq!(names(&home.path("claude")), IN_IT);
@@ -636,8 +643,8 @@ fn written(home: &Home) -> Value {
     serde_json::from_str(&home.read()).unwrap()
 }
 
-/// These settings with the hooks of bark in them, once.
-fn with_hooks(settings: &str) -> Value {
+/// These settings with the hooks and the rule of bark in them, once.
+fn with_ours(home: &Home, settings: &str) -> Value {
     let mut expected: Value = serde_json::from_str(settings).unwrap();
     for (event, group) in hooks(BARK) {
         let groups = &mut expected["hooks"][event];
@@ -646,7 +653,15 @@ fn with_hooks(settings: &str) -> Value {
             None => *groups = json!([group]),
         }
     }
+    expected["permissions"] = json!({"allow": [rule(home)]});
     expected
+}
+
+/// The one that lets sessions read what other agents sent.
+fn rule(home: &Home) -> String {
+    let data = &home.place.folders.data;
+    let root = data.parent().unwrap().canonicalize().unwrap();
+    format!("Read(/{}/data/files/**)", root.display())
 }
 
 /// The mode is the one that the file has when the hooks are put into it, which is after `claude` ran.
@@ -659,7 +674,7 @@ fn the_mode_of_the_settings_stays_also_when_claude_changed_them() {
     let mut command = home.command(Path::new(BARK), &["--write"]);
     said(run(command.env("MODE", "444")));
     let changed = SETTINGS.replace(r#""opus""#, r#""haiku""#);
-    assert_eq!(written(&home), with_hooks(&changed));
+    assert_eq!(written(&home), with_ours(&home, &changed));
     for file in [home.settings(), home.copy()] {
         assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o444);
     }
@@ -673,7 +688,7 @@ fi
 "#;
     write_program(&home.path("bin/claude"), &claude_that("", makes));
     home.works(&["--write"]);
-    assert_eq!(written(&home), with_hooks(r#"{"model": "opus"}"#));
+    assert_eq!(written(&home), with_ours(&home, r#"{"model": "opus"}"#));
     assert_eq!(
         fs::read_to_string(home.copy()).unwrap(),
         "{\"model\": \"opus\"}\n"
@@ -699,7 +714,7 @@ fi
     write_program(&home.path("bin/claude"), &claude_that("", replaces));
     home.works(&["--write"]);
     assert!(!home.settings().is_symlink());
-    assert_eq!(written(&home), with_hooks(SETTINGS));
+    assert_eq!(written(&home), with_ours(&home, SETTINGS));
     assert_eq!(fs::read_to_string(real).unwrap(), SETTINGS);
     assert_eq!(names(&home.path("claude")), IN_IT);
 }
@@ -745,7 +760,7 @@ while [ ! -e "$HOME/go" ]; do sleep 0.05; done
             let ran = one.wait_with_output().unwrap();
             assert!(ran.status.success(), "round {round}: {ran:?}");
         }
-        assert_eq!(written(&home), with_hooks(SETTINGS), "round {round}");
+        assert_eq!(written(&home), with_ours(&home, SETTINGS), "round {round}");
         assert_eq!(
             fs::read_to_string(home.copy()).unwrap(),
             SETTINGS,
@@ -804,7 +819,7 @@ fn what_somebody_saves_while_it_writes_the_settings_is_not_lost() {
             .expect("it was always too fast");
         let expected = long.replace("\"opus\"", "\"haiku\"");
         let expected = match change {
-            "--write" => with_hooks(&expected),
+            "--write" => with_ours(&home, &expected),
             _ => serde_json::from_str(&expected).unwrap(),
         };
         // Not with what they hold: that is long.
@@ -839,7 +854,7 @@ fn what_lies_at_the_name_of_its_new_file_is_left_alone() {
             home.works(&["--write"]);
             assert!(!home.path("claude/elsewhere").exists(), "{name}");
             assert!(!home.settings().is_symlink(), "{name}");
-            assert_eq!(written(&home), with_hooks(SETTINGS), "{name}");
+            assert_eq!(written(&home), with_ours(&home, SETTINGS), "{name}");
             assert!(fs::symlink_metadata(home.copy()).unwrap().is_file());
             assert_eq!(fs::read_to_string(home.copy()).unwrap(), SETTINGS);
             // What was put there is still there as it was, and nothing else is left.
@@ -971,7 +986,7 @@ fn what_is_done_is_said_when_it_stops_half_way() {
         "{done}"
     );
     assert_eq!(home.calls(), format!("{remove}{add}"));
-    assert_eq!(written(&home), with_hooks(SETTINGS));
+    assert_eq!(written(&home), with_ours(&home, SETTINGS));
 
     // And the same when it takes bark out.
     write_program(&home.path("bin/claude"), &claude_that("", "exit 1\n"));
@@ -1018,7 +1033,7 @@ fn what_is_done_is_said_when_it_stops_half_way() {
     ));
     home.works(&["--write"]);
     assert_eq!(home.calls(), format!("{remove}{add}"));
-    assert_eq!(written(&home), with_hooks(SETTINGS));
+    assert_eq!(written(&home), with_ours(&home, SETTINGS));
 
     // It took the old one out and left what bark cannot read, or what is not bark's. Then something did change.
     let unknown = "bark cannot tell how its server stands: ";
@@ -1098,7 +1113,7 @@ fn what_is_done_is_said_when_it_stops_half_way() {
     write_program(&home.path("bin/claude"), CLAUDE);
     home.works(&["--write"]);
     assert_eq!(home.calls(), format!("{remove}{add}"));
-    assert_eq!(written(&home), with_hooks(SETTINGS));
+    assert_eq!(written(&home), with_ours(&home, SETTINGS));
 }
 
 /// Many keep their settings in a repository, behind a link.
@@ -1596,7 +1611,7 @@ fn the_real_parts_go_together() {
     // Somebody installs Antigravity later.
     write_program(&home.path("bin/agy"), AGY_KEEPS);
     let plan = alone("agy");
-    assert!(plan.starts_with("bark needs a server and a hook in Antigravity."));
+    assert!(plan.starts_with("bark needs a server, a hook and a rule in Antigravity."));
     let last = "`bark setup --write` adds what is missing, and `bark setup --remove` takes it out again.\n";
     assert_eq!(works(&[]), format!("{all_in}\n{plan}\n\n{last}"));
     let wrote = works(&["--write"]);
@@ -1662,13 +1677,18 @@ fn the_real_parts_go_together() {
     let text = fs::read_to_string(&code).unwrap();
     assert!(text.contains(bark.to_str().unwrap()), "{text}");
 
-    // Without its program, the part takes out its hook and says what stays. The others are out all the same.
+    // Without its program, the part takes out its hook and its rule, and says what stays. The others are out all the same.
     fs::rename(home.path("bin/agy"), home.path("agy")).unwrap();
     let ran = run(&mut setup(&["--remove"]));
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
     let left = why(ran);
     assert!(left.starts_with("bark: `agy` is not on the PATH"), "{left}");
-    assert!(left.ends_with(". The hook is out"), "{left}");
+    let rule = home.path(".gemini/antigravity-cli/settings.json");
+    let gone = format!(
+        ". The hook is out. bark's rule for received files is out of {}",
+        rule.display()
+    );
+    assert!(left.ends_with(&gone), "{left}");
     assert_eq!(home.read(), SETTINGS);
     assert!(!home.path(".codex/bark.json").exists());
     fs::rename(home.path("agy"), home.path("bin/agy")).unwrap();

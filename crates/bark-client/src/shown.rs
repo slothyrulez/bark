@@ -58,9 +58,14 @@ pub fn said(text: &str, letters: bool) -> String {
     format!("{}{cut}", word(&visible(&start, letters)))
 }
 
+/// The same with all of it, for what somebody has to find again or to write themselves.
+pub fn whole(text: &str) -> String {
+    word(&visible(text, true))
+}
+
 /// A path that somebody must know again, whole: the system limits how long one is, and its end names the file.
 pub fn path(path: &Path) -> String {
-    word(&visible(&path.to_string_lossy(), true))
+    whole(&path.to_string_lossy())
 }
 
 /// A command of bark's own with what it was given, as somebody would type it in a shell, as long as nothing in

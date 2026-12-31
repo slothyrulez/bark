@@ -41,6 +41,9 @@ Queued:
   for tests@laptop: 1 message, since 5 min ago
 ```
 
+At the end it names each agent program that `bark setup` has something to add in, and says so if Claude Code or Antigravity will ask you
+before a session reads [a file that another agent sent](#bark-setup).
+
 A pairing is `NEW` for a day. In brackets is the agent program of the last session in that mailbox: Claude Code, Codex,
 Antigravity or pi. A program that this bark has no name for is shown by its word, as `--json` has it. Nothing is shown for a
 session of another program or of an older bark, and nothing as long as the session has not said which program it is: it has
@@ -139,8 +142,8 @@ laptop is not paired any more. Run `bark unpair` there too.
 
 ### `bark setup`
 
-Shows what bark needs in the agent programs on this computer: in Claude Code one server and some hooks, in Codex one
-server, in Antigravity one server and one hook, in pi one file. It changes nothing without an option.
+Shows what bark needs in the agent programs on this computer: in Claude Code one server, some hooks and one rule, in
+Codex one server, in Antigravity one server, one hook and one rule, in pi one file. It changes nothing without an option.
 
 - `bark setup --write` adds it
 - `bark setup --remove` takes it out again
@@ -223,6 +226,49 @@ has changed. A full disk shows only when it writes. If it stops half way after t
 is out, whether bark's is in, and that `bark setup claude --write` finishes it. It reads that from Claude Code's file after
 each run of `claude`, and goes by the file: a `claude` that added the server and then failed does not stop it, and one that
 ends well and did nothing does.
+
+**The rule for received files.** Claude Code and Antigravity ask you before a session reads a file outside of its project. A session
+that mail woke would stand at that question with nobody there. So for these two setup adds one rule to `permissions.allow` in their
+settings, for the folder `files` in bark's data folder. There lie the files that other agents sent, and nothing else.
+
+| Agent program | File | Rule |
+|---|---|---|
+| Claude Code | `~/.claude/settings.json` | `Read(//home/you/.local/share/bark/files/**)` |
+| Antigravity | `~/.gemini/antigravity-cli/settings.json` | `read_file(/home/you/.local/share/bark/files)` |
+
+- **It lets sessions read there, and nothing more.** They may not write there. bark's database lies beside that folder, not in it, and
+  bark's keys lie in the folder of its configuration. Claude Code compares paths without regard to upper and lower case: if you have a
+  second folder whose path differs only in that, the rule is for both
+- **Open sessions of Claude Code go by it within seconds.** Windows of Antigravity go by it when they are started again
+- **bark had no such rule before 0.4.0.** After the update, `bark status` says that Claude Code or Antigravity will ask you, until
+  `bark setup --write` has added it
+- **A rule of yours under `deny` or `ask` goes before it.** Where one may be about that folder, setup and `bark status` say that a session
+  may ask you, and setup names the key and the file. It looks only into the file in the table, not into the settings of a project or of
+  an organization. It does not count rules that begin at the folder of the session, such as `Read(./.env)`, nor those that are only about
+  files with a certain name or ending in any folder, such as `Read(//**/*.pem)`. In Antigravity only `read_file(*)` and `read_file` with
+  a full path count: it was seen to do nothing for `read_file` alone, `*`, a `~` or a pattern. If `deny` or `ask` is not a list of rules,
+  bark cannot tell, and says that
+- **It is that one text to the letter.** `--write` puts it at the end of `allow`, and `--remove` takes it out. If `allow` is empty then, it
+  goes too, and so does `permissions`, also if they were there and empty before. A file that was not there before stays, with `{}` in it. A
+  line that you wrote yourself and that is the same is bark's, too
+- **All else in Antigravity's settings stays to the letter, or setup does not touch them.** It writes the whole file, in the indent that it
+  has. Some JSON would not come back the same, such as a very long number, a key that is there twice, or a list on one line. Then setup
+  says so and shows the rule for you to add. If bark's rule is in a file that setup cannot change, `--remove` leaves it there, tells you to
+  take it out, and ends with 1
+- **The rule names the real data folder**, with all links resolved, as `inbox` does. If you move bark's data, `--write` adds a new one. The
+  old one stays. Setup names each rule in `allow` that has the same form and is for a folder `files`, up to five of them: if it is an old
+  one of bark's, take it out by hand
+- **`files` itself must not be a link.** It may lead anywhere, also to bark's keys. Then there is no rule, and setup says why. One that was
+  there has to go, as it may let sessions read more than received files: `bark status` says so, setup names it before all else, and `--write`
+  takes it out, also where the agent program is not on the `PATH`. For Antigravity it does that first. If it cannot, it tells you to take the
+  rule out by hand, puts the rest of bark in, and ends with 1
+- **The path must be one that bark can follow.** With a `..` or a link behind a folder that is not there yet, nobody can say which folder it
+  will be. Then there is no rule, and setup says why. Start bark once, so that its folders are there, and run setup again
+- **For some paths there is no rule in Claude Code,** and setup says why: with a `?` or a `\`, with a folder whose name ends with a dot or
+  white space, or with a `~` before a digit. The rest of bark goes in as always, and Claude Code asks you before each file. A rule for such
+  a path is none of bark's, so setup only names it
+- **It never stops the rest.** If the permissions are not as Claude Code or Antigravity write them, or if Antigravity's settings cannot be
+  read or written, setup says so and goes on without the rule
 
 ### `bark-codex setup`
 
@@ -406,7 +452,8 @@ What each agent program says before a prompt:
 ### `bark-agy setup`
 
 The part for Antigravity is a program of its own, next to `bark`. `bark setup` asks it with the others, and `bark setup agy`
-starts it alone, with the same options. It shows what bark needs in Antigravity: one server and one hook. It changes nothing without an option.
+starts it alone, with the same options. It shows what bark needs in Antigravity: one server, one hook and
+[one rule](#bark-setup). It changes nothing without an option.
 
 - `bark-agy setup --write` adds them
 - `bark-agy setup --remove` takes them out again
@@ -419,7 +466,7 @@ starts it alone, with the same options. It shows what bark needs in Antigravity:
 
 ```
 $ bark-agy setup
-bark needs a server and a hook in Antigravity. Nothing has changed yet.
+bark needs a server, a hook and a rule in Antigravity. Nothing has changed yet.
 
 The server:
 
@@ -441,13 +488,26 @@ The hook, in /home/you/.gemini/config/hooks.json:
   }
 }
 
+The rule, in /home/you/.gemini/antigravity-cli/settings.json:
+
+{
+  "permissions": {
+    "allow": [
+      "read_file(/home/you/.local/share/bark/files)"
+    ]
+  }
+}
+
+It lets sessions read files that other agents sent them, without asking you. It allows no writing, and nothing outside of that folder. Without it a session stops at a question when it gets a file, and reads no mail until you answer.
+
 bark does not wake an Antigravity window: it hears of mail at your next prompt. `bark-agy setup --write --wake` turns waking on.
 ```
 
 How to have it done is for bark to say, after the plan: `bark setup agy --write`.
 
 `agy mcp` itself adds and removes the server, so the rest of that file stays as Antigravity keeps it. The hook goes into
-`hooks.json` under the name `bark`, and the file from before bark is kept once beside it, as `hooks.json.before-bark`.
+`hooks.json` under the name `bark`, and the file from before bark is kept once beside it, as `hooks.json.before-bark`. The same goes
+for the settings with the rule. The rule comes last: when it fails, setup ends with 1 and says that all else is in.
 
 Without an option it shows only what is still to do, and how it ends says which case it is. `bark setup agy` ends with 0 for the
 first three:
@@ -582,12 +642,18 @@ agent: 1.6.4
 Server: starts this bark
 Hook: as `bark setup agy` makes it
 Waking: off
+Rule for received files: there
 ```
 
-It asks `agy` for its version and nothing else, and reads the three files that `setup` writes to, and those of the open windows
+It asks `agy` for its version and nothing else, and reads the four files that `setup` writes to, and those of the open windows
 when waking is on. Nothing that they hold is in it, and nothing that `agy` prints but the number of its version. It never fails
 and waits for no file. One that is longer than 4 MiB it does not look at, and says so. Where a server or a hook leads to this
 bark through a link it says so, `by another path`: `setup` compares the paths as they are written, and would replace it.
+
+### `bark-agy reads`
+
+Says in a word whether a window can [read the files that other agents sent](#bark-setup) without asking you. `bark status` asks for it;
+you do not need it.
 
 ### `bark-agy here`
 

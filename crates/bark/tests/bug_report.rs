@@ -419,7 +419,7 @@ fn it_says_that_claude_code_is_set_up() {
     let report = user.report();
     holds(
         &report,
-        "== bark-claude\n\nServer: starts this bark\nHooks: as `bark setup` makes them\n\n== ",
+        "== bark-claude\n\nServer: starts this bark\nHooks: as `bark setup` makes them\nRule for received files: there\n\n== ",
     );
     // Set up by a link to this bark: every word of what is said then is shown too.
     let link = user.path("link/bark");
@@ -438,7 +438,7 @@ fn it_says_that_claude_code_is_set_up() {
     holds(
         &user.report(),
         "== bark-claude\n\nServer: starts this bark, by another path\n\
-        Hooks: as `bark setup` makes them, by another path\n\n== ",
+        Hooks: as `bark setup` makes them, by another path\nRule for received files: there\n\n== ",
     );
 }
 
@@ -957,7 +957,8 @@ fn how_waking_stands_in_antigravity_is_shown_in_full() {
     std::os::unix::fs::DirBuilderExt::mode(&mut makes, 0o700);
     makes.recursive(true).create(&windows).unwrap();
     let shows = |waking: &str| {
-        let line = format!("Hook: missing\nWaking: {waking}\n\n== ");
+        let line =
+            format!("Hook: missing\nWaking: {waking}\nRule for received files: missing\n\n== ");
         holds(&user.report(), &line);
     };
     let on = format!("wake = true\nwindows = \"{}\"\n", windows.display());
@@ -1065,7 +1066,8 @@ fn what_the_extension_for_antigravity_says_is_shown_in_full() {
         holds(
             &report,
             &format!(
-                "== bark-agy\n\nServer: {server_stands}\nHook: {hook_stands}\nWaking: off\n\n== "
+                "== bark-agy\n\nServer: {server_stands}\nHook: {hook_stands}\nWaking: off\nRule for received files: \
+                missing\n\n== "
             ),
         );
     }
