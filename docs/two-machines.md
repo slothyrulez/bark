@@ -54,6 +54,9 @@ machine to the other, over a connection of their own.
 - **Without room on the other machine** the message is held back, and tried again until its time is over. `bark log` on the machine of the
   sender says so. Two [settings](settings.md) of the machine that gets it decide that: `files_leave_free`, and `files_from_a_machine`
   for all that it keeps from yours. What is by itself larger than the second one, or than `files_max_bytes`, is refused for good.
+- **On a very slow line** messages come late while files are on their way, by minutes at 14 KB a second. There, files with large messages
+  beside them may never arrive. The message with the files then ends when its time is over, and its sender gets a notice. At 28 KB a
+  second both arrived, a large message after up to 44 seconds. This was measured on a made-up line, not on a real one.
 - **`bark unpair`** stops what is on its way, and what is there only in part is deleted.
 
 ## Which networks work
