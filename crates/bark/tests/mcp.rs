@@ -135,6 +135,7 @@ async fn others_can_write_to_a_session_that_has_called_no_tool() {
             in_reply_to: None,
             forward: None,
             no_hurry: false,
+            quiet: Vec::new(),
         };
         match ask(&mut api, &request).await {
             Reply::Sent { outcomes, .. } if outcomes[0].state == Sent::Delivered => break,
@@ -988,6 +989,107 @@ fn a_send_in_no_hurry_says_that_it_wakes_nobody() {
             assert_eq!(times, usize::from(expected), "{said}");
             assert!(!said.contains("replies in a row"), "{said}");
         }
+    }
+}
+
+/// Whoever is named in both has to act. A copy that was refused is not said to wake nobody.
+#[test]
+fn a_send_with_copies_says_whom_it_does_not_wake() {
+    let place = Place::new();
+    let (_stub, mut web, mut line) = entered(&place);
+    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "send",
+        "arguments": {"to": ["api", "db"], "copy": ["docs", "api", "ops", "no name", "lab"], "text": "merged"}}});
+    web.write(&call.to_string());
+    let Request::Send {
+        to,
+        no_hurry,
+        quiet,
+        ..
+    } = line.hear()
+    else {
+        panic!("no send")
+    };
+    let names: Vec<_> = to.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(names, ["api", "db", "docs", "ops", "lab"]);
+    assert!(!no_hurry);
+    assert_eq!(quiet, [to[2].1, to[3].1, to[4].1]);
+    let became = [
+        Sent::Delivered,
+        Sent::Delivered,
+        Sent::Delivered,
+        Sent::Refused,
+        Sent::Queued,
+    ];
+    let outcomes = to.iter().zip(became);
+    line.say(&Reply::Sent {
+        outcomes: outcomes
+            .map(|((_, id), state)| Outcome {
+                id: *id,
+                state,
+                reason: None,
+            })
+            .collect(),
+        answered: None,
+        too_deep: false,
+        left_out: None,
+    });
+    let said = answer(&mut web);
+    assert!(
+        said.contains("\nIt does not wake docs, lab: a copy"),
+        "{said}"
+    );
+    assert!(said.contains("\"no name\": refused"), "{said}");
+    assert!(!said.contains("wakes nobody"), "{said}");
+}
+
+/// All of them together are the receivers: the limit counts them, `*` stands alone, and one name that is wrong is told as
+/// any other one.
+#[test]
+fn what_holds_for_names_holds_for_those_of_copies_too() {
+    let place = Place::new();
+    let (mut api, mut web) = two(&place);
+    let many: Vec<_> = (0..60).map(|number| format!("s{number}")).collect();
+    let others: Vec<_> = (60..120).map(|number| format!("s{number}")).collect();
+    for (to, copy, says) in [
+        (json!(many), json!(others), "at most 100"),
+        (json!("*"), json!("web"), "`*` stands alone"),
+        (json!("web"), json!("*"), "`*` stands alone"),
+    ] {
+        let said = api.fails("send", json!({"to": to, "copy": copy, "text": "1"}));
+        assert!(
+            said.contains(says) && said.contains("Nothing was done"),
+            "{said}"
+        );
+    }
+    assert_eq!(web.works("inbox", json!({})), "Nothing waits for you.");
+    let said = api.works(
+        "send",
+        json!({"to": "web", "copy": "nobody-here", "text": "1"}),
+    );
+    assert!(
+        said.contains("web: delivered") && said.contains("nobody-here: "),
+        "{said}"
+    );
+    assert!(!said.contains("It does not wake"), "{said}");
+}
+
+#[test]
+fn a_send_with_copies_is_not_sent_through_an_older_node() {
+    for files in [json!([]), json!(["a"])] {
+        let place = Place::new();
+        let (_stub, mut web, mut line) = entered(&place);
+        let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "send",
+            "arguments": {"to": "api", "copy": "db", "text": "merged", "files": files}}});
+        web.write(&call.to_string());
+        line.hear();
+        line.say(&Reply::Failed(format!("{NOT_KNOWN} (column 9)")));
+        let said = answer(&mut web);
+        assert!(said.starts_with("Nothing was sent"), "{said}");
+        assert!(
+            said.contains("`copy`") && said.contains("`no_hurry`"),
+            "{said}"
+        );
+        assert!(said.contains("`bark restart`"), "{said}");
     }
 }
 

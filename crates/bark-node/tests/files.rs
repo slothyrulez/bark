@@ -206,6 +206,7 @@ fn request(to: &[(&str, MessageId)], files: FromFolder) -> Request {
         content_type: None,
         in_reply_to: None,
         no_hurry: false,
+        quiet: Vec::new(),
         files,
     }
 }
@@ -746,6 +747,7 @@ async fn a_message_with_files_is_not_forwarded() {
         in_reply_to: None,
         forward: Some(id),
         no_hurry: false,
+        quiet: Vec::new(),
     };
     let why = rejected(&mut web, &forward).await;
     assert!(why.contains("has files"), "{why}");
@@ -769,6 +771,7 @@ async fn a_node_without_a_place_for_files_still_passes_messages() {
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     assert!(matches!(api.ask(&send).await.unwrap(), Reply::Sent { .. }));
     assert_eq!(inbox(&mut web).await.len(), 1);
@@ -824,6 +827,7 @@ async fn a_session_with_the_tools_of_0_3_0_reads_all_but_the_message_with_files(
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     api.ask(&plain("before")).await.unwrap();
     let files = place.files(&["a"]);

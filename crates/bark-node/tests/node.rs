@@ -139,6 +139,7 @@ async fn send(client: &mut Client, to: &str, text: &str, answers: Option<Message
         in_reply_to: answers,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     match client.ask(&request).await.unwrap() {
         Reply::Sent {
@@ -253,6 +254,7 @@ async fn a_connection_speaks_only_for_its_own_mailbox() {
             in_reply_to: None,
             forward: None,
             no_hurry: false,
+            quiet: Vec::new(),
         },
     ] {
         let reply = client.ask(&request).await.unwrap();
@@ -427,6 +429,7 @@ async fn a_request_that_is_too_long_is_refused_and_the_session_goes_on() {
             in_reply_to: None,
             forward: None,
             no_hurry: false,
+            quiet: Vec::new(),
         };
         let reply = api.ask(&request).await.unwrap();
         assert!(
@@ -584,6 +587,7 @@ async fn a_request_to_send_that_comes_twice_sends_once() {
         in_reply_to: Some(question),
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     for expected in [Acked::Now, Acked::Before] {
         match api.ask(&request).await.unwrap() {
@@ -636,6 +640,7 @@ async fn a_wrong_list_reaches_nobody() {
             in_reply_to: None,
             forward: None,
             no_hurry: false,
+            quiet: Vec::new(),
         };
         api.ask(&request).await.unwrap()
     };
@@ -841,6 +846,7 @@ async fn an_answer_that_cannot_be_sent_ends_nothing() {
         in_reply_to: Some(answers),
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     let not_listed = web.ask(&answer("api", "this", question)).await.unwrap();
     assert!(matches!(not_listed, Reply::Rejected(_)), "{not_listed:?}");
@@ -950,6 +956,7 @@ async fn a_repeated_list_says_what_became_of_it_although_a_name_leads_elsewhere_
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     let first = api.ask(&request).await.unwrap();
     match &first {
@@ -980,6 +987,7 @@ async fn an_id_that_another_session_used_is_refused_with_that_reason() {
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     match db.ask(&request).await.unwrap() {
         Reply::Rejected(why) => assert!(why.contains("id was used"), "{why}"),
@@ -1008,6 +1016,7 @@ async fn two_names_of_one_mailbox_get_one_copy() {
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     for _ in 0..2 {
         match api.ask(&request).await.unwrap() {
@@ -1019,6 +1028,42 @@ async fn two_names_of_one_mailbox_get_one_copy() {
             other => panic!("{other:?}"),
         }
         assert_eq!(texts(&inbox(&mut web).await), ["hello"]);
+    }
+}
+
+/// `web` has to act, and so it is woken, also where it is named a second time among those that are only told.
+#[tokio::test]
+async fn a_copy_wakes_nobody_and_the_message_beside_it_does() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut web, _) = node.session("/src/web").await;
+    let (mut db, _) = node.session("/src/db").await;
+    let front = Request::Rename("front".parse().unwrap());
+    web.ask(&front).await.unwrap();
+    let to = ["web", "db", "front"].map(|name| (name.parse().unwrap(), MessageId::random()));
+    let request = Request::Send {
+        to: to.to_vec(),
+        text: Text::from("merged"),
+        content_type: None,
+        in_reply_to: None,
+        forward: None,
+        no_hurry: false,
+        quiet: vec![to[1].1, to[2].1],
+    };
+    // Asked again, it changes nothing.
+    for _ in 0..2 {
+        let Reply::Sent { outcomes, .. } = api.ask(&request).await.unwrap() else {
+            panic!("not sent");
+        };
+        let ids: Vec<_> = outcomes.iter().map(|it| it.id).collect();
+        assert_eq!(ids, [to[0].1, to[1].1, to[0].1]);
+    }
+    for (client, is_quiet) in [(&mut web, false), (&mut db, true)] {
+        let got = inbox(client).await;
+        assert_eq!(texts(&got), ["merged"]);
+        assert_eq!(got[0].message.no_hurry, is_quiet);
+        assert_eq!(got[0].message.broadcast, None);
     }
 }
 
@@ -1963,6 +2008,7 @@ async fn after_20_replies_in_a_row_a_message_arrives_but_wakes_nobody() {
         in_reply_to: Some(last),
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     // The second time the client did not hear the answer, and the first has ended what it answers.
     for expected in [Acked::Now, Acked::Before] {
@@ -2031,6 +2077,7 @@ fn to_several(names: &[&str], answers: Option<MessageId>) -> Request {
         in_reply_to: answers,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     }
 }
 
@@ -2284,6 +2331,7 @@ fn forward(to: &str, held: MessageId, comment: &str) -> Request {
         in_reply_to: None,
         forward: Some(held),
         no_hurry: false,
+        quiet: Vec::new(),
     }
 }
 
@@ -2384,6 +2432,7 @@ async fn a_forward_answers_nothing() {
         in_reply_to: Some(sent.id),
         forward: held,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     let why = rejected(&mut web, &both).await;
     assert!(
@@ -4341,6 +4390,7 @@ async fn what_wakes_no_hook_reaches_no_server_that_waits() {
         in_reply_to: None,
         forward: None,
         no_hurry: true,
+        quiet: Vec::new(),
     };
     assert!(matches!(api.ask(&calm).await.unwrap(), Reply::Sent { .. }));
     assert!(is_quiet(&mut asked).await);
@@ -4449,6 +4499,7 @@ async fn a_server_hears_which_message_is_the_newest_that_is_to_wake() {
         in_reply_to: None,
         forward: None,
         no_hurry: true,
+        quiet: Vec::new(),
     };
     send(&mut api, "web", "1", None).await;
     // The node takes a server for the one of the only session of its process.
@@ -5414,6 +5465,7 @@ async fn it_waits_for_the_disk_once_for_each_request() {
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     for (what, times) in [("send", 1), ("the same again", 0)] {
         let Reply::Sent { outcomes, .. } = api.ask(&request).await.unwrap() else {
@@ -5474,6 +5526,7 @@ async fn what_is_sent_again_is_delivered_if_there_is_room_now() {
                 in_reply_to: None,
                 forward: None,
                 no_hurry: false,
+                quiet: Vec::new(),
             }
         };
         for later in [0, 120] {

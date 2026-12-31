@@ -218,6 +218,7 @@ fn send_to(to: &str, text: &str) -> Request {
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     }
 }
 

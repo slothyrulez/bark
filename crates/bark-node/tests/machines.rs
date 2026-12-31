@@ -712,6 +712,7 @@ fn send_to(to: &str, id: MessageId, text: &str) -> Request {
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     }
 }
 
@@ -723,6 +724,7 @@ fn answer_to(to: &str, question: MessageId, text: &str) -> Request {
         in_reply_to: Some(question),
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     }
 }
 
@@ -2043,6 +2045,7 @@ fn forward_to(to: &str, held: MessageId, comment: &str) -> Request {
         in_reply_to: None,
         forward: Some(held),
         no_hurry: false,
+        quiet: Vec::new(),
     }
 }
 

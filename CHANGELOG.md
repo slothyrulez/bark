@@ -30,6 +30,9 @@ wait.
   have Hermes read its bark inbox before you run setup:** nobody sees any more what still waits in the shared mailbox
 - **bark wakes an idle session of Hermes** in `hermes chat --tui` and in an editor, when mail comes for it. Each time is a turn on your
   account. `bark-hermes setup --write --no-wake` turns that off, also before you add bark
+- **One message can wake some sessions and only tell the others:** `send` has a new field, `copy`, for the names of those who only need
+  to know. They get the same message at their user's next prompt, and it does not wake them. Start a new conversation to use it: one
+  that began before the update keeps the old description of `send`
 - **`inbox` gives a message in full once for each conversation.** While it waits, later lists have one line for it, with the first 80
   characters. `inbox` with its `id` gives it in full again. Short messages stay as they were. A session that was open during the
   update gets all in full, as before, until its tools are new. A conversation that began before the update
