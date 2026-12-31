@@ -112,6 +112,7 @@ fn requests() -> Vec<Request> {
             in_reply_to: None,
             forward: None,
             no_hurry: false,
+            quiet: Vec::new(),
         },
         Request::Send {
             to: vec![(to, id(1))],
@@ -120,6 +121,7 @@ fn requests() -> Vec<Request> {
             in_reply_to: Some(id(2)),
             forward: Some(id(3)),
             no_hurry: true,
+            quiet: vec![id(1)],
         },
         Request::SendFiles {
             to: vec![("api".parse().unwrap(), id(1))],
@@ -127,6 +129,7 @@ fn requests() -> Vec<Request> {
             content_type: None,
             in_reply_to: Some(id(2)),
             no_hurry: true,
+            quiet: Vec::new(),
             files: FromFolder {
                 folder: "/home/me".into(),
                 is: Some((1, 2)),

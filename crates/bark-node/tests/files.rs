@@ -206,6 +206,7 @@ fn request(to: &[(&str, MessageId)], files: FromFolder) -> Request {
         content_type: None,
         in_reply_to: None,
         no_hurry: false,
+        quiet: Vec::new(),
         files,
     }
 }
@@ -449,13 +450,19 @@ async fn each_of_a_list_gets_its_own_copy() {
     let ids = [0; 4].map(|_| MessageId::random());
     let to = ["web", "nobody", "ops", "web"].map(str::to_owned);
     let to: Vec<_> = to.iter().map(String::as_str).zip(ids).collect();
-    let (outcomes, _) = sends(&mut api, &request(&to, place.files(&["a"]))).await;
+    let mut request = request(&to, place.files(&["a"]));
+    let Request::SendFiles { quiet, .. } = &mut request else {
+        unreachable!()
+    };
+    *quiet = vec![ids[2], ids[3]];
+    let (outcomes, _) = sends(&mut api, &request).await;
     let states: Vec<_> = outcomes.iter().map(|it| it.state).collect();
     let (there, refused) = (Sent::Delivered, Sent::Refused);
     assert_eq!(states, [there, refused, there, there]);
     assert_eq!(outcomes[0].id, outcomes[3].id, "one mailbox gets one copy");
-    for (client, id) in [(&mut web, ids[0]), (&mut ops, ids[2])] {
-        assert_eq!(inbox(client).await[0].message.id, id);
+    for (client, id, is_quiet) in [(&mut web, ids[0], false), (&mut ops, ids[2], true)] {
+        let message = &inbox(client).await[0].message;
+        assert_eq!((message.id, message.no_hurry), (id, is_quiet));
         assert_eq!(tree(&place.arrived(id)), ["a"]);
     }
     // What was copied for the others is gone.
@@ -746,6 +753,7 @@ async fn a_message_with_files_is_not_forwarded() {
         in_reply_to: None,
         forward: Some(id),
         no_hurry: false,
+        quiet: Vec::new(),
     };
     let why = rejected(&mut web, &forward).await;
     assert!(why.contains("has files"), "{why}");
@@ -769,6 +777,7 @@ async fn a_node_without_a_place_for_files_still_passes_messages() {
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     assert!(matches!(api.ask(&send).await.unwrap(), Reply::Sent { .. }));
     assert_eq!(inbox(&mut web).await.len(), 1);
@@ -824,6 +833,7 @@ async fn a_session_with_the_tools_of_0_3_0_reads_all_but_the_message_with_files(
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     api.ask(&plain("before")).await.unwrap();
     let files = place.files(&["a"]);

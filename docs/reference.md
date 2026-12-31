@@ -1131,9 +1131,11 @@ answer says when that was.
 | `in_reply_to` | the id of the message that this answers. That one is then done with |
 | `forward` | the id of a message to pass on. The text is a comment on it |
 | `no_hurry` | `true`: it wakes nobody |
+| `copy` | a name, or a list of names, that only need to know. They get the same message, and it does not wake them |
 | `files` | a list of files and folders to send along: [With files](#kinds-of-message) |
 
-Only `to` and `text` are needed. An answer cannot be a forward too, and `*` stands alone.
+Only `to` and `text` are needed. An answer cannot be a forward too, and `*` stands alone. The limit of 100 names is for `to` and
+`copy` together, and who is in both is woken.
 Examples of each: [Kinds of message](#kinds-of-message).
 
 ### `inbox`
@@ -1291,6 +1293,17 @@ waits until the agent looks into its inbox.
 send {"to": "web", "text": "Thanks, that helped.", "no_hurry": true}
 web: delivered, maybe not seen yet, id 165252e8-21aa-49d7-9197-f691f0260c43
 It wakes nobody. The other side hears of it at its user's next prompt, or when it calls `inbox`.
+```
+
+**With copies.** One message for those who have to act and those who only need to know. It wakes the ones in `to`. For the ones in
+`copy` it is in no hurry.
+
+```
+send {"to": "web", "copy": ["docs", "api"], "text": "The new login is merged. web: please take it over."}
+web: delivered, maybe not seen yet, id 5b0c1a7e-3f52-4e0b-9d1c-6a4f2c8e7b10
+docs: delivered, maybe not seen yet, id c2f7e9d4-81a6-4b3d-a5e0-17d93b6c4f28
+api: delivered, maybe not seen yet, id 9e46d3b8-0c7f-4a21-b6d5-f38a1e5c7092
+It does not wake docs, api: a copy is seen at the user's next prompt there, or in the `inbox`.
 ```
 
 **With files.** The other side gets a copy of its own, and `inbox` names the path of each. The message is there only when all of

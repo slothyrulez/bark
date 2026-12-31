@@ -70,6 +70,9 @@ pub enum Request {
         /// It wakes nobody. A node that does not know this refuses it, so nobody is woken after all.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_hurry: bool,
+        /// Those of `to` that are only told: these copies wake nobody. A node that does not know this refuses it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        quiet: Vec<MessageId>,
     },
     /// The same with files, for sessions on this machine. The reply comes when all of them were copied, which may take a
     /// while. Who leaves before that has sent nothing. A node that does not know this refuses it.
@@ -80,6 +83,8 @@ pub enum Request {
         in_reply_to: Option<MessageId>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_hurry: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        quiet: Vec<MessageId>,
         files: FromFolder,
     },
     /// To every other session that is connected now, on this machine and on the paired ones. All of it is

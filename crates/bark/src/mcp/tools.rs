@@ -145,6 +145,15 @@ enum Names {
     Several(Vec<String>),
 }
 
+impl From<Names> for Vec<String> {
+    fn from(names: Names) -> Self {
+        match names {
+            Names::One(name) => vec![name],
+            Names::Several(names) => names,
+        }
+    }
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ToSend {
@@ -166,6 +175,9 @@ struct ToSend {
     /// their user's next prompt, or with the next message that wakes them.
     #[serde(default)]
     no_hurry: bool,
+    /// Names of sessions that only need to know, besides those in `to` who have to act. They get the same
+    /// message, but it does not wake them, as with `no_hurry`.
+    copy: Option<Names>,
     /// Files and folders to send along.
     #[serde(default)]
     files: Vec<String>,
@@ -363,6 +375,17 @@ impl Server {
                 Err(failed(ClientError::Refused(reason), done).into())
             }
             Err(Failure::Older { asked: false })
+                if matches!(request, Request::Send { quiet, .. } | Request::SendFiles { quiet, .. }
+                    if !quiet.is_empty()) =>
+            {
+                let said = "Nothing was sent: the node is older than this session, and does not know `copy`. Send it to \
+                     those in a message of its own, with `no_hurry`. Or ask your user to run `bark restart`: then it works.";
+                Err(NoReply {
+                    said: said.into(),
+                    is_undone: true,
+                })
+            }
+            Err(Failure::Older { asked: false })
                 if matches!(request, Request::Send { no_hurry: true, .. }) =>
             {
                 let said = "Nothing was sent: the node is older than this session, and every message to a name \
@@ -486,10 +509,10 @@ impl Server {
     }
 
     async fn try_send(&self, send: ToSend, context: &RequestContext<RoleServer>) -> Answer {
-        let names = match send.to {
-            Names::One(name) => vec![name],
-            Names::Several(names) => names,
-        };
+        let mut names = Vec::from(send.to);
+        // Whoever is in both has to act.
+        let woken = names.len();
+        names.extend(send.copy.map(Vec::from).unwrap_or_default());
         if send.json
             && let Err(error) = serde_json::from_str::<serde::de::IgnoredAny>(&send.text)
         {
@@ -545,13 +568,18 @@ impl Server {
             };
         }
         let mut to = Vec::new();
+        let mut quiet = Vec::new();
         let mut known = HashSet::new();
         let mut no_names = Vec::new();
-        for name in &names {
+        for (number, name) in names.iter().enumerate() {
             match recipient(name) {
                 Ok(name) => {
                     if known.insert(name.clone()) {
-                        to.push((name, MessageId::random()));
+                        let id = MessageId::random();
+                        to.push((name, id));
+                        if number >= woken {
+                            quiet.push(id);
+                        }
                     }
                 }
                 // An answer goes to all or to nobody.
@@ -581,6 +609,7 @@ impl Server {
                 in_reply_to,
                 forward,
                 no_hurry,
+                quiet: quiet.clone(),
             },
             (false, None) => Request::SendFiles {
                 to: to_all,
@@ -588,6 +617,7 @@ impl Server {
                 content_type,
                 in_reply_to,
                 no_hurry,
+                quiet: quiet.clone(),
                 files: self.works_in.files(send.files),
             },
             (false, Some(_)) => {
@@ -631,7 +661,11 @@ impl Server {
                 sent(
                     &to,
                     &outcomes,
-                    &Others { away, unwoken },
+                    &Others {
+                        away,
+                        unwoken,
+                        quiet,
+                    },
                     no_names,
                     answered,
                     too_deep,
@@ -837,6 +871,17 @@ fn sent(
             "It wakes nobody{why}. The other side hears of it at its user's next prompt, or when it calls \
              `inbox`."
         ));
+    } else if !all_bad {
+        // Two names may be of one mailbox. Then it got the copy that wakes.
+        let told = to.iter().zip(outcomes);
+        let told = told.filter(|(_, copy)| others.quiet.contains(&copy.id) && !is_bad(copy));
+        let told: Vec<_> = told.map(|((name, _), _)| name.to_string()).collect();
+        if !told.is_empty() {
+            lines.push(format!(
+                "It does not wake {}: a copy is seen at the user's next prompt there, or in the `inbox`.",
+                told.join(", ")
+            ));
+        }
     }
     let text = lines.join("\n");
     match all_bad {
@@ -850,16 +895,24 @@ struct Others {
     away: Absent,
     /// The sessions here that nothing wakes.
     unwoken: HashMap<SessionName, Unwoken>,
+    /// The copies that wake nobody, though the others do.
+    quiet: Vec<MessageId>,
 }
 
 fn each_became(
     to: &[(SessionAddress, MessageId)],
     outcomes: &[Outcome],
-    Others { away, unwoken }: &Others,
+    Others {
+        away,
+        unwoken,
+        quiet,
+    }: &Others,
 ) -> Vec<String> {
     let each = to.iter().zip(outcomes);
     each.map(|((name, _), copy)| {
-        let is_unwoken = name.machine.is_none() && unwoken.contains_key(&name.session);
+        let is_unwoken = name.machine.is_none()
+            && unwoken.contains_key(&name.session)
+            && !quiet.contains(&copy.id);
         became(name, away, is_unwoken, copy)
     })
     .collect()
@@ -873,7 +926,12 @@ fn sent_to_all(
 ) -> Answer {
     // It wakes nobody anyway, and says so.
     let unwoken = HashMap::new();
-    let mut lines = each_became(to, outcomes, &Others { away, unwoken });
+    let others = Others {
+        away,
+        unwoken,
+        quiet: Vec::new(),
+    };
+    let mut lines = each_became(to, outcomes, &others);
     if to.is_empty() {
         lines.push("Nobody got it: no other session runs on this machine.".into());
     }

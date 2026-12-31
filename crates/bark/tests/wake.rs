@@ -15,7 +15,7 @@ use bark_testkit::process::{LIMIT, ended_within, run, write_program};
 use bark_testkit::wait::{poll_until, poll_until_for};
 use place::{BARK, Place, beside, extension};
 use rustix::process::{Pid, Signal, kill_process};
-use serde_json::json;
+use serde_json::{Value, json};
 use server::{Server, listens, nothing_wakes, only_runs, sees};
 use standin::{StandIn, THREAD, calls};
 
@@ -1298,6 +1298,26 @@ fn a_message_that_is_fetched_by_its_id_does_not_count_as_a_list() {
     listens(&mut api, "here");
     sends(&mut api, "here", "3");
     asked(&extension, 3);
+}
+
+/// The one that has to act is woken, and the other one is told of it with the next message that wakes it.
+#[test]
+fn a_copy_does_not_wake_and_the_next_message_does() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let mut here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    waits(&mut here, &mut api, Some(THREAD));
+    let said = api.works("send", json!({"to": "api", "copy": "here", "text": "1"}));
+    assert!(said.contains("It does not wake here:"), "{said}");
+    std::thread::sleep(NEVER);
+    assert_eq!(extension.asked().len(), 1, "only whether it wakes");
+    api.works("send", json!({"to": "here", "copy": ["api"], "text": "2"}));
+    asked(&extension, 2);
+    let listed = calls(&mut here, "inbox", &json!({}), Some(THREAD));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let quiet = |at: usize| listed["messages"][at]["no_hurry"].as_bool();
+    assert_eq!([quiet(0), quiet(1)], [Some(true), None]);
 }
 
 /// Only a server whose extension wakes has anything to end before itself. Every other one leaves the signals as
