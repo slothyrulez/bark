@@ -380,6 +380,7 @@ async fn enters(place: &Place, name: &str) -> Client {
         agent: None,
         shares_parent: false,
         starters: None,
+        is_certain: false,
     };
     assert_eq!(ask(&mut client, &request).await, Reply::Entered(name));
     client
