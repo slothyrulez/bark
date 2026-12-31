@@ -94,6 +94,7 @@ if [ "$1" = --version ]; then
     echo 'bark-{word} 0.2.0'; echo 'bark extension 1'; exit 0
 fi
 what=${{4:-plan}}; what=${{what#--}}
+[ "$3" = reads ] && what=reads
 echo "$what" >> "$dir/calls"
 [ -f "$dir/$what.sh" ] && . "$dir/$what.sh"
 [ -f "$dir/$what.out" ] && cat "$dir/$what.out"
@@ -121,6 +122,11 @@ exit "$(cat "$dir/$what.code" 2>/dev/null || echo 0)"
         fs::write(file("out"), out).unwrap();
         fs::write(file("err"), err).unwrap();
         fs::write(file("code"), code.to_string()).unwrap();
+    }
+
+    /// What it says when `bark status` asks whether sessions can read what they get.
+    fn reads(&self, word: &str, said: &str, code: u8) {
+        self.says(word, "reads", code, said, "");
     }
 
     /// What it does first, as lines for a shell. `$dir` is its folder.
@@ -991,6 +997,55 @@ fn each_word_is_kept_at_once_and_alone() {
     assert_eq!(parts.kept(), all);
 }
 
+/// A part can have something to take out where its agent program is not on this computer. Then it says after `--write` that nothing
+/// of bark is there: no fault, and not that bark is in.
+#[test]
+fn what_only_went_out_where_no_agent_program_is_does_not_count_as_in() {
+    let goes = "bark has a rule in Antigravity that has to go.\n";
+    let went = "The rule is out. bark finds no Antigravity. Nothing else changed.\n";
+    let only_goes = |parts: &Parts| {
+        parts.is_not_found("agy");
+        parts.says("agy", "plan", 0, goes, "");
+        parts.says("agy", "write", 4, went, "");
+    };
+    // An older bark may still be in, which a shell without the agent program cannot renew. And whoever took bark out wants it again.
+    for (before, after) in [
+        (None, "not_found"),
+        (Some("in"), "in"),
+        (Some("not_found"), "not_found"),
+        (Some("not_wanted"), "not_found"),
+    ] {
+        let parts = Parts::new(&["agy"]);
+        only_goes(&parts);
+        if let Some(before) = before {
+            fs::write(parts.record(), record(&[("agy", before)]).to_string()).unwrap();
+        }
+        let ended = parts.run(&["agy", "--write"]);
+        assert_eq!(ended, (went.into(), String::new(), Some(0)));
+        assert_eq!(parts.kept(), record(&[("agy", after)]), "{before:?}");
+    }
+    // Together with one that bark goes into.
+    let parts = Parts::new(&["claude", "agy"]);
+    parts.is_new("claude");
+    only_goes(&parts);
+    let (said, faults, code) = parts.run(&["--write"]);
+    assert_eq!((faults.as_str(), code), ("", Some(0)), "{said}");
+    assert!(said.contains(went), "{said}");
+    assert!(said.ends_with("\nbark is in Claude Code now.\n"), "{said}");
+    let all = record(&[("claude", "in"), ("agy", "not_found")]);
+    assert_eq!(parts.kept(), all);
+    // And with another one of that kind: then bark is in nowhere, and nothing is left to say.
+    let parts = Parts::new(&["claude", "agy"]);
+    only_goes(&parts);
+    parts.says("claude", "plan", 0, "A rule has to go.\n", "");
+    parts.says("claude", "write", 4, "It is out.\n", "");
+    let (said, faults, code) = parts.run(&["--write"]);
+    assert_eq!((faults.as_str(), code), ("", Some(0)), "{said}");
+    assert!(said.ends_with(&format!("{went}\n")), "{said:?}");
+    let all = record(&[("claude", "not_found"), ("agy", "not_found")]);
+    assert_eq!(parts.kept(), all);
+}
+
 /// Somebody may press keys while bark still asks the parts. That is no answer to a question that was not there.
 #[test]
 fn what_was_typed_before_the_question_is_no_answer() {
@@ -1141,4 +1196,62 @@ fn the_sum_points_at_a_fault_also_where_bark_is_in() {
     assert!(shown.ends_with(&format!("\n\n{sum}")), "{shown}");
     let by_signal = "bark: `bark-codex` was ended before it was done, by signal 9\n";
     assert_eq!((faults, code), (format!("{why}{by_signal}{why}"), Some(1)));
+}
+
+/// Of an agent program that bark is in, `bark status` says so for as long as its sessions stop at a question when they get a file.
+/// The part says that in one word. What it says else, or an older one says, is nothing.
+#[test]
+fn status_says_where_a_received_file_leads_to_a_question() {
+    let parts = Parts::new(&["claude", "codex", "agy"]);
+    // A node takes no folder that others may write.
+    for folder in ["config", "data", "runtime"] {
+        fs::set_permissions(parts.path(folder), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut node = Command::new(parts.bark());
+    let environment = |command: &mut Command| {
+        let set = parts.command(&[]);
+        command.env_clear();
+        for (name, value) in set.get_envs() {
+            command.env(name, value.unwrap());
+        }
+    };
+    environment(&mut node);
+    let mut node = node.arg("node").stderr(Stdio::null()).spawn().unwrap();
+    let last = || {
+        let mut command = Command::new(parts.bark());
+        environment(&mut command);
+        let ran = run(command.arg("status"));
+        ran.status.success().then(|| {
+            let said = String::from_utf8(ran.stdout).unwrap();
+            let (_, last) = said.split_once("\nQueued: nothing\n").expect(&said);
+            last.to_owned()
+        })
+    };
+    bark_testkit::wait::poll_until("the node answers", || last().is_some());
+    let says = |word: &str, said: &str, code: u8| parts.reads(word, said, code);
+    let no_rule = "Claude Code will ask you before a session reads a file that another agent sent. `bark setup claude --write` \
+        adds the rule that is missing.\n";
+    let asks = "Antigravity may ask you before a session reads a file that another agent sent. `bark setup agy` says why.\n";
+    let goes = "Antigravity has a rule of bark's that may let sessions read more than the files that other agents sent. `bark setup \
+        agy` shows it, and `bark setup agy --write` takes it out or says why it cannot.\n";
+    for (claude, agy, expected) in [
+        (
+            ("no rule\n", 0),
+            ("asks\n", 0),
+            format!("\n{no_rule}{asks}"),
+        ),
+        (("no rule\n", 0), ("free\n", 0), format!("\n{no_rule}")),
+        (("free\n", 0), ("has to go\n", 0), format!("\n{goes}")),
+        (("\n", 0), ("", 0), String::new()),
+        (("no rule\n", 1), ("zebra\n", 0), String::new()),
+        (("no rule\nfree\n", 0), ("no rules\n", 0), String::new()),
+    ] {
+        says("claude", claude.0, claude.1);
+        says("agy", agy.0, agy.1);
+        assert_eq!(last().unwrap(), expected, "{claude:?} {agy:?}");
+    }
+    // Codex does not ask, so its part is not asked.
+    assert!(!parts.calls("codex").iter().any(|call| call == "reads"));
+    node.kill().unwrap();
+    node.wait().unwrap();
 }

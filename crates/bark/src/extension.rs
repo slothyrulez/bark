@@ -16,6 +16,8 @@ use bark_node::{
     WAKE_OFF, WAKE_PATIENCE, WOULD_WAKE_PATIENCE, ask_while, is_version,
 };
 
+use bark_node::received::Reads;
+
 use crate::private::{Names, own_version, shown};
 use crate::setup::Stands;
 
@@ -290,6 +292,18 @@ fn unanswered(why: Unanswered) -> &'static str {
         Unanswered::Unstarted => "does not start",
         Unanswered::Silent => "does not answer",
     }
+}
+
+/// How long an extension may take to say how the rule for received files stands. It reads two files.
+const READS: Duration = Duration::from_secs(2);
+
+/// Whether the sessions of an agent program can read what other agents sent, as its extension says. `None` where bark is not in
+/// it, and where the extension does not say: an older one does not know the question.
+pub fn reads(name: &str) -> Option<Reads> {
+    part(name)?.ok()?;
+    let mut program = with_bark(name).ok()?;
+    let answer = slowly(name, program.arg("reads"), READS, &|| true).ok()?;
+    Reads::of(answer.said.trim_end()).filter(|_| answer.well)
 }
 
 /// What an extension says about its agent program, for a bug report.

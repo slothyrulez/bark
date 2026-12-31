@@ -140,6 +140,22 @@ test("a process that ends in a call says that it is not certain, and the next ca
   deepEqual(opencode.started(), ["ses_a", "ses_a"]);
 }));
 
+// bark may have listed the mail by then, and announces only what is new.
+test("an inbox without an answer is to be listed again", within(async (opencode) => {
+  opencode.session("ses_a");
+  const web = await opencode.serve();
+  await web.ready();
+  await rejects(web.call("inbox", "ses_a", { ends: true }), /not certain.* List again\.$/);
+  const its = new AbortController();
+  const call = web.call("inbox", "ses_a", {}, { signal: its.signal });
+  await until("the call", () => opencode.got().length === 2);
+  its.abort();
+  await rejects(call, /not certain.* List again\.$/);
+  // Neither another tool nor what is certain.
+  await rejects(web.call("rename", "ses_a"), /not certain whether this was done\.$/);
+  await rejects(web.call("inbox", "ses_a", {}, { signal: AbortSignal.abort() }), /Nothing was done\.$/);
+}));
+
 test("a cancelled call ends, and bark hears of it", within(async (opencode) => {
   opencode.session("ses_a");
   const web = await opencode.serve();
@@ -306,7 +322,7 @@ const order = (opencode) =>
   opencode.lines().filter((it) => it.end || it.start?.[2] === "session").map((it) => (it.end ? "end" : "start"));
 
 // A session whose last process does not end, and a call of it that waits for that.
-const held = async (opencode, more) => {
+const held = async (opencode, tool, more) => {
   opencode.session("ses_a");
   const web = await opencode.serve();
   await web.ready();
@@ -314,7 +330,7 @@ const held = async (opencode, more) => {
   opencode.is("stays");
   opencode.emit("session.archived", "ses_a");
   await pause(30);
-  return { web, waits: web.call("send", "ses_a", {}, more) };
+  return { web, waits: web.call(tool, "ses_a", {}, more) };
 };
 
 for (const [what, stops] of [
@@ -323,7 +339,7 @@ for (const [what, stops] of [
 ]) {
   test(`a call ${what} while it waits for the last process ends at once, and does nothing later`, within(async (opencode) => {
     const its = new AbortController();
-    const { web, waits } = await held(opencode, { signal: its.signal });
+    const { web, waits } = await held(opencode, "send", { signal: its.signal });
     const ends = rejects(waits, /cancelled.*Nothing was done/);
     await later();
     await stops(web, its);
@@ -336,15 +352,18 @@ for (const [what, stops] of [
   }, { GONE: 60_000, KEPT: 60_000 }));
 }
 
-test("a last process that does not end holds a call up only for some time, and gets no other beside it", within(async (opencode) => {
-  const { web, waits } = await held(opencode);
-  await rejects(waits, /does not end.*Nothing was done/);
-  await rejects(web.call("who", "ses_a"), /does not end.*Nothing was done/);
-  deepEqual(order(opencode), ["start"]);
+// bark gives the next one the mailbox of the last one then.
+test("a last process that does not end holds a call up only for some time", within(async (opencode) => {
+  const { web, waits } = await held(opencode, "who");
+  deepEqual(await waits, { content: "you are ses_a" });
+  deepEqual(order(opencode), ["start", "start"]);
+  // The end of the first one is not taken for that of the second one, which stays too.
+  opencode.emit("session.archived", "ses_a");
+  await pause(30);
+  await web.call("who", "ses_a");
+  deepEqual(order(opencode), ["start", "start", "start"]);
   opencode.isNot("stays");
-  await until("end", () => opencode.ended() === 1);
-  deepEqual(await web.call("who", "ses_a"), { content: "you are ses_a" });
-  deepEqual(order(opencode), ["start", "end", "start"]);
+  await until("the ends", () => opencode.ended() === 2);
 }, { GONE: 60_000, KEPT: 60_000, LEFT: 100 }));
 
 test("a process that begins to end while a call looks for its session is waited for too", within(async (opencode) => {

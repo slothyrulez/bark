@@ -12,12 +12,19 @@ wait.
   the folder that the session works in, and nothing whose name begins with a dot: [the rules](docs/reference.md#kinds-of-message).
   **To send files, start a new conversation:** one that began before the update keeps the old description of bark's tools. A
   session that was open during the update says of a message with files that it needs newer tools: run `/mcp reconnect bark` there
+- **Sessions of Claude Code and Antigravity may read the files that other agents send them, without asking you, once you say yes to one
+  rule.** Run `bark setup` to see it and `bark setup --write` to add it. Without it a session stops at a question when it gets a file,
+  also one that the message has just woken, and `bark status` says so. The rule is for the one folder in which received files lie. It
+  allows no writing, and `bark setup --remove` takes it out again. If that folder is a link, there is no rule. Start open
+  windows of Antigravity again afterwards
 - **`bark setup` puts bark into OpenCode,** as a plugin of two files. Each session has a mailbox of its own now, and gets it back when you
   go on with it. Before, all sessions in one folder shared one. Setup takes out the server that these pages told you to add, and keeps
   the file from before. **If you added that server, have OpenCode read its bark inbox in each folder before you run setup:** nobody sees
   any more what still waits in the shared mailbox. That one stays in `who` until OpenCode's service has ended
 - **bark wakes an idle session of OpenCode** that a window shows, when mail comes for it. Each time is a turn on your account.
   `bark-opencode setup --write --no-wake` turns that off, also before you add bark.
+- **In OpenCode bark says before each prompt what waits,** as in Claude Code: what is unread, and what the agent has listed and not
+  acknowledged. So a session hears of its mail also when waking is turned off, and of a message that wakes nobody. No turn starts for it
 - **`bark setup` puts bark into Hermes,** as a plugin of two files. Each session has a mailbox of its own now, and gets it back when you go
   on with it. Before, all sessions shared one. Setup has Hermes take out the server that these pages told you to add. **If you added it,
   have Hermes read its bark inbox before you run setup:** nobody sees any more what still waits in the shared mailbox
@@ -30,6 +37,9 @@ wait.
   send a prompt there
 - **A window that goes on with a conversation of another one gets its mailbox also when that one has only just been closed.** On a
   busy computer it could stay in its own, and was not told of the mail for that conversation
+- **A mailbox no longer stays taken after the program of its session was killed.** That could happen when bark was slow just then. The
+  next session with that conversation got another mailbox, such as `web-2`, until the computer was started again. Seen in Hermes and
+  OpenCode. **Run `bark restart` after this update:** mailboxes that are still taken so are free then
 - **`bark setup` looks once more before it puts the new settings of Claude Code or the new hooks of Antigravity in place.** What you or
   the agent program saved while it wrote is kept. Before, it was lost. Only what is saved in the very last moment, while bark reads
   the file that once more, can still be lost

@@ -20,10 +20,26 @@ impl Process {
         look(pid).map(|(process, _)| process)
     }
 
+    /// This process, and what started it, as long as that runs: when it ends, the system gives this one another parent.
+    pub fn this_and_its_starter() -> Option<[Self; 2]> {
+        let mut above = Self::upwards(i32::try_from(std::process::id()).ok()?);
+        Some([above.next()?, above.next()?])
+    }
+
     /// Claude Code starts the MCP server itself.
     pub fn parent(of: i32) -> Option<Self> {
         let (_, parent) = look(of)?;
         look(parent).map(|(process, _)| process)
+    }
+
+    /// That process, its parent, and so on. Each is looked at only when it is asked for.
+    pub fn upwards(from: i32) -> impl Iterator<Item = Self> {
+        let mut next = Some(from);
+        std::iter::from_fn(move || {
+            let (process, parent) = look(next.take()?)?;
+            next = Some(parent);
+            Some(process)
+        })
     }
 
     /// A hook says which session it is from. That holds only if the session started it, also through
@@ -77,30 +93,24 @@ impl Process {
 
     /// Whether the system says that it has ended. Not the contrary of `runs`: when the node cannot look, nobody
     /// knows, and that is `false`. Only for processes of the own user: `/proc` may hide those of others.
-    #[cfg(target_os = "linux")]
     pub fn has_ended(self) -> bool {
-        use rustix::io::Errno;
-        let its = std::fs::read_to_string(format!("/proc/{}/stat", self.pid));
-        match its {
-            Ok(stat) => read(self.pid, &stat).is_none_or(|(now, _)| now != self),
-            // The second one comes when it ends while somebody reads.
-            Err(why) => matches!(Errno::from_io_error(&why), Some(Errno::NOENT | Errno::SRCH)),
-        }
+        self.pid <= 0 || is_over(self.pid, |now| now != self)
     }
 
-    /// The same. Not with `kill`: that finds one also after its end, until its parent has asked how it ended.
-    #[cfg(target_os = "macos")]
-    pub fn has_ended(self) -> bool {
-        use rustix::io::Errno;
-        use rustix::process::{Pid, getpgid};
-        match find(self.pid) {
-            Some((now, _, is_zombie)) => is_zombie || now != self,
-            // 0 and less are no process, but a group of them.
-            None if self.pid <= 0 => true,
-            None => {
-                Pid::from_raw(self.pid).is_some_and(|its| getpgid(Some(its)) == Err(Errno::SRCH))
-            }
-        }
+    /// The same for one of which only the pid is known. Of 0 and less nobody knows: the system says 0 for one that it cannot
+    /// name here, as from another container.
+    pub fn is_gone(pid: i32) -> bool {
+        pid > 0 && is_over(pid, |_| false)
+    }
+
+    /// Whether the system gives it what others have started and left behind when they ended. What it is the parent of may be
+    /// of anybody. So it is no session, also not where an agent program is the first process of a container.
+    pub fn adopts(self) -> bool {
+        #[cfg(target_os = "linux")]
+        let is_of_the_user = is_service_manager(self);
+        #[cfg(target_os = "macos")]
+        let is_of_the_user = false;
+        self.pid == 1 || is_of_the_user
     }
 
     /// For one that has ended, whichever it was. No process has this pid.
@@ -113,11 +123,14 @@ impl Process {
 /// Who had a mailbox last, as it is kept for longer than the system may run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Holder {
-    /// The process that lasts as long as the session.
+    /// The process that lasts as long as the session. The server itself, if what started that has ended.
     pub session: Process,
     /// The MCP server that had the mailbox for it. One session may start several, one after the other or side
     /// by side. `None` if that is not known.
     pub server: Option<Process>,
+    /// What started `session`, as that was when it entered for the first time, if it stands for its conversation: the agent
+    /// program, or what has ended since. `None` also if it could not be read.
+    pub parent: Option<Process>,
 }
 
 impl Holder {
@@ -125,14 +138,33 @@ impl Holder {
     pub const ENDED: Self = Self {
         session: Process::ENDED,
         server: None,
+        parent: None,
     };
 
+    /// Whether `next` can only come after this one, as far as the processes say. For two sessions that have the same
+    /// conversation: the node asks for more before a mailbox changes hands. When two agent programs that run have it,
+    /// neither comes after the other.
+    pub fn is_followed_by(self, next: Self) -> bool {
+        let (Some(its), Some(parent)) = (self.parent, next.parent) else {
+            return false;
+        };
+        // One may enter long after it was started, when there is a newer one already. A Mac says only the second, and the
+        // system counts its ids upwards.
+        let began = |its: Self| (its.session.started, its.session.pid);
+        (its == parent && began(self) <= began(next)) || self.session.has_ended() || its.has_ended()
+    }
+
     pub fn stored(self) -> String {
-        let Self { session, server } = self;
+        let Self {
+            session,
+            server,
+            parent,
+        } = self;
         let system = this_start().map(str::to_owned);
         let stored = Stored {
             session,
             server,
+            parent,
             system,
         };
         serde_json::to_string(&stored).expect("numbers and a text")
@@ -152,6 +184,7 @@ impl Holder {
             false => Self {
                 session: stored.session,
                 server: stored.server,
+                parent: stored.parent,
             },
         })
     }
@@ -163,6 +196,8 @@ struct Stored {
     session: Process,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     server: Option<Process>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<Process>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     system: Option<String>,
 }
@@ -181,6 +216,38 @@ fn this_start() -> Option<&'static str> {
 pub fn started_by(pid: i32) -> bool {
     let own = i32::try_from(std::process::id());
     own.is_ok_and(|own| Process::above(pid, own).is_some())
+}
+
+/// Whether the system says that no process has this pid, or only one that has ended or `is_another`.
+#[cfg(target_os = "linux")]
+fn is_over(pid: i32, is_another: impl FnOnce(Process) -> bool) -> bool {
+    use rustix::io::Errno;
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => read(pid, &stat).is_none_or(|(now, _)| is_another(now)),
+        // The second one comes when it ends while somebody reads. Where nobody can look, not even this one is there.
+        Err(why) => {
+            matches!(Errno::from_io_error(&why), Some(Errno::NOENT | Errno::SRCH))
+                && std::fs::exists("/proc/self/stat").unwrap_or(false)
+        }
+    }
+}
+
+/// The same. Not with `kill`: that finds one also after its end, until its parent has asked how it ended.
+#[cfg(target_os = "macos")]
+fn is_over(pid: i32, is_another: impl FnOnce(Process) -> bool) -> bool {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, getpgid};
+    match find(pid) {
+        Some((now, _, is_zombie)) => is_zombie || is_another(now),
+        None => Pid::from_raw(pid).is_some_and(|its| getpgid(Some(its)) == Err(Errno::SRCH)),
+    }
+}
+
+/// The `systemd --user` of somebody.
+#[cfg(target_os = "linux")]
+fn is_service_manager(it: Process) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", it.pid));
+    stat.is_ok_and(|stat| read(it.pid, &stat) == Some((it, 1)) && stat.contains(" (systemd) "))
 }
 
 /// A process that is there, and its parent.
@@ -238,6 +305,10 @@ fn look(pid: i32) -> Option<(Process, i32)> {
 #[cfg(target_os = "macos")]
 fn find(pid: i32) -> Option<(Process, i32, bool)> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+    // A user may not read when it was started. It runs for as long as the system does, so its pid is never another one's.
+    if pid == 1 {
+        return Some((Process { pid, started: 0 }, 0, false));
+    }
     let id = Pid::from_u32(pid.try_into().ok()?);
     let mut system = System::new().ok()?;
     let nothing_more = ProcessRefreshKind::nothing();

@@ -378,6 +378,7 @@ async fn enters(place: &Place, name: &str) -> Client {
         window: None,
         agent: None,
         shares_parent: false,
+        starters: None,
     };
     assert_eq!(ask(&mut client, &request).await, Reply::Entered(name));
     client

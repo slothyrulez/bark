@@ -90,9 +90,18 @@ fn hooks(bark: &Path) -> Value {
     })
 }
 
-/// The lines after the version: how the server and the hooks stand.
-fn stands(server: &str, hooks: &str) -> [String; 2] {
-    [format!("Server: {server}"), format!("Hooks: {hooks}")]
+/// The lines after the version: how the server, the hooks and the rule stand.
+fn stands(server: &str, hooks: &str) -> [String; 3] {
+    let rule = match hooks {
+        TOO_LONG => TOO_LONG,
+        "not understood" => hooks,
+        _ => "missing",
+    };
+    [
+        format!("Server: {server}"),
+        format!("Hooks: {hooks}"),
+        format!("Rule for received files: {rule}"),
+    ]
 }
 
 const THIS: &str = "starts this bark";
@@ -297,7 +306,7 @@ fn a_file_that_is_longer_than_a_report_reads_is_not_looked_at() {
     user.has(&bark, &bark);
     fs::write(user.path(settings), r#"{"disableAllHooks": true}"#).unwrap();
     let off = "All hooks are turned off (`disableAllHooks`).";
-    assert_eq!(user.after_the_version(&bark)[2], off);
+    assert_eq!(user.after_the_version(&bark)[3], off);
     longer(settings, 1);
     assert_eq!(user.after_the_version(&bark), stands(THIS, TOO_LONG));
     // A file of nothing is not read to find that out.
@@ -320,7 +329,8 @@ fn it_says_the_version_of_claude_code_first_and_then_how_bark_is_set_up() {
         [
             "agent: 2.1.7",
             "Server: missing",
-            "Hooks: not as `bark setup` makes them"
+            "Hooks: not as `bark setup` makes them",
+            "Rule for received files: missing"
         ]
     );
 }
@@ -369,6 +379,7 @@ fn files_of_claude_code_that_cannot_be_read_are_not_shown() {
         "agent: 2.1.7",
         "Server: not understood",
         "Hooks: not understood",
+        "Rule for received files: not understood",
     ];
     assert_eq!(user.state(), state);
 }
@@ -415,7 +426,7 @@ fn a_claude_that_hangs_or_says_something_else_holds_up_nothing() {
         user.claude(does);
         let state = user.state();
         assert_eq!(state[0], format!("agent: {agent}"), "{does}");
-        assert_eq!(state.len(), 3, "{state:?}");
+        assert_eq!(state.len(), 4, "{state:?}");
     }
     // It is there, and what is missing is the program that it is written for. Not an empty file: a Mac takes
     // one for a script of the shell, and starts it.
@@ -497,4 +508,35 @@ fn it_looks_for_the_server_where_claude_code_keeps_it() {
     assert_eq!(user.state()[1], "Server: starts this bark");
     fs::write(user.path(".claude/.config.json"), r#"{"numStartups":3}"#).unwrap();
     assert_eq!(user.state()[1], "Server: missing");
+}
+
+#[test]
+fn it_says_how_the_rule_for_received_files_stands() {
+    let user = User::new();
+    user.claude("echo '2.1.7 (Claude Code)'");
+    fs::create_dir(user.path(".claude")).unwrap();
+    let root = user.root.path().canonicalize().unwrap();
+    let ours = format!("Read(/{}/.local/share/bark/files/**)", root.display());
+    let stands = |permissions: Value| {
+        let settings = json!({ "permissions": permissions }).to_string();
+        fs::write(user.path(".claude/settings.json"), settings).unwrap();
+        user.state().pop().unwrap()
+    };
+    for (permissions, says) in [
+        (json!({"allow": [ours]}), "there"),
+        (json!({"allow": ["Read(//**)"]}), "missing"),
+        (
+            json!({"allow": [ours], "deny": ["Read"]}),
+            "there, but another rule goes before it",
+        ),
+        (json!(7), "not understood"),
+    ] {
+        assert_eq!(
+            stands(permissions),
+            format!("Rule for received files: {says}")
+        );
+    }
+    let mut asks = user.asked_by(Path::new("/somewhere/bark"));
+    let said = lines(asks.env("BARK_DATA_DIR", "/no/a?b"));
+    assert_eq!(said[3], "Rule for received files: none, for this path");
 }

@@ -151,6 +151,7 @@ impl Running {
             window: None,
             agent: None,
             shares_parent: false,
+            starters: None,
         };
         let entered = client.ask(&request).await.unwrap();
         assert_eq!(

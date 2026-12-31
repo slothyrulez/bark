@@ -193,6 +193,21 @@ impl Store {
         owned(&self.connection, &folder, conversation).await
     }
 
+    /// The open mailbox of this folder that is that of this conversation, unless its session has gone on with another
+    /// one since.
+    pub async fn is_with(
+        &self,
+        folder: &Path,
+        conversation: &str,
+    ) -> Result<Option<SessionName>, StoreError> {
+        let sql = "SELECT name FROM mailboxes WHERE conversation = ?1
+            AND position = (SELECT mailbox FROM owners WHERE conversation = ?1 AND folder = ?2)";
+        let row = (conversation, folder.as_os_str().as_bytes().to_vec());
+        let mut rows = self.connection.query(sql, row).await?;
+        let row = rows.next().await?;
+        row.map(|row| parsed(row.get(0)?)).transpose()
+    }
+
     /// The session in this mailbox says which agent program it is, after it entered. No step of a message.
     pub async fn says(&mut self, name: &SessionName, agent: &AgentName) -> Result<(), StoreError> {
         let sql = "UPDATE mailboxes SET agent = ?2 WHERE name = ?1";
@@ -235,7 +250,7 @@ impl Store {
         })
         .await?;
         if let Some(left) = left {
-            self.live.remove(left);
+            self.is_left(left);
         }
         Ok(())
     }
@@ -347,6 +362,11 @@ impl Store {
             self.live.insert(name.clone());
         }
         Ok(went)
+    }
+
+    /// Another session goes on in this mailbox. Until that has entered nobody is there.
+    pub fn is_left(&mut self, name: &SessionName) {
+        self.live.remove(name);
     }
 
     /// The session is gone. Its mailbox keeps its messages, and waits for it.
@@ -481,6 +501,15 @@ impl Store {
             }
         }
         Ok(absent)
+    }
+
+    /// Another process than [`Self::processes`] says.
+    pub async fn is_held_by(&self, name: &SessionName, process: &str) -> Result<(), StoreError> {
+        let sql = "UPDATE mailboxes SET process = ?2 WHERE name = ?1";
+        self.connection
+            .execute(sql, (name.to_string(), process))
+            .await?;
+        Ok(())
     }
 
     /// The process of each mailbox, where it is known.
