@@ -1408,6 +1408,7 @@ fn only_places_in_bark_are_shown() {
     for name in [
         "bark",
         "bark-client",
+        "bark-files",
         "bark-proto",
         "bark-store",
         "bark-link",
@@ -1490,6 +1491,7 @@ fn it_knows_the_words_of_all_errors_of_bark() {
     let mut texts = Vec::new();
     for name in [
         "bark-client",
+        "bark-files",
         "bark-proto",
         "bark-store",
         "bark-link",

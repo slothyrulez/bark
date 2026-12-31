@@ -1,3 +1,4 @@
+8
 a
 aarch
 about
@@ -30,6 +31,7 @@ any
 are
 argument
 arm
+arrive
 arrived
 as
 ask
@@ -48,6 +50,7 @@ bark
 be
 been
 before
+begins
 believes
 belongs
 beta
@@ -91,6 +94,7 @@ connection
 connects
 constraint
 content
+copy
 corrupt
 could
 d
@@ -116,6 +120,7 @@ disk
 display
 do
 does
+dot
 down
 duplicate
 each
@@ -150,6 +155,7 @@ files
 firewall
 first
 fit
+folder
 folders
 follow
 for
@@ -210,7 +216,9 @@ keys
 kind
 known
 knows
+large
 last
+leads
 left
 len
 let
@@ -231,6 +239,7 @@ log
 logged
 long
 longest
+look
 looked
 looks
 loops
@@ -275,6 +284,7 @@ next
 no
 node
 none
+nor
 normally
 not
 note
@@ -284,6 +294,8 @@ number
 object
 of
 off
+offer
+offered
 ok
 old
 older
@@ -314,6 +326,8 @@ pairing
 panicked
 parse
 parsing
+part
+parts
 pass
 passed
 passes
@@ -342,6 +356,7 @@ rc
 reach
 read
 received
+refusal
 refused
 release
 remove
@@ -353,6 +368,7 @@ resource
 restart
 result
 returning
+room
 route
 rpi
 rt
@@ -371,6 +387,7 @@ secret
 sees
 send
 sender
+sent
 server
 service
 session
@@ -384,13 +401,18 @@ sign
 signature
 signed
 since
+size
+slash
+slashes
 sleep
 slept
 slow
+small
 so
 socket
 some
 somebody
+something
 space
 speak
 standard
@@ -451,6 +473,7 @@ type
 u
 udp
 unavailable
+under
 understood
 unique
 unknown
@@ -465,6 +488,7 @@ used
 user
 users
 utc
+utf
 valid
 value
 values
@@ -482,6 +506,7 @@ way
 were
 what
 when
+where
 which
 while
 who
