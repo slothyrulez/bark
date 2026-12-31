@@ -139,11 +139,14 @@ impl Store {
             let of_window = comer.of_window(&free);
             // It says what it was started with. The hooks of its window may have told a newer one since, and moved
             // it to the mailbox of that.
-            let by_hook = of_window.filter(|its| its.is_confirmed && !comer.is_certain);
-            let knows_newer = is_back.or(by_hook).is_some() || comer.is_lost && of_window.is_some();
-            let own = match comer.is_lost {
-                true => of_window.or(of_conversation),
-                false => is_back.or(by_hook).or(of_conversation).or(of_window),
+            let by_hook = of_window.filter(|its| its.is_confirmed);
+            let knows_newer = !comer.is_certain
+                && (is_back.or(by_hook).is_some() || comer.is_lost && of_window.is_some());
+            let own = match comer {
+                // An older node may have given it that of another session.
+                Comer { is_certain: true, .. } => of_conversation.or(is_back).or(of_window),
+                Comer { is_lost: true, .. } => of_window.or(of_conversation),
+                _ => is_back.or(by_hook).or(of_conversation).or(of_window),
             };
             let mailbox = own.or_else(|| free.iter().find(|it| comer.follows(folder, it)));
             let (position, name) = match mailbox {
