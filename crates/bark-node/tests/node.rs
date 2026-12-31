@@ -3824,6 +3824,52 @@ async fn a_new_conversation_gets_no_mailbox_of_another_session_in_the_process() 
     are_apart(&node, [("3", three), ("2", two)], hook, "3").await;
 }
 
+/// The name that it had leads nowhere any more. Its window had another conversation last, but it says which one it has now.
+#[tokio::test]
+async fn a_session_that_lost_its_mailbox_has_that_of_the_conversation_that_it_stands_for() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let mut closed = programs(&node, SESSION);
+    let enter = enter_for("/src/web", None, "9", false);
+    assert_eq!(closed.enters(&enter), "web");
+    let mut one = node.client().await;
+    let name = stands_for(&mut one, "/src/web", None, "1").await;
+    assert_eq!(name.as_str(), "web-2");
+    closed.kill(closed.session());
+    drop((closed, one));
+    until(&mut api, "web-2", Presence::Away).await;
+    let mut one = node.client().await;
+    let name = stands_for(&mut one, "/src/web", Some("nowhere"), "9").await;
+    assert_eq!(name.as_str(), "web");
+}
+
+/// Another window has the mailbox of its conversation, so it stays where it is. Whoever enters later, and does not say for certain
+/// which conversation it has, does not take the word of that hook for its own.
+#[tokio::test]
+async fn the_hook_of_a_session_that_stands_for_its_conversation_names_no_newer_one() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let mut other = programs(&node, SESSION);
+    let enter = enter_for("/src/web", None, "9", false);
+    assert_eq!(other.enters(&enter), "web");
+    let mut one = node.client().await;
+    let name = stands_for(&mut one, "/src/web", None, "1").await;
+    assert_eq!(name.as_str(), "web-2");
+    node.stop();
+    drop(one);
+    let node = start(&folders);
+    let (mut one, mut two) = (node.client().await, node.client().await);
+    let name = stands_for(&mut one, "/src/web", Some("web-2"), "9").await;
+    assert_eq!(name.as_str(), "web-2");
+    let hook = still_waits(&node, "9").await;
+    let name = resume(&mut two, "/src/web", "2").await;
+    assert_eq!(name.as_str(), "web-3");
+    are_apart(&node, [("9", one), ("2", two)], hook, "9").await;
+    assert!(other.session().runs());
+}
+
 /// The mailbox of its conversation was in use as it came, by a session that has closed since. Its hook brings it there, and not
 /// the newer one.
 #[tokio::test]

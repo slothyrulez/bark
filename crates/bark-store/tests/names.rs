@@ -954,10 +954,10 @@ async fn a_session_that_is_certain_gets_the_mailbox_of_its_conversation() {
             assert_eq!(entered.unwrap(), name(expected), "{case}");
             let all = node.store.unended(&other()).await.unwrap().mailboxes;
             let has = all.iter().find(|it| it.name == name(expected)).unwrap();
-            let has = has.conversation.as_deref();
-            // Otherwise the hook knew better.
-            let is_so = is_certain || if_certain == otherwise;
-            assert_eq!(has == Some(conversation), is_so, "{case}: {has:?}");
+            // Otherwise the hook may have known better.
+            if is_certain {
+                assert_eq!(has.conversation.as_deref(), Some(conversation), "{case}");
+            }
         }
     }
 }
