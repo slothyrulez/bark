@@ -381,6 +381,7 @@ fn is_open(computer: &Computer) -> bool {
 }
 
 #[tokio::test]
+#[cfg_attr(not(target_os = "linux"), ignore = "it needs /proc")]
 async fn nothing_of_the_folder_is_open_when_nobody_asks_for_it() {
     type End = &'static str;
     let ends: [End; 3] = ["the connection ends", "the files change", "it is refused"];

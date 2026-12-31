@@ -291,6 +291,7 @@ async fn a_process() -> (Computer, Process, Giver) {
 }
 
 #[tokio::test]
+#[cfg_attr(not(target_os = "linux"), ignore = "it needs prlimit")]
 async fn when_nothing_more_can_be_written_the_half_stays_and_goes_on_later() {
     let (computer, process, mut giver) = a_process().await;
     let mut web = computer.session("web").await;
@@ -327,6 +328,7 @@ async fn when_nothing_more_can_be_written_the_half_stays_and_goes_on_later() {
 
 /// The files are in their place, and the store cannot keep the message.
 #[tokio::test]
+#[cfg_attr(not(target_os = "linux"), ignore = "it needs prlimit")]
 async fn a_message_that_the_store_cannot_keep_comes_again_without_a_second_fetch() {
     let (computer, process, mut giver) = a_process().await;
     let mut web = computer.session("web").await;
@@ -365,6 +367,7 @@ async fn a_message_that_the_store_cannot_keep_comes_again_without_a_second_fetch
 
 /// Neither machine has a file in its memory, and of sixteen messages with files at once it is no different.
 #[tokio::test]
+#[cfg_attr(not(target_os = "linux"), ignore = "it needs /proc")]
 async fn files_need_little_memory_on_both_sides() {
     let mut desk = Computer::new("").await;
     let mut laptop = Computer::new("").await;
