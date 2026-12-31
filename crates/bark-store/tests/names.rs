@@ -962,6 +962,65 @@ async fn a_session_that_is_certain_gets_the_mailbox_of_its_conversation() {
     }
 }
 
+/// An older node may have given each of two sessions the mailbox of the other one. No hook can cure that, as each
+/// mailbox is in use then. After a start of the node both are free.
+#[tokio::test]
+async fn sessions_that_are_certain_do_not_come_back_swapped() {
+    let swapped = [("one", "web-2", "web"), ("two", "web", "web-2")];
+    let turned = [swapped[1], swapped[0]];
+    for (is_certain, order) in [(true, swapped), (true, turned), (false, swapped)] {
+        let mut node = Node::new().await;
+        for conversation in ["one", "two"] {
+            node.resume("/src/web", conversation).await;
+        }
+        node = node.reopen().await;
+        for (conversation, before, its) in order {
+            let before = name(before);
+            let comer = Comer {
+                conversation: Some(conversation),
+                before: Some(&before),
+                is_certain,
+                ..Comer::default()
+            };
+            let entered = node.store.enter_as(Path::new("/src/web"), &comer).await;
+            let expected = if is_certain {
+                name(its)
+            } else {
+                before.clone()
+            };
+            let case = format!("{conversation}, {is_certain}, {order:?}");
+            assert_eq!(entered.unwrap(), expected, "{case}");
+            if is_certain {
+                let all = node.store.unended(&other()).await.unwrap().mailboxes;
+                let has = all.iter().find(|it| it.name == expected).unwrap();
+                assert_eq!(has.conversation.as_deref(), Some(conversation), "{case}");
+            }
+        }
+    }
+}
+
+/// Another window may have the same conversation, and with it the mailbox.
+#[tokio::test]
+async fn a_session_that_is_certain_comes_back_to_its_own_mailbox_while_that_of_its_conversation_is_in_use()
+ {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    let mut before = None;
+    for _ in 0..2 {
+        let comer = Comer {
+            conversation: Some("one"),
+            before: before.as_ref(),
+            is_certain: true,
+            ..Comer::default()
+        };
+        let entered = node.store.enter_as(Path::new("/src/web"), &comer).await;
+        let entered = entered.unwrap();
+        assert_eq!(entered, name("web-2"));
+        node.leave("web-2").await;
+        before = Some(entered);
+    }
+}
+
 /// It says what it was started with. After a `/clear` its window has told a newer conversation, which its mailbox
 /// keeps, but only a hook is believed more than what a server says when it starts. One that is not in its mailbox yet
 /// says the newest that anybody knows.
