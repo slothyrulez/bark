@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bark_link::{
-    Ask, Code, JoinError, Joined, Keeper, LinkError, LinkKey, LinkSecret, No, PairingPort, Partner,
-    join,
+    Ask, Code, Fetching, JoinError, Joined, Keeper, LinkError, LinkKey, LinkSecret, No,
+    PairingPort, Partner, join,
 };
 use bark_proto::{Frame, MachineKey, MachineName, MessageId, SigningKey};
 use bark_store::{INVITED, Paired};
@@ -416,6 +416,16 @@ impl Machines {
         if let (Ok(link), Some((peer, _))) = (&self.link, peer) {
             link.nudge(*peer);
         }
+    }
+
+    /// Dials for the files of a message, once somebody waits for it. None without a link.
+    pub fn fetch(
+        &self,
+        machine: &MachineKey,
+        id: MessageId,
+    ) -> Option<impl Future<Output = Result<Fetching, LinkError>> + Send + 'static> {
+        let (peer, _) = self.lines.iter().find(|(_, it)| it.machine == *machine)?;
+        self.link.as_ref().ok().map(|link| link.fetch(*peer, id))
     }
 
     /// A full mailbox refused the message, so it waits a while before it is offered again.

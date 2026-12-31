@@ -238,6 +238,31 @@ impl Received {
         }
     }
 
+    /// How many bytes there are of a machine: what is half, and these messages where they are in their place. Not those
+    /// of the message `but`, which somebody is about to take.
+    pub fn bytes_of(
+        &self,
+        from: &MachineKey,
+        messages: &[MessageId],
+        but: &MessageId,
+    ) -> Result<u64, Refusal> {
+        let halves = called::<MessageId>(&self.half.join(from.to_string()));
+        let halves = match halves {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            halves => halves.map_err(|error| unreadable(&error))?,
+        };
+        let halves = halves.iter().filter(|id| *id != but);
+        // Those that are in their place and not settled have no files here.
+        let halves = halves.map(|id| self.half(from, id).join(FILES));
+        let placed = messages.iter().filter(|id| *id != but);
+        let mut bytes = 0_u64;
+        for folder in halves.chain(placed.map(|id| self.place(id))) {
+            let of_it = bytes_in(&folder).map_err(|error| unreadable(&error))?;
+            bytes = bytes.saturating_add(of_it);
+        }
+        Ok(bytes)
+    }
+
     /// Whether the files of a message are in their place.
     pub fn has(&self, id: &MessageId) -> Result<bool, Refusal> {
         is_there(&self.place(id))
@@ -687,6 +712,28 @@ fn is_there(path: &Path) -> Result<bool, Refusal> {
 
 fn remove(path: &Path) -> Result<(), Refusal> {
     delete(path).map_err(|error| unwritten(&error))
+}
+
+/// Of all files in a folder, at any depth. It follows no link. What goes meanwhile does not count.
+fn bytes_in(folder: &Path) -> io::Result<u64> {
+    let mut bytes = 0_u64;
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            match entry.metadata() {
+                Ok(it) if it.is_dir() => folders.push(entry.path()),
+                Ok(it) => bytes = bytes.saturating_add(it.len()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(bytes)
 }
 
 /// It follows no link, and `Path::is_dir` would.

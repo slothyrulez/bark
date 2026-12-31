@@ -54,6 +54,23 @@ impl Store {
         }
         Ok(all)
     }
+
+    /// The messages from another machine whose files somebody may still read, as [`Store::needs_files`].
+    pub async fn needs_files_of(
+        &self,
+        by: &MachineKey,
+        after_the_end: Duration,
+    ) -> Result<Vec<MessageId>, StoreError> {
+        let since = self.now() - milliseconds(after_the_end);
+        let sql =
+            "SELECT id FROM inbox WHERE from_machine = ?1 AND (ended_at IS NULL OR ended_at > ?2)";
+        let mut rows = self.connection.query(sql, (by.to_string(), since)).await?;
+        let mut all = Vec::new();
+        while let Some(row) = rows.next().await? {
+            all.push(parsed(row.get(0)?)?);
+        }
+        Ok(all)
+    }
 }
 
 /// About how long the list of files of a message is, with those of what it passes on. The files themselves do not count.

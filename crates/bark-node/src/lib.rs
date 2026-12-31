@@ -6,6 +6,7 @@ mod address;
 mod asking;
 mod closing;
 mod config;
+mod fetches;
 mod files;
 mod key;
 mod line;

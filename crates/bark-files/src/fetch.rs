@@ -58,6 +58,13 @@ impl Fetch {
         })
     }
 
+    /// How many bytes are not there yet.
+    pub fn missing(&self) -> u64 {
+        let files = self.taking.files.iter().zip(&self.taking.there);
+        let missing = files.zip(&self.parts).filter(|((_, there), _)| !**there);
+        missing.map(|((file, _), part)| part.missing(file)).sum()
+    }
+
     /// The last piece of a file comes first, because only that one shows its size. Until it is there nothing more of
     /// that file is asked for.
     #[allow(clippy::should_implement_trait)] // After `Wait` there may be more, so it is no iterator.
