@@ -17,6 +17,17 @@ impl MessageId {
     pub fn random() -> Self {
         Self(Uuid::new_v4())
     }
+
+    pub fn as_bytes(&self) -> &[u8; 16] {
+        self.0.as_bytes()
+    }
+
+    pub fn from_bytes(bytes: [u8; 16]) -> Result<Self, MessageIdError> {
+        let uuid = Uuid::from_bytes(bytes);
+        let is_random =
+            uuid.get_version() == Some(Version::Random) && uuid.get_variant() == Variant::RFC4122;
+        is_random.then_some(Self(uuid)).ok_or(MessageIdError)
+    }
 }
 
 impl FromStr for MessageId {
@@ -25,10 +36,8 @@ impl FromStr for MessageId {
     /// Accepts the one spelling that `Display` writes.
     fn from_str(text: &str) -> Result<Self, MessageIdError> {
         let uuid: Uuid = text.parse().map_err(|_| MessageIdError)?;
-        let random =
-            uuid.get_version() == Some(Version::Random) && uuid.get_variant() == Variant::RFC4122;
-        let id = Self(uuid);
-        if random && id.to_string() == text {
+        let id = Self::from_bytes(*uuid.as_bytes())?;
+        if id.to_string() == text {
             Ok(id)
         } else {
             Err(MessageIdError)

@@ -69,6 +69,9 @@ pub struct Waiting {
     pub message: Message,
     /// It was in a list before.
     pub seen: bool,
+    /// This conversation of the session has had it in full before. An older node does not say that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub given: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

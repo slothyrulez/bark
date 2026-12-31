@@ -920,6 +920,108 @@ async fn a_session_that_lost_its_mailbox_gets_the_only_one_of_its_window() {
     }
 }
 
+/// Its server was started for one conversation. So what a hook of its window has said counts for nothing, and of several
+/// mailboxes that its window had, any could be that of another session there. One alone it keeps for a new conversation.
+#[tokio::test]
+async fn a_session_that_is_certain_gets_the_mailbox_of_its_conversation() {
+    let (one, both) = (["web-2"].as_slice(), ["web-2", "web-3"].as_slice());
+    for (conversation, own, if_certain, otherwise) in [
+        ("one", one, "web", "web-2"),
+        ("one", both, "web", "web-3"),
+        ("two", both, "web-2", "web-2"),
+        ("three", both, "web-3", "web-3"),
+        ("new", one, "web-2", "web-2"),
+        ("new", both, "web-4", "web-3"),
+    ] {
+        for (is_certain, expected) in [(true, if_certain), (false, otherwise)] {
+            let mut node = Node::new().await;
+            for conversation in ["one", "two", "three"] {
+                node.resume("/src/web", conversation).await;
+                node.wait(Duration::from_secs(1)).await;
+            }
+            assert_eq!(node.goes_on("web-2", "two", &[]).await, None);
+            assert_eq!(node.goes_on("web-3", "three", &[]).await, None);
+            node = node.reopen().await;
+            let own: Vec<_> = own.iter().copied().map(name).collect();
+            let comer = Comer {
+                conversation: Some(conversation),
+                is_certain,
+                own: &own,
+                ..Comer::default()
+            };
+            let entered = node.store.enter_as(Path::new("/src/web"), &comer).await;
+            let case = format!("{conversation}, {own:?}, {is_certain}");
+            assert_eq!(entered.unwrap(), name(expected), "{case}");
+            let all = node.store.unended(&other()).await.unwrap().mailboxes;
+            let has = all.iter().find(|it| it.name == name(expected)).unwrap();
+            // Otherwise the hook may have known better.
+            if is_certain {
+                assert_eq!(has.conversation.as_deref(), Some(conversation), "{case}");
+            }
+        }
+    }
+}
+
+/// An older node may have given each of two sessions the mailbox of the other one. No hook can cure that, as each
+/// mailbox is in use then. After a start of the node both are free.
+#[tokio::test]
+async fn sessions_that_are_certain_do_not_come_back_swapped() {
+    let swapped = [("one", "web-2", "web"), ("two", "web", "web-2")];
+    let turned = [swapped[1], swapped[0]];
+    for (is_certain, order) in [(true, swapped), (true, turned), (false, swapped)] {
+        let mut node = Node::new().await;
+        for conversation in ["one", "two"] {
+            node.resume("/src/web", conversation).await;
+        }
+        node = node.reopen().await;
+        for (conversation, before, its) in order {
+            let before = name(before);
+            let comer = Comer {
+                conversation: Some(conversation),
+                before: Some(&before),
+                is_certain,
+                ..Comer::default()
+            };
+            let entered = node.store.enter_as(Path::new("/src/web"), &comer).await;
+            let expected = if is_certain {
+                name(its)
+            } else {
+                before.clone()
+            };
+            let case = format!("{conversation}, {is_certain}, {order:?}");
+            assert_eq!(entered.unwrap(), expected, "{case}");
+            if is_certain {
+                let all = node.store.unended(&other()).await.unwrap().mailboxes;
+                let has = all.iter().find(|it| it.name == expected).unwrap();
+                assert_eq!(has.conversation.as_deref(), Some(conversation), "{case}");
+            }
+        }
+    }
+}
+
+/// Another window may have the same conversation, and with it the mailbox. The one that it is in then goes on saying whose it was:
+/// by that a hook sees later that it has to bring the session home.
+#[tokio::test]
+async fn a_session_that_is_certain_comes_back_to_its_own_mailbox_while_that_of_its_conversation_is_in_use()
+ {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    node.resume("/src/web", "two").await;
+    node.leave("web-2").await;
+    let before = name("web-2");
+    let comer = Comer {
+        conversation: Some("one"),
+        before: Some(&before),
+        is_certain: true,
+        ..Comer::default()
+    };
+    let entered = node.store.enter_as(Path::new("/src/web"), &comer).await;
+    assert_eq!(entered.unwrap(), before);
+    let all = node.store.unended(&other()).await.unwrap().mailboxes;
+    let has = all.iter().find(|it| it.name == before).unwrap();
+    assert_eq!(has.conversation.as_deref(), Some("two"));
+}
+
 /// It says what it was started with. After a `/clear` its window has told a newer conversation, which its mailbox
 /// keeps, but only a hook is believed more than what a server says when it starts. One that is not in its mailbox yet
 /// says the newest that anybody knows.
@@ -1035,6 +1137,26 @@ async fn a_conversation_has_one_mailbox_in_each_folder() {
         node.of_conversation(Path::new("/src/web"), "one").await,
         "web"
     );
+}
+
+/// The next session of that conversation may take it over then, also from one that runs on.
+#[tokio::test]
+async fn a_mailbox_is_with_the_newest_conversation_of_its_session() {
+    let mut node = Node::new().await;
+    let [web, api] = ["/src/web", "/src/api"].map(Path::new);
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    let second = node.comes("/src/web", Some("one"), Some("2"), &[]).await;
+    assert_eq!(second, "web-2", "the first one is still there");
+    let its = |folder, conversation| node.store.is_with(folder, conversation);
+    assert_eq!(its(web, "one").await.unwrap(), Some(name("web")));
+    assert_eq!(its(api, "one").await.unwrap(), None);
+    assert_eq!(its(web, "two").await.unwrap(), None);
+    node.goes_on("web", "two", &[]).await;
+    let its = |folder, conversation| node.store.is_with(folder, conversation);
+    assert_eq!(its(web, "one").await.unwrap(), None);
+    assert_eq!(its(web, "two").await.unwrap(), Some(name("web")));
+    node.store.is_left(&name("web"));
+    assert_eq!(node.resume("/src/web", "two").await, "web");
 }
 
 /// It gets the mailbox of its window only then, so this has to outlive the node and the mailbox.

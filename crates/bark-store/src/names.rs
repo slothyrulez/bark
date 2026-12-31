@@ -24,6 +24,9 @@ pub struct Comer<'a> {
     pub before: Option<&'a SessionName>,
     /// What it goes on with, if its program tells.
     pub conversation: Option<&'a str>,
+    /// It is for that conversation and no other. So no hook knows a newer one, and if its window had several mailboxes, those
+    /// can be of other sessions in it.
+    pub is_certain: bool,
     /// Mailboxes that are not free: their sessions run, and are only not back yet.
     pub held: &'a [SessionName],
     /// Mailboxes that the same window had last. It may start another MCP server at any time.
@@ -70,7 +73,8 @@ impl Comer<'_> {
     fn of_window<'a>(&self, free: &'a [&'a Free]) -> Option<&'a &'a Free> {
         let is_same = |it: &Free| it.conversation.as_deref() == self.conversation;
         let its = || free.iter().filter(|it| self.was_in(it));
-        let is_clear = self.before.is_none() && (!self.is_lost || its().count() == 1);
+        let is_any = !self.is_lost && !self.is_certain;
+        let is_clear = self.before.is_none() && (is_any || its().count() == 1);
         its()
             .filter(|_| is_clear)
             .max_by_key(|it| (is_same(it), it.used_at))
@@ -136,10 +140,16 @@ impl Store {
             // It says what it was started with. The hooks of its window may have told a newer one since, and moved
             // it to the mailbox of that.
             let by_hook = of_window.filter(|its| its.is_confirmed);
-            let knows_newer = is_back.or(by_hook).is_some() || comer.is_lost && of_window.is_some();
-            let own = match comer.is_lost {
-                true => of_window.or(of_conversation),
-                false => is_back.or(by_hook).or(of_conversation).or(of_window),
+            let knows_newer = match comer.is_certain {
+                // Its own is in use. As long as the one that it is in does not say this conversation, a hook brings it home later.
+                true => of_conversation.is_none() && is_back.is_some(),
+                false => is_back.or(by_hook).is_some() || comer.is_lost && of_window.is_some(),
+            };
+            let own = match comer {
+                // An older node may have given it that of another session.
+                Comer { is_certain: true, .. } => of_conversation.or(is_back).or(of_window),
+                Comer { is_lost: true, .. } => of_window.or(of_conversation),
+                _ => is_back.or(by_hook).or(of_conversation).or(of_window),
             };
             let mailbox = own.or_else(|| free.iter().find(|it| comer.follows(folder, it)));
             let (position, name) = match mailbox {
@@ -193,6 +203,21 @@ impl Store {
         owned(&self.connection, &folder, conversation).await
     }
 
+    /// The open mailbox of this folder that is that of this conversation, unless its session has gone on with another
+    /// one since.
+    pub async fn is_with(
+        &self,
+        folder: &Path,
+        conversation: &str,
+    ) -> Result<Option<SessionName>, StoreError> {
+        let sql = "SELECT name FROM mailboxes WHERE conversation = ?1
+            AND position = (SELECT mailbox FROM owners WHERE conversation = ?1 AND folder = ?2)";
+        let row = (conversation, folder.as_os_str().as_bytes().to_vec());
+        let mut rows = self.connection.query(sql, row).await?;
+        let row = rows.next().await?;
+        row.map(|row| parsed(row.get(0)?)).transpose()
+    }
+
     /// The session in this mailbox says which agent program it is, after it entered. No step of a message.
     pub async fn says(&mut self, name: &SessionName, agent: &AgentName) -> Result<(), StoreError> {
         let sql = "UPDATE mailboxes SET agent = ?2 WHERE name = ?1";
@@ -235,7 +260,7 @@ impl Store {
         })
         .await?;
         if let Some(left) = left {
-            self.live.remove(left);
+            self.is_left(left);
         }
         Ok(())
     }
@@ -347,6 +372,11 @@ impl Store {
             self.live.insert(name.clone());
         }
         Ok(went)
+    }
+
+    /// Another session goes on in this mailbox. Until that has entered nobody is there.
+    pub fn is_left(&mut self, name: &SessionName) {
+        self.live.remove(name);
     }
 
     /// The session is gone. Its mailbox keeps its messages, and waits for it.
@@ -481,6 +511,15 @@ impl Store {
             }
         }
         Ok(absent)
+    }
+
+    /// Another process than [`Self::processes`] says.
+    pub async fn is_held_by(&self, name: &SessionName, process: &str) -> Result<(), StoreError> {
+        let sql = "UPDATE mailboxes SET process = ?2 WHERE name = ?1";
+        self.connection
+            .execute(sql, (name.to_string(), process))
+            .await?;
+        Ok(())
     }
 
     /// The process of each mailbox, where it is known.

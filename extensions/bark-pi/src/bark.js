@@ -1,5 +1,5 @@
 // bark's part in pi: it gives each session bark's server, and tells the server which session it is for. It shows the model
-// what the server says about its tools, which pi itself does not. In a window
+// what the server says about its tools, which pi itself does not. Before a prompt of the user it says what mail waits. In a window
 // that is idle it also waits for mail, and starts a turn when some comes. `bark-pi setup --write --no-wake` turns
 // that off. `bark setup pi --write` wrote this file, and `bark setup pi --remove` takes it out again. bark knows its
 // file by the whole text, so it leaves one alone that somebody changed.
@@ -20,11 +20,35 @@ const TYPED = 10_000;
 const LOOK = 1_000;
 // Before it waits again when no turn came of the last time, so that nothing that is wrong becomes a loop.
 const PAUSE = 60_000;
+// How long a prompt of the user waits for what bark has to say before it. pi itself would wait as long as that takes.
+const LIMIT = 1_000;
 // So many lines in a row of which bark has not said that it knows pi has them. The same mail comes with each, and each
 // is a turn that somebody pays for. Then `bark-pi wait` only says to bark that nothing wakes this window any more.
 const MOST = 3;
 // An Enter, as terminals send it, also with Alt or from the number pad.
 const ENTER = /^(\x1b?\r|\n|\x1bOM|\x1b\[(13|57414)[;:\d]*u|\x1b\[27;\d+;13~)$/;
+
+// Starts `bark-pi`, for this session of pi. It lies next to bark, or next to the real file when bark is a link. An extension
+// may open more sessions in this process, and then only the id tells them apart.
+const run = (command, id, stdin, ...more) => {
+  const beside = (bark) => join(dirname(bark), "bark-pi");
+  const program = existsSync(beside(BARK)) ? beside(BARK) : beside(realpathSync(BARK));
+  const args = ["--bark", BARK, command, "--session", String(process.pid)];
+  if (id) args.push("--conversation", id);
+  return spawn(program, [...args, ...more], { stdio: [stdin, "pipe", "ignore"] });
+};
+
+// What `bark-pi unread` prints: a line of JSON, or nothing.
+const unread = (id) =>
+  new Promise((done) => {
+    const own = run("unread", id, "ignore");
+    // pi may want to end before it does.
+    own.unref();
+    own.stdout.unref();
+    let said = "";
+    own.stdout.setEncoding("utf8").on("data", (more) => (said += more));
+    own.on("error", () => done("")).on("close", (code) => done(code === 0 ? said : ""));
+  });
 
 export default function (pi) {
   // The session, and its id if that is a plain one.
@@ -81,13 +105,7 @@ export default function (pi) {
     end();
     if (ctx?.mode !== "tui") return;
     try {
-      // Next to bark, or next to the real file when bark is a link.
-      const beside = (bark) => join(dirname(bark), "bark-pi");
-      const program = existsSync(beside(BARK)) ? beside(BARK) : beside(realpathSync(BARK));
-      const args = ["--bark", BARK, "wait", "--session", String(process.pid)];
-      if (id) args.push("--conversation", id);
-      if (unsure >= MOST) args.push("--gave-up");
-      const own = spawn(program, args, { stdio: ["pipe", "pipe", "ignore"] });
+      const own = run("wait", id, "pipe", ...(unsure >= MOST ? ["--gave-up"] : []));
       waiter = own;
       ran = true;
       // It says one line, and maybe only when it has been ended already.
@@ -135,11 +153,35 @@ export default function (pi) {
     }
   };
 
+  // Without `triggerTurn: false` pi would make a request to its model for this line alone, if the session is at work by then.
+  // With it, pi keeps the line for the next request that it makes anyway. Before the prompt has gone, the line stands before that.
+  // Too late, only what bark says once is still worth it: the rest is asked anew at the next prompt.
+  //
+  // pi waits for this with the prompt, and shows its user every error.
+  const beforePrompt = async () => {
+    let isGone = false;
+    let limit;
+    const says = async () => {
+      const { text, once } = JSON.parse(await unread(id));
+      const line = isGone ? once : text;
+      // pi ends when it has to show anything else.
+      if (typeof line !== "string" || !line) return;
+      // After a `/new` or a `/reload` pi refuses it. Then the name is lost, and only bark's `who` still shows it.
+      pi.sendMessage({ customType: "bark", content: line, display: true }, { triggerTurn: false });
+    };
+    const pause = new Promise((done) => (limit = setTimeout(done, LIMIT)));
+    await Promise.race([says().catch(() => {}), pause]);
+    clearTimeout(limit);
+    isGone = true;
+  };
+
   // A section of the prompt has one text, however often this runs, and goes when nobody gives it any more. pi reads it
   // when it writes the prompt. Now would be too early: before the first turn, pi waits for bark's server after this.
   pi.on("before_agent_start", (event) => {
     const { sections } = event.systemPromptOptions;
     Object.defineProperty(sections, "bark", { configurable: true, enumerable: true, get: instructions });
+    // Not for a message that starts a turn, such as bark's own.
+    if (event.messageType === "user") return beforePrompt();
   });
   pi.on("session_start", (_event, now) => {
     ctx = now;

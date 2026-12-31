@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use bark_node::{
     Broadcast, Change, Client, Elsewhere, End, Load, Machine, MachineKey, Missed, NOT_KNOWN,
-    Notice, Notices, Outcome, Page, PairingNews, Presence, Reason, Refusal, Renamed, Reply,
-    Request, Sent, Status, Step, Track, Unread, Waiting,
+    Notice, Notices, Outcome, Page, PairingNews, Presence, Process, Reason, Refusal, Renamed,
+    Reply, Request, Sent, Status, Step, Track, Unread, Waiting,
 };
 use bark_proto::{Draft, Message, MessageId, SigningKey, Text};
 use bark_testkit::process::{LIMIT, ended};
@@ -250,6 +250,120 @@ fn two_sessions_hold_a_conversation() {
     assert!(api.works("ack", ids.clone()).ends_with(": ended"));
     assert!(api.works("ack", ids).ends_with(": had ended before"));
     assert_eq!(api.works("inbox", json!({})), "Nothing waits for you.");
+}
+
+/// Each list would fill the context of the agent with all that it still works on.
+#[test]
+fn a_long_message_comes_in_full_once_and_again_by_its_id() {
+    let place = Place::new();
+    let (mut api, mut web) = two(&place);
+    let begin = "Does the \u{200b}branch build? ".repeat(3);
+    let long = begin.clone() + &"x".repeat(4000);
+    let seen = long.replace('\u{200b}', "");
+    for text in [&*long, "a short one"] {
+        api.works("send", json!({"to": "web", "text": text}));
+    }
+    let first = web.inbox();
+    let [long, short] = [0, 1].map(|at| first["messages"][at].clone());
+    assert_eq!(long["text"], *seen);
+    assert_eq!(first["note"], NOTE);
+
+    let again = web.inbox();
+    let mut line = again["messages"][0].clone();
+    just_now(&mut line);
+    let begins: String = seen.chars().take(80).chain(['…']).collect();
+    let id = long["id"].as_str().unwrap();
+    assert_eq!(
+        line,
+        json!({"id": id, "from": "api", "sent": "just now", "listed_before": true, "begins": begins})
+    );
+    assert_eq!(
+        again["messages"][1]["text"], short["text"],
+        "a line would save nothing"
+    );
+    let note = again["note"].as_str().unwrap();
+    assert!(
+        note.starts_with(NOTE) && note.contains("`begins`") && note.contains("`id`"),
+        "{note}"
+    );
+
+    let whole = web.works("inbox", json!({"id": id}));
+    let whole: Value = serde_json::from_str(&whole).unwrap();
+    assert_eq!(whole["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(whole["messages"][0]["text"], *seen);
+    assert_eq!(whole["messages"][0]["verified"], long["verified"]);
+    assert_eq!(whole["note"], NOTE);
+    assert_eq!(web.inbox()["messages"][0]["begins"], begins);
+}
+
+#[test]
+fn what_is_wrong_with_an_id_for_the_inbox_is_said() {
+    let place = Place::new();
+    let (mut api, mut web) = two(&place);
+    let said = api.works("send", json!({"to": "web", "text": "1"}));
+    let id = said.rsplit(' ').next().unwrap().to_owned();
+    for with in [json!({"id": id, "after": 1}), json!({"id": id, "sent": id})] {
+        let said = web.fails("inbox", with);
+        assert!(
+            said.contains("`id`") && said.contains("Nothing was done"),
+            "{said}"
+        );
+    }
+    assert!(web.fails("inbox", json!({"id": "7"})).contains('7'));
+    let said = api.fails("inbox", json!({"id": id}));
+    assert!(
+        said.contains(&format!("no message {id} is in your mailbox")),
+        "{said}"
+    );
+    let said = web.fails("ack", json!({"ids": [id]}));
+    assert!(said.contains("has not listed it"), "{said}");
+    let first = web.inbox();
+    assert!(
+        first["messages"][0].get("listed_before").is_none(),
+        "nothing was listed: {first}"
+    );
+    web.works("ack", json!({"ids": [id]}));
+    let said = web.fails("inbox", json!({"id": id}));
+    assert!(said.contains("has ended"), "{said}");
+}
+
+/// What a message passes on belongs to its text, and counts when a line is weighed against it.
+#[test]
+fn a_line_has_nothing_of_what_the_message_passed_on() {
+    let place = Place::new();
+    let machine = SigningKey::from_bytes(&[1; 32]);
+    let passed = Draft {
+        id: MessageId::random(),
+        from: "api".parse().unwrap(),
+        to: "web".parse().unwrap(),
+        to_machine: machine.machine_key(),
+        in_reply_to: None,
+        depth: 0,
+        broadcast: None,
+        no_hurry: false,
+        sent_at_ms: 0,
+        content_type: None,
+        text: Text::from("\u{200b}"),
+    };
+    let long = signed(1, &"y".repeat(1000));
+    let forward = machine.forward(passed, long).into_message();
+    let changed = Message {
+        text: Text::from("CHANGED".repeat(200)),
+        ..signed(1, "1")
+    };
+    let all = [forward, signed(1, "short"), changed].map(|it| (it, true));
+    let shown = inbox_given(&place, all.into(), vec![]);
+    let keys = |at: usize| -> Vec<_> {
+        let one = shown["messages"][at].as_object().unwrap();
+        one.keys().map(String::as_str).collect()
+    };
+    assert_eq!(keys(0), ["id", "from", "sent", "sent_at", "begins"]);
+    assert_eq!(
+        shown["messages"][0]["begins"], "…",
+        "nothing of the text can be seen"
+    );
+    assert_eq!(shown["messages"][1]["text"], "short");
+    assert_eq!(keys(2), ["id", "verified"]);
 }
 
 #[test]
@@ -564,13 +678,22 @@ fn a_session_in_the_background_enters_an_older_node_too() {
         started: 70,
     };
     let claude = Some("claude".parse().unwrap());
+    let unknown = Reply::Failed(format!("{} (column 99)", bark_node::NOT_KNOWN));
     assert!(
-        matches!(&asked, Request::Enter { window: Some(window), agent, .. }
-            if *window == expected && *agent == claude),
+        matches!(&asked, Request::Enter {
+                window: Some(window), agent, starters: Some(_), conversation: Some(_), ..
+            } if *window == expected && *agent == claude),
         "{asked:?}"
     );
     // It leaves out the newest part first, and the node may know the rest.
-    let unknown = Reply::Failed(format!("{} (column 99)", bark_node::NOT_KNOWN));
+    line.say(&unknown);
+    let again = line.hear();
+    assert!(
+        matches!(&again, Request::Enter {
+                window: Some(window), agent, starters: None, conversation: Some(_), ..
+            } if *window == expected && *agent == claude),
+        "{again:?}"
+    );
     line.say(&unknown);
     let again = line.hear();
     assert!(
@@ -588,6 +711,7 @@ fn a_session_in_the_background_enters_an_older_node_too() {
                 conversation: Some(_),
                 agent: None,
                 shares_parent: false,
+                starters: None,
                 ..
             }
         ),
@@ -908,6 +1032,7 @@ fn a_call_that_an_older_node_does_not_know_says_so_and_what_helps() {
             json!({"to": "api", "text": "hello", "files": ["a"]}),
         ),
         ("inbox", json!({})),
+        ("inbox", json!({"id": MessageId::random()})),
         ("rename", json!({"name": "shop"})),
     ] {
         let place = Place::new();
@@ -1130,6 +1255,7 @@ fn a_message_from_a_newer_bark_hides_no_other() {
             position,
             message,
             seen: false,
+            given: false,
         };
         let mut reply = serde_json::to_value(Reply::Inbox {
             machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
@@ -1237,6 +1363,7 @@ fn the_inbox_says_that_a_message_is_a_broadcast() {
         position,
         message,
         seen: false,
+        given: false,
     };
     line.say(&Reply::Inbox {
         machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
@@ -1366,6 +1493,7 @@ fn a_session_on_another_machine_is_shown_by_the_label_of_its_machine() {
         position,
         message,
         seen: false,
+        given: false,
     };
     let notice = Notice {
         id: MessageId::random(),
@@ -1524,6 +1652,20 @@ fn what_failed_on_the_way_may_have_been_done_in_part() {
     assert!(!said.contains("Nothing was done"), "{said}");
 }
 
+/// Its session is over. Its mailbox may have gone to the next one, and it would get another one, for which nobody reads.
+#[test]
+fn a_server_whose_input_is_closed_does_not_enter_again() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    web.write(INBOX);
+    assert_eq!(line.hear(), Request::Inbox { after: 0 });
+    drop(web.input.take());
+    std::thread::sleep(Duration::from_millis(300));
+    drop(line);
+    ended(&mut web.child);
+    assert!(stub.listener.accept().is_err(), "it has asked again");
+}
+
 #[test]
 fn a_send_that_may_have_been_done_says_so() {
     let place = Place::new();
@@ -1644,16 +1786,37 @@ fn entered_as(stub: &Stub, place: &Place, id: Option<&str>) {
         folder,
         conversation,
         window,
+        is_certain,
         ..
     } = &asked
     else {
         panic!("it did not enter: {asked:?}");
     };
+    // Without an id a hook may know better.
+    assert_eq!(*is_certain, id.is_some(), "{asked:?}");
     let here = place.folders.data.with_file_name("here");
     let here = here.canonicalize().unwrap();
     assert_eq!(*folder, here, "{asked:?}");
     assert_eq!(conversation.as_deref(), id, "{asked:?}");
     assert_eq!(*window, None, "{asked:?}");
+}
+
+/// The user may update the extension and bark while an older node still runs.
+#[test]
+fn a_session_that_an_extension_names_enters_an_older_node_too() {
+    let (place, claude) = (Place::new(), tempfile::tempdir().unwrap());
+    let stub = Stub::new(&place);
+    let own = [("BARK_CONVERSATION", OF_PI), ("BARK_WINDOW", "true")];
+    let _session = by_an_extension(&place, claude.path(), &own);
+    let mut line = Line(BufReader::new(stub.accept()));
+    let mut asked = line.hear();
+    let Request::Enter { is_certain, .. } = &mut asked else {
+        panic!("it did not enter: {asked:?}");
+    };
+    assert!(std::mem::take(is_certain));
+    let unknown = format!("{} (column 99)", bark_node::NOT_KNOWN);
+    line.say(&Reply::Failed(unknown));
+    assert_eq!(line.hear(), asked, "the newest part goes first, and alone");
 }
 
 /// Somebody can write to it and wake it from its start on, as in Claude Code.
@@ -1686,6 +1849,45 @@ fn a_session_that_an_extension_names_no_window_enters_with_its_first_call() {
     }
 }
 
+/// It has the mailbox of its conversation also while the last one of that still ends. So nobody else may say it.
+#[test]
+fn it_says_what_started_it_and_what_started_a_session_for_one_conversation() {
+    let test = Process::with(std::process::id().cast_signed()).unwrap();
+    let above = Process {
+        pid: 7,
+        started: 1234,
+    };
+    let word = |text| ("BARK_SESSION_STARTER", text);
+    let its = word(r#"{"pid":7,"started":1234}"#);
+    let id = ("BARK_CONVERSATION", OF_PI);
+    for (own, of_session) in [
+        (vec![id, its], Some(above)),
+        (vec![id], None),
+        (vec![id, word("true")], None),
+        (vec![id, word("7")], None),
+        (vec![id, word("")], None),
+        (vec![("BARK_CONVERSATION", ""), its], None),
+        // Then the id is that of Claude Code.
+        (vec![its], None),
+    ] {
+        let (place, claude) = (Place::new(), tempfile::tempdir().unwrap());
+        let stub = Stub::new(&place);
+        let mut session = by_an_extension(&place, claude.path(), &own);
+        session.initialize_as(json!({"name": "pi", "version": "1.11.0"}), "2025-11-25");
+        session.write(INBOX);
+        let asked = Line(BufReader::new(stub.accept())).hear();
+        let Request::Enter {
+            starters: Some(its),
+            ..
+        } = asked
+        else {
+            panic!("it did not say it: {asked:?}");
+        };
+        assert_eq!(its.server.pid, session.child.id().cast_signed());
+        assert_eq!((its.of_server, its.of_session), (test, of_session));
+    }
+}
+
 /// Only with the id: whoever sets the word alone has not said which session it is, and Claude Code's own stays.
 #[test]
 fn the_word_for_a_window_alone_says_nothing() {
@@ -1702,7 +1904,7 @@ fn the_word_for_a_window_alone_says_nothing() {
     session.write(INBOX);
     let asked = Line(BufReader::new(stub.accept())).hear();
     assert!(
-        matches!(&asked, Request::Enter { conversation: Some(id), .. } if id == "4f6147ba-6f13"),
+        matches!(&asked, Request::Enter { conversation: Some(id), is_certain: false, .. } if id == "4f6147ba-6f13"),
         "{asked:?}"
     );
 }
@@ -1848,6 +2050,7 @@ fn the_text_of_a_message_that_was_changed_is_not_shown() {
             position,
             message,
             seen: false,
+            given: false,
         };
         line.say(&Reply::Inbox {
             machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
@@ -1904,15 +2107,22 @@ fn a_session_cannot_pass_for_the_user() {
 }
 
 fn inbox_with(place: &Place, messages: Vec<Message>, pairings: Vec<PairingNews>) -> Value {
+    let messages = messages.into_iter().map(|it| (it, false)).collect();
+    inbox_given(place, messages, pairings)
+}
+
+/// Each with whether this conversation has had it in full before.
+fn inbox_given(place: &Place, messages: Vec<(Message, bool)>, pairings: Vec<PairingNews>) -> Value {
     let (_stub, mut web, mut line) = entered(place);
     let call =
         json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "inbox"}});
     web.write(&call.to_string());
     assert_eq!(line.hear(), Request::Inbox { after: 0 });
-    let waiting = |(position, message)| Waiting {
+    let waiting = |(position, (message, given))| Waiting {
         position,
         message,
         seen: false,
+        given,
     };
     line.say(&Reply::Inbox {
         machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
@@ -2349,6 +2559,7 @@ fn shown_with_answers(web: &mut Server, line: &mut Line, ids: &[MessageId]) -> V
         position,
         message,
         seen: false,
+        given: false,
     };
     line.say(&Reply::Inbox {
         machine: key.machine_key(),
@@ -2731,6 +2942,7 @@ fn read_with(message: Message, labels: &[(u8, &str)]) -> Value {
                 position: 1,
                 message,
                 seen: false,
+                given: false,
             }],
             more: 0,
         },
@@ -2960,6 +3172,8 @@ async fn an_old_name_does_not_open_the_mailbox_of_a_session_that_runs() {
         window: None,
         agent: None,
         shares_parent: false,
+        starters: None,
+        is_certain: false,
     };
     // Nor does it get it as a free one with a default name.
     let mut client = Client::connect(&place.folders).await.unwrap();
@@ -2989,6 +3203,8 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
             window: None,
             agent: None,
             shares_parent: false,
+            starters: None,
+            is_certain: false,
         };
         let entered = ask(&mut client, &enter).await;
         assert_eq!(
@@ -3019,6 +3235,8 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         window: None,
         agent: None,
         shares_parent: false,
+        starters: None,
+        is_certain: false,
     };
     let Reply::Entered(name) = ask(&mut unsure, &enter).await else {
         panic!("it did not enter");
@@ -3040,6 +3258,8 @@ async fn a_session_with_an_old_name_comes_back_to_its_own_mailbox() {
         window: None,
         agent: None,
         shares_parent: false,
+        starters: None,
+        is_certain: false,
     };
     ask(&mut new, &enter).await;
     assert_eq!(ask(&mut new, &Request::IsBack).await, Reply::IsBack(false));
@@ -3602,16 +3822,18 @@ fn a_session_of_codex_enters_a_node_that_does_not_know_whose_its_parent_is() {
     let mut session = another_as(&place, "codex-mcp-client");
     session.write(INBOX);
     let mut line = Line(BufReader::new(stub.accept()));
-    for shares in [true, false] {
+    for (says_starters, shares) in [(true, true), (false, true), (false, false)] {
         let Request::Enter {
             agent,
             shares_parent,
+            starters,
             ..
         } = line.any()
         else {
             panic!("it did not enter");
         };
-        assert_eq!((agent.unwrap().as_str(), shares_parent), ("codex", shares));
+        assert_eq!(agent.unwrap().as_str(), "codex");
+        assert_eq!((starters.is_some(), shares_parent), (says_starters, shares));
         line.say_json(&json!({"failed": "not a request that this version of bark knows"}));
     }
 }

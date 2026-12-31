@@ -30,6 +30,8 @@ pub struct Agent {
     pub word: &'static str,
     /// What bark wakes there.
     pub session: &'static str,
+    /// Whether bark says before a prompt there what waits.
+    pub hears_at_prompts: bool,
 }
 
 /// Whether bark may wake a session, in a file of its own next to the settings of the agent program. Not among bark's:
@@ -142,15 +144,24 @@ impl Switch {
 
     /// What it means that it stands so, and how to change that.
     pub fn means(&self, stands: &Waking) -> String {
-        let Agent { word, session, .. } = self.agent;
+        let Agent {
+            word,
+            session,
+            hears_at_prompts,
+            ..
+        } = self.agent;
         let file = self.shown();
+        let hears = match hears_at_prompts {
+            true => "hears of its mail at your next prompt",
+            false => "sees its mail when it calls `inbox`",
+        };
         match stands {
             Waking::On => format!(
                 "bark wakes an idle {session} when mail comes for it. Each time is a turn on your account. \
                 `bark-{word} setup --write --no-wake` turns that off, in {file}.\n"
             ),
             Waking::Off => format!(
-                "bark does not wake a {session}: it sees its mail when it calls `inbox`. `bark-{word} setup \
+                "bark does not wake a {session}: it {hears}. `bark-{word} setup \
                 --write --wake` turns that on, in {file}.\n"
             ),
             Waking::Odd(why) => format!("bark does not wake a {session}: {file} {why}.\n"),
@@ -164,6 +175,7 @@ impl Switch {
             name,
             word,
             session,
+            ..
         } = self.agent;
         let when = match self.file.parent().is_some_and(Path::is_dir) {
             true => "now or later".into(),

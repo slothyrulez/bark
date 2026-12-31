@@ -3,10 +3,10 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use bark_proto::{ALPN, FrameError};
+use bark_proto::{ALPN, FrameError, MessageId};
 use iroh::endpoint::{
-    self, AfterHandshakeOutcome, ConnectError, ConnectingError, EndpointHooks, Incoming,
-    IncomingAddr, QuicTransportConfig, WeakConnectionHandle, presets,
+    self, AfterHandshakeOutcome, ConnectError, ConnectOptions, ConnectingError, EndpointHooks,
+    Incoming, IncomingAddr, QuicTransportConfig, WeakConnectionHandle, presets,
 };
 use iroh::{Endpoint, EndpointAddr, RelayMode, TransportAddr};
 use rustls::NamedGroup;
@@ -14,7 +14,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{self, JoinSet};
 use tokio::time::timeout;
 
-use crate::connection::{NOT_PAIRED, REPLACED, meaning};
+use crate::connection::{BUSY, NOT_PAIRED, REPLACED, meaning};
+use crate::files::{FILES, FILES_ROOM, Giving, Streams};
+use crate::keeper::Turn;
 use crate::transport::{Senders, Transport, from_iroh, to_iroh};
 use crate::{Connection, LinkKey, LinkSecret};
 
@@ -52,6 +54,10 @@ pub enum LinkError {
     Lost,
     #[error("a newer connection took its place")]
     Replaced,
+    #[error("it is not this machine's turn to fetch files")]
+    Busy,
+    #[error("a piece of a file is never that large")]
+    TooLarge,
     #[error("another machine is at that address")]
     OtherMachine,
     #[error("it does not speak bark's protocol")]
@@ -68,6 +74,7 @@ pub struct Link {
     address: SocketAddr,
     key: LinkKey,
     arrived: mpsc::Receiver<Connection>,
+    asked: mpsc::Receiver<Giving>,
     stranger: watch::Sender<Option<IpAddr>>,
     /// Ends when this is dropped.
     _arriving: JoinSet<()>,
@@ -81,16 +88,17 @@ impl Link {
         at: SocketAddr,
         paired: impl IntoIterator<Item = (LinkKey, SocketAddr)>,
     ) -> Result<Self, LinkError> {
-        Self::open_with(secret, at, paired, |_, _| true).await
+        Self::open_with(secret, at, paired, |_, _| true, |_, _| None).await
     }
 
     /// `stays` says whether a connection that a paired machine dialled may stay. The machine hears it
-    /// before it counts as connected.
+    /// before it counts as connected. `gives` says so for one over which it wants to fetch files.
     pub(crate) async fn open_with(
         secret: &LinkSecret,
         at: SocketAddr,
         paired: impl IntoIterator<Item = (LinkKey, SocketAddr)>,
         stays: impl Fn(LinkKey, &endpoint::Connection) -> bool + Send + Sync + 'static,
+        gives: impl Fn(LinkKey, &endpoint::Connection) -> Option<Turn> + Send + Sync + 'static,
     ) -> Result<Self, LinkError> {
         let open = |why: String| LinkError::Open { at, why };
         let paired = Paired::new(paired);
@@ -98,20 +106,27 @@ impl Link {
         let senders = Senders::Paired(paired.clone(), stranger.clone());
         let below = Transport::listen(at, senders).await;
         let (below, address) = below.map_err(|error| open(error.to_string()))?;
-        let endpoint = endpoint(secret, below, ALPN).hooks(paired.clone());
+        let endpoint = endpoint(secret, below, &[ALPN, FILES]).hooks(paired.clone());
         let endpoint = endpoint.bind().await;
         let endpoint = endpoint.map_err(|error| open(error.to_string()))?;
         let (sender, arrived) = mpsc::channel(ARRIVING);
-        let stays: Arc<Stays> = Arc::new(stays);
+        let (asks, asked) = mpsc::channel(ARRIVING);
+        let door = Arc::new(Door {
+            arrived: sender,
+            asks,
+            stays: Box::new(stays),
+            gives: Box::new(gives),
+        });
         let mut arriving = JoinSet::new();
         arriving.spawn(let_in(endpoint.clone(), usize::MAX, move |incoming| {
-            let_one_in(incoming, sender.clone(), stays.clone())
+            let_one_in(incoming, door.clone())
         }));
         Ok(Self {
             dialler: Dialler { endpoint, paired },
             address,
             key: secret.key(),
             arrived,
+            asked,
             stranger,
             _arriving: arriving,
         })
@@ -166,6 +181,13 @@ impl Link {
         self.arrived.recv().await
     }
 
+    pub(crate) async fn accept_any(&mut self) -> Option<Arrived> {
+        tokio::select! {
+            arrived = self.arrived.recv() => arrived.map(Arrived::Link),
+            asked = self.asked.recv() => asked.map(Arrived::Files),
+        }
+    }
+
     /// Tells the other machines, which would notice only after a while.
     pub async fn close(self) {
         self.dialler.endpoint.close().await;
@@ -174,31 +196,42 @@ impl Link {
 
 /// What every endpoint of bark has in common: nobody but `below` brings packets, and every key exchange
 /// is safe against quantum computers.
-pub(crate) fn endpoint(secret: &LinkSecret, below: Transport, alpn: &[u8]) -> endpoint::Builder {
+pub(crate) fn endpoint(
+    secret: &LinkSecret,
+    below: Transport,
+    alpns: &[&[u8]],
+) -> endpoint::Builder {
     let mut provider = (*iroh::tls::default_provider()).clone();
     let is_safe = |name| name == NamedGroup::X25519MLKEM768;
     provider.kx_groups.retain(|group| is_safe(group.name()));
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .crypto_provider(Arc::new(provider))
+        .transport_config(settings(ROOM))
+        // A ticket would let a later connection send before its handshake has ended.
+        .max_tls_tickets(0)
+        .secret_key(secret.iroh())
+        .alpns(alpns.iter().map(|it| it.to_vec()).collect())
+        .clear_ip_transports()
+        .add_custom_transport(Arc::new(below))
+}
+
+/// Of every connection. `room` is what the other side may send on a stream before this one has read it. It
+/// may open none until it is known who it is and what for: what nobody reads would lie in memory.
+fn settings(room: u32) -> QuicTransportConfig {
     let silence = SILENCE.try_into().expect("15 seconds fit");
-    let transport = QuicTransportConfig::builder()
+    QuicTransportConfig::builder()
         .max_idle_timeout(Some(silence))
         .max_concurrent_bidi_streams(0_u32.into())
-        .max_concurrent_uni_streams(1_u32.into())
-        .stream_receive_window(ROOM.into())
+        .max_concurrent_uni_streams(0_u32.into())
+        .stream_receive_window(room.into())
+        // Else it would hold 10 MB for a machine that takes nothing.
+        .send_window(FILES_ROOM.into())
         // Bark never reads any, and they would pile up.
         .datagram_receive_buffer_size(None)
         // It would need a socket that never splits a packet. The smallest size always fits.
         .mtu_discovery_config(None)
-        .build();
-    Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::Disabled)
-        .crypto_provider(Arc::new(provider))
-        .transport_config(transport)
-        // A ticket would let a later connection send before its handshake has ended.
-        .max_tls_tickets(0)
-        .secret_key(secret.iroh())
-        .alpns(vec![alpn.to_vec()])
-        .clear_ip_transports()
-        .add_custom_transport(Arc::new(below))
+        .build()
 }
 
 /// The part of a link that dials.
@@ -217,9 +250,7 @@ impl Dialler {
         };
         close_elsewhere(connections, at);
         let connecting = async {
-            let to = TransportAddr::Custom(to_iroh(at));
-            let to = EndpointAddr::from_parts(peer.iroh(), [to]);
-            let connection = self.endpoint.connect(to, ALPN).await;
+            let connection = self.endpoint.connect(place(peer, at), ALPN).await;
             let connection = connection.map_err(|error| failed(&error))?;
             let mut connection = Connection::begin(connection, peer).await?;
             connection.welcomed().await?;
@@ -232,9 +263,52 @@ impl Dialler {
         }
         connected.unwrap_or(Err(LinkError::Silent))
     }
+
+    /// Dials a machine to fetch the files of a message. Only for one that has a link: then its firewall
+    /// lets this through.
+    pub(crate) async fn files(
+        &self,
+        peer: LinkKey,
+        message: MessageId,
+    ) -> Result<Streams, LinkError> {
+        let at = self.paired.lock().get(&peer).map(|it| it.at);
+        let at = at.ok_or(LinkError::NotPaired)?;
+        let connecting = async {
+            let options = ConnectOptions::new().with_transport_config(settings(FILES_ROOM));
+            let connecting = self
+                .endpoint
+                .connect_with_opts(place(peer, at), FILES, options)
+                .await;
+            let connecting = connecting.map_err(|_| LinkError::Lost)?;
+            let connection = connecting.await.map_err(|error| not_connected(&error))?;
+            Streams::begin(connection, message).await
+        };
+        let connected = timeout(PATIENCE, connecting).await;
+        connected.unwrap_or(Err(LinkError::Silent))
+    }
 }
 
-type Stays = dyn Fn(LinkKey, &endpoint::Connection) -> bool + Send + Sync;
+pub(crate) fn place(peer: LinkKey, at: SocketAddr) -> EndpointAddr {
+    EndpointAddr::from_parts(peer.iroh(), [TransportAddr::Custom(to_iroh(at))])
+}
+
+/// What a paired machine has begun.
+#[derive(Debug)]
+#[expect(clippy::large_enum_variant, reason = "there is one at a time")]
+pub(crate) enum Arrived {
+    Link(Connection),
+    Files(Giving),
+}
+
+type Ask<T> = Box<dyn Fn(LinkKey, &endpoint::Connection) -> T + Send + Sync>;
+
+/// Who may come in, and where they go then.
+struct Door {
+    arrived: mpsc::Sender<Connection>,
+    asks: mpsc::Sender<Giving>,
+    stays: Ask<bool>,
+    gives: Ask<Option<Turn>>,
+}
 
 fn close_all(connections: &[WeakConnectionHandle], why: u32) {
     for connection in connections.iter().filter_map(WeakConnectionHandle::upgrade) {
@@ -263,11 +337,15 @@ pub(crate) fn is_at(connection: &endpoint::Connection, at: SocketAddr) -> bool {
 
 pub(crate) fn failed(error: &ConnectError) -> LinkError {
     match error {
-        ConnectError::Connection { source, .. }
-        | ConnectError::Connecting {
-            source: ConnectingError::ConnectionError { source, .. },
-            ..
-        } => meaning(source),
+        ConnectError::Connection { source, .. } => meaning(source),
+        ConnectError::Connecting { source, .. } => not_connected(source),
+        _ => LinkError::Lost,
+    }
+}
+
+fn not_connected(error: &ConnectingError) -> LinkError {
+    match error {
+        ConnectingError::ConnectionError { source, .. } => meaning(source),
         _ => LinkError::Lost,
     }
 }
@@ -323,18 +401,31 @@ pub(crate) fn ip_of(from: &IncomingAddr) -> Option<IpAddr> {
     }
 }
 
-async fn let_one_in(incoming: Incoming, arrived: mpsc::Sender<Connection>, stays: Arc<Stays>) {
-    let connection = timeout(PATIENCE, async {
+async fn let_one_in(incoming: Incoming, door: Arc<Door>) {
+    let arrived = timeout(PATIENCE, async {
         let connection = incoming.await.ok()?;
         let peer = key_of(&connection)?;
-        if !stays(peer, &connection) {
+        if connection.alpn() == FILES {
+            let Some(turn) = (door.gives)(peer, &connection) else {
+                connection.close(BUSY.into(), b"");
+                return None;
+            };
+            return Giving::begin(connection, turn)
+                .await
+                .ok()
+                .map(Arrived::Files);
+        }
+        if !(door.stays)(peer, &connection) {
             connection.close(REPLACED.into(), b"");
             return None;
         }
-        Connection::begin(connection, peer).await.ok()
+        let connection = Connection::begin(connection, peer).await.ok()?;
+        Some(Arrived::Link(connection))
     });
-    if let Ok(Some(connection)) = connection.await {
-        let _ = arrived.send(connection).await;
+    match arrived.await {
+        Ok(Some(Arrived::Link(connection))) => drop(door.arrived.send(connection).await),
+        Ok(Some(Arrived::Files(giving))) => drop(door.asks.send(giving).await),
+        _ => {}
     }
 }
 

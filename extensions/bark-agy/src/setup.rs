@@ -1,5 +1,5 @@
-//! Puts bark into Antigravity, and takes it out again: one server, which `agy mcp` keeps, and one hook in a
-//! file of Antigravity. Both files belong to somebody else, so whatever is odd stops it, and nothing that they
+//! Puts bark into Antigravity, and takes it out again: one server, which `agy mcp` keeps, one hook in a
+//! file of Antigravity, and one rule in its settings. All of them belong to somebody else, so whatever is odd stops it, and nothing that they
 //! hold is said again.
 //!
 //! What reads a file here says only what is the matter with it. What follows from that depends on how far the
@@ -13,13 +13,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use bark_client::received::{ReadRule, Reads, no_rule};
 use bark_client::setup::{self, Before, NOTHING, change, checked, is_bark};
 use bark_client::{
     NOT_INSTALLED, NOTHING_TO_DO, STATE_READS, is_version, on_path, same_program, shown,
     state_fits, version_of,
 };
-use serde_json::{Map, Value, json};
+use serde::Serialize as _;
+use serde_json::ser::PrettyFormatter;
+use serde_json::{Map, Serializer, Value, json};
 
+use crate::rule;
 use crate::wake::{Switch, Waking};
 
 /// In seconds. The hook gives up long before.
@@ -33,9 +37,15 @@ fn mended(again: &str) -> String {
     format!("when that is mended, {again}")
 }
 
+const ALREADY: &str = "bark is already in Antigravity.\n";
+
 /// How far it came, before what to do about that.
 const IN_AND_NOT: &str = "The server is in, the hook is not:";
 const OUT_AND_NOT: &str = "The server is out, the hook is not:";
+/// The rule comes last, and nothing else needs it.
+const ALL_BUT_RULE: &str = "All else of bark is in, the rule for received files is not:";
+const OUT_BUT_RULE: &str = "All else of bark is out.";
+const HAS_TO_GO: &str = "bark has a rule in Antigravity that has to go";
 const CANNOT_TELL: &str = ", so bark cannot tell whether the server is in";
 const TAKES_OUT: &str = "`agy mcp remove bark` takes it out";
 
@@ -71,7 +81,45 @@ pub enum Change {
 }
 
 /// What it says when it is done and how it ends then, or why it is not done.
+///
+/// A rule of bark's that has to go may open what nobody said yes to, so `--write` takes it out before all else, and nothing that
+/// stops the rest stops that. Where it cannot, the rest goes in, and it ends with a fault.
 pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String> {
+    if !matches!(change, Change::Write | Change::WriteAndWake) {
+        return steps(change, bark);
+    }
+    let rule = ReadRule::of(&rule::FORM);
+    let settings = folder().ok().filter(|_| rule.is_refused());
+    let settings = settings.map(|folder| settings_of(&folder));
+    let Some(gone) = settings.and_then(|settings| take_out(&settings, &rule)) else {
+        return steps(change, bark);
+    };
+    match gone {
+        Ok(out) => {
+            tell(&format!(
+                "{out}. Windows that are open now may go by it until they end.\n"
+            ));
+            let lacks_agy = || matches!(set_up(Change::Show, bark), Ok((_, NOT_INSTALLED)));
+            if change == Change::Write && lacks_agy() {
+                return Ok((format!("{NO_AGY} Nothing else changed.\n"), NOT_INSTALLED));
+            }
+            steps(change, bark).map_err(|why| nothing_else(&why))
+        }
+        Err(why) => {
+            let (said, _) = steps(change, bark).map_err(|rest| format!("{rest}. {why}"))?;
+            tell(&said);
+            Err(why)
+        }
+    }
+}
+
+/// Of a fault after the rule went out.
+fn nothing_else(why: &str) -> String {
+    let why = why.replacen(NOTHING, ", so nothing else changed", 1);
+    why.replacen(". Nothing changed", ". Nothing else changed", 1)
+}
+
+fn steps(change: Change, bark: Option<&Path>) -> Result<(String, u8), String> {
     let switch = || Switch::locate().map_err(|why| format!("{why}{NOTHING}"));
     match change {
         Change::NoWake => {
@@ -86,8 +134,10 @@ pub fn setup(change: Change, bark: Option<&Path>) -> Result<(String, u8), String
             if off.is_news {
                 tell(&off.said);
             }
-            let allowed = allowed(&folder()?);
-            let (said, code) = match (set_up(change, bark), &off.failed) {
+            let settings = settings_of(&folder()?);
+            let allowed = allowed(&settings);
+            let rest = without_rule(&settings, || set_up(change, bark));
+            let (said, code) = match (rest, &off.failed) {
                 (Err(why), Some(failed)) => return Err(format!("{failed}. {why}")),
                 (rest, _) => rest?,
             };
@@ -161,10 +211,9 @@ fn waking(switch: &Switch) -> String {
 
 /// The command that the agent of a window runs may be allowed there for good, by its user. Antigravity has no
 /// command to take that out, and it is the user's own list, so it is only said.
-fn allowed(folder: &Path) -> Option<String> {
-    let settings = folder.with_file_name("antigravity-cli/settings.json");
-    let text = read(&settings, STATE_READS).ok()??;
-    let all = understood(&settings, &text).ok()?;
+fn allowed(settings: &Path) -> Option<String> {
+    let text = read(settings, STATE_READS).ok()??;
+    let all = understood(settings, &text).ok()?;
     let allows = all.get("permissions")?.get("allow")?.as_array()?;
     let command = |entry: &Value| {
         let program = entry.as_str()?.strip_prefix("command(")?;
@@ -174,13 +223,23 @@ fn allowed(folder: &Path) -> Option<String> {
     let command = allows.iter().find_map(command)?;
     Some(format!(
         "{} still allows `command({command} here)`, which bark asked for to wake a window. Take it out there by hand.\n",
-        shown::path(&settings)
+        shown::path(settings)
     ))
 }
 
 /// The server and the hook.
 fn set_up(change: Change, bark: Option<&Path>) -> Result<(String, u8), String> {
     let files = Files::locate();
+    // Said whatever else is wrong, and also where there is no Antigravity: it needs none to go.
+    let goes = match (&files, change) {
+        (Ok(files), Change::Show) => RuleStep::going(&files.settings),
+        _ => None,
+    };
+    let goes = goes.map(|goes| format!("{HAS_TO_GO}. Nothing has changed yet.\n\n{goes}"));
+    let not_installed = || match &goes {
+        Some(goes) => (format!("{goes}\n{NO_AGY}\n"), 0),
+        None => (format!("{NO_AGY}\n"), NOT_INSTALLED),
+    };
     let named = files.and_then(|files| Ok((files, bark.map(checked).transpose()?)));
     if change == Change::Remove {
         // What is taken out is known without a bark, and without the place of this program.
@@ -206,16 +265,18 @@ fn set_up(change: Change, bark: Option<&Path>) -> Result<(String, u8), String> {
     match planned {
         // Where it cannot tell what is to do and there is no Antigravity, that is the first thing to say.
         Err(_) if change == Change::Show && found().is_none() => Ok(not_installed()),
-        planned => planned?,
+        Err(why) | Ok(Err(why)) => {
+            if let Some(goes) = &goes {
+                tell(&format!("{goes}\n"));
+            }
+            Err(why)
+        }
+        Ok(planned) => planned,
     }
 }
 
 /// Not "is not installed": somebody may reach theirs in another way.
 const NO_AGY: &str = "bark finds no Antigravity: `agy` is not on the PATH.";
-
-fn not_installed() -> (String, u8) {
-    (format!("{NO_AGY}\n"), NOT_INSTALLED)
-}
 
 /// For a bug report: the version of Antigravity after `agent: `, then how bark's server and its hook stand
 /// there. Only sentences from here and the number of the version: the files hold what other servers need, and an
@@ -283,7 +344,26 @@ pub fn state(bark: Option<&Path>) -> String {
         Ok(Waking::Off) => "off",
         Ok(Waking::Odd(_)) | Err(_) => "not understood",
     };
-    format!("agent: {agent}\nServer: {server}\nHook: {hook}\nWaking: {waking}\n")
+    let rule = match hooks(&files.settings, STATE_READS) {
+        Err(why) if why.too_long => too_long,
+        Err(_) => "not understood",
+        Ok(all) => ReadRule::of(&rule::FORM).look(&all).word(),
+    };
+    format!(
+        "agent: {agent}\nServer: {server}\nHook: {hook}\nWaking: {waking}\nRule for received files: {rule}\n"
+    )
+}
+
+/// For `bark status`: whether windows can read what other agents sent, where bark's server is in Antigravity. A rule that has to go
+/// is said wherever it is. Of the same settings as `setup`, so that the two cannot say different things.
+pub fn reads() -> Option<Reads> {
+    let files = Files::locate().ok()?;
+    let reads = RuleStep::of(&files.settings).reads;
+    if reads == Reads::HasToGo {
+        return Some(reads);
+    }
+    let server = Server::read(&files.servers, None, STATE_READS).ok()?;
+    matches!(server, Server::Bark(_)).then_some(reads)
 }
 
 /// The version that `agy --version` prints, `1.6.4` and nothing else, or why there is none. Only a line that is a
@@ -387,19 +467,18 @@ fn remove(files: &Files) -> Result<(String, u8), String> {
     }
     if !has_server && !has_hook {
         return Ok(if has_agy {
-            (format!("bark is not in Antigravity.\n{stays}"), 0)
+            (format!("{NOT_IN}\n{stays}"), 0)
         } else {
             // bark does not show what is said with a 4.
             let code = if stays.is_empty() { NOT_INSTALLED } else { 0 };
-            let none = format!("{NO_AGY} Nothing of bark is in its settings.\n{stays}");
+            let none = format!("{NO_AGY} {NOTHING_THERE}\n{stays}");
             (none, code)
         });
     }
     // Seen in an open window of Antigravity 1.6.4: the hook was gone at its next prompt, the server stayed.
-    let mut said =
-        "bark is no longer in Antigravity. A window that is open now keeps bark's tools until it \
-        ends, and is no longer told of mail.\n"
-            .to_owned();
+    let mut said = format!(
+        "{GONE} A window that is open now keeps bark's tools until it ends, and is no longer told of mail.\n"
+    );
     if let Some(had) = had {
         said.push_str(&format!("{had}.\n"));
     }
@@ -457,10 +536,12 @@ fn removed(files: &Files, ran: &Ran, had: Option<&str>) -> String {
     }
 }
 
-/// The two files of Antigravity that bark is in.
+/// The files of Antigravity that bark is in.
 struct Files {
     servers: PathBuf,
     hooks: PathBuf,
+    /// With the permissions. Antigravity itself writes it too.
+    settings: PathBuf,
 }
 
 impl Files {
@@ -469,6 +550,7 @@ impl Files {
         Ok(Self {
             servers: folder.join("mcp_config.json"),
             hooks: folder.join("hooks.json"),
+            settings: settings_of(&folder),
         })
     }
 }
@@ -479,6 +561,10 @@ pub fn folder() -> Result<PathBuf, String> {
     let home = home.filter(|home| home.is_absolute());
     let home = home.ok_or("HOME is not a full path")?;
     Ok(home.join(".gemini/config"))
+}
+
+fn settings_of(folder: &Path) -> PathBuf {
+    folder.with_file_name("antigravity-cli/settings.json")
 }
 
 /// This program as `setup` names it in the command of the hook, if it can.
@@ -620,7 +706,273 @@ struct Plan<'a> {
     handler: &'a Handler,
     server: ServerStep,
     hook: HookStep,
+    rule: RuleStep,
 }
+
+/// The rule that lets sessions read what other agents sent. It never stands in the way of the rest.
+struct RuleStep {
+    rule: ReadRule,
+    does: Does,
+    /// What is to say about rules of somebody else, and why there is none of bark's.
+    notes: String,
+    reads: Reads,
+}
+
+enum Does {
+    Nothing,
+    GoesIn,
+    /// It is there, and bark gives none now.
+    GoesOut,
+    /// It should, and setup cannot take it out. With the sentence about that.
+    Stays(String),
+}
+
+impl RuleStep {
+    fn of(file: &Path) -> Self {
+        let rule = ReadRule::of(&rule::FORM);
+        let was = read(file, LONGEST);
+        let all = was
+            .and_then(|was| Ok((hooks_in(file, was.as_deref())?, was)))
+            .map_err(|why| why.why);
+        if rule.is_refused() {
+            let does = match can_take_out(file, &rule) {
+                None => Does::Nothing,
+                Some(Ok(())) => Does::GoesOut,
+                Some(Err(why)) => Does::Stays(why),
+            };
+            let reads = match does {
+                Does::Nothing => Reads::Asks,
+                _ => Reads::HasToGo,
+            };
+            let all = all.map(|(all, _)| all).unwrap_or_default();
+            return Self {
+                notes: rule.look(&all).notes(file),
+                rule,
+                does,
+                reads,
+            };
+        }
+        let none = |rule, notes, reads| Self {
+            rule,
+            does: Does::Nothing,
+            notes,
+            reads,
+        };
+        let (all, was) = match all {
+            Ok(all) => all,
+            Err(why) => return none(rule, no_rule(&why), Reads::Asks),
+        };
+        let found = rule.look(&all);
+        let notes = found.notes(file);
+        let can = with_rule(file, was.as_deref(), &rule, true).and_then(|text| {
+            let can = text.map(|_| can_write_beside(&place(file)).map_err(|it| it.what));
+            can.transpose()
+        });
+        let reads = Reads::of_found(&found, || can.is_ok());
+        match can {
+            Ok(None) => none(rule, notes, reads),
+            Ok(Some(())) => Self {
+                does: Does::GoesIn,
+                ..none(rule, notes, reads)
+            },
+            Err(why) => {
+                let text = shown::whole(rule.text());
+                let by_hand = format!(
+                    "To add it by hand, put this into `allow` of `permissions` there: {text}\n"
+                );
+                none(rule, no_rule(&why) + &by_hand + &notes, reads)
+            }
+        }
+    }
+
+    /// What `--write` would do about the rule, if anything.
+    fn plan(&self, file: &Path) -> Option<String> {
+        match &self.does {
+            Does::Nothing => None,
+            Does::GoesIn | Does::GoesOut => Some(self.rule.plan(file)),
+            Does::Stays(why) => Some(format!("bark cannot take it out itself: {why}\n")),
+        }
+    }
+
+    fn has_to_go(&self) -> bool {
+        matches!(self.does, Does::GoesOut | Does::Stays(_))
+    }
+
+    /// All that is to say about a rule that has to go, for where nothing is said about the rest.
+    fn going(file: &Path) -> Option<String> {
+        let step = Self::of(file);
+        let plan = step.plan(file).filter(|_| step.has_to_go())?;
+        Some(format!("{plan}\n{}", step.notes))
+    }
+}
+
+/// Whether bark's rule can go from these settings, or why it stays there. `None` where it is not in them, or where nobody can
+/// look. In a file that is no JSON it is found by its letters: Antigravity may understand more than bark does.
+fn can_take_out(file: &Path, rule: &ReadRule) -> Option<Result<(), String>> {
+    let was = read(file, LONGEST).ok()??;
+    let can = match hooks_in(file, Some(&was)) {
+        Ok(all) if !rule.look(&all).is_there => return None,
+        Ok(_) => with_rule(file, Some(&was), rule, false).and_then(|_| {
+            let can = can_write_beside(&place(file));
+            can.map_err(|it| it.what)
+        }),
+        Err(why) => {
+            let text = String::from_utf8_lossy(&was);
+            let plain = Value::from(rule.text()).to_string();
+            let has = !rule.text().is_empty()
+                && (text.contains(&plain) || text.contains(&as_numbers(&plain)));
+            if !has {
+                return None;
+            }
+            Err(why.why)
+        }
+    };
+    Some(can.map_err(|why| {
+        let (file, text) = (shown::path(file), shown::whole(rule.text()));
+        format!("{why}. The rule of bark's stays in {file}: take it out there by hand. {text}")
+    }))
+}
+
+/// Takes the rule out and says so, or why it stays. `None` where it was not there.
+fn take_out(file: &Path, rule: &ReadRule) -> Option<Result<String, String>> {
+    if let Err(why) = can_take_out(file, rule)? {
+        return Some(Err(why));
+    }
+    match rewrite_rule(file, rule, false) {
+        Ok(false) => None,
+        Ok(true) => Some(Ok(format!(
+            "bark's rule for received files is out of {}",
+            shown::path(file)
+        ))),
+        // Something came between. It is said as it is now.
+        Err(why) => can_take_out(file, rule)?.err().or(Some(why)).map(Err),
+    }
+}
+
+/// The settings with the rule or without it, in the form that they have, or `None` if they stay as they are.
+///
+/// bark writes the whole file, so all else in it has to come back to the letter. What it was read to hold, written once more,
+/// shows whether it would: a long number, a key that is there twice or a list on one line does not. Then nothing is written.
+fn with_rule(
+    file: &Path,
+    was: Option<&[u8]>,
+    rule: &ReadRule,
+    puts: bool,
+) -> Result<Option<String>, String> {
+    let mut all = hooks_in(file, was)?;
+    let is_new = match puts {
+        true => rule.put(&mut all),
+        false => rule.take(&mut all),
+    };
+    if !is_new {
+        return Ok(None);
+    }
+    let form = was.map_or(Written::USUAL, Written::of);
+    if let Some(was) = was
+        && rendered(file, &hooks_in(file, Some(was))?, form)?.as_bytes() != was
+    {
+        return Err(format!(
+            "bark would change more in {} than its rule, as it does not write JSON in the way that is there",
+            shown::path(file)
+        ));
+    }
+    rendered(file, &all, form).map(Some)
+}
+
+/// Puts the rule into the settings, or takes it out, and says whether that changed anything. They are read here and now, and
+/// whoever saves them meanwhile loses nothing.
+fn rewrite_rule(file: &Path, rule: &ReadRule, puts: bool) -> Result<bool, String> {
+    let place = place(file);
+    let kept = change(&place, LONGEST, |was| {
+        let had = rule.look(&hooks_in(file, was)?).is_there;
+        let Some(text) = with_rule(file, was, rule, puts)? else {
+            return Ok(None);
+        };
+        let before = match (was, copy(&place)) {
+            (Some(was), Some(copy)) if !had => Some(Before::of(copy, &place, was)?),
+            _ => None,
+        };
+        Ok(Some((text, before)))
+    })?;
+    let has_changed = kept.is_some();
+    if let Some(Some(before)) = kept {
+        before.stays();
+    }
+    Ok(has_changed)
+}
+
+/// For `--remove`: takes the rule out too, and `rest` does all else. The rule comes last, as the rest may stop before anything
+/// changes. But one that has to go goes first, and where there is no `agy` it goes whatever becomes of the rest: only the user can
+/// take the server out then, and does not run this again.
+fn without_rule(
+    file: &Path,
+    rest: impl FnOnce() -> Result<(String, u8), String>,
+) -> Result<(String, u8), String> {
+    let rule = ReadRule::of(&rule::FORM);
+    let mut gone = rule.is_refused().then(|| take_out(file, &rule)).flatten();
+    let rest = rest();
+    if gone.is_none() && (rest.is_ok() || found().is_none()) {
+        gone = take_out(file, &rule);
+    }
+    let (said, code) = match (rest, gone.as_ref()) {
+        (Ok(rest), _) => rest,
+        (Err(why), None) => return Err(why),
+        (Err(why), Some(Ok(out))) => return Err(format!("{}. {out}", nothing_else(&why))),
+        (Err(why), Some(Err(stays))) => return Err(format!("{why}. {stays}")),
+    };
+    let is_out = match gone {
+        None => false,
+        Some(Ok(_)) => true,
+        Some(Err(why)) => return Err(format!("{OUT_BUT_RULE} But {why}")),
+    };
+    // What is still there.
+    let stays = match read(file, LONGEST) {
+        Ok(was) if was.as_deref().is_none_or(is_empty) => String::new(),
+        was => {
+            let all = was.and_then(|was| hooks_in(file, was.as_deref()));
+            match all {
+                Ok(all) => rule.look(&all).stays(file),
+                Err(why) => {
+                    format!("{why}, so bark cannot tell whether a rule of bark's is in it.\n")
+                }
+            }
+        }
+    };
+    let was_there = said.starts_with(GONE);
+    let mut said = said;
+    if !stays.is_empty() {
+        // Something of bark's may be there, so nobody is told that nothing of it is left.
+        for (all, some) in SOME_LEFT {
+            said = said.replacen(all, some, 1);
+        }
+    }
+    if is_out && !was_there {
+        // The first line says that nothing else was there, and what stays of somebody else comes after it.
+        let rest = said.split_once('\n').map_or("", |(_, rest)| rest);
+        let file = shown::path(file);
+        let first = format!(
+            "bark's rule for received files is out of {file}. No server and no hook of bark was there.\n"
+        );
+        return Ok((first + rest + &stays, 0));
+    }
+    // bark shows nothing of what comes with a 4.
+    let code = if stays.is_empty() { code } else { 0 };
+    Ok((said + &stays, code))
+}
+
+/// What `--remove` says first when bark was there.
+const GONE: &str = "bark is no longer in Antigravity.";
+const NOT_IN: &str = "bark is not in Antigravity.";
+const NOTHING_THERE: &str = "Nothing of bark is in its settings.";
+/// What it says in place of these where a rule stays that may be bark's.
+const SOME_LEFT: [(&str, &str); 3] = [
+    (GONE, "bark's server and hook are out of Antigravity."),
+    (NOT_IN, "bark has no server and no hook in Antigravity."),
+    (
+        NOTHING_THERE,
+        "No server and no hook of bark is in its settings.",
+    ),
+];
 
 enum ServerStep {
     Keep {
@@ -717,6 +1069,7 @@ impl<'a> Plan<'a> {
         };
         Ok(Self {
             hook: HookStep::of(&files.hooks, handler)?,
+            rule: RuleStep::of(&files.settings),
             files,
             bark,
             handler,
@@ -759,6 +1112,11 @@ impl<'a> Plan<'a> {
     }
 
     fn is_done(&self) -> bool {
+        self.lacks_only_the_rule() && matches!(self.rule.does, Does::Nothing)
+    }
+
+    /// Or nothing at all.
+    fn lacks_only_the_rule(&self) -> bool {
         matches!(
             (&self.server, &self.hook),
             (ServerStep::Keep { .. }, HookStep::Keep { .. })
@@ -769,7 +1127,8 @@ impl<'a> Plan<'a> {
     fn notes(&self) -> String {
         let server_off = matches!(self.server, ServerStep::Keep { off: true, .. });
         let notes = turned_off("Its", server_off, self.hook.is_off(), &self.files.hooks);
-        notes.map(|note| note + ".\n").collect()
+        let notes: String = notes.map(|note| note + ".\n").collect();
+        notes + &self.rule.notes
     }
 
     /// What is to say about a server of this bark that has keys which this program does not check: Antigravity
@@ -797,7 +1156,7 @@ impl<'a> Plan<'a> {
         let notes = self.notes();
         match self.unchecked() {
             Some(unchecked) => format!("bark's server is there, {unchecked}{notes}"),
-            None => format!("bark is already in Antigravity.\n{notes}"),
+            None => format!("{ALREADY}{notes}"),
         }
     }
 
@@ -849,10 +1208,28 @@ impl<'a> Plan<'a> {
             }
             _ => format!("The hook is there already, in {hooks}.\n"),
         };
-        let plan = format!(
-            "bark needs a server and a hook in Antigravity. Nothing has changed yet.\n\n\
-            {server}\n{hook}{notes}"
-        );
+        let rule = self.rule.plan(&self.files.settings);
+        let goes = self.rule.has_to_go();
+        let (first, rest) = match rule {
+            // What is there already is nothing to say yes to.
+            Some(rule) if self.lacks_only_the_rule() => match goes {
+                true => (HAS_TO_GO.into(), rule),
+                false => ("bark needs a rule in Antigravity".into(), rule),
+            },
+            Some(rule) if goes => (
+                format!("{HAS_TO_GO}, and needs a server and a hook there"),
+                format!("{rule}\n{server}\n{hook}"),
+            ),
+            Some(rule) => (
+                "bark needs a server, a hook and a rule in Antigravity".into(),
+                format!("{server}\n{hook}\n{rule}"),
+            ),
+            None => (
+                "bark needs a server and a hook in Antigravity".to_owned(),
+                format!("{server}\n{hook}"),
+            ),
+        };
+        let plan = format!("{first}. Nothing has changed yet.\n\n{rest}{notes}");
         Ok((plan, 0))
     }
 
@@ -911,9 +1288,31 @@ impl<'a> Plan<'a> {
         lead + &far + &more.map(|it| format!(". {it}")).collect::<String>()
     }
 
-    /// The server first: a hook without it would tell about mail that no tool can read.
+    /// The rule last: nothing else needs it, and it is of no use without them. One that has to go is no matter of this: `setup` has
+    /// seen to it before.
     fn carry_out(mut self) -> Result<String, String> {
         self.can_be_done()?;
+        let settings = self.files.settings.as_path();
+        let does = std::mem::replace(&mut self.rule.does, Does::Nothing);
+        let is_alone = self.lacks_only_the_rule();
+        let said = self.carry_out_the_rest()?;
+        if !matches!(does, Does::GoesIn) {
+            return Ok(said);
+        }
+        rewrite_rule(settings, &self.rule.rule, true)
+            .map_err(|why| format!("{why}. {ALL_BUT_RULE} {}", mended(WRITE_AGAIN)))?;
+        if !is_alone {
+            return Ok(said);
+        }
+        let rest = said.strip_prefix(ALREADY).unwrap_or(&said);
+        Ok(format!(
+            "bark's rule for received files is in Antigravity now. Start windows that are open now again: they do not go by it \
+            yet.\n{rest}"
+        ))
+    }
+
+    /// The server first: a hook without it would tell about mail that no tool can read.
+    fn carry_out_the_rest(&mut self) -> Result<String, String> {
         if self.is_done() {
             return Ok(self.already());
         }
@@ -1364,7 +1763,7 @@ fn rewrite(file: &Path, handler: Option<&Handler>, again: &str) -> Result<(), Bl
         let Some((all, had)) = all else {
             return Ok(None);
         };
-        let text = rendered(file, &all)?;
+        let text = rendered(file, &all, Written::USUAL)?;
         let before = match (was, copy(&place)) {
             (Some(was), Some(copy)) if !had => Some(Before::of(copy, &place, was)?),
             _ => None,
@@ -1423,7 +1822,7 @@ fn can_rewrite(file: &Path, handler: Option<&Handler>) -> Result<(), Blocker> {
     let Some((all, _)) = rewritten(all, file, handler)? else {
         return Ok(());
     };
-    rendered(file, &all).map_err(|what| Blocker {
+    rendered(file, &all, Written::USUAL).map_err(|what| Blocker {
         what,
         then: "take out of it what Antigravity does not need, and then run this again".into(),
     })?;
@@ -1479,10 +1878,58 @@ impl io::Write for Bounded {
     }
 }
 
+/// Antigravity 1.6.4 was seen to write these so, as in a command with `&&` that its user allowed.
+const NUMBERS: [(char, &str); 3] = [('<', "\\u003c"), ('>', "\\u003e"), ('&', "\\u0026")];
+
+/// In JSON they can only be inside a text, so it says the same.
+fn as_numbers(json: &str) -> String {
+    let all = NUMBERS.into_iter();
+    all.fold(json.to_owned(), |json, (letter, number)| {
+        json.replace(letter, number)
+    })
+}
+
+/// How a file is written, but for what is in it.
+#[derive(Clone, Copy)]
+struct Written<'a> {
+    indent: &'a [u8],
+    /// Whether the last line ends too.
+    ends: bool,
+    /// Whether `<`, `>` and `&` are written as numbers.
+    numbers: bool,
+}
+
+impl<'a> Written<'a> {
+    /// As Antigravity writes its settings, and bark the hooks.
+    const USUAL: Self = Self {
+        indent: b"  ",
+        ends: true,
+        numbers: false,
+    };
+
+    /// As far as this text shows it.
+    fn of(text: &'a [u8]) -> Self {
+        let second = text.split(|byte| *byte == b'\n').nth(1).unwrap_or_default();
+        let is_blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+        let long = second.iter().take_while(|byte| is_blank(byte)).count();
+        Self {
+            indent: match &second[..long] {
+                [] => Self::USUAL.indent,
+                indent => indent,
+            },
+            ends: text.ends_with(b"\n"),
+            numbers: {
+                let text = String::from_utf8_lossy(text);
+                NUMBERS.iter().any(|(_, number)| text.contains(number))
+            },
+        }
+    }
+}
+
 /// The file as it is written: a line for each part. That is several times as long as the same on one line, and
 /// with parts far inside one another many times. So it is measured here, before it is written, and no more of it
 /// is made than may be written: this program would not read a longer one again.
-fn rendered(file: &Path, all: &Object) -> Result<String, String> {
+fn rendered(file: &Path, all: &Object, form: Written) -> Result<String, String> {
     // The line ends, too.
     let most = usize::try_from(LONGEST - 1).unwrap_or(usize::MAX);
     let mut written = Bounded {
@@ -1490,15 +1937,28 @@ fn rendered(file: &Path, all: &Object) -> Result<String, String> {
         most,
     };
     // Into memory, of names and values that were read as JSON: only the length can be in the way.
-    let fits = serde_json::to_writer_pretty(&mut written, all);
-    fits.map_err(|_| {
+    let lines = PrettyFormatter::with_indent(form.indent);
+    let fits = all.serialize(&mut Serializer::with_formatter(&mut written, lines));
+    let too_long = || {
         format!(
             "{} would be too long for a file of Antigravity",
             shown::path(file)
         )
-    })?;
-    written.text.push(b'\n');
-    String::from_utf8(written.text).map_err(|error| error.to_string())
+    };
+    fits.map_err(|_| too_long())?;
+    if form.ends {
+        written.text.push(b'\n');
+    }
+    let text = String::from_utf8(written.text).map_err(|error| error.to_string())?;
+    if !form.numbers {
+        return Ok(text);
+    }
+    let text = as_numbers(&text);
+    // Here the end of the last line is in it.
+    match text.len() > most + 1 {
+        true => Err(too_long()),
+        false => Ok(text),
+    }
 }
 
 /// Where the file of the hooks really is: a link stays a link.

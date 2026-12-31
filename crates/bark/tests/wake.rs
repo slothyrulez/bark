@@ -1273,6 +1273,33 @@ fn a_session_that_had_listed_before_it_was_woken_is_woken_once() {
     assert_eq!(extension.asked().len(), 2);
 }
 
+/// One message that was fetched by its id is not the list: the others still wait, and the session was told of them.
+#[test]
+fn a_message_that_is_fetched_by_its_id_does_not_count_as_a_list() {
+    let place = Place::new();
+    let extension = StandIn::new("codex");
+    let mut here = woken_by(&place, &extension);
+    let mut api = other(&place);
+    waits(&mut here, &mut api, Some(THREAD));
+    let said = api.works("send", json!({"to": "here", "text": "1"}));
+    let id = said.rsplit(' ').next().unwrap();
+    asked(&extension, 2);
+    only_runs(&mut api, "here");
+    let one = calls(&mut here, "inbox", &json!({"id": id}), Some(THREAD));
+    assert!(one.contains("\"text\":\"1\""), "{one}");
+    sends(&mut api, "here", "2");
+    std::thread::sleep(NEVER);
+    assert_eq!(
+        extension.asked().len(),
+        2,
+        "it was woken and has not listed"
+    );
+    calls(&mut here, "inbox", &json!({}), Some(THREAD));
+    listens(&mut api, "here");
+    sends(&mut api, "here", "3");
+    asked(&extension, 3);
+}
+
 /// Only a server whose extension wakes has anything to end before itself. Every other one leaves the signals as
 /// whoever started it has set them: ignored with `nohup`, for one.
 #[test]

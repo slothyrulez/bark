@@ -43,6 +43,7 @@ const PI: Agent = Agent {
     name: "pi",
     word: "pi",
     session: "window of pi",
+    hears_at_prompts: true,
 };
 
 /// What it says when it is done and how it ends then, or why it is not done.

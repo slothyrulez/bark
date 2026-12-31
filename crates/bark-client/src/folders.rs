@@ -69,24 +69,39 @@ pub fn runtime_in(users: &Path) -> Option<PathBuf> {
     is_private.then_some(path)
 }
 
+/// XDG says that a relative path is ignored. That includes an empty one.
+fn absolute(env: impl Fn(&str) -> Option<OsString>, name: &str) -> Option<PathBuf> {
+    env(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+fn home(env: impl Fn(&str) -> Option<OsString>, rest: &str) -> Option<PathBuf> {
+    absolute(env, "HOME").map(|home| home.join(rest))
+}
+
+fn folder(
+    env: impl Fn(&str) -> Option<OsString>,
+    own: &'static str,
+    xdg: &str,
+    usual: Option<PathBuf>,
+    source: &'static str,
+) -> Result<PathBuf, FolderError> {
+    match env(own).map(PathBuf::from) {
+        Some(path) if path.is_absolute() => Ok(path),
+        Some(_) => Err(FolderError::NotAbsolute(own)),
+        None => match absolute(env, xdg).or(usual) {
+            Some(path) => Ok(path.join("bark")),
+            None => Err(FolderError::Unknown(own, source)),
+        },
+    }
+}
+
 impl Folders {
     /// From environment variables: bark's own, otherwise the XDG ones.
     pub fn locate(env: impl Fn(&str) -> Option<OsString>) -> Result<Self, FolderError> {
-        // XDG says that a relative path is ignored. That includes an empty one.
-        let absolute = |name| {
-            env(name)
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-        };
-        let home = |rest| absolute("HOME").map(|home| home.join(rest));
-        let folder = |own, xdg, usual: Option<PathBuf>, source| match env(own).map(PathBuf::from) {
-            Some(path) if path.is_absolute() => Ok(path),
-            Some(_) => Err(FolderError::NotAbsolute(own)),
-            None => match absolute(xdg).or(usual) {
-                Some(path) => Ok(path.join("bark")),
-                None => Err(FolderError::Unknown(own, source)),
-            },
-        };
+        let folder = |own, xdg, usual, source| folder(&env, own, xdg, usual, source);
+        let home = |rest| home(&env, rest);
         let folders = Self {
             config: folder(
                 "BARK_CONFIG_DIR",
@@ -94,12 +109,7 @@ impl Folders {
                 home(".config"),
                 "HOME",
             )?,
-            data: folder(
-                "BARK_DATA_DIR",
-                "XDG_DATA_HOME",
-                home(".local/share"),
-                "HOME",
-            )?,
+            data: Self::data(&env)?,
             runtime: folder(
                 "BARK_RUNTIME_DIR",
                 "XDG_RUNTIME_DIR",
@@ -117,18 +127,29 @@ impl Folders {
         Ok(folders)
     }
 
+    /// Only the one for data, for whoever needs no other.
+    pub fn data(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, FolderError> {
+        let usual = home(&env, ".local/share");
+        folder(&env, "BARK_DATA_DIR", "XDG_DATA_HOME", usual, "HOME")
+    }
+
     pub fn database(&self) -> PathBuf {
         self.data.join("bark.db")
     }
 
     /// For the files of messages that have arrived. Sessions may read what is in it, so nothing else is.
     pub fn files(&self) -> PathBuf {
-        self.data.join("files")
+        Self::received_in(&self.data)
     }
 
     /// For those that are not whole yet.
     pub fn half_files(&self) -> PathBuf {
         self.data.join("half")
+    }
+
+    /// The files that other agents sent, and nothing else: agent programs are told that their sessions may read all of it.
+    pub fn received_in(data: &Path) -> PathBuf {
+        data.join("files")
     }
 
     /// Of a node in the background.

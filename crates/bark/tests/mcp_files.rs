@@ -38,7 +38,8 @@ impl Two {
         let config = format!("files_leave_free = 0\n{config}");
         fs::write(place.folders.config.join("config.toml"), config).unwrap();
         let [work, other] = names.map(|name| root.join("work").join(name));
-        for folder in [&work, &other] {
+        // On a Mac only `HOME` says where it is, and files are refused if that is not there.
+        for folder in [&work, &other, &root.join("home")] {
             fs::create_dir_all(folder).unwrap();
         }
         write(&work, "a", "one");
@@ -378,6 +379,8 @@ async fn enters(place: &Place, name: &str) -> Client {
         window: None,
         agent: None,
         shares_parent: false,
+        starters: None,
+        is_certain: false,
     };
     assert_eq!(ask(&mut client, &request).await, Reply::Entered(name));
     client

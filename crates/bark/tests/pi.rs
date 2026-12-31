@@ -15,7 +15,8 @@ use std::time::Duration;
 use bark_testkit::process::{self, LIMIT, ended, ended_within, make_pipe};
 use place::{BARK, Place};
 use rustix::process::{Signal, kill_process};
-use server::{Other, Server, as_another, test_of};
+use serde_json::{Value, json};
+use server::{Other, Server, as_another, nothing_wakes, test_of};
 use tempfile::TempDir;
 
 const ID: &str = "019b5a3c-7d1e-7c42-9f0a-3b6d5e8f1a27";
@@ -35,17 +36,26 @@ struct Window {
     api: Other,
 }
 
+/// bark's server as pi starts it for this conversation, in the folder `web`. `by` is the command for `bark mcp`.
+fn opens(place: &Place, by: &[&str], conversation: &str) -> Server {
+    let folder = place.folders.data.with_file_name("web");
+    fs::create_dir_all(&folder).unwrap();
+    let mut command = Command::new(by[0]);
+    command.args(&by[1..]).envs(place.environment());
+    as_another(&mut command, &folder)
+        .env("BARK_CONVERSATION", conversation)
+        .env("BARK_WINDOW", "true");
+    Server::session(command)
+}
+
 impl Window {
     fn new() -> Self {
+        Self::opened(&[BARK, "mcp"])
+    }
+
+    fn opened(by: &[&str]) -> Self {
         let place = Place::new();
-        let folder = place.folders.data.with_file_name("web");
-        fs::create_dir_all(&folder).unwrap();
-        let mut command = Command::new(BARK);
-        command.arg("mcp").envs(place.environment());
-        as_another(&mut command, &folder)
-            .env("BARK_CONVERSATION", ID)
-            .env("BARK_WINDOW", "true");
-        let mut server = Server::session(command);
+        let mut server = opens(&place, by, ID);
         assert_eq!(server.name(), "web");
         let api = Other::new(&place);
         let window = Self {
@@ -70,14 +80,21 @@ impl Window {
         self.command_for(std::process::id())
     }
 
-    fn command_for(&self, pi: u32) -> Command {
+    /// As bark's file in pi starts it.
+    fn program(&self, does: &str, pi: u32, conversation: &str) -> Command {
         let mut command = Command::new(place::extension("pi"));
         command
-            .args(["--bark", BARK, "wait", "--conversation", ID, "--session"])
-            .arg(pi.to_string())
+            .args(["--bark", BARK, does, "--session", &pi.to_string()])
+            .args(["--conversation", conversation])
             .envs(self.place.environment())
             .env("PI_CODING_AGENT_DIR", self.agent.path())
-            .env_remove("CLAUDE_PID")
+            .env_remove("CLAUDE_PID");
+        command
+    }
+
+    fn command_for(&self, pi: u32) -> Command {
+        let mut command = self.program("wait", pi, ID);
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -86,6 +103,27 @@ impl Window {
 
     fn waits(&self) -> Waiter {
         Waiter::of(&mut self.command())
+    }
+
+    /// What bark's file in pi gets before a prompt of the user.
+    #[track_caller]
+    fn unread(&self) -> Option<Value> {
+        self.unread_of(ID)
+    }
+
+    /// The same for a session with this id.
+    #[track_caller]
+    fn unread_of(&self, conversation: &str) -> Option<Value> {
+        self.unread_for(std::process::id(), conversation, 0)
+    }
+
+    #[track_caller]
+    fn unread_for(&self, pi: u32, conversation: &str, ends: i32) -> Option<Value> {
+        let ran = process::run(&mut self.program("unread", pi, conversation));
+        assert_eq!(ran.status.code(), Some(ends), "{ran:?}");
+        let said = String::from_utf8(ran.stdout).unwrap();
+        assert!(said.lines().count() <= 1, "{said}");
+        (!said.is_empty()).then(|| serde_json::from_str(&said).unwrap())
     }
 
     /// And the node knows it.
@@ -444,4 +482,120 @@ fn a_line_that_pi_holds_when_the_node_ends_is_told_again() {
     let waiter = window.waits();
     assert_eq!(waiter.line(), ONE);
     waiter.taken();
+}
+
+const NOT_TYPED: &str = "This line is from bark, and your user did not type it.";
+
+/// Also when waking is turned off: then this is all that tells of mail.
+#[test]
+fn before_a_prompt_pi_hears_what_waits() {
+    let mut window = Window::new();
+    window.switch("wake = false\n");
+    assert_eq!(window.unread(), None);
+    window.api.send("SECRET");
+    let unread =
+        format!("bark: 1 unread from session api. The tool `inbox` lists them. {NOT_TYPED}");
+    for _ in 0..2 {
+        assert_eq!(window.unread(), Some(json!({"text": unread})));
+    }
+    // It has listed it, and not acknowledged it.
+    let inbox = window.server.works("inbox", json!({}));
+    assert!(inbox.contains("SECRET"), "{inbox}");
+    let listed = "bark: 1 listed before, not acknowledged. If you do not know it, the tool `inbox` lists it again.";
+    let listed = format!("{listed} {NOT_TYPED}");
+    assert_eq!(window.unread(), Some(json!({"text": listed})));
+    assert_eq!(window.unread(), None);
+}
+
+/// The node says it once. bark's file in pi gives `once` to the model when it comes too late for a prompt, and nothing else.
+#[test]
+fn pi_hears_its_new_name_before_a_prompt_and_apart_from_the_rest() {
+    // The conversation is in another window, of another pi. That closes, and this one goes on with it.
+    let mut window = Window::opened(&["sh", "-c", "\"$0\" mcp; exit $?", BARK]);
+    window.api.send("SECRET");
+    // Its server cannot tell which one it has. Only what waits for its mail does.
+    let here = opens(&window.place, &[BARK, "mcp"], "");
+    std::mem::replace(&mut window.server, here).end();
+    assert_eq!(window.server.name(), "web-2");
+    let waiter = window.waits();
+    waiter.line();
+    assert_eq!(window.server.name(), "web");
+
+    let named =
+        "bark: you are web now. The conversation that you go on with had this mailbox before.";
+    let unread = "bark: 1 unread from session api. The tool `inbox` lists them.";
+    let both = json!({
+        "text": format!("{named} {unread} {NOT_TYPED}"),
+        "once": format!("{named} {NOT_TYPED}"),
+    });
+    assert_eq!(window.unread(), Some(both));
+    let rest = json!({"text": format!("{unread} {NOT_TYPED}")});
+    assert_eq!(window.unread(), Some(rest));
+}
+
+#[test]
+fn only_pi_itself_hears_what_waits_for_it() {
+    let mut window = Window::new();
+    window.api.send("SECRET");
+    assert_eq!(window.unread_for(window.server.child.id(), ID, 1), None);
+    assert!(window.unread().is_some());
+}
+
+/// An extension of pi may open more sessions in the process of the window, with bark's server or without.
+#[test]
+fn each_session_in_the_process_of_pi_hears_only_of_its_own_mail() {
+    let mut window = Window::new();
+    let mut second = opens(&window.place, &[BARK, "mcp"], "second");
+    assert_eq!(second.name(), "web-2");
+    window.api.send("SECRET");
+    assert_eq!(window.unread_of("second"), None);
+    assert_eq!(window.unread_of("third"), None);
+    let unread = |number| {
+        let from = match number {
+            1 => "1 unread from session api".to_owned(),
+            _ => format!("{number} unread from session api ({number})"),
+        };
+        let text = format!("bark: {from}. The tool `inbox` lists them. {NOT_TYPED}");
+        Some(json!({"text": text}))
+    };
+    assert_eq!(window.unread(), unread(1));
+    for _ in 0..2 {
+        let mail = json!({"to": "web-2", "text": "SECRET"});
+        window.api.0.works("send", mail);
+    }
+    assert_eq!(window.unread_of("second"), unread(2));
+    assert_eq!(window.unread(), unread(1));
+}
+
+/// The second one may come while the window waits.
+#[test]
+fn no_mail_of_another_session_in_the_process_of_pi_wakes_the_window() {
+    let mut window = Window::new();
+    let waiter = window.listens();
+    let mut second = opens(&window.place, &[BARK, "mcp"], "second");
+    assert_eq!(second.name(), "web-2");
+    let mail = json!({"to": "web-2", "text": "SECRET"});
+    window.api.0.works("send", mail);
+    let silent = waiter.lines.recv_timeout(Duration::from_secs(1));
+    assert_eq!(silent, Err(RecvTimeoutError::Timeout));
+    window.api.send("SECRET");
+    assert_eq!(waiter.line(), ONE);
+    waiter.taken();
+    // Each still has its own, also after the window has waited.
+    assert!(window.unread().is_some());
+    assert!(window.unread_of("second").is_some());
+    second.works("inbox", json!({}));
+    window.server.works("inbox", json!({}));
+}
+
+/// To ask at a prompt is what a hook does, and the node notes that hooks run where one asks. Here they still wake nobody.
+#[test]
+fn others_hear_the_same_of_a_window_that_gave_up_after_a_prompt() {
+    let mut window = Window::new();
+    let mut command = window.command();
+    let _gave_up = Waiter::of(command.arg("--gave-up"));
+    nothing_wakes(&mut window.api.0, "web");
+    let before = window.api.0.works("who", json!({}));
+    assert_eq!(window.unread(), None);
+    assert_eq!(window.api.0.works("who", json!({})), before);
 }

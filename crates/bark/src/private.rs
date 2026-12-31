@@ -10,9 +10,10 @@ use bark_node::{MachineKey, MessageId, SessionName, is_version};
 /// For whatever is not known.
 pub const HIDDEN: &str = "***";
 
-const CRATES: [&str; 6] = [
+const CRATES: [&str; 7] = [
     "bark",
     "bark-client",
+    "bark-files",
     "bark-link",
     "bark-node",
     "bark-proto",

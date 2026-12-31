@@ -823,7 +823,7 @@ async fn a_look_that_ends_received_messages_by_their_time_says_so_once() {
         at_most: 10,
         bytes: 10_000,
     };
-    let looks: [&str; 4] = ["mailbox", "announce", "receive", "pass on"];
+    let looks: [&str; 5] = ["mailbox", "announce", "receive", "pass on", "in full"];
     for look in looks {
         let message = here.queue(&there, HOUR).await;
         assert!(matches!(
@@ -838,6 +838,7 @@ async fn a_look_that_ends_received_messages_by_their_time_says_so_once() {
             "mailbox" => drop(there.store.mailbox(&web(), part).await.unwrap()),
             "announce" => drop(there.store.announce(&web()).await.unwrap()),
             "pass on" => drop(there.store.to_pass_on(&web(), id(&message)).await.unwrap()),
+            "in full" => drop(there.store.with_id(&web(), id(&message)).await.unwrap()),
             _ => {
                 let next = here.queue(&there, HOUR).await;
                 there.handed(&next, HOUR).await;

@@ -202,6 +202,8 @@ async fn session(node: &Node, folder: &str) -> Client {
         window: None,
         agent: None,
         shares_parent: false,
+        starters: None,
+        is_certain: false,
     };
     let reply = client.ask(&request).await.unwrap();
     assert!(matches!(reply, Reply::Entered(_)), "{reply:?}");
@@ -292,6 +294,7 @@ async fn messages_cross_a_bad_network_and_stops_once_and_in_order() {
         lost: 0.2,
         late: Duration::from_millis(5),
         mixed: Duration::from_millis(20),
+        ..Weather::GOOD
     });
     let texts: Vec<_> = (0..30).map(|number| number.to_string()).collect();
     let requests: Vec<_> = texts

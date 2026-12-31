@@ -197,6 +197,7 @@ impl Store {
                     position: row.get(0)?,
                     message,
                     seen: row.get(2)?,
+                    given: false,
                 });
             }
             drop(rows);
@@ -214,6 +215,47 @@ impl Store {
             let more = count(step, sql, (of.as_str(), last)).await?;
             let more = usize::try_from(more).unwrap_or(0);
             Ok(Page { messages, more })
+        })
+        .await
+    }
+
+    /// The messages with this id that wait in a mailbox. Machines may have sent it the same one, but hardly ever do. The only
+    /// thing that this changes is that they count as seen. None if they have all ended, and `None` if there never was one.
+    pub async fn with_id(
+        &mut self,
+        of: &SessionName,
+        id: MessageId,
+    ) -> Result<Option<Vec<Waiting>>, StoreError> {
+        let (now, of, id) = (self.now(), of.to_string(), id.to_string());
+        let ended = &mut self.ended;
+        whole(&mut self.connection, async |step| {
+            *ended |= expire_received(step, now).await?;
+            let sql = "SELECT position, message, seen FROM inbox
+                WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
+                AND id = ?2 ORDER BY position";
+            let mut rows = step.query(sql, (of.as_str(), id.as_str())).await?;
+            let mut waiting = None;
+            while let Some(row) = rows.next().await? {
+                let waiting = waiting.get_or_insert_with(Vec::new);
+                // The text of one that has ended is deleted.
+                if let Some(json) = row.get::<Option<String>>(1)? {
+                    waiting.push(Waiting {
+                        position: row.get(0)?,
+                        message: from_json(json)?,
+                        seen: row.get(2)?,
+                        given: false,
+                    });
+                }
+            }
+            drop(rows);
+            if waiting.iter().flatten().any(|it| !it.seen) {
+                let sql = "UPDATE inbox SET seen = 1, announced = 1, listed_at = ?3
+                    WHERE mailbox = (SELECT position FROM mailboxes WHERE name = ?1)
+                    AND ended_at IS NULL AND seen = 0 AND id = ?2";
+                let row = (of.as_str(), id.as_str(), now);
+                change(step, now, Step::Listed, Way::Received, sql, row).await?;
+            }
+            Ok(waiting)
         })
         .await
     }

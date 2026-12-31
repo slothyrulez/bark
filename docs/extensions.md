@@ -27,7 +27,7 @@ starts the extension in the folder that its user is in, which may be a project w
 | `--version` | Two lines: `bark-<agent>` and its version, then `bark extension 1` | 0 |
 | `state` | First `agent: ` and the version of the agent program. Then sentences of its own about how bark is set up there | 0, also when the agent program is not installed |
 | `setup` | What bark needs in the agent program, or that nothing is missing. It changes nothing | 0, 3 or 4, or 1 with the reason on stderr: see below |
-| `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr |
+| `setup --write` | What it changed, or that nothing had to | 0, or 1 with the reason on stderr, or 4 in one case: see below |
 | `setup --remove` | What it took out, or that there was nothing | 0 or 4, or 1 with the reason on stderr: see below |
 | `wake --ask` | Nothing that bark reads | 0 if it wakes sessions, 3 if it would but its user turned that off, or if what wakes the others does not run in this session, 5 if not yet, anything else if it does not |
 | `wake` | Nothing that bark reads | 0 if the session was told that it has mail, 3 if its user turned that off, 5 if it cannot for now, anything else if it could not |
@@ -97,8 +97,11 @@ How `setup` ends, without `--write` or `--remove`, says which of four it is, so 
 - **4 only where the agent program is needed.** `bark-codex` always needs `codex`, which keeps the server, so, started by
   bark, it says 4 first of all, whatever else is wrong. Started by hand without `--bark`, it first looks for the bark beside
   it. `bark-claude` needs `claude` only when the server has to change: where the server is there, it shows a plan for the
-  hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold.
-- **`--write` never ends with 4.** Without an agent program that it needs it ends with 1, before it changes anything.
+  hooks or says 3, with or without a `claude`. Where 4 is said, it is said whatever the files hold, but for a rule that has to go:
+  that is a plan, and ends with 0.
+- **Without an agent program that it needs, `--write` ends with 1,** before it changes anything. The one exception is a rule that
+  has to go, see [`reads`](#reads): the extension takes that out itself, says that nothing else changed, and ends with 4.
+  Not with 0, as bark takes that for "bark is in" and keeps it. `bark setup` ends with 0 then, as nothing is wrong.
 - **4 says what was looked for**, such as that `codex` is not on the PATH, and not that the agent program is not installed:
   somebody may start theirs in another way.
 - **Look for the agent program once, and start the file that was found.** `bark_client::on_path` gives it: the first file
@@ -184,6 +187,23 @@ Server: missing
 Waking: off
 ```
 
+## `reads`
+
+Some agent programs ask their user before a session reads a file outside of its project. A session that mail woke then stops at that
+question when it gets a file, with nobody there. For Claude Code and Antigravity `setup` adds a rule for the folder of received files,
+and `bark status` asks the extension, with `reads`, how that stands. It answers with one line within 2 seconds:
+
+| Line | What it says |
+|---|---|
+| `free` | The rule is there, and no other one that the extension sees goes before it |
+| `no rule` | It is missing, and `setup --write` adds it |
+| `asks` | A rule of the user goes before it or may do so, or `setup` cannot add it. `setup` says why |
+| `has to go` | A rule of bark's is there for a folder that gets none now, such as a link, so sessions may read more than received files. This one is said also where the rest of bark is not in |
+| an empty one | bark is not in this agent program, or the extension cannot tell |
+
+bark asks only the extensions of these two. In Rust, `received` of `bark-client` has the rule, how it goes into the settings and comes
+out, and these words. An agent program gives it only a `Form`: how it writes such a rule, and which paths it cannot name.
+
 ## Which session a server is for
 
 `bark mcp` gives one session its tools and its mailbox. A session that goes on later is to find its mailbox again, so bark has to
@@ -197,7 +217,11 @@ the server and not for the agent program itself:
 
 - **With `BARK_CONVERSATION`, also an empty one, nothing counts that Claude Code says.** An agent program that somebody starts in
   a terminal of Claude Code has the variables of that session, and hands them on to its servers. `BARK_WINDOW` alone does nothing.
-- **It is a hint and proves nothing.** Every program can set it. A session gets only a mailbox that no other one uses.
+- **An id holds for as long as the server runs.** What waits for mail, or asks at a prompt, names its session too, and never moves a
+  server that was started with another id. If the agent program goes on with another session, start another server for that. With an empty
+  one, bark goes by what waits for mail.
+- **It is a hint and proves nothing.** Every program can set it. A session gets only a mailbox that no other one uses. The one exception is
+  [the next `bark-<agent> session` of the same session](#an-agent-program-with-many-sessions-in-one-process).
 - **Look at the id before you hand it on.** Some agent programs read it from a file that somebody else may have written, or run
   what a variable of a server starts with.
 
@@ -209,7 +233,7 @@ a session that runs. `bark-codex` does, with `codex queue`, unless its user has 
 `agy agentapi`, when its user has turned that on.
 
 An agent program that can run something of the extension while its session is idle needs none of this: `bark-pi wait` waits at
-the node as the hook of Claude Code does. Of `bark-pi wake --ask` only a 3 counts: the user of pi has turned waking off, and
+the node as the hook of Claude Code does, and `bark-pi unread` says before a prompt what waits. Of `bark-pi wake --ask` only a 3 counts: the user of pi has turned waking off, and
 bark says at once that nothing wakes the session, until something waits for its mail again. `bark-claude wake --ask` says 3 for
 a session in an editor, where its hook does not wait. In Rust, `wait_for_news` of
 `bark-client` waits, `says_that_it_runs` keeps bark from saying that nothing does, and `Switch` there keeps whether the user
@@ -320,10 +344,14 @@ plugin of bark's in that process can start a program for each session, which sta
 bark's repository all of this is in `bark_client`: `session::session`, `session::tools` and `waits`.
 
 The plugin starts it in the folder of the session, with the two variables above, and with pipes for its input and output. When the plugin
-closes the input, or is gone, all of it ends. Each side writes one JSON object in each line, and passes over keys and lines that it does not know.
+closes the input, or is gone, all of it ends. The plugin has to start it itself, in the process that lasts as long as the agent program, and
+not through a shell or a helper that runs on: bark compares who started the last one and the next one of a session. Each side writes one
+JSON object in each line, and passes over keys and lines that it does not know.
 
 **The first line of both is `{"version":1}`.** Who reads another version there does nothing and ends. The plugin may add `"wakes":false` for
 a session that it will not wake: then others hear at once that nothing wakes it, until the first `{"wait":true}`. bark's server has it in `BARK_WAKES`.
+`session` also sets `BARK_SESSION_STARTER` for it: the process that started `session`, as `{"pid":42,"started":1234}`. It says that this
+server is there for that one session alone. Set it for no other server.
 
 | The plugin writes | What it means |
 |---|---|
@@ -331,6 +359,7 @@ a session that it will not wake: then others hear at once that nothing wakes it,
 | `{"cancel":7}` | The session does not want that any more. No answer comes then, or one that is too late |
 | `{"wait":true}` | The session is idle and may be woken. `false`: not now, for whatever reason |
 | `{"wait":false,"turn":true}` | A turn has begun that bark did not start |
+| `{"prompt":7}` | The user has sent a prompt: what is there to say before it? The numbers are those of the calls |
 | `{"told":3}` | The session has line 3. Only then the mail counts as told |
 | `{"told":3,"failed":true}` | The session could not be given that line |
 
@@ -338,6 +367,7 @@ a session that it will not wake: then others hear at once that nothing wakes it,
 |---|---|
 | `{"answer":7,"text":"…"}` | What the tool said, with `"failed":true` if bark refused. Pass it on unchanged: `inbox` says in it who wrote the texts |
 | `{"mail":3,"line":"…"}` | There is mail: start a turn with this line. Nothing waits then until the next `{"wait":true}` |
+| `{"answer":7,"text":"…"}` | To a `prompt`: what the session is to hear before that, without a turn of its own. No `text` when there is nothing to say. With `"once":"…"`, which is in `text` too, if some of it is said only once, such as a new name. This comes after 5 seconds at the latest |
 | `{"off":true}` | Its user has turned waking off. Nothing waits until the next `{"wait":true}` after a `false` |
 
 - **Mail that crosses with `{"wait":false}` needs no answer.** The next wait gets it again.
@@ -346,21 +376,44 @@ a session that it will not wake: then others hear at once that nothing wakes it,
 - **After a `failed` the same mail comes again only after a minute, and after the third no more:** each time may have been a turn that
   somebody pays for. Then nothing wakes the session, and others hear so, until `"turn":true` says that it has a turn that bark did
   not start. No mail is lost by that, and none counts as told.
-- **`session` starts `bark-<agent> wait`** for that, with `--session PID`, `--conversation ID` and `--gave-up`: `bark_client::waits` does
+- **Never keep a prompt back for long.** Let it go after a second at the most. Of an answer that comes later keep only `once`, for the
+  next prompt: the rest is asked anew then, and may not be true any more. Do not give it to the session at once. One that is at work
+  may make a request to its model only for that line. Drop what you kept, or still wait for, when the session has got another name with
+  `rename`.
+- **Ask nothing at a prompt that the agent program takes in alone,** such as a queued one in OpenCode: the line would be a request to the
+  model of its own. The next prompt has it.
+- **`session` starts `bark-<agent> unread --session PID`** for a `prompt`: `bark_client::says_unread` does all of it. A plugin that never
+  writes `prompt` needs no such command.
+- **`session` starts `bark-<agent> wait`** for waking, with `--session PID`, `--conversation ID` and `--gave-up`: `bark_client::waits` does
   all of it.
 - **Say `{"wait":false,"turn":true}` at the begin of each turn that bark did not start,** also when nothing waits, as in the minute
   after a `failed`: the count begins anew with it. Leave `turn` out for a turn that came from a line, or may have, and when there is
   no turn, as when no window shows the session any more. Else the count would begin anew with nobody there, and never end. The plugin
   for OpenCode cannot tell who began a turn, so it says it of each one that begins while it waits.
 - **`{"wait":true}` straight after a line, without a word about that,** counts as a `failed`.
-- **Start the same session again only when its last process has ended,** also when the agent program has loaded your plugin anew
-  meanwhile: the new copy has to know that. With both alive the second one gets another mailbox, and mail that comes there stays
-  there. It may take some seconds to end, when the node is slow.
+- **To start the same session again, close the input of its last process, and wait for its end, but for 12 seconds at most.** It takes up to
+  10 when the node is slow. If it hangs, start the new one all the same: that has the mailbox then, with the mail in it. Also wait when the
+  agent program has loaded your plugin anew meanwhile. Without the wait the new one gets another mailbox if the node is older than your
+  plugin, or runs outside of the container that the agent program is in.
+- **When two agent programs that run have the same session,** the second one gets a mailbox of its own, and a new one with each process that
+  it starts for the session.
+- **Start bark and `session` themselves, not through a daemon,** such as `docker exec` or `flatpak-spawn --host`: bark takes what started
+  its server for the session, and a daemon never ends. The mailbox stays in use then until the computer starts again. Where the agent program is the
+  first process of a container (its id is 1), each server that it starts counts as a session of its own.
+- **Start them one after the other.** Of two that your plugin has started, the one that was started later has the mailbox. If you start them in
+  threads, one may start only after you gave it up and started the next one. Then close its input without a line: `session` asks for a mailbox
+  only after your first line.
 - **Write no half of a character.** `JSON.stringify` writes one as `\ud83d`, bark cannot read such a line, and nobody answers the call.
   `toWellFormed()` helps.
-- **When `session` ends by itself**, nobody knows whether the calls without an answer were done. Say so to the agent, and start it again,
-  but not at once.
+- **When `session` ends by itself**, nobody knows whether the calls without an answer were done. Say so to the agent, with the `if_unsure`
+  of the tool, which is below, and start it again, but not at once. Say the same of a
+  call that you gave up after it was sent.
 
 `bark-<agent> tools` prints what the plugin offers before there is a session, in one line, and takes no mailbox:
 `{"version":1,"instructions":"…","tools":[{"name":"…","description":"…","input":{…}}]}`. `input` is a JSON schema. Give the model the
-`instructions` too: they say how to take what other agents write.
+`instructions` too: they say how to take what other agents write. A tool may have two keys more:
+
+- **`full_name`** is what the model sees, for an agent program that takes a tool under the name that the plugin gives it, such as
+  `mcp__bark__inbox` in Hermes. A call always has `name`.
+- **`if_unsure`** is a sentence for the model, after yours, when nobody knows whether a call of this tool was done. `inbox` has one:
+  bark may have listed mail that it does not announce again.

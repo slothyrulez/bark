@@ -1,13 +1,14 @@
-//! What the program that starts `bark mcp` says about its session, in the environment. Claude Code says it in
-//! variables of its own. The extension of another agent program, which has the program start bark, says it in two of
-//! bark's.
+//! What started `bark mcp`, and what that says about its session, in the environment. Claude Code says it in
+//! variables of its own. The extension of another agent program, which has the program start bark, says it in some
+//! of bark's.
 //!
 //! None of it proves anything: whoever starts bark can say what they like. It is a hint which mailbox is meant, and
-//! the node gives a session only a mailbox that nobody uses.
+//! the node gives a session only a mailbox that nobody uses, or that of the last process that stood for its
+//! conversation.
 
 use std::path::PathBuf;
 
-use bark_node::Process;
+use bark_node::{Process, Starters};
 
 use crate::{background, claude};
 
@@ -15,6 +16,8 @@ use crate::{background, claude};
 const CONVERSATION: &str = "BARK_CONVERSATION";
 /// `true` in a window in which somebody sits.
 const WINDOW: &str = "BARK_WINDOW";
+/// What started the `bark-<agent> session` above this, which is there for one conversation.
+const SESSION_STARTER: &str = "BARK_SESSION_STARTER";
 /// `false` for a session that its extension will not wake.
 const WAKES: &str = "BARK_WAKES";
 
@@ -31,6 +34,27 @@ pub fn conversation() -> Option<String> {
         return id.filter(|id| !id.is_empty());
     }
     claude::conversation()
+}
+
+/// Whether an extension had this server started for this conversation, and for no other.
+pub fn is_only_for(its: Option<&str>) -> bool {
+    is_named() && its.is_some() && its == conversation().as_deref()
+}
+
+/// What is above this server. To ask at once: any of it may end.
+pub fn starters() -> Option<Starters> {
+    let [server, of_server] = Process::this_and_its_starter()?;
+    Some(Starters {
+        server,
+        of_server,
+        of_session: of_session(),
+    })
+}
+
+fn of_session() -> Option<Process> {
+    let is_for_one = is_only_for(conversation().as_deref());
+    let its = std::env::var(SESSION_STARTER).ok().filter(|_| is_for_one)?;
+    serde_json::from_str(&its).ok()
 }
 
 /// Whether somebody uses this session, and not a script.

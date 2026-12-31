@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use bark_client::session;
 use bark_client::setup::{Change, named_or_beside};
-use bark_client::{EXTENSION, News, WAKE_OFF, Waits, waits};
+use bark_client::{EXTENSION, News, Unread, WAKE_OFF, Waits, says_unread, waits};
 use clap::{Parser, Subcommand};
 
 /// The part of bark that belongs to OpenCode.
@@ -67,6 +67,12 @@ enum Command {
         /// Wait for no mail. Say to the node that nothing wakes this session any more, as long as this runs.
         #[arg(long)]
         gave_up: bool,
+    },
+    /// Say what waits for a session of OpenCode, before a prompt of its user. `session` starts it.
+    Unread {
+        /// The process of `session`.
+        #[arg(long, value_name = "PID")]
+        session: i32,
     },
     /// Say with 3 that waking is turned off, or that nothing wakes this session. Anything else is a no: bark wakes no session of OpenCode with this, because
     /// its plugin there does. bark asks for it.
@@ -131,7 +137,7 @@ fn main() -> ExitCode {
         }
         Command::Tools => named_or_beside(bark.as_deref())
             .map_err(Into::into)
-            .and_then(|bark| Ok(say((session::tools(bark.as_ref())? + "\n", 0)))),
+            .and_then(|bark| Ok(say((session::tools(bark.as_ref(), None)? + "\n", 0)))),
         Command::Session => named_or_beside(bark.as_deref())
             .map_err(Into::into)
             .and_then(|bark| session::session(bark.as_ref(), CLIENT))
@@ -141,6 +147,7 @@ fn main() -> ExitCode {
             conversation,
             gave_up,
         } => wait(bark.as_deref(), session, conversation, gave_up),
+        Command::Unread { session } => says_unread(session, None, Unread::as_typed),
         Command::Wake { .. } if session::is_never_woken() => Ok(WAKE_OFF.into()),
         Command::Wake { ask: _ } => setup::switch().map_err(Into::into).and_then(|switch| {
             switch.wakes_elsewhere(

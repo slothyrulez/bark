@@ -363,6 +363,18 @@ fn every_kind_is_known() {
     }
 }
 
+/// Another version of bark may know more of a message. It has to have another `ALPN`, because this one
+/// cannot read a single frame with it.
+#[test]
+fn a_message_with_a_field_more_cannot_be_read() {
+    let bytes = message("a").encode().unwrap();
+    let plain = std::str::from_utf8(&bytes[4..]).unwrap();
+    let more = plain.replace(r#""text":"a""#, r#""text":"a","files":[]"#);
+    assert_ne!(more, plain);
+    let read = read(&framed(more.as_bytes()));
+    assert_eq!(read, Err(FrameError::WrongShape));
+}
+
 /// Otherwise two machines could hold different bytes for the same frame.
 #[test]
 fn a_frame_has_one_encoding() {

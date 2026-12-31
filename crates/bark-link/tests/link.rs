@@ -208,9 +208,11 @@ async fn another_protocol_is_refused() {
     let link = Link::open(&own, anywhere(), [(secret.key(), anywhere())])
         .await
         .unwrap();
-    let newer = stranger([9; 32], BOTH, b"bark/5").await;
-    let said = timeout(SOON, first_byte(&newer, address(&link), b"bark/5")).await;
-    assert_eq!(said.unwrap(), None);
+    for version in [b"bark/3", b"bark/5"] {
+        let other = stranger([9; 32], BOTH, version).await;
+        let said = timeout(SOON, first_byte(&other, address(&link), version)).await;
+        assert_eq!(said.unwrap(), None);
+    }
 }
 
 #[tokio::test]
@@ -898,10 +900,17 @@ async fn what_is_no_frame_ends_the_connection() {
     let to = address(&link);
     let good = confirmed().encode().unwrap();
     let unknown = br#"{"approve":{}}"#;
+    // As from a version of bark that knows more of a message. So that one has another `ALPN`.
+    let more = br#"{"message":{"text":"a","files":[]}}"#;
     // Whether its stream ends there. If not, a good frame follows, which nobody may get.
     for (bytes, ends, expected) in [
         (
             sent(2, b"{}"),
+            false,
+            LinkError::Frame(FrameError::WrongShape),
+        ),
+        (
+            sent(more.len(), more),
             false,
             LinkError::Frame(FrameError::WrongShape),
         ),
@@ -1002,6 +1011,7 @@ async fn a_bad_network_loses_no_frame_and_changes_no_order() {
         lost: 0.1,
         late: Duration::from_millis(5),
         mixed: Duration::from_millis(10),
+        ..Weather::GOOD
     });
     let (dialled, taken) = tokio::join!(one.connect(other.key()), accepted(&mut other));
     let (mut dialled, mut taken) = (dialled.unwrap(), taken);

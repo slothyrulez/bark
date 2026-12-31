@@ -12,15 +12,19 @@ const WELCOME: u8 = b'!';
 
 /// Why a connection was closed, for the other side. 0 is a normal end.
 pub(crate) const NOT_PAIRED: u32 = 1;
-const BROKEN: u32 = 2;
+pub(crate) const BROKEN: u32 = 2;
 pub(crate) const REPLACED: u32 = 3;
+/// It may not fetch files now.
+pub(crate) const BUSY: u32 = 4;
+/// It has fetched all the files that it wanted.
+pub(crate) const DONE: u32 = 5;
 
 /// How long the other machine may need for each `PIECE` that is sent to it. Longer than it takes to
 /// notice that it is gone.
 const STUCK: Duration = Duration::from_secs(25);
 
 /// Not the whole frame, which may take a slow line longer.
-const PIECE: usize = 16 * 1024;
+pub(crate) const PIECE: usize = 16 * 1024;
 
 const READ_MAX: usize = 65_536;
 
@@ -72,6 +76,8 @@ impl Connection {
         inner: endpoint::Connection,
         peer: LinkKey,
     ) -> Result<Self, LinkError> {
+        // Now it is let in. Before, it had none.
+        inner.set_max_concurrent_uni_streams(1_u32.into());
         let Ok(mut stream) = inner.open_uni().await else {
             return Err(why(&inner));
         };
@@ -200,13 +206,13 @@ impl Receiver {
 }
 
 /// Not if it has already ended: then a close would hide why, and what had still arrived.
-fn close(connection: &endpoint::Connection, why: u32) {
+pub(crate) fn close(connection: &endpoint::Connection, why: u32) {
     if connection.close_reason().is_none() {
         connection.close(why.into(), b"");
     }
 }
 
-fn why(connection: &endpoint::Connection) -> LinkError {
+pub(crate) fn why(connection: &endpoint::Connection) -> LinkError {
     connection
         .close_reason()
         .map_or(LinkError::Lost, |reason| meaning(&reason))
@@ -221,6 +227,9 @@ pub(crate) fn meaning(reason: &ConnectionError) -> LinkError {
         }
         ConnectionError::ApplicationClosed(closed) if closed.error_code == REPLACED.into() => {
             LinkError::Replaced
+        }
+        ConnectionError::ApplicationClosed(closed) if closed.error_code == BUSY.into() => {
+            LinkError::Busy
         }
         ConnectionError::ConnectionClosed(closed)
             if closed.error_code == TransportErrorCode::crypto(NO_COMMON_PROTOCOL) =>

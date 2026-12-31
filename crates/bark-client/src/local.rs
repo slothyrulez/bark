@@ -47,6 +47,13 @@ pub enum Request {
         /// this connection. A node that does not know this refuses it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shares_parent: bool,
+        /// `None` if it could not read them. A node that does not know this refuses it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        starters: Option<Starters>,
+        /// Its server was started for this conversation and for no other. So no hook of its process gives it another one: that
+        /// hook is of a session that is still to come. A node that does not know this refuses it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_certain: bool,
     },
     /// All of it is done, or nothing. Asked again with the same ids, it sends nothing again.
     Send {
@@ -97,6 +104,9 @@ pub enum Request {
         /// The position of the last message that it has. 0 is the start.
         after: i64,
     },
+    /// One message of the mailbox, in full, whether or not it was listed before. The reply is as for `Inbox`. A node that does
+    /// not know this refuses it.
+    InFull(MessageId),
     /// Ends messages that `Inbox` has listed, and notices that were shown.
     Ack(Vec<MessageId>),
     Rename(SessionName),
@@ -139,9 +149,12 @@ pub enum Request {
     /// session is from then on.
     Conversation(String),
     /// From a hook too. This changes nothing. The news of pairings in the answer come again until it says
-    /// `Heard`.
+    /// `Heard`. One process may have several sessions: with a `conversation` it is about the one that has that now, and
+    /// there is nothing to say if none has.
     Unread {
         session: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
     },
     /// From a hook too, which does not wait: which conversation the session has now. If that one has another mailbox,
     /// the session is there from then on, and `Unread` says so. The answer is `Noted`. A node that does not know this
@@ -243,22 +256,25 @@ impl Request {
         {
             return Some(older);
         }
-        if let Self::Enter { shares_parent, .. } = &mut older
-            && std::mem::take(shares_parent)
+        if let Self::Enter {
+            is_certain,
+            starters,
+            shares_parent,
+            agent,
+            window,
+            ..
+        } = &mut older
+            && (std::mem::take(is_certain)
+                || starters.take().is_some()
+                || std::mem::take(shares_parent)
+                || agent.take().is_some()
+                || window.take().is_some())
         {
             return Some(older);
         }
-        if let Self::Enter { agent, .. } = &mut older
-            && agent.take().is_some()
-        {
-            return Some(older);
-        }
-        if let Self::Enter { window, .. } = &mut older
-            && window.take().is_some()
-        {
-            return Some(older);
-        }
-        let (Self::Enter { conversation, .. } | Self::Wait { conversation, .. }) = &mut older
+        let (Self::Enter { conversation, .. }
+        | Self::Wait { conversation, .. }
+        | Self::Unread { conversation, .. }) = &mut older
         else {
             return None;
         };
@@ -309,6 +325,20 @@ impl fmt::Debug for LeftOut {
             self.more
         )
     }
+}
+
+/// What is above the server that asks for a mailbox, as that noted it at its start: when one of them ends, the system gives
+/// what it started another parent. Which processes they are counts only once they have ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Starters {
+    /// The server itself. In a container it sees other pids than a node outside, and then the node uses nothing of this.
+    pub server: Process,
+    /// What started the server: its session, or what several sessions share.
+    pub of_server: Process,
+    /// What started the session. **That this is here says that the session stands for its conversation:** whoever started it
+    /// closes it when it starts the next one for that. So the next one gets the mailbox also while this one still ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of_session: Option<Process>,
 }
 
 /// Why nothing wakes a session.
