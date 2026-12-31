@@ -13,6 +13,7 @@ use bark_testkit::network::{Network, Weather};
 use bark_testkit::wait::DEADLINE;
 use iroh::endpoint::{self, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
+use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 const FILES: &[u8] = b"bark-files/1";
@@ -1006,6 +1007,42 @@ async fn many_connections_for_files_are_one_at_a_time() {
     let id = MessageId::random();
     let link = hostile.links.last_mut().unwrap();
     soon(link.send(&Frame::Confirmed { id })).await.unwrap();
+}
+
+/// Nobody has another clock for a no, so it waits long for a machine that never leaves. But only once for
+/// each machine, however often it dials.
+#[tokio::test]
+async fn a_machine_that_never_leaves_after_a_no_holds_up_one_wait() {
+    let mut hostile = Hostile::new().await;
+    let mut waits = JoinSet::new();
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        let dial = || async {
+            let connection = hostile.endpoint.connect(hostile.to.clone(), FILES);
+            let connection = connection.await.unwrap();
+            let (mut ask, answer) = connection.open_bi().await.ok()?;
+            ask.write_all(MessageId::random().as_bytes()).await.ok()?;
+            Some((connection, ask, answer))
+        };
+        // As many at once as may come from one address.
+        let dials = async { tokio::join!(dial(), dial(), dial(), dial(), sleep(QUIET)) };
+        let refuses = async {
+            while let Some(event) = hostile.keeper.next().await {
+                match event {
+                    Event::Asked(giving) => drop(waits.spawn(giving.no(No::NotForYou))),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        tokio::select! {
+            (one, two, three, four, ()) = soon(dials) => held.extend([one, two, three, four]),
+            () = refuses => panic!("it is open"),
+        }
+    }
+    let refused = waits.len();
+    while waits.try_join_next().is_some() {}
+    assert!(refused >= 8, "at least one of each four: {refused}");
+    assert_eq!(waits.len(), 1, "of {refused}");
 }
 
 #[tokio::test]
