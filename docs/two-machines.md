@@ -41,8 +41,10 @@ while the other machine is off. `bark unpair laptop` ends it.
 ## Files
 
 An agent [sends files](reference.md#kinds-of-message) to a session on another machine as it does here. They go straight from one
-machine to the other, over a connection of their own, so messages without files do not wait for them.
+machine to the other, over a connection of their own.
 
+- **What a session writes to the same session after them waits until they are there,** because messages arrive in the order in which they
+  were sent. On a slow line that can take hours. Messages to or from other sessions go past.
 - **They are read when the other machine fetches them,** not when they are sent: bark makes no copy on the machine of the sender. If a
   file or its folder has changed by then, is gone, or is a link now, the message is refused and its sender gets a notice. Then send it
   again.
@@ -50,8 +52,8 @@ machine to the other, over a connection of their own, so messages without files 
   of its files are there and right, and never with a part of them.
 - **One message with files at a time** goes from one machine to another. The next ones with files wait for it.
 - **Without room on the other machine** the message is held back, and tried again until its time is over. `bark log` on the machine of the
-  sender says so. Three [settings](settings.md) of the machine that gets it decide: `files_max_bytes`, `files_from_a_machine` and
-  `files_leave_free`. What is larger than the first one is refused for good.
+  sender says so. Two [settings](settings.md) of the machine that gets it decide that: `files_leave_free`, and `files_from_a_machine`
+  for all that it keeps from yours. What is by itself larger than the second one, or than `files_max_bytes`, is refused for good.
 - **`bark unpair`** stops what is on its way, and what is there only in part is deleted.
 
 ## Which networks work

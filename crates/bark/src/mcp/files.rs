@@ -139,7 +139,8 @@ pub fn describe(send: &mut Tool, limits: &FileLimits) {
          most {} and {} files in one message. Of a folder, everything whose name begins with a dot is left out. A link \
          refuses the whole message. Name what the other agent needs, not a whole project. Not with `*` or \
          `forward`. For a session on another machine they are read here later, when that machine fetches them: until the \
-         message is delivered, leave them as they are, or it is refused. Your other calls of bark wait while files are \
+         message is delivered, leave them as they are, or it is refused. What you write to the same session after them \
+         arrives after them, on a slow line hours later. Your other calls of bark wait while files are \
          read.",
         size(limits.bytes),
         limits.files
