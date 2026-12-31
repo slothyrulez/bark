@@ -220,9 +220,12 @@ struct Line {
     at: SocketAddr,
     /// The dial that is under way.
     dial: Option<(u64, AbortHandle)>,
-    kept: Option<(u64, WeakConnectionHandle)>,
+    kept: Kept,
     files: Files,
 }
+
+/// The connection of now, with its number.
+type Kept = Option<(u64, WeakConnectionHandle)>;
 
 /// The connection for files with a machine. It is there only while the link is.
 #[derive(Debug)]
@@ -230,7 +233,7 @@ struct Files {
     turns: Turns,
     /// The dial that is under way.
     dial: Option<u64>,
-    kept: Option<(u64, WeakConnectionHandle)>,
+    kept: Kept,
 }
 
 impl Lines {
@@ -307,7 +310,7 @@ impl Lines {
 
     /// In place of the one before.
     fn keep(&self, line: &mut Line, peer: LinkKey, connection: &endpoint::Connection) {
-        line.close(REPLACED);
+        close(&mut line.kept, REPLACED);
         let (number, handle) = (self.number(), connection.weak_handle());
         let ended = handle.closed();
         line.kept = Some((number, handle));
@@ -380,7 +383,7 @@ impl Lines {
         number: u64,
         connection: &endpoint::Connection,
     ) -> Turn {
-        files.close(REPLACED);
+        close(&mut files.kept, REPLACED);
         let handle = connection.weak_handle();
         let ended = handle.closed();
         files.kept = Some((number, handle));
@@ -533,14 +536,8 @@ impl Files {
         self.kept.as_ref().is_some_and(|kept| kept.0 == number)
     }
 
-    fn close(&mut self, why: u32) {
-        if let Some(kept) = self.kept.take().and_then(|(_, kept)| kept.upgrade()) {
-            kept.close(why.into(), b"");
-        }
-    }
-
     fn start_over(&mut self) {
-        self.close(0);
+        close(&mut self.kept, 0);
         self.dial = None;
         self.turns.start_over(Instant::now());
     }
@@ -554,7 +551,7 @@ impl Line {
     }
 
     fn start_over(&mut self) {
-        self.close(0);
+        close(&mut self.kept, 0);
         self.files.start_over();
         // The other machine would take it for a newer one if it still got through.
         if let Some((_, task)) = self.dial.take() {
@@ -562,11 +559,11 @@ impl Line {
         }
         self.upkeep.start_over(Instant::now());
     }
+}
 
-    fn close(&mut self, why: u32) {
-        if let Some(kept) = self.kept.take().and_then(|(_, kept)| kept.upgrade()) {
-            kept.close(why.into(), b"");
-        }
+fn close(kept: &mut Kept, why: u32) {
+    if let Some(connection) = kept.take().and_then(|(_, kept)| kept.upgrade()) {
+        connection.close(why.into(), b"");
     }
 }
 

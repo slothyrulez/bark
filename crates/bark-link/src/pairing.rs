@@ -4,15 +4,15 @@ use std::sync::Arc;
 use bark_proto::{
     Introduction, MachineKey, PAIRING_ALPN, PAIRING_MAX, PairingRequest, PairingSecret, SigningKey,
 };
+use iroh::Endpoint;
 use iroh::endpoint::{Connection, ConnectionError, Incoming};
-use iroh::{Endpoint, EndpointAddr, TransportAddr};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::connection::meaning;
-use crate::link::{PATIENCE, Paired, endpoint, failed, ip_of, key_of, let_in};
-use crate::transport::{Senders, Transport, holds_everywhere, to_iroh};
+use crate::link::{PATIENCE, Paired, endpoint, failed, ip_of, key_of, let_in, place};
+use crate::transport::{Senders, Transport, holds_everywhere};
 use crate::{Code, LinkError, LinkKey, LinkSecret};
 
 /// Why a connection was closed. 0 is not used, because iroh says that when one is only dropped.
@@ -199,8 +199,7 @@ pub async fn join(
     let only = Paired::new([(peer, code.address())]);
     let (endpoint, _) = bind(secret, at, Senders::Paired(only, watch::Sender::new(None))).await?;
     let asking = async {
-        let to = TransportAddr::Custom(to_iroh(code.address()));
-        let to = EndpointAddr::from_parts(peer.iroh(), [to]);
+        let to = place(peer, code.address());
         let connection = endpoint.connect(to, PAIRING_ALPN).await;
         let connection = connection.map_err(|error| failed(&error))?;
         let request = PairingRequest {

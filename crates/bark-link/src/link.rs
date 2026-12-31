@@ -250,9 +250,7 @@ impl Dialler {
         };
         close_elsewhere(connections, at);
         let connecting = async {
-            let to = TransportAddr::Custom(to_iroh(at));
-            let to = EndpointAddr::from_parts(peer.iroh(), [to]);
-            let connection = self.endpoint.connect(to, ALPN).await;
+            let connection = self.endpoint.connect(place(peer, at), ALPN).await;
             let connection = connection.map_err(|error| failed(&error))?;
             let mut connection = Connection::begin(connection, peer).await?;
             connection.welcomed().await?;
@@ -276,10 +274,11 @@ impl Dialler {
         let at = self.paired.lock().get(&peer).map(|it| it.at);
         let at = at.ok_or(LinkError::NotPaired)?;
         let connecting = async {
-            let to = TransportAddr::Custom(to_iroh(at));
-            let to = EndpointAddr::from_parts(peer.iroh(), [to]);
             let options = ConnectOptions::new().with_transport_config(settings(FILES_ROOM));
-            let connecting = self.endpoint.connect_with_opts(to, FILES, options).await;
+            let connecting = self
+                .endpoint
+                .connect_with_opts(place(peer, at), FILES, options)
+                .await;
             let connecting = connecting.map_err(|_| LinkError::Lost)?;
             let connection = connecting.await.map_err(|error| not_connected(&error))?;
             Streams::begin(connection, message).await
@@ -287,6 +286,10 @@ impl Dialler {
         let connected = timeout(PATIENCE, connecting).await;
         connected.unwrap_or(Err(LinkError::Silent))
     }
+}
+
+pub(crate) fn place(peer: LinkKey, at: SocketAddr) -> EndpointAddr {
+    EndpointAddr::from_parts(peer.iroh(), [TransportAddr::Custom(to_iroh(at))])
 }
 
 /// What a paired machine has begun.
@@ -334,11 +337,8 @@ pub(crate) fn is_at(connection: &endpoint::Connection, at: SocketAddr) -> bool {
 
 pub(crate) fn failed(error: &ConnectError) -> LinkError {
     match error {
-        ConnectError::Connection { source, .. }
-        | ConnectError::Connecting {
-            source: ConnectingError::ConnectionError { source, .. },
-            ..
-        } => meaning(source),
+        ConnectError::Connection { source, .. } => meaning(source),
+        ConnectError::Connecting { source, .. } => not_connected(source),
         _ => LinkError::Lost,
     }
 }
