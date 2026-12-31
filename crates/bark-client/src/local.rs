@@ -50,6 +50,10 @@ pub enum Request {
         /// `None` if it could not read them. A node that does not know this refuses it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         starters: Option<Starters>,
+        /// Its server was started for this conversation and for no other. So no hook of its process gives it another one: that
+        /// hook is of a session that is still to come. A node that does not know this refuses it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_certain: bool,
     },
     /// All of it is done, or nothing. Asked again with the same ids, it sends nothing again.
     Send {
@@ -250,13 +254,15 @@ impl Request {
             return Some(older);
         }
         if let Self::Enter {
+            is_certain,
             starters,
             shares_parent,
             agent,
             window,
             ..
         } = &mut older
-            && (starters.take().is_some()
+            && (std::mem::take(is_certain)
+                || starters.take().is_some()
                 || std::mem::take(shares_parent)
                 || agent.take().is_some()
                 || window.take().is_some())

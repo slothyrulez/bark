@@ -182,6 +182,7 @@ impl Place {
             agent: None,
             shares_parent: false,
             starters: None,
+            is_certain: false,
         };
         let reply = ask(&mut client, &request).await;
         assert!(matches!(reply, Reply::Entered(_)), "{reply:?}");

@@ -114,6 +114,7 @@ async fn enter(client: &mut Client, folder: &str, before: Option<&SessionName>) 
         agent: None,
         shares_parent: false,
         starters: None,
+        is_certain: false,
     };
     match client.ask(&request).await.unwrap() {
         Reply::Entered(name) => name,
@@ -266,6 +267,7 @@ async fn a_connection_speaks_only_for_its_own_mailbox() {
         agent: None,
         shares_parent: false,
         starters: None,
+        is_certain: false,
     };
     let reply = client.ask(&again).await.unwrap();
     assert!(matches!(reply, Reply::Failed(_)), "{reply:?}");
@@ -546,6 +548,7 @@ async fn a_folder_whose_name_is_not_unicode_has_a_mailbox_too() {
         agent: None,
         shares_parent: false,
         starters: None,
+        is_certain: false,
     };
     let reply = client.ask(&request).await.unwrap();
     assert_eq!(reply, Reply::Entered("caf".parse().unwrap()));
@@ -2365,6 +2368,7 @@ fn enter_for(
             of_server: test,
             of_session: stands_for_it.then_some(test),
         }),
+        is_certain: false,
     }
 }
 
@@ -2720,6 +2724,7 @@ async fn what_a_hook_said_before_its_session_entered_counts() {
         agent: Some("claude".parse().unwrap()),
         shares_parent: false,
         starters: None,
+        is_certain: false,
     };
     let wait = waits("3");
     let _ = tokio::join!(
@@ -2971,6 +2976,7 @@ async fn if_the_name_it_had_is_taken_the_conversation_counts() {
             agent: None,
             shares_parent: false,
             starters: None,
+            is_certain: false,
         };
         let entered = client.ask(&request).await.unwrap();
         assert_eq!(entered, Reply::Entered(expected.parse().unwrap()));
@@ -3166,6 +3172,7 @@ fn server_has_ended(node: &Running, window: Window, conversation: &str, mailbox:
         agent: None,
         shares_parent: window == Window::Closed,
         starters: None,
+        is_certain: false,
     };
     let entered = Reply::Entered(mailbox.parse().unwrap());
     assert_eq!(answers_one_that_ends(node, &enter), entered);
@@ -3317,6 +3324,7 @@ async fn enter_as(client: &mut Client, folder: &str, before: Option<&str>, agent
         agent: agent.map(|it| it.parse().unwrap()),
         shares_parent: false,
         starters: None,
+        is_certain: false,
     };
     let entered = client.ask(&request).await.unwrap();
     assert!(matches!(entered, Reply::Entered(_)), "{entered:?}");
@@ -3520,6 +3528,7 @@ async fn a_node_of_an_older_bark_is_asked_again_without_the_agent() {
         agent: agent.map(|it| it.parse().unwrap()),
         shares_parent: false,
         starters: None,
+        is_certain: false,
     };
     let window = Process {
         pid: 42,
@@ -3614,6 +3623,291 @@ async fn no_mail_of_another_session_in_the_process_wakes_one() {
         assert_eq!(at_prompt_of(&node, "1").await, mail(&[("api", 2)]));
         assert_eq!(at_prompt_of(&node, "2").await, mail(&[("api", 1)]));
     }
+}
+
+/// Its server was started for this conversation and no other, as an extension of an agent program has it done.
+async fn stands_for(
+    client: &mut Client,
+    folder: &str,
+    before: Option<&str>,
+    conversation: &str,
+) -> SessionName {
+    let mut enter = enter_for(folder, before, conversation, false);
+    let Request::Enter { is_certain, .. } = &mut enter else {
+        panic!("{enter:?}");
+    };
+    *is_certain = true;
+    match client.ask(&enter).await.unwrap() {
+        Reply::Entered(name) => name,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Each hears of its own mail and has it, and the hook of the first one has only waited for that.
+async fn are_apart(
+    node: &Running,
+    [(one, mut in_one), (two, mut in_two)]: [(&str, Client); 2],
+    hook: tokio::task::JoinHandle<Reply>,
+    case: &str,
+) {
+    let [name_of_one, name_of_two] = [&mut in_one, &mut in_two].map(|client| async {
+        match client.ask(&Request::Who).await.unwrap() {
+            Reply::Who { name, .. } => name.to_string(),
+            other => panic!("{other:?}"),
+        }
+    });
+    let (name_of_one, name_of_two) = (name_of_one.await, name_of_two.await);
+    let (mut db, _) = node.session("/src/db").await;
+    send(&mut db, &name_of_two, "for the second", None).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!hook.is_finished(), "{case}: {:?}", hook.await);
+    send(&mut db, &name_of_one, "for the first", None).await;
+    let heard = in_time(hook).await.unwrap();
+    assert!(matches!(heard, Reply::Unread(_)), "{case}: {heard:?}");
+    let all = [
+        (one, in_one, "for the first"),
+        (two, in_two, "for the second"),
+    ];
+    for (conversation, mut client, text) in all {
+        let said = at_prompt_of(node, conversation).await;
+        assert_eq!(said, mail(&[("db", 1)]), "{case}: {conversation}");
+        assert_eq!(texts(&inbox(&mut client).await), [text], "{case}");
+    }
+}
+
+/// The hook may be there before the server of its session, and then that of another one enters. Each has the mailbox that it had.
+#[tokio::test]
+async fn a_hook_that_is_there_before_its_session_moves_no_other_one() {
+    for order in ["hook 2 1", "2 hook 1", "1 hook 2", "hook 1 2"] {
+        for is_after_a_restart in [false, true] {
+            let case = format!("{order}, after a restart: {is_after_a_restart}");
+            let root = tempfile::tempdir().unwrap();
+            let folders = folders(&root);
+            let mut node = start(&folders);
+            if is_after_a_restart {
+                let (mut one, mut two) = (node.client().await, node.client().await);
+                stands_for(&mut one, "/src/web", None, "1").await;
+                stands_for(&mut two, "/src/web", None, "2").await;
+                node.stop();
+                drop((one, two));
+                node = start(&folders);
+            }
+            let before = |name| is_after_a_restart.then_some(name);
+            let (mut one, mut two) = (node.client().await, node.client().await);
+            let (mut hook, mut names) = (None, Vec::new());
+            for step in order.split(' ') {
+                match step {
+                    "1" => names.push(stands_for(&mut one, "/src/web", before("web"), "1").await),
+                    "2" => names.push(stands_for(&mut two, "/src/web", before("web-2"), "2").await),
+                    _ => hook = Some(still_waits(&node, "1").await),
+                }
+            }
+            let first = match is_after_a_restart && order.find('2') < order.find('1') {
+                true => ["web-2", "web"],
+                false => ["web", "web-2"],
+            };
+            let names: Vec<_> = names.iter().map(SessionName::as_str).collect();
+            assert_eq!(names, first, "{case}");
+            are_apart(&node, [("1", one), ("2", two)], hook.unwrap(), &case).await;
+        }
+    }
+}
+
+/// The server of the window ends, and the next one is slow to start. Its hook is there first, with the same conversation as after
+/// a `/reload`, or a new one as after a `/new`.
+#[tokio::test]
+async fn a_hook_waits_for_the_next_server_of_its_session() {
+    for next in ["1", "3"] {
+        let root = tempfile::tempdir().unwrap();
+        let node = start(&folders(&root));
+        let (mut one, mut two) = (node.client().await, node.client().await);
+        stands_for(&mut one, "/src/web", None, "1").await;
+        assert_eq!(
+            stands_for(&mut two, "/src/web", None, "2").await.as_str(),
+            "web-2"
+        );
+        drop(one);
+        let (mut api, _) = node.session("/src/api").await;
+        until(&mut api, "web", Presence::Away).await;
+        let hook = still_waits(&node, next).await;
+        // What does not wait says it too.
+        let is_in = Request::InConversation {
+            session: session(),
+            conversation: next.into(),
+        };
+        let mut other = node.client().await;
+        assert_eq!(other.ask(&is_in).await.unwrap(), Reply::Noted);
+        let mut one = node.client().await;
+        let name = stands_for(&mut one, "/src/web", None, next).await;
+        assert_eq!(name.as_str(), "web", "the window keeps it");
+        are_apart(&node, [(next, one), ("2", two)], hook, next).await;
+    }
+}
+
+/// A `/reload` ends the servers of both, and the next ones come in any order, with a hook before them or without one.
+#[tokio::test]
+async fn two_sessions_of_a_process_come_back_to_their_mailboxes_in_any_order() {
+    for order in ["hook 2 1", "2 hook 1", "1 hook 2", "hook 1 2", "2 1 hook"] {
+        let root = tempfile::tempdir().unwrap();
+        let node = start(&folders(&root));
+        let (mut one, mut two) = (node.client().await, node.client().await);
+        stands_for(&mut one, "/src/web", None, "1").await;
+        stands_for(&mut two, "/src/web", None, "2").await;
+        // A hook has confirmed what the first one said.
+        has_now(&node, "1").await;
+        drop((one, two));
+        let (mut api, _) = node.session("/src/api").await;
+        until(&mut api, "web", Presence::Away).await;
+        until(&mut api, "web-2", Presence::Away).await;
+        let (mut one, mut two) = (node.client().await, node.client().await);
+        let mut hook = None;
+        for step in order.split(' ') {
+            match step {
+                "1" => {
+                    let name = stands_for(&mut one, "/src/web", None, "1").await;
+                    assert_eq!(name.as_str(), "web", "{order}");
+                }
+                "2" => {
+                    let name = stands_for(&mut two, "/src/web", None, "2").await;
+                    assert_eq!(name.as_str(), "web-2", "{order}");
+                }
+                _ => hook = Some(still_waits(&node, "1").await),
+            }
+        }
+        are_apart(&node, [("1", one), ("2", two)], hook.unwrap(), order).await;
+    }
+}
+
+/// Its user goes on with a session of another window, which has closed. No hook has to say so: waking may be turned off.
+#[tokio::test]
+async fn a_session_has_the_mailbox_of_the_conversation_that_it_stands_for_at_once() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let mut closed = programs(&node, SESSION);
+    let enter = enter_for("/src/web", None, "9", false);
+    assert_eq!(closed.enters(&enter), "web");
+    let (mut one, mut two) = (node.client().await, node.client().await);
+    let name = stands_for(&mut one, "/src/web", None, "1").await;
+    assert_eq!(name.as_str(), "web-2");
+    // Its window was in another one, and a hook has said so.
+    has_now(&node, "1").await;
+    let name = stands_for(&mut two, "/src/web", None, "2").await;
+    assert_eq!(name.as_str(), "web-3");
+    closed.kill(closed.session());
+    drop((closed, one));
+    until(&mut api, "web-2", Presence::Away).await;
+    let mut one = node.client().await;
+    let name = stands_for(&mut one, "/src/web", None, "9").await;
+    assert_eq!(name.as_str(), "web");
+    let hook = still_waits(&node, "9").await;
+    are_apart(&node, [("9", one), ("2", two)], hook, "9").await;
+}
+
+/// The window begins a new conversation, and is back before the other session in it. What either had may be the other's.
+#[tokio::test]
+async fn a_new_conversation_gets_no_mailbox_of_another_session_in_the_process() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut one, mut two) = (node.client().await, node.client().await);
+    stands_for(&mut one, "/src/web", None, "1").await;
+    stands_for(&mut two, "/src/web", None, "2").await;
+    has_now(&node, "1").await;
+    drop((one, two));
+    until(&mut api, "web", Presence::Away).await;
+    until(&mut api, "web-2", Presence::Away).await;
+    let hook = still_waits(&node, "3").await;
+    let (mut three, mut two) = (node.client().await, node.client().await);
+    let name = stands_for(&mut three, "/src/web", None, "3").await;
+    assert_eq!(name.as_str(), "web-3");
+    let name = stands_for(&mut two, "/src/web", None, "2").await;
+    assert_eq!(name.as_str(), "web-2");
+    are_apart(&node, [("3", three), ("2", two)], hook, "3").await;
+}
+
+/// The name that it had leads nowhere any more. Its window had another conversation last, but it says which one it has now.
+#[tokio::test]
+async fn a_session_that_lost_its_mailbox_has_that_of_the_conversation_that_it_stands_for() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let mut closed = programs(&node, SESSION);
+    let enter = enter_for("/src/web", None, "9", false);
+    assert_eq!(closed.enters(&enter), "web");
+    let mut one = node.client().await;
+    let name = stands_for(&mut one, "/src/web", None, "1").await;
+    assert_eq!(name.as_str(), "web-2");
+    closed.kill(closed.session());
+    drop((closed, one));
+    until(&mut api, "web-2", Presence::Away).await;
+    let mut one = node.client().await;
+    let name = stands_for(&mut one, "/src/web", Some("nowhere"), "9").await;
+    assert_eq!(name.as_str(), "web");
+}
+
+/// Another window has the mailbox of its conversation, so it stays where it is. Whoever enters later, and does not say for certain
+/// which conversation it has, does not take the word of that hook for its own.
+#[tokio::test]
+async fn the_hook_of_a_session_that_stands_for_its_conversation_names_no_newer_one() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let mut other = programs(&node, SESSION);
+    let enter = enter_for("/src/web", None, "9", false);
+    assert_eq!(other.enters(&enter), "web");
+    let mut one = node.client().await;
+    let name = stands_for(&mut one, "/src/web", None, "1").await;
+    assert_eq!(name.as_str(), "web-2");
+    node.stop();
+    drop(one);
+    let node = start(&folders);
+    let (mut one, mut two) = (node.client().await, node.client().await);
+    let name = stands_for(&mut one, "/src/web", Some("web-2"), "9").await;
+    assert_eq!(name.as_str(), "web-2");
+    let hook = still_waits(&node, "9").await;
+    let name = resume(&mut two, "/src/web", "2").await;
+    assert_eq!(name.as_str(), "web-3");
+    are_apart(&node, [("9", one), ("2", two)], hook, "9").await;
+    assert!(other.session().runs());
+}
+
+/// The mailbox of its conversation was in use as it came, by a session that has closed since. Its hook brings it there, and not
+/// the newer one.
+#[tokio::test]
+async fn a_hook_still_brings_a_session_to_the_mailbox_of_the_conversation_that_it_stands_for() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let node = start(&folders);
+    let mut other = programs(&node, SESSION);
+    let enter = enter_for("/src/web", None, "9", false);
+    assert_eq!(other.enters(&enter), "web");
+    let mut one = node.client().await;
+    let name = stands_for(&mut one, "/src/web", None, "1").await;
+    assert_eq!(name.as_str(), "web-2");
+    node.stop();
+    drop(one);
+    let node = start(&folders);
+    let (mut one, mut two) = (node.client().await, node.client().await);
+    // It is back with the name from before, and has gone on meanwhile.
+    let name = stands_for(&mut one, "/src/web", Some("web-2"), "9").await;
+    assert_eq!(name.as_str(), "web-2");
+    let name = stands_for(&mut two, "/src/web", None, "2").await;
+    assert_eq!(name.as_str(), "web-3");
+    other.kill(other.session());
+    drop(other);
+    let hook = still_waits(&node, "9").await;
+    let named = Reply::Unread(Unread {
+        went_to: Some("web".parse().unwrap()),
+        ..Unread::default()
+    });
+    assert_eq!(at_prompt_of(&node, "9").await, named);
+    let who = one.ask(&Request::Who).await.unwrap();
+    assert!(
+        matches!(&who, Reply::Who { name, .. } if name.as_str() == "web"),
+        "{who:?}"
+    );
+    are_apart(&node, [("9", one), ("2", two)], hook, "9").await;
 }
 
 /// Some agent programs never start their server with it: it says that later, as they call its tools.
@@ -4483,6 +4777,7 @@ async fn a_session_of_codex_that_comes_back_in_time_keeps_its_mailbox_and_name()
         agent: Some("codex".parse().unwrap()),
         shares_parent: true,
         starters: None,
+        is_certain: false,
     };
     let (mut api, _) = node.session("/src/api").await;
     let web = || Reply::Entered("web".parse().unwrap());
@@ -4646,6 +4941,7 @@ async fn a_mailbox_of_nobody_known_is_taken_over_once_and_for_good() {
         agent: Some(agent.parse().unwrap()),
         shares_parent: false,
         starters: None,
+        is_certain: false,
     };
     let mut first = node.client().await;
     let entered = first.ask(&enter("2", "claude")).await.unwrap();

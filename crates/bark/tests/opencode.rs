@@ -517,12 +517,12 @@ fn a_session_hears_its_new_name_before_a_prompt_and_apart_from_the_rest() {
     assert_eq!(old.name(), "web");
     api.send("SECRET");
     old.closes();
-    // Its server begins with another conversation, and only what waits for mail names the one that it goes on with.
+    // Its server cannot tell which conversation it has. Only what waits for its mail does.
     let folder = tempfile::tempdir().unwrap();
     let bark = folder.path().join("bark");
     write_program(
         &bark,
-        &format!("#!/bin/sh\nBARK_CONVERSATION={B} exec '{BARK}' \"$@\"\n"),
+        &format!("#!/bin/sh\nBARK_CONVERSATION= exec '{BARK}' \"$@\"\n"),
     );
     let program = place::extension("opencode");
     let mut command = Command::new(&program);

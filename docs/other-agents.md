@@ -136,10 +136,9 @@ not acknowledged. The window shows the line under `[bark]` above your prompt, an
 you send while pi works goes without it. So does one that you start pi with, or send at once after you went on with another session: the
 next one has it.
 
-An extension may open a second session in the process of the window, with a mailbox of its own. **If the window's own bark is slow to start,
-after `/reload`, `/new` or a restart of bark's node, the two may swap their mailboxes,** and each then gets the other's mail. Or the second
-one hears nothing at its prompts, though its mail is there. That can only happen while waking is turned on. `who` shows an agent which name
-it has.
+An extension may open a second session in the process of the window, with a mailbox of its own. Each keeps its own, also after `/reload`
+or a restart of bark's node. If both start again as you begin a new session with `/new`, that gets a new mailbox, and does not go on with the
+one that the window had: bark cannot tell which of the two that was.
 
 ```
 bark-pi setup --write --no-wake
