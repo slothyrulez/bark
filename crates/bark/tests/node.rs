@@ -42,6 +42,7 @@ async fn send(client: &mut Client, to: &str, text: &str) -> Sent {
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     match ask(client, &request).await {
         Reply::Sent { outcomes, .. } => outcomes[0].state,
@@ -248,6 +249,7 @@ async fn a_client_killed_in_the_middle_of_a_request_harms_nobody() {
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     };
     let request = serde_json::to_string(&send).unwrap() + "\n";
     // Like the real client, it waits for the answer to one request before it sends the next.

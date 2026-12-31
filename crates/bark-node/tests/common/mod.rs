@@ -165,6 +165,7 @@ impl Computer {
             content_type: None,
             in_reply_to: None,
             no_hurry: false,
+            quiet: Vec::new(),
             files: FromFolder {
                 folder: self.work().into(),
                 is: Some((is.disk, is.number)),

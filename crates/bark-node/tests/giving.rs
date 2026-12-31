@@ -46,6 +46,7 @@ fn plain(to: &str, id: MessageId) -> Request {
         in_reply_to: None,
         forward: None,
         no_hurry: false,
+        quiet: Vec::new(),
     }
 }
 
@@ -81,6 +82,27 @@ async fn one_message_goes_to_sessions_of_both_machines() {
     until_there(&mut near, ids[0]).await;
     assert!(tree(&two.desk.arrived(ids[0])) == as_made(&some()));
     assert!(!two.desk.arrived(ids[1]).exists());
+}
+
+/// One of two sessions there has to act, and the other one only needs to know.
+#[tokio::test]
+async fn a_copy_with_files_is_in_no_hurry_on_the_other_machine_too() {
+    let mut two = Two::new().await;
+    let mut db = two.laptop.session("db").await;
+    two.desk.writes(&some());
+    let [web, copy] = [(); 2].map(|()| MessageId::random());
+    let mut request = two.desk.send(&[("web@laptop", web), ("db@laptop", copy)]);
+    let Request::SendFiles { quiet, .. } = &mut request else {
+        unreachable!()
+    };
+    *quiet = vec![copy];
+    sends(&mut two.api, &request).await;
+    for (client, id, is_quiet) in [(&mut two.web, web, false), (&mut db, copy, true)] {
+        until_there(client, id).await;
+        let message = &inbox(client).await[0].message;
+        assert_eq!((message.id, message.no_hurry), (id, is_quiet));
+        assert!(tree(&two.laptop.arrived(id)) == as_made(&some()));
+    }
 }
 
 /// Each of them has something for the other, all at once.

@@ -401,6 +401,8 @@ pub struct Sending {
     pub in_reply_to: Option<MessageId>,
     pub forward: Option<MessageId>,
     pub no_hurry: bool,
+    /// The copies that wake nobody, also when the others do.
+    pub quiet: Vec<MessageId>,
 }
 
 /// What is known of it before anything is done.
@@ -744,6 +746,7 @@ impl Node {
                         content_type,
                         in_reply_to,
                         no_hurry,
+                        quiet,
                         files,
                     } => {
                         let what = Sending {
@@ -752,6 +755,7 @@ impl Node {
                             in_reply_to,
                             forward: None,
                             no_hurry,
+                            quiet,
                         };
                         let number = peer.number;
                         let send = ToSend {
@@ -1975,6 +1979,7 @@ impl Node {
                 in_reply_to,
                 forward,
                 no_hurry,
+                quiet,
             } => {
                 let what = Sending {
                     text,
@@ -1982,6 +1987,7 @@ impl Node {
                     in_reply_to,
                     forward,
                     no_hurry,
+                    quiet,
                 };
                 self.send(&name, to, what, None).await
             }
@@ -2084,6 +2090,7 @@ impl Node {
             content_type,
             in_reply_to,
             no_hurry,
+            quiet,
             ..
         } = what;
         let mut depth = None;
@@ -2130,7 +2137,7 @@ impl Node {
                     in_reply_to,
                     depth,
                     broadcast: None,
-                    no_hurry,
+                    no_hurry: no_hurry || quiet.contains(&id),
                     sent_at_ms,
                     content_type: content_type.clone(),
                     text: text.clone(),

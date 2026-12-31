@@ -303,6 +303,7 @@ async fn whenever_the_node_is_killed_a_message_has_all_of_its_files_or_is_not_th
         content_type: None,
         in_reply_to: None,
         no_hurry: false,
+        quiet: Vec::new(),
         files: FromFolder {
             folder: work.clone().into(),
             is: Some((is.disk, is.number)),
