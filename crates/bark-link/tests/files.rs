@@ -890,7 +890,10 @@ async fn whoever_says_nothing_at_the_start_is_closed_after_ten_seconds() {
         assert_eq!(got.unwrap_err(), LinkError::Silent);
         begun.elapsed()
     };
-    let (asks, lets_in) = soon(async { tokio::join!(never_asks, never_lets_in) }).await;
+    // Not `soon`, which may be shorter than what it waits for.
+    let both = async { tokio::join!(never_asks, never_lets_in) };
+    let both = timeout(Duration::from_secs(30), both).await;
+    let (asks, lets_in) = both.expect("nobody waits for ever");
     for took in [asks, lets_in] {
         assert!((9..14).contains(&took.as_secs()), "{took:?}");
     }
