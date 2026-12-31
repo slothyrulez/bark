@@ -1155,7 +1155,19 @@ async fn d09_a_message_wakes_its_session_once() {
 
 /// What the hook hears at a prompt of the newest session of this process.
 async fn at_prompt(node: &Running) -> Reply {
-    let unread = Request::Unread { session: session() };
+    asks_at_prompt(node, None).await
+}
+
+/// What it hears at a prompt of the one that has this conversation.
+async fn at_prompt_of(node: &Running, conversation: &str) -> Reply {
+    asks_at_prompt(node, Some(conversation)).await
+}
+
+async fn asks_at_prompt(node: &Running, conversation: Option<&str>) -> Reply {
+    let unread = Request::Unread {
+        session: session(),
+        conversation: conversation.map(Into::into),
+    };
     node.client().await.ask(&unread).await.unwrap()
 }
 
@@ -1280,9 +1292,7 @@ async fn a_hook_that_comes_before_its_server_is_told_as_soon_as_that_is_there() 
     let mut heard = std::pin::pin!(hook.ask(&request));
     let early = tokio::time::timeout(Duration::from_millis(100), &mut heard).await;
     assert!(early.is_err(), "{early:?}");
-    let mut other = node.client().await;
-    let left = other.ask(&Request::Unread { session: session() }).await;
-    assert_eq!(left.unwrap(), mail(&[]), "it has no mailbox yet");
+    assert_eq!(at_prompt(&node).await, mail(&[]), "it has no mailbox yet");
     let _web = node.session("/src/web").await;
     assert_eq!(in_time(heard).await.unwrap(), mail(&[("api", 1)]));
 }
@@ -2064,7 +2074,10 @@ async fn a_hook_speaks_only_for_a_session_that_started_it() {
                 conversation: None,
                 says_heard: false,
             },
-            Request::Unread { session },
+            Request::Unread {
+                session,
+                conversation: None,
+            },
             Request::InConversation {
                 session,
                 conversation: "mine".into(),
@@ -2425,6 +2438,26 @@ fn called_in(conversation: &str, title: &str) -> Request {
         conversation: conversation.into(),
         title: title.into(),
     }
+}
+
+/// A process may have several sessions, and the title is that of one conversation.
+#[tokio::test]
+async fn a_title_is_for_the_session_that_has_its_conversation() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut web, mut docs) = (node.client().await, node.client().await);
+    assert_eq!(resume(&mut web, "/src/web", "1").await.as_str(), "web");
+    assert_eq!(resume(&mut docs, "/src/docs", "2").await.as_str(), "docs");
+    let mut hook = node.client().await;
+    assert_eq!(
+        hook.ask(&called_in("1", "Front")).await.unwrap(),
+        Reply::Noted
+    );
+    assert_eq!(others(&mut api).await, ["docs", "front"]);
+    let other = hook.ask(&called_in("3", "Back")).await.unwrap();
+    assert!(matches!(other, Reply::Failed(_)), "{other:?}");
+    assert_eq!(others(&mut api).await, ["docs", "front"]);
 }
 
 /// A hook that waits passes the title on, and has no way to say anything to the session without waking it.
@@ -3214,42 +3247,55 @@ async fn the_name_of_a_window_that_has_closed_can_be_taken_also_before_its_conne
     assert_eq!(taken, Reply::Renamed(Renamed::Done));
 }
 
-/// It refuses a request with a field that it does not know, and it may run on after an update.
-#[tokio::test]
-async fn an_older_node_is_asked_again_without_the_conversation() {
+/// In the place of an older node, for one connection. It refuses what this one knows no answer to. All that it was asked.
+fn older_node(
+    folders: &Folders,
+    answer: impl Fn(&str) -> Option<Reply> + Send + 'static,
+) -> tokio::task::JoinHandle<Vec<String>> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let root = tempfile::tempdir().unwrap();
-    let folders = folders(&root);
-    let node = start(&folders);
+    // It makes the folder.
+    start(folders).stop();
     let socket = folders.socket();
-    node.stop();
     let _ = std::fs::remove_file(&socket);
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    let older = tokio::spawn(async move {
+    tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let (read, mut write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
-        let mut answers = 0;
+        let mut asked = Vec::new();
         while let Some(line) = lines.next_line().await.unwrap() {
-            answers += 1;
-            let reply = match line.contains("conversation") {
-                true => Reply::Failed("not a request that this version of bark knows".into()),
-                false => Reply::Entered("web".parse().unwrap()),
-            };
-            let reply = serde_json::to_string(&reply).unwrap();
-            write
-                .write_all(format!("{reply}\n").as_bytes())
-                .await
-                .unwrap();
+            let refusal = "not a request that this version of bark knows";
+            let reply = answer(&line).unwrap_or_else(|| Reply::Failed(refusal.into()));
+            asked.push(line);
+            let reply = serde_json::to_string(&reply).unwrap() + "\n";
+            write.write_all(reply.as_bytes()).await.unwrap();
         }
-        answers
+        asked
+    })
+}
+
+fn requests(lines: &[String]) -> Vec<Request> {
+    let lines = lines.iter();
+    lines
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// It refuses a request with a field that it does not know, and it may run on after an update.
+#[tokio::test]
+async fn an_older_node_is_asked_again_without_the_conversation() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let older = older_node(&folders, |line| {
+        (!line.contains("conversation")).then(|| Reply::Entered("web".parse().unwrap()))
     });
     let mut client = Client::connect(&folders).await.unwrap();
     assert_eq!(resume(&mut client, "/src/web", "1").await.as_str(), "web");
     assert_eq!(enter(&mut client, "/src/web", None).await.as_str(), "web");
     drop(client);
     // Three times for the first one: as it is, without what started it, and without the conversation.
-    assert_eq!(older.await.unwrap(), 4, "without one it is asked once");
+    let asked = older.await.unwrap();
+    assert_eq!(asked.len(), 4, "without one it is asked once: {asked:?}");
 }
 
 /// What a mailbox says about the agent program of its last session, by name.
@@ -3460,29 +3506,11 @@ enum EnterOf020 {
 /// less each time, the newest first, until it knows all of it.
 #[tokio::test]
 async fn a_node_of_an_older_bark_is_asked_again_without_the_agent() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let root = tempfile::tempdir().unwrap();
     let folders = folders(&root);
-    let node = start(&folders);
-    let socket = folders.socket();
-    node.stop();
-    let _ = std::fs::remove_file(&socket);
-    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    let older = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let (read, mut write) = stream.into_split();
-        let mut lines = BufReader::new(read).lines();
-        let mut asked = Vec::new();
-        while let Some(line) = lines.next_line().await.unwrap() {
-            let reply = match serde_json::from_str::<EnterOf020>(&line) {
-                Ok(_) => Reply::Entered("web".parse().unwrap()),
-                Err(_) => Reply::Failed("not a request that this version of bark knows".into()),
-            };
-            asked.push(serde_json::from_str::<Request>(&line).unwrap());
-            let reply = serde_json::to_string(&reply).unwrap() + "\n";
-            write.write_all(reply.as_bytes()).await.unwrap();
-        }
-        asked
+    let older = older_node(&folders, |line| {
+        let known = serde_json::from_str::<EnterOf020>(line).ok();
+        known.map(|_| Reply::Entered("web".parse().unwrap()))
     });
     let enter = |window: Option<Process>, agent: Option<&str>| Request::Enter {
         folder: "/src/web".into(),
@@ -3506,35 +3534,200 @@ async fn a_node_of_an_older_bark_is_asked_again_without_the_agent() {
         enter(Some(window), None),
         enter(None, None),
     ];
+    assert_eq!(requests(&older.await.unwrap()), asked);
+}
+
+/// Such as a window of pi with an extension that opens a session of its own there.
+#[tokio::test]
+async fn of_two_sessions_in_one_process_each_hears_at_a_prompt_of_its_own_mail() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut one, mut two) = (node.client().await, node.client().await);
+    resume(&mut one, "/src/web", "1").await;
+    assert_eq!(resume(&mut two, "/src/web", "2").await.as_str(), "web-2");
+    let nothing = mail(&[]);
+    send(&mut api, "web", "for the first", None).await;
+    for _ in 0..2 {
+        assert_eq!(at_prompt_of(&node, "2").await, nothing);
+        assert_eq!(at_prompt_of(&node, "1").await, mail(&[("api", 1)]));
+    }
+    send(&mut api, "web-2", "for the second", None).await;
+    send(&mut api, "web-2", "for the second", None).await;
+    assert_eq!(at_prompt_of(&node, "1").await, mail(&[("api", 1)]));
+    assert_eq!(at_prompt_of(&node, "2").await, mail(&[("api", 2)]));
+    // A hook that names none is from the newest one.
+    assert_eq!(at_prompt(&node).await, mail(&[("api", 2)]));
+    // A third one has no server of bark. It takes nothing from the others that they hear only once, or not for ten minutes.
+    inbox(&mut one).await;
+    assert_eq!(at_prompt_of(&node, "3").await, nothing);
+    assert_eq!(at_prompt_of(&node, "2").await, mail(&[("api", 2)]));
+    assert_eq!(at_prompt_of(&node, "1").await, listed_before(1));
+    assert_eq!(at_prompt_of(&node, "1").await, nothing);
+}
+
+/// The hook of a session, which says which conversation that has, waits. Nothing has come for it so far.
+async fn still_waits(node: &Running, conversation: &str) -> tokio::task::JoinHandle<Reply> {
+    let mut hook = node.client().await;
+    let waits = waits(conversation);
+    let hook = tokio::spawn(async move { hook.ask(&waits).await.unwrap() });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!hook.is_finished(), "{:?}", hook.await);
+    hook
+}
+
+/// Each time would be a turn on somebody's account, and the agent would find nothing.
+#[tokio::test]
+async fn no_mail_of_another_session_in_the_process_wakes_one() {
+    // The first one waits when both are there, or before the second one comes, or before it is there itself.
+    for before in ["none", "2", "1"] {
+        let root = tempfile::tempdir().unwrap();
+        let node = start(&folders(&root));
+        let (mut api, _) = node.session("/src/api").await;
+        let (mut one, mut two) = (node.client().await, node.client().await);
+        let mut hook = None;
+        if before == "1" {
+            hook = Some(still_waits(&node, "1").await);
+        }
+        assert_eq!(resume(&mut one, "/src/web", "1").await.as_str(), "web");
+        if before == "2" {
+            hook = Some(still_waits(&node, "1").await);
+        }
+        let name = resume(&mut two, "/src/web", "2").await;
+        assert_eq!(name.as_str(), "web-2", "{before}");
+        let hook = match hook {
+            Some(hook) => hook,
+            None => still_waits(&node, "1").await,
+        };
+        until(&mut api, "web", Presence::Listening).await;
+        until(&mut api, "web-2", Presence::Running).await;
+        send(&mut api, "web-2", "for the second", None).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!hook.is_finished(), "{before}: {:?}", hook.await);
+        send(&mut api, "web", "for the first", None).await;
+        send(&mut api, "web", "for the first", None).await;
+        let heard = in_time(hook).await.unwrap();
+        assert!(
+            matches!(&heard, Reply::Unread(its) if its.from.len() == 1),
+            "{heard:?}"
+        );
+        assert_eq!(at_prompt_of(&node, "1").await, mail(&[("api", 2)]));
+        assert_eq!(at_prompt_of(&node, "2").await, mail(&[("api", 1)]));
+    }
+}
+
+/// Some agent programs never start their server with it: it says that later, as they call its tools.
+#[tokio::test]
+async fn a_session_that_has_said_its_conversation_later_keeps_its_hook() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut one, mut two) = (node.client().await, node.client().await);
+    assert_eq!(enter(&mut one, "/src/web", None).await.as_str(), "web");
+    let its = Request::Conversation("1".into());
+    one.ask(&its).await.unwrap();
+    let _hook = still_waits(&node, "1").await;
+    assert_eq!(resume(&mut two, "/src/web", "2").await.as_str(), "web-2");
+    send(&mut api, "web-2", "for the second", None).await;
+    assert_eq!(at_prompt_of(&node, "2").await, mail(&[("api", 1)]));
+}
+
+/// The new one is started with the same old id as the one before, which has not gone yet. Only the hook knows better.
+#[tokio::test]
+async fn a_server_that_is_started_again_hears_from_the_hook_which_conversation_it_has() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut old, mut new) = (node.client().await, node.client().await);
+    resume(&mut old, "/src/web", "old").await;
+    let _hook = still_waits(&node, "1").await;
+    let name = resume(&mut new, "/src/web", "old").await;
+    drop(old);
+    send(&mut api, name.as_str(), "for the new one", None).await;
+    assert_eq!(at_prompt_of(&node, "1").await, mail(&[("api", 1)]));
+}
+
+/// What does not wait says it too, such as the hook of Antigravity.
+#[tokio::test]
+async fn a_hook_that_names_its_conversation_changes_no_other_session_in_the_process() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut one, mut two) = (node.client().await, node.client().await);
+    resume(&mut one, "/src/web", "1").await;
+    resume(&mut two, "/src/web", "2").await;
+    let is_in = Request::InConversation {
+        session: session(),
+        conversation: "1".into(),
+    };
+    assert_eq!(node.client().await.ask(&is_in).await.unwrap(), Reply::Noted);
+    send(&mut api, "web-2", "for the second", None).await;
+    assert_eq!(at_prompt_of(&node, "2").await, mail(&[("api", 1)]));
+    assert_eq!(at_prompt_of(&node, "1").await, mail(&[]));
+}
+
+/// The one that it is for would never hear it.
+#[tokio::test]
+async fn no_other_session_in_the_process_hears_the_new_name_of_one() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let mut web = node.client().await;
+    resume(&mut web, "/src/web", "1").await;
+    send(&mut api, "web", "for the first", None).await;
+    let old = std::mem::replace(&mut web, node.client().await);
+    assert_eq!(resume(&mut web, "/src/web", "new").await.as_str(), "web-2");
+    drop(old);
+    until(&mut api, "web", Presence::Away).await;
+    has_now(&node, "1").await;
+    let mut other = node.client().await;
+    resume(&mut other, "/src/web", "2").await;
+    let nothing = mail(&[]);
+    for conversation in ["2", "3", "new"] {
+        assert_eq!(
+            at_prompt_of(&node, conversation).await,
+            nothing,
+            "{conversation}"
+        );
+    }
+    let named = Reply::Unread(Unread {
+        from: vec![("api".parse().unwrap(), 1)],
+        went_to: Some("web".parse().unwrap()),
+        ..Unread::default()
+    });
+    assert_eq!(at_prompt_of(&node, "1").await, named);
+    assert_eq!(at_prompt_of(&node, "1").await, mail(&[("api", 1)]), "once");
+}
+
+/// Then it answers for the newest session of the process, as it always did.
+#[tokio::test]
+async fn an_older_node_is_asked_for_the_mail_without_the_conversation() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(&root);
+    let older = older_node(&folders, |line| {
+        (!line.contains("conversation")).then(|| mail(&[("api", 1)]))
+    });
+    let mut client = Client::connect(&folders).await.unwrap();
+    let unread = Request::Unread {
+        session: 42,
+        conversation: Some("1".into()),
+    };
+    assert_eq!(client.ask(&unread).await.unwrap(), mail(&[("api", 1)]));
+    drop(client);
+    let asked = [
+        r#"{"unread":{"session":42,"conversation":"1"}}"#,
+        r#"{"unread":{"session":42}}"#,
+    ];
     assert_eq!(older.await.unwrap(), asked);
 }
 
 /// Each version knew one part more. A node gets all that it knows.
 #[tokio::test]
 async fn an_older_node_still_hears_which_conversation_a_hook_is_from() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let root = tempfile::tempdir().unwrap();
     let folders = folders(&root);
-    let node = start(&folders);
-    let socket = folders.socket();
-    node.stop();
-    let _ = std::fs::remove_file(&socket);
-    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    let older = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let (read, mut write) = stream.into_split();
-        let mut lines = BufReader::new(read).lines();
-        let mut asked = Vec::new();
-        while let Some(line) = lines.next_line().await.unwrap() {
-            let reply = match line.contains("says_heard") {
-                true => Reply::Failed("not a request that this version of bark knows".into()),
-                false => Reply::Replaced,
-            };
-            asked.push(serde_json::from_str::<Request>(&line).unwrap());
-            let reply = serde_json::to_string(&reply).unwrap() + "\n";
-            write.write_all(reply.as_bytes()).await.unwrap();
-        }
-        asked
+    let older = older_node(&folders, |line| {
+        (!line.contains("says_heard")).then_some(Reply::Replaced)
     });
     let wait = |says_heard| Request::Wait {
         session: session(),
@@ -3544,7 +3737,7 @@ async fn an_older_node_still_hears_which_conversation_a_hook_is_from() {
     let mut client = Client::connect(&folders).await.unwrap();
     assert_eq!(client.ask(&wait(true)).await.unwrap(), Reply::Replaced);
     drop(client);
-    assert_eq!(older.await.unwrap(), [wait(true), wait(false)]);
+    assert_eq!(requests(&older.await.unwrap()), [wait(true), wait(false)]);
 }
 
 /// The server of a session asks on a second connection, and the node has heard it. Not on the first one:
@@ -4894,7 +5087,10 @@ fn no_hook(name: &str) -> Vec<(String, Unwoken)> {
 /// Whatever a hook says to the node, it runs.
 fn reports() -> [Request; 6] {
     [
-        Request::Unread { session: session() },
+        Request::Unread {
+            session: session(),
+            conversation: None,
+        },
         Request::Titled {
             session: session(),
             title: "web".into(),
@@ -5033,7 +5229,14 @@ async fn the_hook_of_another_process_says_nothing_about_a_session() {
     let _web = node.session("/src/web").await;
     let _claim = claims(&node, Unwoken::NoHook).await;
     let itself = std::process::id().cast_signed();
-    reports_once(&node, &Request::Unread { session: itself }).await;
+    reports_once(
+        &node,
+        &Request::Unread {
+            session: itself,
+            conversation: None,
+        },
+    )
+    .await;
     later.store(61, Ordering::Relaxed);
     assert_eq!(unwoken(&node).await, no_hook("web"));
 }

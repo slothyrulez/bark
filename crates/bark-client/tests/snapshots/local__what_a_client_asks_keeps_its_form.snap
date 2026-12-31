@@ -25,6 +25,7 @@ expression: lines(requests())
 {"agent":"codex"}
 {"conversation":"c1"}
 {"unread":{"session":42}}
+{"unread":{"session":42,"conversation":"c1"}}
 {"in_conversation":{"session":42,"conversation":"c1"}}
 {"runs":{"session":42}}
 {"gave_up":{"session":42}}

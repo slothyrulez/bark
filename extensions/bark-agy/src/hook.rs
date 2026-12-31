@@ -125,7 +125,10 @@ async fn unread(window: i32, conversation: Option<String>) -> Option<String> {
         // An older node says that it does not know this, and the window stays where it is.
         node.ask(&is_in).await.ok()?;
     }
-    let unread = Request::Unread { session: window };
+    let unread = Request::Unread {
+        session: window,
+        conversation: None,
+    };
     let Reply::Unread(unread) = node.ask(&unread).await.ok()? else {
         return None;
     };

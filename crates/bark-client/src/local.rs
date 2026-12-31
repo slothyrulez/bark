@@ -142,9 +142,12 @@ pub enum Request {
     /// session is from then on.
     Conversation(String),
     /// From a hook too. This changes nothing. The news of pairings in the answer come again until it says
-    /// `Heard`.
+    /// `Heard`. One process may have several sessions: with a `conversation` it is about the one that has that now, and
+    /// there is nothing to say if none has.
     Unread {
         session: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
     },
     /// From a hook too, which does not wait: which conversation the session has now. If that one has another mailbox,
     /// the session is there from then on, and `Unread` says so. The answer is `Noted`. A node that does not know this
@@ -260,7 +263,9 @@ impl Request {
         {
             return Some(older);
         }
-        let (Self::Enter { conversation, .. } | Self::Wait { conversation, .. }) = &mut older
+        let (Self::Enter { conversation, .. }
+        | Self::Wait { conversation, .. }
+        | Self::Unread { conversation, .. }) = &mut older
         else {
             return None;
         };
