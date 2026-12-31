@@ -5,12 +5,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bark_files::{Fault, Folder, FolderId, Found, Given, Refusal, Rules, length};
+use bark_files::{Fault, Folder, FolderId, Found, Given, Known, Refusal, Rules, length};
 use bark_link::{Giving, LinkError, No};
 use bark_proto::{MachineKey, MessageId};
 use bark_store::FilesFrom;
 use tokio::sync::{Mutex, OwnedMutexGuard};
-use tokio::task::{JoinSet, spawn_blocking};
+use tokio::task::{AbortHandle, JoinSet, spawn_blocking};
 use tokio::time::{Instant, sleep_until, timeout};
 
 /// How often the other machine hears that the next piece takes a while. More often than once a second ends it.
@@ -18,7 +18,8 @@ const NOT_YET: Duration = Duration::from_secs(5);
 
 /// What was made for the last message that a machine asked for. To make the hashes of a file takes as long as to read all
 /// of it. So they stay when a connection breaks, and nobody makes them twice at once, however often a machine dials.
-type Made = Arc<Mutex<Option<(MessageId, Given)>>>;
+/// Nothing of the user's folder stays open with them.
+type Made = Arc<Mutex<Option<(MessageId, Known)>>>;
 
 /// The files of a message, as they were when it was sent.
 pub struct Files {
@@ -30,21 +31,45 @@ pub struct Files {
 
 #[derive(Default)]
 pub struct Gives {
-    made: HashMap<MachineKey, Made>,
+    all: HashMap<MachineKey, Last>,
     /// Each says whether the files are not any more what was sent.
     tasks: JoinSet<Option<(MachineKey, MessageId)>>,
+}
+
+/// The last message that a machine asked for.
+struct Last {
+    message: MessageId,
+    /// When it is over.
+    until: Instant,
+    made: Made,
+    /// The connections that it is given over.
+    given: Vec<AbortHandle>,
 }
 
 impl Gives {
     /// Gives what is asked for, for as long as the message lives.
     pub fn give(&mut self, to: MachineKey, giving: Giving, files: Files, left: Duration) {
-        let made = Arc::clone(self.made.entry(to).or_default());
-        self.tasks.spawn(async move {
-            let message = files.message;
+        let message = files.message;
+        let until = Instant::now() + left;
+        let last = self.all.entry(to).or_insert_with(|| Last {
+            message,
+            until,
+            made: Made::default(),
+            given: Vec::new(),
+        });
+        if last.message != message {
+            // Those of the one before go on by themselves, and what they made goes when this one gets its turn.
+            last.given.clear();
+        }
+        (last.message, last.until) = (message, until);
+        last.given.retain(|it| !it.is_finished());
+        let made = Arc::clone(&last.made);
+        let task = self.tasks.spawn(async move {
             // Whoever takes a byte now and then would be waited for without an end.
             let gave = timeout(left, give(giving, files, made)).await;
             matches!(gave, Ok(Ok(End::Changed))).then_some((to, message))
         });
+        last.given.push(task);
     }
 
     pub fn no(&mut self, giving: Giving, why: No) {
@@ -54,18 +79,39 @@ impl Gives {
         });
     }
 
+    /// The message has ended: nobody gets its files any more, and nothing of them stays.
+    pub fn over(&mut self, machine: &MachineKey, message: MessageId) {
+        if self
+            .all
+            .get(machine)
+            .is_some_and(|it| it.message == message)
+        {
+            self.stop(machine);
+        }
+    }
+
     /// Nobody asks any more.
     pub fn stop(&mut self, machine: &MachineKey) {
-        self.made.remove(machine);
+        for task in self.all.remove(machine).into_iter().flat_map(|it| it.given) {
+            task.abort();
+        }
     }
 
     /// The next message whose files have changed since it was sent. It can never arrive.
     pub async fn changed(&mut self) -> (MachineKey, MessageId) {
         loop {
-            match self.tasks.join_next().await {
-                Some(Ok(Some(changed))) => return changed,
-                Some(_) => {}
-                None => std::future::pending().await,
+            let first = self.all.values().map(|it| it.until).min();
+            tokio::select! {
+                Some(ended) = self.tasks.join_next() => {
+                    if let Ok(Some(changed)) = ended {
+                        return changed;
+                    }
+                }
+                () = sleep_until(first.unwrap_or_else(Instant::now)), if first.is_some() => {
+                    let now = Instant::now();
+                    self.all.retain(|_, it| it.until > now);
+                }
+                else => std::future::pending().await,
             }
         }
     }
@@ -102,7 +148,7 @@ async fn give(mut giving: Giving, files: Files, made: Made) -> Result<End, LinkE
                 return Ok(End::Gave);
             };
             let read = spawn_blocking(move || {
-                let (_, given) = made.as_mut().ok_or(None)?;
+                let given = made.given.as_mut().ok_or(None)?;
                 let piece = given.piece(run.file, number).map_err(Some)?;
                 Ok((made, piece))
             });
@@ -116,18 +162,30 @@ async fn give(mut giving: Giving, files: Files, made: Made) -> Result<End, LinkE
         }
     }
     // The other machine has all of it.
-    *made = None;
+    made.given = None;
     Ok(End::Gave)
 }
 
-type Opened = OwnedMutexGuard<Option<(MessageId, Given)>>;
+/// The files while a connection asks for them. However it ends, they are closed, and what is known of them stays.
+struct Opened {
+    message: MessageId,
+    given: Option<Given>,
+    made: OwnedMutexGuard<Option<(MessageId, Known)>>,
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        let known = self.given.take().map(Given::close);
+        *self.made = known.map(|known| (self.message, known));
+    }
+}
 
 /// The error is none if bark is at fault.
-fn open(mut made: Opened, files: &Files) -> Result<Opened, Option<Refusal>> {
-    if made.as_ref().is_some_and(|(id, _)| *id == files.message) {
-        return Ok(made);
-    }
-    *made = None;
+fn open(
+    mut made: OwnedMutexGuard<Option<(MessageId, Known)>>,
+    files: &Files,
+) -> Result<Opened, Option<Refusal>> {
+    made.take_if(|(id, _)| *id != files.message);
     let from = &files.from;
     let folder = Folder::open(&from.folder, files.rules.clone()).map_err(Some)?;
     let is = FolderId {
@@ -138,8 +196,12 @@ fn open(mut made: Opened, files: &Files) -> Result<Opened, Option<Refusal>> {
     if folder.id().map_err(Some)? != is {
         return Err(Some(Fault::Changed.into()));
     }
-    *made = Some((files.message, Given::new(folder, files.files.clone())));
-    Ok(made)
+    let known = made.take().map(|(_, known)| known).unwrap_or_default();
+    Ok(Opened {
+        message: files.message,
+        given: Some(Given::again(folder, files.files.clone(), known)),
+        made,
+    })
 }
 
 /// What can be over soon only ends the connection: the other machine asks again.

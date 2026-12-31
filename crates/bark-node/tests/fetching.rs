@@ -3,6 +3,8 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::FileExt;
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use bark_files::{Found, Given, Limits, Received};
@@ -302,6 +304,102 @@ async fn without_room_on_the_disk_it_is_tried_again() {
         assert_eq!(giver.hears().await, refused(id, NO_ROOM));
     }
     computer.nothing_stays().await;
+}
+
+#[tokio::test]
+async fn after_its_rest_a_message_is_looked_at_again() {
+    let mut computer = Computer::new("files_from_a_machine = 1500").await;
+    let mut giver = Giver::of(&computer, "raw").await;
+    computer.stop().await;
+    let rest = Duration::from_secs(1);
+    computer.rests = Some((rest, 60 * MINUTE));
+    computer.start().await;
+    giver.until_connected().await;
+    let _web = computer.session("web").await;
+    let (folder, found) = giver.makes(&[("a", bytes(1000))]);
+    let mut given = Given::new(folder, found.clone());
+    let [first, id] = [(); 2].map(|()| MessageId::random());
+    giver.offers("web", first, sent(&found)).await;
+    let giving = giver.is_asked().await;
+    assert!(giver.gives(giving, &mut given, usize::MAX).await);
+    assert_eq!(giver.hears().await, Frame::Accepted { id: first });
+    giver.offers("web", id, sent(&found)).await;
+    assert_eq!(giver.hears().await, refused(id, NO_ROOM));
+    fs::remove_dir_all(computer.arrived(first)).unwrap();
+    tokio::time::sleep(rest).await;
+    giver.offers("web", id, sent(&found)).await;
+    giver.is_asked().await;
+}
+
+/// A disk that damages what is written, each time. One that has no room is looked at again at once here.
+#[tokio::test]
+async fn what_is_damaged_three_times_rests_for_long() {
+    let mut computer = Computer::new("files_from_a_machine = 1048582").await;
+    let mut giver = Giver::of(&computer, "raw").await;
+    computer.stop().await;
+    computer.rests = Some((Duration::ZERO, 60 * MINUTE));
+    computer.start().await;
+    giver.until_connected().await;
+    let _web = computer.session("web").await;
+    let (folder, found) = giver.makes(&[("a", bytes(MIB + 3))]);
+    let mut given = Given::new(folder, found.clone());
+    let id = MessageId::random();
+    giver.offers("web", id, sent(&found)).await;
+    let half = computer.half(&giver.key(), id);
+    let giving = giver.is_asked().await;
+    assert!(!giver.gives(giving, &mut given, 1).await);
+    for _ in 0..3 {
+        // One of the two pieces is there, and the other one is asked for.
+        let giving = giver.is_asked().await;
+        damage(&half);
+        assert!(giver.gives(giving, &mut given, usize::MAX).await);
+    }
+    assert_eq!(giver.hears().await, refused(id, NO_ROOM));
+    giver.offers("web", id, sent(&found)).await;
+    assert_eq!(giver.hears().await, refused(id, NO_ROOM));
+    // It is only this one that rests.
+    let other = MessageId::random();
+    fs::remove_dir_all(&half).unwrap();
+    giver.offers("web", other, sent(&found)).await;
+    giver.is_asked().await;
+}
+
+/// Other bytes in both pieces of the one file.
+fn damage(half: &Path) {
+    let files = half.join("files");
+    let name = tree(&files).into_keys().next().unwrap();
+    let file = fs::OpenOptions::new().write(true).open(files.join(name));
+    let file = file.unwrap();
+    for piece in [0, MIB as u64] {
+        file.write_all_at(b"bad", piece).unwrap();
+    }
+}
+
+/// Two that take turns do not wake each other: each time, all that is there would be read.
+#[tokio::test]
+async fn each_message_without_room_rests() {
+    let computer = Computer::new("files_from_a_machine = 1500").await;
+    let mut giver = Giver::of(&computer, "raw").await;
+    let _web = computer.session("web").await;
+    let (folder, found) = giver.makes(&[("a", bytes(1000))]);
+    let mut given = Given::new(folder, found.clone());
+    let [first, one, two, last] = [(); 4].map(|()| MessageId::random());
+    giver.offers("web", first, sent(&found)).await;
+    let giving = giver.is_asked().await;
+    assert!(giver.gives(giving, &mut given, usize::MAX).await);
+    assert_eq!(giver.hears().await, Frame::Accepted { id: first });
+    for id in [one, two] {
+        giver.offers("web", id, sent(&found)).await;
+        assert_eq!(giver.hears().await, refused(id, NO_ROOM));
+    }
+    // Now there is room.
+    fs::remove_dir_all(computer.arrived(first)).unwrap();
+    for id in [one, two] {
+        giver.offers("web", id, sent(&found)).await;
+        assert_eq!(giver.hears().await, refused(id, NO_ROOM));
+    }
+    giver.offers("web", last, sent(&found)).await;
+    giver.is_asked().await;
 }
 
 /// The disk has room for one of them, but not for both.

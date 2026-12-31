@@ -560,6 +560,13 @@ impl Node {
         self
     }
 
+    /// How long a message rests that there was no room for, and one that this disk damaged each time. For tests.
+    #[doc(hidden)]
+    pub fn rests_for(mut self, short: Duration, long: Duration) -> Self {
+        self.fetches.rests_for(short, long);
+        self
+    }
+
     /// Files may go to other machines.
     #[doc(hidden)]
     pub fn files_leave(mut self) -> Self {
@@ -2533,13 +2540,13 @@ impl Node {
 
     /// The files of a message cannot be taken, now or for good.
     fn unable(&mut self, which: Which, why: Unable) {
-        if self.fetches.remove(which).is_none() {
+        let Some(one) = self.fetches.remove(which) else {
             return self.forget(which);
-        }
+        };
         if why.is_for_good() {
             self.forget(which);
         } else if why == Unable::NoRoom {
-            self.fetches.rests(which);
+            self.fetches.rests(&one);
         }
         let (id, reason) = (which.id, why.word());
         self.tell(&which.from, Frame::Refused { id, reason });
@@ -3411,6 +3418,7 @@ impl Node {
             }
             Frame::Accepted { id } => {
                 self.store.accepted(&machine, id).await?;
+                self.gives.over(&machine, id);
                 self.answered(&machine, |line| line.messages.remove(&id));
                 self.pump(&machine).await?;
             }
@@ -3419,6 +3427,7 @@ impl Node {
                 match (reason.is_retryable(), &mut self.machines) {
                     (true, Some(machines)) => machines.later(&machine, id),
                     _ => {
+                        self.gives.over(&machine, id);
                         self.answered(&machine, |line| line.messages.remove(&id));
                     }
                 }
@@ -3426,6 +3435,7 @@ impl Node {
             }
             Frame::Receipt { id, end } => {
                 self.store.ended(&machine, Receipt { id, end }).await?;
+                self.gives.over(&machine, id);
                 self.tell(&machine, Frame::Confirmed { id });
             }
             Frame::Confirmed { id } => {

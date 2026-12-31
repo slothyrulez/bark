@@ -343,10 +343,86 @@ fn id_of(frame: &Frame) -> MessageId {
     }
 }
 
-/// Somebody who dials again and again does not have a large file read each time: what was opened and read for one
-/// connection is there for the next. A file that was looked at anew would not be the right one any more.
+/// Somebody who dials again and again does not have a large file read each time. With other bytes in its second piece,
+/// a file that was read anew would be refused.
 #[tokio::test]
 async fn what_was_read_for_a_connection_is_there_for_the_next_one() {
+    let desk = Computer::new("").await;
+    let mut raw = Giver::of(&desk, "raw").await;
+    let mut api = desk.session("api").await;
+    let mut file = bytes(MIB + 3);
+    desk.writes(&[("a", file.clone())]);
+    let id = MessageId::random();
+    sends(&mut api, &desk.send(&[("web@raw", id)])).await;
+    assert!(matches!(raw.hears().await, Frame::Message { .. }));
+    let first = bark_files::length(file.len() as u64, 0).unwrap();
+    for _ in 0..3 {
+        let mut fetching = raw.fetches(id).await.unwrap();
+        fetching.ask(run(0, 0, 1)).await.unwrap();
+        fetching.piece(first).await.unwrap().unwrap();
+        drop(fetching);
+        file[MIB] ^= 1;
+        desk.writes(&[("a", file.clone())]);
+        file[MIB] ^= 1;
+    }
+    // Those bytes do not leave.
+    let mut fetching = raw.fetches(id).await.unwrap();
+    fetching.ask(run(0, 1, 1)).await.unwrap();
+    let second = bark_files::length(file.len() as u64, 1).unwrap();
+    assert_eq!(fetching.piece(second).await.unwrap(), Err(No::Changed));
+}
+
+/// Whether the node has anything open of what its sessions work in. Then its disk could not be unmounted.
+fn is_open(computer: &Computer) -> bool {
+    let work = computer.work();
+    let open = fs::read_dir("/proc/self/fd").unwrap().flatten();
+    open.filter_map(|it| fs::read_link(it.path()).ok())
+        .any(|it| it.starts_with(&work))
+}
+
+#[tokio::test]
+async fn nothing_of_the_folder_is_open_when_nobody_asks_for_it() {
+    type End = &'static str;
+    let ends: [End; 3] = ["the connection ends", "the files change", "it is refused"];
+    for how in ends {
+        let desk = Computer::new("").await;
+        let mut raw = Giver::of(&desk, "raw").await;
+        let mut api = desk.session("api").await;
+        desk.writes(&some());
+        let id = MessageId::random();
+        sends(&mut api, &desk.send(&[("web@raw", id)])).await;
+        assert!(matches!(raw.hears().await, Frame::Message { .. }));
+        assert!(!is_open(&desk), "{how}");
+        let mut fetching = raw.fetches(id).await.unwrap();
+        fetching.ask(run(0, 0, 1)).await.unwrap();
+        fetching.piece(3).await.unwrap().unwrap();
+        assert!(is_open(&desk), "{how}");
+        // It holds the connection, except in the first one.
+        let held = match how {
+            "the connection ends" => {
+                drop(fetching);
+                None
+            }
+            "the files change" => {
+                desk.writes(&[("a", b"two".to_vec())]);
+                fetching.ask(run(0, 0, 1)).await.unwrap();
+                assert_eq!(fetching.piece(3).await.unwrap(), Err(No::Changed));
+                Some(fetching)
+            }
+            _ => {
+                let reason = BAD_FILES;
+                raw.say(Frame::Refused { id, reason }).await;
+                Some(fetching)
+            }
+        };
+        soon(how, || !is_open(&desk)).await;
+        drop(held);
+    }
+}
+
+/// It is looked at each time as if it had never been open.
+#[tokio::test]
+async fn another_folder_at_its_place_is_seen_also_between_two_connections() {
     let desk = Computer::new("").await;
     let mut raw = Giver::of(&desk, "raw").await;
     let mut api = desk.session("api").await;
@@ -354,12 +430,15 @@ async fn what_was_read_for_a_connection_is_there_for_the_next_one() {
     let id = MessageId::random();
     sends(&mut api, &desk.send(&[("web@raw", id)])).await;
     assert!(matches!(raw.hears().await, Frame::Message { .. }));
-    for _ in 0..3 {
+    for expected in [Ok(b"one".to_vec()), Err(No::Changed)] {
         let mut fetching = raw.fetches(id).await.unwrap();
         fetching.ask(run(0, 0, 1)).await.unwrap();
-        assert_eq!(fetching.piece(3).await.unwrap().unwrap(), b"one");
-        fs::write(desk.work().join("new"), b"two").unwrap();
-        fs::rename(desk.work().join("new"), desk.work().join("a")).unwrap();
+        assert_eq!(fetching.piece(3).await.unwrap(), expected);
+        drop(fetching);
+        if expected.is_ok() {
+            fs::rename(desk.work(), desk.work().with_extension("old")).unwrap();
+            desk.writes(&[("a", b"one".to_vec())]);
+        }
     }
 }
 

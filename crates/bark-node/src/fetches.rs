@@ -27,9 +27,13 @@ const NO_LINK: Duration = Duration::from_secs(1);
 /// Before this the same message is not looked at again: each time, all that is there would be read.
 const REST: Duration = Duration::from_secs(60);
 
-/// How often a message is fetched whose files are not right any more at the end. A disk that damages them each time
-/// would go on for days.
+/// How often a message is fetched whose files are not right any more at the end. After that it rests for longer: a disk
+/// that damages them each time would fetch them for days.
 const TRIES: u32 = 3;
+const LONG_REST: Duration = Duration::from_secs(60 * 60);
+
+/// With so many messages at rest, a machine rests with all it has.
+const RESTING: usize = 64;
 
 /// How long the node waits at its end for what is being written.
 const LAST: Duration = Duration::from_secs(5);
@@ -139,7 +143,17 @@ pub struct Fetches {
     tasks: JoinSet<(Which, Ended)>,
     count: u64,
     /// Those that there was no room for, and until when.
-    resting: HashMap<MachineKey, (MessageId, Instant)>,
+    resting: HashMap<MachineKey, HashMap<MessageId, Instant>>,
+    rests: Rests,
+}
+
+/// How long a message rests that there was no room for, and one that was damaged each time.
+struct Rests(Duration, Duration);
+
+impl Default for Rests {
+    fn default() -> Self {
+        Self(REST, LONG_REST)
+    }
 }
 
 impl Fetches {
@@ -200,14 +214,30 @@ impl Fetches {
         lost.map(|(machine, _)| machine).collect()
     }
 
-    pub fn rests(&mut self, which: Which) {
-        let until = Instant::now() + REST;
-        self.resting.insert(which.from, (which.id, until));
+    /// For tests.
+    pub fn rests_for(&mut self, short: Duration, long: Duration) {
+        self.rests = Rests(short, long);
     }
 
-    pub fn is_resting(&self, machine: &MachineKey, id: MessageId) -> bool {
-        let resting = self.resting.get(machine);
-        resting.is_some_and(|(its, until)| *its == id && Instant::now() < *until)
+    /// There was no room for it, or this disk damages it.
+    pub fn rests(&mut self, one: &One) {
+        let rest = match one.tries < TRIES {
+            true => self.rests.0,
+            false => self.rests.1,
+        };
+        // Nobody offers it after its time.
+        let rest = rest.min(one.left().unwrap_or_default());
+        let resting = self.resting.entry(one.which.from).or_default();
+        resting.insert(one.which.id, Instant::now() + rest);
+    }
+
+    pub fn is_resting(&mut self, machine: &MachineKey, id: MessageId) -> bool {
+        let Some(resting) = self.resting.get_mut(machine) else {
+            return false;
+        };
+        let now = Instant::now();
+        resting.retain(|_, until| now < *until);
+        resting.contains_key(&id) || resting.len() >= RESTING
     }
 
     /// Fetches what is missing, over the connection that `dial` makes.

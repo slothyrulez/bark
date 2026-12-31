@@ -47,24 +47,41 @@ pub(crate) fn chunks(first: u32, pieces: u32) -> ChunkRanges {
 pub struct Given {
     folder: Folder,
     files: Vec<Found>,
+    known: Known,
+    /// The last one that was asked for. Only one, however many files there are.
+    open: Option<(usize, File)>,
+}
+
+/// What was learned of the files of a message by reading them. Nothing is open for it.
+#[derive(Default)]
+pub struct Known {
     /// Of each file that was asked for: 64 bytes for each 16 KiB of it.
     hashes: Vec<Option<PreOrderOutboard<Vec<u8>>>>,
     /// Why a file is not given any more.
     refused: Vec<Option<Refusal>>,
-    /// The last one that was asked for. Only one, however many files there are.
-    open: Option<(usize, File)>,
 }
 
 impl Given {
     /// The files as they were offered, in that order. The folder is that of the session, with its rules.
     pub fn new(folder: Folder, files: Vec<Found>) -> Self {
+        Self::again(folder, files, Known::default())
+    }
+
+    /// The same files as before, with what is known of them. What is read is still compared with it.
+    pub fn again(folder: Folder, files: Vec<Found>, mut known: Known) -> Self {
+        known.hashes.resize_with(files.len(), || None);
+        known.refused.resize(files.len(), None);
         Self {
             folder,
-            hashes: files.iter().map(|_| None).collect(),
-            refused: vec![None; files.len()],
             files,
+            known,
             open: None,
         }
+    }
+
+    /// Closes the folder and the files.
+    pub fn close(self) -> Known {
+        self.known
     }
 
     /// A piece with the hashes that show that it belongs to its file. The first one of a file takes as long as to read
@@ -75,14 +92,14 @@ impl Given {
         let offered = self.files.get(count).ok_or(Fault::Missing)?;
         let refused = |fault| Refusal::new(fault, offered.name.as_str());
         let length = length(offered.bytes, number).ok_or_else(|| refused(Fault::Missing))?;
-        if let Some(refusal) = &self.refused[count] {
+        if let Some(refusal) = &self.known.refused[count] {
             return Err(refusal.clone());
         }
         let piece = self.read(count, number, length);
         if let Err(refusal) = &piece
             && !refusal.fault().is_passing()
         {
-            self.refused[count] = Some(refusal.clone());
+            self.known.refused[count] = Some(refusal.clone());
         }
         piece
     }
@@ -100,13 +117,13 @@ impl Given {
                 self.folder.read(&seen)?
             }
         };
-        let hashes = match self.hashes[count].take() {
+        let hashes = match self.known.hashes[count].take() {
             Some(hashes) => hashes,
             None => hashes_of(&open, offered).map_err(refused)?,
         };
         let mut piece = Vec::with_capacity(length);
         let made = encode_ranges_validated(&open, &hashes, &chunks(number, 1), &mut piece);
-        self.hashes[count] = Some(hashes);
+        self.known.hashes[count] = Some(hashes);
         made.map_err(|error| refused(unencoded(error)))?;
         self.open = Some((count, open));
         Ok(piece)

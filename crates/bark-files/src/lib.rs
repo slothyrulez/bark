@@ -18,6 +18,6 @@ pub use fetch::{Fetch, Next, Run};
 pub use folder::{Folder, FolderId, Found, Listed, Rules, Seen, Walked};
 pub use name::{DEPTH_MAX, FILE_NAME_MAX, FileName, FileNameError, PART_MAX};
 pub use offer::{Limits, check};
-pub use pieces::{Given, PIECE, PIECE_MAX, length};
+pub use pieces::{Given, Known, PIECE, PIECE_MAX, length};
 pub use received::{Half, Received, Taking, Whole, place_of};
 pub use refusal::{Fault, Refusal};

@@ -38,6 +38,8 @@ pub struct Computer {
     pub root: TempDir,
     pub folders: Folders,
     pub at: SocketAddr,
+    /// How long a message rests that there was no room for, and one that is damaged each time.
+    pub rests: Option<(Duration, Duration)>,
     pub node: Option<(oneshot::Sender<()>, JoinHandle<()>)>,
 }
 
@@ -54,6 +56,7 @@ impl Computer {
             root,
             folders,
             at: own_address(),
+            rests: None,
             node: None,
         };
         computer.configure(config);
@@ -75,6 +78,10 @@ impl Computer {
         let node = node
             .settled_after(Duration::ZERO, Duration::ZERO)
             .files_leave();
+        let node = match self.rests {
+            Some((short, long)) => node.rests_for(short, long),
+            None => node,
+        };
         let (stop, stopped) = oneshot::channel();
         let runs = tokio::spawn(node.run(async { drop(stopped.await) }));
         self.node = Some((stop, runs));
