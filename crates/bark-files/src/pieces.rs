@@ -49,6 +49,8 @@ pub struct Given {
     files: Vec<Found>,
     /// Of each file that was asked for: 64 bytes for each 16 KiB of it.
     hashes: Vec<Option<PreOrderOutboard<Vec<u8>>>>,
+    /// Why a file is not given any more.
+    refused: Vec<Option<Refusal>>,
     /// The last one that was asked for. Only one, however many files there are.
     open: Option<(usize, File)>,
 }
@@ -59,19 +61,30 @@ impl Given {
         Self {
             folder,
             hashes: files.iter().map(|_| None).collect(),
+            refused: vec![None; files.len()],
             files,
             open: None,
         }
     }
 
     /// A piece with the hashes that show that it belongs to its file. The first one of a file takes as long as to read
-    /// all of it. Nothing is given that is not as it was offered.
+    /// all of it. Nothing is given that is not as it was offered. A file that was refused once stays refused: else all of
+    /// it would be read each time, as often as the other machine asks.
     pub fn piece(&mut self, file: u32, number: u32) -> Result<Vec<u8>, Refusal> {
         let count = usize::try_from(file).unwrap_or(usize::MAX);
         let offered = self.files.get(count).ok_or(Fault::Missing)?;
         let refused = |fault| Refusal::new(fault, offered.name.as_str());
         let length = length(offered.bytes, number).ok_or_else(|| refused(Fault::Missing))?;
+        if let Some(refusal) = &self.refused[count] {
+            return Err(refusal.clone());
+        }
+        let piece = self.read(count, number, length);
+        piece.inspect_err(|refusal| self.refused[count] = Some(refusal.clone()))
+    }
 
+    fn read(&mut self, count: usize, number: u32, length: usize) -> Result<Vec<u8>, Refusal> {
+        let offered = &self.files[count];
+        let refused = |fault| Refusal::new(fault, offered.name.as_str());
         let open = match self.open.take() {
             Some((last, open)) if last == count => open,
             _ => {

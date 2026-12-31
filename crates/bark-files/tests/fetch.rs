@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, BufRead as _, BufReader};
 use std::os::unix::fs::{FileExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bark_files::{
@@ -421,31 +421,245 @@ fn a_file_with_more_pieces_than_can_be_counted_is_refused() {
     assert!(!both.half().exists());
 }
 
+/// How it goes while the program can open only so many files more.
+fn with_few_files<T>(spare: u64, it: impl FnOnce() -> T) -> T {
+    let open = fs::read_dir("/dev/fd").unwrap().count() as u64 - 1;
+    let was = getrlimit(Resource::Nofile);
+    let few = Rlimit {
+        current: Some(open + spare),
+        ..was
+    };
+    setrlimit(Resource::Nofile, few).unwrap();
+    let it = it();
+    setrlimit(Resource::Nofile, was).unwrap();
+    it
+}
+
 /// Such a fault is over soon, and then what was fetched has to be there.
 #[test]
-fn a_half_file_that_cannot_be_opened_now_stays() {
-    let both = both(&[("a", 3 * MIB)]);
+fn half_files_stay_when_no_more_files_can_be_opened_now() {
+    let both = both(&[("a", 3 * MIB), ("b/c", 5 * MIB)]);
     let mut given = both.given();
+    take(&mut both.fetch(), &mut given, 5);
+    let before = tree(&both.half().join("files"));
+    let mut faults = 0;
+    for spare in 0..14 {
+        let fetch = with_few_files(spare, || both.try_fetch(0).map(drop));
+        faults += usize::from(fetch.is_err());
+        let after = tree(&both.half().join("files"));
+        assert!(after == before, "with {spare} more: {fetch:?}");
+    }
+    assert!((1..14).contains(&faults), "{faults} faults");
+    let left = all(&mut both.fetch(), &mut given);
+    assert_eq!(left.len(), 3);
+}
+
+/// Nor is that a reason to say that they are somebody else's.
+#[test]
+fn files_in_their_place_are_right_when_no_more_files_can_be_opened_now() {
+    let both = both(&[("a", 3 * MIB)]);
     let mut fetch = both.fetch();
+    all(&mut fetch, &mut both.given());
+    finish(fetch).unwrap();
+    let mut faults = 0;
+    for spare in 0..14 {
+        let fetch = with_few_files(spare, || both.try_fetch(0).map(drop));
+        if let Err(refusal) = fetch {
+            let fault = refusal.fault();
+            assert!(
+                matches!(fault, Fault::Unreadable(_)),
+                "with {spare} more: {fault:?}"
+            );
+            faults += 1;
+        }
+    }
+    assert!((1..14).contains(&faults), "{faults} faults");
+}
+
+#[test]
+fn a_piece_that_finds_no_file_to_open_now_takes_nothing_away() {
+    let both = both(&[("a", 3 * MIB)]);
+    let (mut fetch, mut given) = (both.fetch(), both.given());
     take(&mut fetch, &mut given, 1);
-    let may = |name, mode| {
-        let path = both.half().join(name);
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    };
     let piece = given.piece(0, 0).unwrap();
-    let denied = io::ErrorKind::PermissionDenied;
-    for name in ["files/a", "hashes/0"] {
-        may(name, 0o400);
-        refused(fetch.put(0, 0, &piece), Fault::Unwritable(denied));
-        may(name, 0o600);
+    let before = tree(&both.half());
+    fetch.ask_again();
+    let mut faults = 0;
+    while with_few_files(faults, || fetch.put(0, 0, &piece)).is_err() {
+        assert!(tree(&both.half()) == before, "with {faults} more");
+        faults += 1;
     }
-    drop(fetch);
+    assert!(faults > 1);
+    all(&mut fetch, &mut given);
+    finish(fetch).unwrap();
+}
+
+/// That does not pass, so it may not hold up the message until its time is over.
+#[test]
+fn a_half_file_that_nobody_may_open_comes_anew() {
     for name in ["files/a", "hashes/0"] {
-        may(name, 0o400);
-        refused(both.try_fetch(0), Fault::Unwritable(denied));
-        may(name, 0o600);
+        for mode in [0, 0o400] {
+            let both = both(&[("a", 3 * MIB)]);
+            let mut given = both.given();
+            take(&mut both.fetch(), &mut given, 2);
+            let path = both.half().join(name);
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            let mut fetch = both.fetch();
+            assert_eq!(all(&mut fetch, &mut given).len(), 3, "{name} {mode:o}");
+            finish(fetch).unwrap();
+            assert_eq!(both.arrived(), tree(&both.session));
+        }
     }
-    assert_eq!(both.fetch().next(), run(0, 0, 2), "the last one is there");
+}
+
+/// The disk is to blame and not the other machine, so it is not `Different`, which is for good.
+#[test]
+fn what_changed_after_it_was_checked_comes_once_more() {
+    let both = both(&[("a", 3 * MIB), ("b", 10)]);
+    let (mut fetch, mut given) = (both.fetch(), both.given());
+    all(&mut fetch, &mut given);
+    write(&both.half().join("files/a"), MIB + 5);
+    let refusal = fetch.whole().map(drop).unwrap_err();
+    assert_eq!((refusal.fault(), refusal.at()), (Fault::Changed, Some("a")));
+    let mut fetch = both.fetch();
+    assert_eq!(all(&mut fetch, &mut given), [(0, 1)]);
+    finish(fetch).unwrap();
+    assert_eq!(both.arrived(), tree(&both.session));
+}
+
+/// As when a connection breaks. Whoever sends what does not fit gets no new chance by that.
+#[test]
+fn what_was_on_its_way_can_be_asked_for_again() {
+    let both = both(&[("a", 4 * MIB), ("b", 10)]);
+    let (mut fetch, mut given) = (both.fetch(), both.given());
+    assert_eq!(fetch.next(), run(0, 3, 1));
+    fetch.put(0, 3, &given.piece(0, 3).unwrap()).unwrap();
+    assert_eq!(fetch.next(), run(0, 0, 3));
+    assert_eq!(fetch.next(), run(1, 0, 1));
+    fetch.put(0, 1, b"").unwrap();
+    assert_eq!(fetch.next(), run(0, 1, 1));
+    assert_eq!(fetch.next(), Next::Wait);
+    fetch.ask_again();
+    assert_eq!(fetch.next(), run(0, 0, 3));
+    assert_eq!(fetch.next(), run(1, 0, 1));
+    refused(fetch.put(0, 1, b""), Fault::Different);
+}
+
+const KILLED: &str = "BARK_FILES_FETCH_KILLED";
+
+/// Not a test by itself: the program that the next one kills.
+#[test]
+fn fetches_until_it_is_killed() {
+    let Ok(place) = std::env::var(KILLED) else {
+        return;
+    };
+    let mut parts = place.split('|');
+    let mut part = || parts.next().unwrap();
+    let (session, root, halves, id) = (part(), part(), part(), part());
+    let folder = Folder::open(Path::new(session), Rules::default()).unwrap();
+    let offer = folder.list(&["."]).unwrap().files;
+    let received = Received::open(Path::new(root), Path::new(halves)).unwrap();
+    let limits = Limits::default();
+    let id = id.parse().unwrap();
+    let mut fetch = received
+        .fetch(&from(), &id, offer.clone(), &limits, 0, until())
+        .unwrap();
+    let mut given = Given::new(folder, offer);
+    loop {
+        for (file, number) in take(&mut fetch, &mut given, 1) {
+            println!("\nput {file} {number}");
+        }
+        fetch.ask_again();
+    }
+}
+
+/// The node is gone in the middle, and the next one goes on: what it had said to be there is not fetched again.
+#[test]
+fn it_goes_on_after_the_program_was_killed() {
+    for most in 1..=8 {
+        let both = both(&[("a", 4 * MIB + 5), ("b/c", 3 * MIB)]);
+        let place = [&both.session, &both.root, &both.halves].map(|it| it.to_str().unwrap());
+        let place = format!("{}|{}", place.join("|"), both.id);
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "fetches_until_it_is_killed", "--nocapture"])
+            .env(KILLED, place)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let said = BufReader::new(child.stdout.take().unwrap()).lines();
+        let puts = said.filter_map(|line| {
+            let line = line.unwrap();
+            let (file, number) = line.strip_prefix("put ")?.split_once(' ')?;
+            Some((file.parse().unwrap(), number.parse().unwrap()))
+        });
+        let put: Vec<(u32, u32)> = puts.take(most).collect();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(put.len(), most);
+
+        let received = Received::open(&both.root, &both.halves).unwrap();
+        let both = Both { received, ..both };
+        let mut fetch = both.fetch();
+        let came = all(&mut fetch, &mut both.given());
+        assert!(
+            came.iter().all(|it| !put.contains(it)),
+            "{put:?}, then {came:?}"
+        );
+        finish(fetch).unwrap();
+        assert_eq!(both.arrived(), tree(&both.session));
+    }
+}
+
+/// Whatever was done to the half files, what arrives is right.
+#[test]
+fn any_stops_and_any_damage_end_with_the_right_files() {
+    let files = [
+        ("a", 3 * MIB + 7),
+        ("b/c", MIB),
+        ("d", 1),
+        ("e", 0),
+        ("f", 2 * MIB - 1),
+    ];
+    let mut seed = blake3::Hasher::new().finalize_xof();
+    let mut roll = |below: u64| {
+        let mut bytes = [0; 8];
+        seed.fill(&mut bytes);
+        u64::from_le_bytes(bytes) % below
+    };
+    for round in 0..40 {
+        let both = both(&files);
+        let mut given = both.given();
+        for stop in 0.. {
+            let mut fetch = both.fetch();
+            let most = if stop > 8 { u64::MAX } else { roll(5) };
+            take(&mut fetch, &mut given, usize::try_from(most).unwrap());
+            if fetch.next() == Next::Done {
+                finish(fetch).unwrap();
+                break;
+            }
+            drop(fetch);
+            let half: Vec<_> = tree(&both.half()).into_iter().collect();
+            let half: Vec<_> = half
+                .iter()
+                .filter(|(name, _)| !name.starts_with("until"))
+                .collect();
+            if half.is_empty() {
+                continue;
+            }
+            let (name, content) = half[usize::try_from(roll(half.len() as u64)).unwrap()];
+            let (path, bytes) = (both.half().join(name), content.len() as u64);
+            let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            match roll(6) {
+                0 => fs::remove_file(&path).unwrap(),
+                1 => file.set_len(roll(bytes + 1)).unwrap(),
+                2 => file.set_len(bytes + 1 + roll(MIB)).unwrap(),
+                3 if bytes > 0 => file.write_all_at(b"x", roll(bytes)).unwrap(),
+                4 => fs::remove_dir_all(both.half().join("hashes")).unwrap(),
+                _ => {}
+            }
+        }
+        assert!(both.arrived() == tree(&both.session), "round {round}");
+    }
 }
 
 #[test]

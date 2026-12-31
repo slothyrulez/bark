@@ -144,11 +144,24 @@ fn a_file_that_changes_between_two_pieces_is_not_given() {
     fs::write(&path, &other).unwrap();
     given.piece(0, 1).unwrap();
     refused(given.piece(0, 2), Fault::Changed);
-    fs::write(&path, content(MIB)).unwrap();
-    refused(given.piece(0, 1), Fault::Changed);
     given.piece(1, 0).unwrap();
+}
+
+/// Each time all of it would be read, as often as the other machine asks.
+#[test]
+fn a_file_that_was_refused_is_not_read_again() {
+    let (folder, mut given) = given(&[content(3 * MIB), content(10)]);
+    let path = folder.path().join("0");
+    fs::write(&path, b"other").unwrap();
+    let refusal = given.piece(0, 0).unwrap_err();
+    assert_eq!(refusal.fault(), Fault::Changed);
+    // Whoever looked at it now would find it right.
     fs::write(&path, content(3 * MIB)).unwrap();
-    given.piece(0, 2).unwrap();
+    for number in 0..3 {
+        assert_eq!(given.piece(0, number).unwrap_err(), refusal);
+    }
+    given.piece(1, 0).unwrap();
+    refused(given.piece(0, 3), Fault::Missing);
 }
 
 /// As editors save: under another name, and then in its place.

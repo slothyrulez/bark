@@ -1,6 +1,8 @@
 use std::fmt;
 use std::io;
 
+use rustix::io::Errno;
+
 use crate::FileNameError;
 
 /// What is wrong. It holds no name, so it may go into a log.
@@ -58,6 +60,21 @@ pub enum Fault {
     TooMuchToWalk { most: usize },
     #[error("more than {most} bytes in all")]
     TooLarge { most: u64 },
+}
+
+impl Fault {
+    /// The same as `is_passing`, by what is left of the error here.
+    pub(crate) fn is_passing(self) -> bool {
+        let mut kinds = PASSING.map(|it| io::Error::from(it).kind()).into_iter();
+        matches!(self, Self::Unreadable(kind) if kinds.any(|it| it == kind))
+    }
+}
+
+/// These say nothing of a file: no more can be open, there is no memory, or the disk failed.
+const PASSING: [Errno; 4] = [Errno::MFILE, Errno::NFILE, Errno::NOMEM, Errno::IO];
+
+pub(crate) fn is_passing(error: &io::Error) -> bool {
+    Errno::from_io_error(error).is_some_and(|it| PASSING.contains(&it))
 }
 
 /// The first fault that was found. One is enough: then nothing is sent, or nothing is taken.

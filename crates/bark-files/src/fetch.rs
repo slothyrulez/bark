@@ -118,7 +118,15 @@ impl Fetch {
         }
     }
 
-    /// When all pieces are there: as for files that came whole.
+    /// The connection broke: what was asked for and has not come is asked for once more. What did not fit still counts.
+    pub fn ask_again(&mut self) {
+        for part in &mut self.parts {
+            part.asked = ChunkRanges::empty();
+        }
+    }
+
+    /// When all pieces are there: as for files that came whole. It is `Changed` if the disk no longer has what was
+    /// checked. That is not for good: a new `fetch` finds what is right, and asks for the rest.
     pub fn whole(self) -> Result<Whole, Refusal> {
         self.taking.whole()
     }
@@ -228,12 +236,14 @@ fn tree(file: &Found, hashes: File) -> PreOrderOutboard<File> {
 }
 
 /// Opens a file that is there from before. One that has another name too is not ours alone, so it is none, and neither
-/// is a link. A fault is something else: it may be over soon, and the file is still good then.
+/// is a link, nor what nobody may open. Any other fault may be over soon, and the file is still good then.
 fn open_half(folder: impl AsFd, name: impl Arg) -> io::Result<Option<File>> {
     let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let open = match openat(folder, name, flags, Mode::empty()) {
         Ok(open) => File::from(open),
-        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::NXIO) => return Ok(None),
+        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::NXIO | Errno::ACCESS) => {
+            return Ok(None);
+        }
         Err(error) => return Err(error.into()),
     };
     let is = open.metadata()?;
