@@ -44,3 +44,15 @@ fn only_random_ids_are_accepted() {
         assert_eq!(text.parse::<MessageId>(), Err(MessageIdError), "{text}");
     }
 }
+
+#[test]
+fn its_bytes_are_read_again_and_others_are_none() {
+    let id = MessageId::random();
+    assert_eq!(MessageId::from_bytes(*id.as_bytes()), Ok(id));
+    // Another version, and another variant.
+    for (at, byte) in [(6, 0x10), (8, 0x00)] {
+        let mut bytes = *id.as_bytes();
+        bytes[at] = byte;
+        assert_eq!(MessageId::from_bytes(bytes), Err(MessageIdError));
+    }
+}
