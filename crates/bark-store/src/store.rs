@@ -216,6 +216,10 @@ CREATE INDEX closed_name ON closed (name, used_at);
 -- 1 if its session does not know yet that this is its name.
 ALTER TABLE mailboxes ADD COLUMN unheard INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX outbox_open ON outbox (from_mailbox) WHERE ended_at IS NULL",
+    // For a message with files to another machine: the folder that they are read from when that machine fetches them.
+    // Emptied together with `message`.
+    "ALTER TABLE outbox ADD COLUMN files_from BLOB;
+CREATE INDEX outbox_files ON outbox (to_machine) WHERE files_from IS NOT NULL",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.

@@ -146,7 +146,8 @@ impl Store {
             let (machine, link): (String, _) = (row.get(0)?, link_in(&row, 1)?);
             drop(rows);
             expire_queued(step, now).await?;
-            let sql = "UPDATE outbox SET state = ?2, ended_at = ?3, reason = ?4, message = NULL
+            let sql = "UPDATE outbox SET state = ?2, ended_at = ?3, reason = ?4,
+                    message = NULL, files_from = NULL
                 WHERE to_machine = ?1 AND ended_at IS NULL";
             let reason = Reason::Unpaired;
             let row = (machine.as_str(), word(Sent::Refused), now, word(reason));

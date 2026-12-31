@@ -1,12 +1,15 @@
 //! The files that messages take along lie beside the database. It says which of them somebody still needs.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use bark_proto::{MachineKey, Message, MessageId, SentFile};
 use turso::Connection;
 
-use crate::values::{from_json, milliseconds, parsed};
+use crate::values::{from_json, milliseconds, parsed, unreadable};
 use crate::{Store, StoreError};
 
 /// Whether a message is here, for whoever has its files.
@@ -19,7 +22,74 @@ pub enum Kept {
     Ended,
 }
 
+/// The folder that a session works in, as its tools found it at their start. Another one may lie at its path later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilesFrom {
+    pub folder: PathBuf,
+    pub disk: u64,
+    pub number: u64,
+}
+
+impl FilesFrom {
+    /// Two numbers, and then the path as the system has it, which need not be text.
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        let numbers = [self.disk, self.number].into_iter();
+        let mut bytes: Vec<u8> = numbers.flat_map(u64::to_be_bytes).collect();
+        bytes.extend_from_slice(self.folder.as_os_str().as_bytes());
+        bytes
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (disk, rest) = bytes.split_first_chunk()?;
+        let (number, folder) = rest.split_first_chunk()?;
+        Some(Self {
+            folder: OsStr::from_bytes(folder).into(),
+            disk: u64::from_be_bytes(*disk),
+            number: u64::from_be_bytes(*number),
+        })
+    }
+}
+
+/// What a machine gets that asks for the files of a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToGive {
+    /// There is no such message for it.
+    Nothing,
+    /// That one has ended, or that machine has it.
+    Over,
+    Files {
+        files: Vec<SentFile>,
+        from: FilesFrom,
+        /// How long the message still lives.
+        expires_in: Duration,
+    },
+}
+
 impl Store {
+    /// The files that wait for machine `to` in this message.
+    pub async fn to_give(&self, to: &MachineKey, id: MessageId) -> Result<ToGive, StoreError> {
+        let sql = "SELECT message, files_from, expires_at FROM outbox
+            WHERE id = ?1 AND to_machine = ?2 AND here = 0";
+        let row = (id.to_string(), to.to_string());
+        let mut rows = self.connection.query(sql, row).await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(ToGive::Nothing);
+        };
+        let left = u64::try_from(row.get::<i64>(2)? - self.now()).unwrap_or(0);
+        let message = row.get::<Option<String>>(0)?;
+        let (Some(message), 1..) = (message, left) else {
+            return Ok(ToGive::Over);
+        };
+        let Some(from) = row.get::<Option<Vec<u8>>>(1)? else {
+            return Ok(ToGive::Nothing);
+        };
+        Ok(ToGive::Files {
+            files: from_json(message)?.files,
+            from: FilesFrom::from_bytes(&from).ok_or_else(unreadable)?,
+            expires_in: Duration::from_millis(left),
+        })
+    }
+
     /// What there is of a message from machine `by` to this one, `own`.
     pub async fn kept(
         &self,
