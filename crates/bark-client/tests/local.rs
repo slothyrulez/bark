@@ -146,6 +146,7 @@ fn requests() -> Vec<Request> {
         Request::Who,
         Request::Elsewhere,
         Request::Inbox { after: 7 },
+        Request::InFull(id(1)),
         Request::Ack(vec![id(1), id(2)]),
         Request::Rename(name("api")),
         Request::Wait {
@@ -220,6 +221,7 @@ fn requests() -> Vec<Request> {
             | Request::Who
             | Request::Elsewhere
             | Request::Inbox { .. }
+            | Request::InFull(_)
             | Request::Ack(_)
             | Request::Rename(_)
             | Request::Wait { .. }
@@ -351,6 +353,7 @@ fn inbox() -> Reply {
         position,
         message,
         seen: position == 1,
+        given: position == 1,
     };
     let notice = |end, reason| Notice {
         id: id(1),

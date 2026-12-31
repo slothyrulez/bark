@@ -488,6 +488,52 @@ async fn a_message_is_passed_on_only_while_it_waits_in_the_mailbox_that_listed_i
     assert_eq!(held(&mut store, "web", id).await, Held::Ended);
 }
 
+/// It may not have been listed yet. Then it counts as listed, and no other one does.
+#[tokio::test]
+async fn a_message_is_there_by_its_id_until_it_ends_and_only_in_its_mailbox() {
+    let (_folder, _, mut store) = new().await;
+    let (one, two) = (message("web", "one"), message("web", "two"));
+    let id = two.message().id;
+    for it in [&one, &two] {
+        store.handed(it, EXPIRY_MAX, &LIMITS).await.unwrap();
+    }
+    let web = name("web");
+    assert_eq!(store.with_id(&name("db"), id).await.unwrap(), None);
+    assert_eq!(
+        store.with_id(&web, MessageId::random()).await.unwrap(),
+        None
+    );
+    for seen in [false, true] {
+        let got = store.with_id(&web, id).await.unwrap().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!((&got[0].message, got[0].seen), (two.message(), seen));
+    }
+    let page = store.mailbox(&web, Part::ALL).await.unwrap();
+    let seen: Vec<_> = page.messages.iter().map(|it| it.seen).collect();
+    assert_eq!(seen, [false, true]);
+    assert_eq!(
+        page.messages[1].position,
+        store.with_id(&web, id).await.unwrap().unwrap()[0].position
+    );
+
+    // Another machine may use the same id: both are meant.
+    let copy = Draft {
+        id,
+        ..draft("evil", "web", "tri")
+    };
+    store
+        .handed(&sign(3, copy), EXPIRY_MAX, &LIMITS)
+        .await
+        .unwrap();
+    assert_eq!(store.with_id(&web, id).await.unwrap().unwrap().len(), 2);
+    store.ack(&web, &key(2), id).await.unwrap();
+    let left = store.with_id(&web, id).await.unwrap().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].message.text, Text::from("tri"));
+    store.ack(&web, &key(3), id).await.unwrap();
+    assert_eq!(store.with_id(&web, id).await.unwrap(), Some(Vec::new()));
+}
+
 /// A forward with a short comment may hold a long chain: a page counts all of it, or one list could
 /// bring many times what a page allows.
 #[tokio::test]

@@ -1182,6 +1182,115 @@ fn listed_before(listed: usize) -> Reply {
     })
 }
 
+/// Which of the listed ones this conversation has had in full before.
+async fn given(client: &mut Client) -> Vec<bool> {
+    inbox(client).await.iter().map(|it| it.given).collect()
+}
+
+async fn in_full(client: &mut Client, id: MessageId) -> Reply {
+    client.ask(&Request::InFull(id)).await.unwrap()
+}
+
+/// Another conversation has none of the texts, nor has another session of the same process.
+#[tokio::test]
+async fn each_conversation_is_given_a_message_in_full_once() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let mut web = node.client().await;
+    assert_eq!(resume(&mut web, "/src/web", "1").await.to_string(), "web");
+    send(&mut api, "web", "1", None).await;
+    assert_eq!(given(&mut web).await, [false]);
+    send(&mut api, "web", "2", None).await;
+    assert_eq!(given(&mut web).await, [true, false]);
+    assert_eq!(given(&mut web).await, [true, true]);
+
+    let mut db = node.client().await;
+    assert_eq!(resume(&mut db, "/src/db", "2").await.to_string(), "db");
+    send(&mut api, "db", "3", None).await;
+    assert_eq!(given(&mut db).await, [false]);
+    assert_eq!(given(&mut web).await, [true, true]);
+
+    // The server of the session was started again, and so may its conversation have been.
+    drop(web);
+    let mut web = node.client().await;
+    resume(&mut web, "/src/web", "1").await;
+    assert_eq!(given(&mut web).await, [false, false]);
+}
+
+/// It is asked for because its text is not there any more, or because only this one is wanted.
+#[tokio::test]
+async fn one_message_comes_in_full_by_its_id_and_counts_as_given_then() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut db, _) = node.session("/src/db").await;
+    let (mut web, _) = node.session("/src/web").await;
+    for text in ["1", "2"] {
+        send(&mut api, "web", text, None).await;
+    }
+    let listed = inbox(&mut web).await;
+    let ids: Vec<_> = listed.iter().map(|it| it.message.id).collect();
+    for _ in 0..2 {
+        let Reply::Inbox { page, notices, .. } = in_full(&mut web, ids[1]).await else {
+            panic!("no message");
+        };
+        assert_eq!((page.messages.len(), page.more), (1, 0));
+        let it = &page.messages[0];
+        assert_eq!((it.message.id, it.given, it.seen), (ids[1], false, true));
+        assert_eq!(notices.notices, []);
+    }
+    assert_eq!(given(&mut web).await, [true, true]);
+
+    let refused = async |client: &mut Client, id| match in_full(client, id).await {
+        Reply::Rejected(why) => why,
+        other => panic!("{other:?}"),
+    };
+    let unknown = refused(&mut db, ids[1]).await;
+    assert_eq!(
+        unknown,
+        format!("no message {} is in your mailbox", ids[1]),
+        "of another mailbox"
+    );
+    let none = MessageId::random();
+    assert_eq!(
+        refused(&mut web, none).await,
+        format!("no message {none} is in your mailbox")
+    );
+    assert_eq!(end(&mut web, ids[1]).await, Acked::Now);
+    assert!(refused(&mut web, ids[1]).await.contains("has ended"));
+    assert_eq!(given(&mut web).await, [true]);
+}
+
+/// A message that is fetched before the list has shown it was not in any reminder yet.
+#[tokio::test]
+async fn a_message_that_was_not_listed_yet_comes_by_its_id_and_leaves_the_others_unread() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut web, _) = node.session("/src/web").await;
+    let first = MessageId::random();
+    let request = Request::Send {
+        to: vec![("web".parse().unwrap(), first)],
+        text: Text::from("1"),
+        content_type: None,
+        in_reply_to: None,
+        forward: None,
+        no_hurry: false,
+    };
+    api.ask(&request).await.unwrap();
+    send(&mut api, "web", "2", None).await;
+    let Reply::Inbox { page, .. } = in_full(&mut web, first).await else {
+        panic!("no message");
+    };
+    assert!(!page.messages[0].seen && !page.messages[0].given);
+    let Reply::Unread(unread) = at_prompt(&node).await else {
+        panic!("no news");
+    };
+    assert_eq!((unread.from.len(), unread.listed), (1, 1));
+    assert_eq!(given(&mut web).await, [true, false]);
+}
+
 /// Unread mail is told at every prompt. What the agent has listed is only a reminder: said at every prompt, it teaches
 /// agents to skip what bark says. If a hook is cut off before it says it, the agent hears of it ten minutes later.
 #[tokio::test]

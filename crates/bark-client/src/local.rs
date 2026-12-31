@@ -104,6 +104,9 @@ pub enum Request {
         /// The position of the last message that it has. 0 is the start.
         after: i64,
     },
+    /// One message of the mailbox, in full, whether or not it was listed before. The reply is as for `Inbox`. A node that does
+    /// not know this refuses it.
+    InFull(MessageId),
     /// Ends messages that `Inbox` has listed, and notices that were shown.
     Ack(Vec<MessageId>),
     Rename(SessionName),
