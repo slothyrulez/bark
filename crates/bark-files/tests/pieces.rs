@@ -1,6 +1,8 @@
 //! Files in pieces, as one machine gives them to another.
 
 use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
 
 use bark_files::{Fault, Folder, Given, PIECE, PIECE_MAX, Refusal, Rules, length};
 use proptest::prelude::*;
@@ -83,5 +85,88 @@ fn a_size_that_is_too_large_has_no_pieces() {
     assert!(length(most, u32::MAX - 1).is_some());
     for bytes in [most + 1, u64::MAX - 1, u64::MAX] {
         assert_eq!(length(bytes, 0), None, "{bytes}");
+    }
+}
+
+/// Not one byte leaves that was not offered.
+#[test]
+fn a_file_that_changed_is_not_given() {
+    type Change = fn(&Path);
+    let changes: [(Change, Fault); 7] = [
+        (
+            |file| fs::write(file, &content(3 * MIB)[1..]).unwrap(),
+            Fault::Changed,
+        ),
+        (
+            |file| fs::write(file, vec![0; 3 << 20]).unwrap(),
+            Fault::Changed,
+        ),
+        (
+            |file| fs::write(file, content(3 * MIB + 1)).unwrap(),
+            Fault::Changed,
+        ),
+        (|file| fs::write(file, b"").unwrap(), Fault::Changed),
+        (|file| fs::remove_file(file).unwrap(), Fault::Missing),
+        (
+            |file| {
+                fs::rename(file, file.with_file_name("other")).unwrap();
+                symlink("other", file).unwrap();
+            },
+            Fault::Link,
+        ),
+        (
+            |file| {
+                fs::remove_file(file).unwrap();
+                fs::create_dir(file).unwrap();
+            },
+            Fault::Changed,
+        ),
+    ];
+    for (count, (change, fault)) in changes.into_iter().enumerate() {
+        let (folder, mut given) = given(&[content(3 * MIB)]);
+        change(&folder.path().join("0"));
+        let refusal = given.piece(0, 1).unwrap_err();
+        assert_eq!(
+            (refusal.fault(), refusal.at()),
+            (fault, Some("0")),
+            "{count}"
+        );
+    }
+}
+
+#[test]
+fn a_file_that_changes_between_two_pieces_is_not_given() {
+    let (folder, mut given) = given(&[content(3 * MIB), content(10)]);
+    let path = folder.path().join("0");
+    given.piece(0, 0).unwrap();
+    let mut other = content(3 * MIB);
+    other[2 << 20] ^= 1;
+    fs::write(&path, &other).unwrap();
+    given.piece(0, 1).unwrap();
+    refused(given.piece(0, 2), Fault::Changed);
+    fs::write(&path, content(MIB)).unwrap();
+    refused(given.piece(0, 1), Fault::Changed);
+    given.piece(1, 0).unwrap();
+    fs::write(&path, content(3 * MIB)).unwrap();
+    given.piece(0, 2).unwrap();
+}
+
+/// As editors save: under another name, and then in its place.
+#[test]
+fn a_file_that_is_replaced_goes_on_until_another_is_asked_for() {
+    let (folder, mut given) = given(&[content(2 * MIB), content(10)]);
+    given.piece(0, 0).unwrap();
+    fs::write(folder.path().join("new"), b"new").unwrap();
+    fs::rename(folder.path().join("new"), folder.path().join("0")).unwrap();
+    given.piece(0, 1).unwrap();
+    given.piece(1, 0).unwrap();
+    refused(given.piece(0, 1), Fault::Changed);
+}
+
+#[test]
+fn a_file_that_is_not_there_is_refused() {
+    let (_folder, mut given) = given(&[content(10)]);
+    for (file, number) in [(0, 1), (0, u32::MAX), (1, 0), (u32::MAX, u32::MAX)] {
+        refused(given.piece(file, number), Fault::Missing);
     }
 }

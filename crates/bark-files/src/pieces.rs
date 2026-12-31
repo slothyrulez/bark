@@ -16,26 +16,31 @@ pub const PIECE: u64 = 1024 * 1024;
 pub const PIECE_MAX: usize = 1024 * 1024 + 12 * 1024;
 
 /// What is checked at once: 16 KiB.
-const BLOCK: BlockSize = BlockSize::from_chunk_log(4);
+pub(crate) const BLOCK: BlockSize = BlockSize::from_chunk_log(4);
 
 /// How long a piece of a file of this size is, with its hashes. None if the file has no such piece: an empty one has
 /// none at all, and neither has one that is larger than `u32::MAX` pieces.
 ///
 /// It is not sent with the piece, so what does not have this length does not fit.
 pub fn length(bytes: u64, number: u32) -> Option<usize> {
-    let pieces = u32::try_from(bytes.div_ceil(PIECE)).ok()?;
-    if number >= pieces {
+    if number >= pieces(bytes)? {
         return None;
     }
-    let ranges = chunks(number);
+    let ranges = chunks(number, 1);
     let parts = ResponseIterRef::new(BaoTree::new(bytes, BLOCK), truncate_ranges(&ranges, bytes));
     Some(parts.map(|part| part.size()).sum())
 }
 
-fn chunks(number: u32) -> ChunkRanges {
-    let all = PIECE / 1024;
-    let first = u64::from(number) * all;
-    ChunkRanges::from(ChunkNum(first)..ChunkNum(first + all))
+/// How many pieces a file of this size has. None if they are too many.
+pub(crate) fn pieces(bytes: u64) -> Option<u32> {
+    u32::try_from(bytes.div_ceil(PIECE)).ok()
+}
+
+/// Pieces that follow each other, in the unit of the hashes.
+pub(crate) fn chunks(first: u32, pieces: u32) -> ChunkRanges {
+    let chunk = |piece: u64| ChunkNum(piece * (PIECE / 1024));
+    let first = u64::from(first);
+    ChunkRanges::from(chunk(first)..chunk(first + u64::from(pieces)))
 }
 
 /// The files of a message, for the machine that fetches them.
@@ -82,7 +87,7 @@ impl Given {
             None => hashes_of(&open, offered).map_err(refused)?,
         };
         let mut piece = Vec::with_capacity(length);
-        let made = encode_ranges_validated(&open, &hashes, &chunks(number), &mut piece);
+        let made = encode_ranges_validated(&open, &hashes, &chunks(number, 1), &mut piece);
         self.hashes[count] = Some(hashes);
         made.map_err(|error| refused(unencoded(error)))?;
         self.open = Some((count, open));

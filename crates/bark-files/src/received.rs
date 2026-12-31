@@ -11,14 +11,18 @@ use bark_proto::{MachineKey, MessageId};
 use rustix::fs::{AtFlags, Mode, OFlags, fchmod, fstatvfs, fsync, mkdirat, openat, unlinkat};
 use rustix::io::Errno;
 
+use crate::fetch::{Fetch, Part};
 use crate::folder::{above, parts};
-use crate::{Fault, FileName, Folder, Found, Limits, Refusal, Rules, check};
+use crate::pieces::pieces;
+use crate::{Fault, FileName, Folder, Found, Limits, PIECE, Refusal, Rules, check};
 
 /// How much is read and written at once, whatever size a file has.
-const PIECE: usize = 131_072;
+const READ: usize = 131_072;
 
 /// The files of a message that are not in their place yet, in its folder of `half`.
 const FILES: &str = "files";
+/// Beside them, for files that come in pieces: the hashes of each, by its number in the offer.
+const HASHES: &str = "hashes";
 /// Beside them, when the message is over: seconds since 1970. Here it is not in the way of any name that is offered.
 const UNTIL: &str = "until";
 
@@ -87,6 +91,53 @@ impl Received {
         leave_free: u64,
         until: SystemTime,
     ) -> Result<Taking, Refusal> {
+        let taking = self.start(from, id, files, limits, leave_free, until, false);
+        taking.map(|(taking, _)| taking)
+    }
+
+    /// As `begin`, for files that come in pieces from another machine. Of a file that is not whole, each piece is
+    /// checked again, and those that are right stay.
+    pub fn fetch(
+        &self,
+        from: &MachineKey,
+        id: &MessageId,
+        files: Vec<Found>,
+        limits: &Limits,
+        leave_free: u64,
+        until: SystemTime,
+    ) -> Result<Fetch, Refusal> {
+        // An empty file has no piece that could show it.
+        let nothing = blake3::hash(&[]);
+        let mut empty = files.iter().filter(|file| file.bytes == 0);
+        if let Some(file) = empty.find(|file| file.hash != *nothing.as_bytes()) {
+            return Err(Refusal::new(Fault::Different, file.name.as_str()));
+        }
+        if let Some(file) = files.iter().find(|file| pieces(file.bytes).is_none()) {
+            let most = u64::from(u32::MAX) * PIECE;
+            let fault = Fault::TooLarge { most };
+            return Err(Refusal::new(fault, file.name.as_str()));
+        }
+        let (mut taking, parts) = self.start(from, id, files, limits, leave_free, until, true)?;
+        let empty = taking.missing().filter(|file| file.bytes == 0);
+        for name in empty.map(|file| file.name.clone()).collect::<Vec<_>>() {
+            taking.put(&name, io::empty())?;
+        }
+        let hashes = self.half(from, id).join(HASHES);
+        Fetch::new(taking, &hashes, parts)
+    }
+
+    /// The parts are those of files that are not whole, and all empty if it is not `in_pieces`.
+    #[allow(clippy::too_many_arguments)]
+    fn start(
+        &self,
+        from: &MachineKey,
+        id: &MessageId,
+        files: Vec<Found>,
+        limits: &Limits,
+        leave_free: u64,
+        until: SystemTime,
+        in_pieces: bool,
+    ) -> Result<(Taking, Vec<Part>), Refusal> {
         let offered = files.iter().map(|file| (file.name.as_str(), file.bytes));
         check(offered, limits)?;
         let hold = self.hold(Some(from), id)?;
@@ -96,14 +147,18 @@ impl Received {
                 return Err(Fault::Taken.into());
             }
             return match looked_at(&place, &files) {
-                Some(there) if there.iter().all(|there| *there) => Ok(Taking {
-                    at: File::open(&place).map_err(|error| unreadable(&error))?,
-                    from: None,
-                    files,
-                    there,
-                    place,
-                    hold,
-                }),
+                Some(there) if there.iter().all(|there| *there) => {
+                    let parts = files.iter().map(|_| Part::default()).collect();
+                    let taking = Taking {
+                        at: File::open(&place).map_err(|error| unreadable(&error))?,
+                        from: None,
+                        files,
+                        there,
+                        place,
+                        hold,
+                    };
+                    Ok((taking, parts))
+                }
                 _ => Err(Fault::Taken.into()),
             };
         }
@@ -111,15 +166,34 @@ impl Received {
             remove(&half)?;
         }
         // Whatever else is with the files would arrive too, so then it begins anew.
-        let there = match looked_at(&half.join(FILES), &files) {
+        let mut there = match looked_at(&half.join(FILES), &files) {
             Some(there) => there,
             None => {
                 remove(&half.join(FILES))?;
                 vec![false; files.len()]
             }
         };
-        let missing = || files.iter().zip(&there).filter(|(_, there)| !**there);
-        let need: u64 = missing().map(|(file, _)| file.bytes).sum();
+        let hashes = half.join(HASHES);
+        if !is_folder(&hashes) {
+            remove(&hashes)?;
+        }
+        let mut parts: Vec<Part> = files.iter().map(|_| Part::default()).collect();
+        if in_pieces {
+            for (count, file) in files.iter().enumerate() {
+                if there[count] {
+                    continue;
+                }
+                let left = Part::left(&half.join(FILES), &hashes, count, file);
+                let refused = |error| Refusal::new(unwritable(&error), file.name.as_str());
+                parts[count] = left.map_err(refused)?;
+                there[count] = file.bytes > 0 && parts[count].missing(file) == 0;
+            }
+        }
+        let missing = || {
+            let files = files.iter().zip(&there).zip(&parts);
+            files.filter(|((_, there), _)| !**there)
+        };
+        let need: u64 = missing().map(|((file, _), part)| part.missing(file)).sum();
         // Also when they are empty: each needs a name, and its folders.
         if missing().next().is_some() {
             self.has_room(need, leave_free)?;
@@ -127,10 +201,14 @@ impl Received {
         let made = make_private(&self.half.join(from.to_string()))
             .and_then(|()| make_private(&half))
             .and_then(|()| make_private(&half.join(FILES)))
+            .and_then(|()| match in_pieces {
+                true => make_private(&hashes),
+                false => Ok(()),
+            })
             .and_then(|()| File::open(half.join(FILES)))
             .and_then(|at| write_note(&half, until, Made::of(&at.metadata()?)).map(|()| at));
         let at = made.map_err(|error| unwritten(&error))?;
-        for (file, _) in missing() {
+        for ((file, _), _) in missing().filter(|(_, part)| part.is_empty()) {
             // One that is not whole, if it is there.
             let name = file.name.as_str();
             match unlinkat(&at, name, AtFlags::empty()) {
@@ -138,14 +216,15 @@ impl Received {
                 Err(error) => return Err(Refusal::new(unwritable(&error.into()), name)),
             }
         }
-        Ok(Taking {
+        let taking = Taking {
             at,
             from: Some(half.join(FILES)),
             files,
             there,
             place,
             hold,
-        })
+        };
+        Ok((taking, parts))
     }
 
     /// Whether the disk has room for as many bytes now, and keeps these free besides.
@@ -296,12 +375,12 @@ impl Drop for Hold {
 /// The files of one message on their way in. What was put stays when this is dropped, for the next time.
 pub struct Taking {
     /// The folder that they are put into.
-    at: File,
+    pub(crate) at: File,
     /// Its path. None when all of it is in its place already.
-    from: Option<PathBuf>,
-    files: Vec<Found>,
+    pub(crate) from: Option<PathBuf>,
+    pub(crate) files: Vec<Found>,
     /// For each file whether it is there and whole.
-    there: Vec<bool>,
+    pub(crate) there: Vec<bool>,
     place: PathBuf,
     hold: Hold,
 }
@@ -507,19 +586,7 @@ fn looked_at(place: &Path, files: &[Found]) -> Option<Vec<bool>> {
 /// Writes a file that is not there yet, and takes it away again if it is not the one.
 fn write(at: &File, file: &Found, from: impl Read) -> Result<(), Fault> {
     let failed = |error: Errno| unwritable(&error.into());
-    let name = file.name.as_str();
-    let mut folder = at.try_clone().map_err(|error| unwritable(&error))?;
-    let (folders, last) = name.rsplit_once('/').unwrap_or(("", name));
-    for (part, _) in parts(folders) {
-        match mkdirat(&folder, part, Mode::RWXU) {
-            Ok(()) | Err(Errno::EXIST) => {}
-            Err(error) => return Err(failed(error)),
-        }
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        folder = openat(&folder, part, flags, Mode::empty())
-            .map_err(failed)?
-            .into();
-    }
+    let (folder, last) = made_for(at, file).map_err(failed)?;
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
     let new = openat(&folder, last, flags, Mode::from_raw_mode(0o600));
     let new = new.map_err(|error| match error {
@@ -532,9 +599,28 @@ fn write(at: &File, file: &Found, from: impl Read) -> Result<(), Fault> {
     })
 }
 
+/// Makes the folders of a file, and gives the last one with the name of the file in it.
+pub(crate) fn made_for<'a>(at: &File, file: &'a Found) -> Result<(File, &'a str), Errno> {
+    let name = file.name.as_str();
+    let open = |folder: &File, part| {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        openat(folder, part, flags, Mode::empty()).map(File::from)
+    };
+    let mut folder = open(at, ".")?;
+    let (folders, last) = name.rsplit_once('/').unwrap_or(("", name));
+    for (part, _) in parts(folders) {
+        match mkdirat(&folder, part, Mode::RWXU) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(error) => return Err(error),
+        }
+        folder = open(&folder, part)?;
+    }
+    Ok((folder, last))
+}
+
 fn copy(mut from: impl Read, mut to: File, file: &Found) -> Result<(), Fault> {
     let mut hasher = blake3::Hasher::new();
-    let mut piece = vec![0; PIECE];
+    let mut piece = vec![0; READ];
     loop {
         let read = match from.read(&mut piece) {
             Ok(0) => break,
@@ -603,7 +689,7 @@ fn unwritten(error: &io::Error) -> Refusal {
     unwritable(error).into()
 }
 
-fn unwritable(error: &io::Error) -> Fault {
+pub(crate) fn unwritable(error: &io::Error) -> Fault {
     match error.kind() {
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Fault::NoRoom,
         kind => Fault::Unwritable(kind),

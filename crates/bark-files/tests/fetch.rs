@@ -1,0 +1,562 @@
+//! Files that arrive in pieces from another machine.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::os::unix::fs::{FileExt as _, PermissionsExt as _, symlink};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bark_files::{
+    Fault, Fetch, Folder, Found, Given, Limits, Next, PIECE, Received, Refusal, Rules, Run, Whole,
+};
+use bark_proto::{MachineKey, MessageId, SigningKey};
+use tempfile::TempDir;
+
+const KIB: u64 = 1024;
+const MIB: u64 = 1024 * KIB;
+
+/// Bytes that are not the same in any two places, nor in two files.
+fn content(name: &str, bytes: u64) -> Vec<u8> {
+    let mut content = vec![0; usize::try_from(bytes).unwrap()];
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(name.as_bytes());
+    hasher.finalize_xof().fill(&mut content);
+    content
+}
+
+struct Both {
+    _temporary: TempDir,
+    session: PathBuf,
+    root: PathBuf,
+    halves: PathBuf,
+    received: Received,
+    id: MessageId,
+    offer: Vec<Found>,
+}
+
+/// One machine with these files, and one that has nothing yet. The offer is in the order of the names.
+fn both(files: &[(&str, u64)]) -> Both {
+    let temporary = tempfile::tempdir().unwrap();
+    let data = temporary.path().canonicalize().unwrap();
+    let (session, root, halves) = (data.join("session"), data.join("files"), data.join("half"));
+    fs::create_dir(&session).unwrap();
+    for (name, bytes) in files {
+        let path = session.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content(name, *bytes)).unwrap();
+    }
+    let folder = Folder::open(&session, Rules::default()).unwrap();
+    Both {
+        offer: folder.list(&["."]).unwrap().files,
+        received: Received::open(&root, &halves).unwrap(),
+        _temporary: temporary,
+        session,
+        root,
+        halves,
+        id: MessageId::random(),
+    }
+}
+
+impl Both {
+    fn given(&self) -> Given {
+        let folder = Folder::open(&self.session, Rules::default()).unwrap();
+        Given::new(folder, self.offer.clone())
+    }
+
+    fn fetch(&self) -> Fetch {
+        self.try_fetch(0).unwrap()
+    }
+
+    fn try_fetch(&self, leave_free: u64) -> Result<Fetch, Refusal> {
+        let limits = Limits::default();
+        let offer = self.offer.clone();
+        self.received
+            .fetch(&from(), &self.id, offer, &limits, leave_free, until())
+    }
+
+    fn half(&self) -> PathBuf {
+        let machine = self.halves.join(from().to_string());
+        machine.join(self.id.to_string())
+    }
+
+    fn arrived(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        tree(&self.root.join(self.id.to_string()))
+    }
+}
+
+fn from() -> MachineKey {
+    SigningKey::from_bytes(&[1; 32]).machine_key()
+}
+
+fn until() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(2_000_000_000)
+}
+
+/// Each file below a folder.
+fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut open = vec![root.to_owned()];
+    while let Some(folder) = open.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => open.push(path),
+                false => {
+                    let name = path.strip_prefix(root).unwrap().to_owned();
+                    files.insert(name, fs::read(path).unwrap());
+                }
+            }
+        }
+    }
+    files
+}
+
+fn run(file: u32, first: u32, pieces: u32) -> Next {
+    Next::Ask(Run {
+        file,
+        first,
+        pieces,
+    })
+}
+
+/// Asks for all that is missing, one question at a time, and stops after `most` pieces. Which ones came.
+fn take(fetch: &mut Fetch, given: &mut Given, most: usize) -> Vec<(u32, u32)> {
+    let mut came = Vec::new();
+    loop {
+        let run = match fetch.next() {
+            Next::Ask(run) => run,
+            Next::Done => return came,
+            Next::Wait => panic!("nothing is on its way"),
+        };
+        for number in run.first..run.first + run.pieces {
+            if came.len() == most {
+                return came;
+            }
+            let piece = given.piece(run.file, number).unwrap();
+            assert_eq!(fetch.length(run.file, number), Some(piece.len()));
+            fetch.put(run.file, number, &piece).unwrap();
+            came.push((run.file, number));
+        }
+    }
+}
+
+fn all(fetch: &mut Fetch, given: &mut Given) -> Vec<(u32, u32)> {
+    take(fetch, given, usize::MAX)
+}
+
+fn finish(fetch: Fetch) -> Result<PathBuf, Refusal> {
+    fetch.whole().and_then(Whole::place)
+}
+
+#[track_caller]
+fn refused<T>(result: Result<T, Refusal>, fault: Fault) {
+    assert_eq!(result.err().map(|it| it.fault()), Some(fault));
+}
+
+#[test]
+fn files_of_each_size_arrive() {
+    let both = both(&[
+        ("a", 0),
+        ("b/c", 1),
+        ("b/d/e", 16 * KIB),
+        ("f", 16 * KIB + 1),
+        ("g", MIB),
+        ("h", MIB + 1),
+        ("i", 3 * MIB + 500),
+        ("j", 4 * MIB),
+    ]);
+    let mut fetch = both.fetch();
+    let came = all(&mut fetch, &mut both.given());
+    assert_eq!(came.len(), 1 + 1 + 1 + 1 + 2 + 4 + 4);
+    assert!(!both.root.join(both.id.to_string()).exists());
+    assert_eq!(finish(fetch).unwrap(), both.root.join(both.id.to_string()));
+    assert_eq!(both.arrived(), tree(&both.session));
+    both.received.settled(&from(), &both.id).unwrap();
+    assert!(!both.half().exists(), "nor the hashes");
+}
+
+#[test]
+fn only_empty_files_need_no_piece() {
+    let both = both(&[("a", 0), ("b/c", 0)]);
+    let mut fetch = both.fetch();
+    assert_eq!(fetch.next(), Next::Done);
+    finish(fetch).unwrap();
+    assert_eq!(both.arrived(), tree(&both.session));
+}
+
+/// Several questions may be on their way, but the size of a file is shown by its last piece only.
+#[test]
+fn the_last_piece_of_a_file_comes_before_the_others() {
+    let both = both(&[("a", 4 * MIB), ("b", 10), ("c", MIB + 1)]);
+    let (mut fetch, mut given) = (both.fetch(), both.given());
+    let mut put = |fetch: &mut Fetch, file, number| {
+        let piece = given.piece(file, number).unwrap();
+        fetch.put(file, number, &piece).unwrap();
+    };
+    assert_eq!(fetch.next(), run(0, 3, 1));
+    assert_eq!(fetch.next(), run(1, 0, 1));
+    assert_eq!(fetch.next(), run(2, 1, 1));
+    assert_eq!(fetch.next(), Next::Wait);
+    put(&mut fetch, 0, 3);
+    assert_eq!(fetch.next(), run(0, 0, 3));
+    assert_eq!(fetch.next(), Next::Wait);
+    put(&mut fetch, 1, 0);
+    assert_eq!(fetch.next(), Next::Wait);
+    put(&mut fetch, 2, 1);
+    assert_eq!(fetch.next(), run(2, 0, 1));
+    for number in 0..3 {
+        put(&mut fetch, 0, number);
+        assert_eq!(fetch.next(), Next::Wait);
+    }
+    put(&mut fetch, 2, 0);
+    assert_eq!(fetch.next(), Next::Done);
+    finish(fetch).unwrap();
+}
+
+#[test]
+fn it_goes_on_after_a_stop_at_any_piece() {
+    let files = [("a", 3 * MIB + 5), ("b/c", 2 * MIB), ("d", 7)];
+    for stop in 0..=7 {
+        let both = both(&files);
+        let mut given = both.given();
+        let mut before = take(&mut both.fetch(), &mut given, stop);
+        let mut fetch = both.fetch();
+        let after = all(&mut fetch, &mut given);
+        before.extend(after);
+        before.sort_unstable();
+        let each = [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (1, 1), (2, 0)];
+        assert_eq!(before, each, "each piece once, stopped after {stop}");
+        finish(fetch).unwrap();
+        assert_eq!(both.arrived(), tree(&both.session));
+    }
+}
+
+#[test]
+fn what_was_not_put_is_asked_for_again_after_a_stop() {
+    let both = both(&[("a", 4 * MIB)]);
+    let mut given = both.given();
+    let mut fetch = both.fetch();
+    fetch.put(0, 3, &given.piece(0, 3).unwrap()).unwrap();
+    fetch.put(0, 1, &given.piece(0, 1).unwrap()).unwrap();
+    drop(fetch);
+    let mut fetch = both.fetch();
+    assert_eq!(fetch.next(), run(0, 0, 1));
+    assert_eq!(fetch.next(), run(0, 2, 1));
+    assert_eq!(fetch.next(), Next::Wait);
+}
+
+fn write(path: &Path, at: u64) {
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.write_all_at(b"else", at).unwrap();
+}
+
+#[test]
+fn a_half_file_that_was_changed_is_mended() {
+    type Change = fn(&Path);
+    type Again = &'static [(u32, u32)];
+    const WHOLE: Again = &[(0, 0), (0, 1), (0, 2), (0, 3)];
+    let changes: [(&str, Change, Again); 7] = [
+        ("nothing", |_| (), &[]),
+        (
+            "a piece",
+            |half| write(&half.join("files/a"), MIB + 70),
+            &[(0, 1)],
+        ),
+        (
+            "longer",
+            |half| write(&half.join("files/a"), 4 * MIB + 70),
+            &[],
+        ),
+        (
+            "shorter",
+            |half| {
+                let file = fs::OpenOptions::new()
+                    .write(true)
+                    .open(half.join("files/a"));
+                file.unwrap().set_len(2 * MIB + 9).unwrap();
+            },
+            &[(0, 2), (0, 3)],
+        ),
+        (
+            "no file",
+            |half| fs::remove_file(half.join("files/a")).unwrap(),
+            WHOLE,
+        ),
+        (
+            "no hashes",
+            |half| fs::remove_dir_all(half.join("hashes")).unwrap(),
+            WHOLE,
+        ),
+        (
+            "the first hash",
+            |half| write(&half.join("hashes/0"), 0),
+            WHOLE,
+        ),
+    ];
+    for (what, change, again) in changes {
+        // The second file keeps the message from being whole.
+        let both = both(&[("a", 4 * MIB), ("b", 1)]);
+        let mut given = both.given();
+        let mut fetch = both.fetch();
+        for number in 0..4 {
+            fetch
+                .put(0, number, &given.piece(0, number).unwrap())
+                .unwrap();
+        }
+        drop(fetch);
+        // The hashes are only looked at when the file is not whole.
+        if what.contains("hash") {
+            write(&both.half().join("files/a"), 4 * MIB);
+        }
+        change(&both.half());
+        let mut fetch = both.fetch();
+        let mut came = all(&mut fetch, &mut given);
+        came.sort_unstable();
+        came.retain(|(file, _)| *file == 0);
+        assert_eq!(came, again, "{what}");
+        finish(fetch).unwrap();
+        assert_eq!(both.arrived(), tree(&both.session), "{what}");
+    }
+}
+
+#[test]
+fn a_piece_that_does_not_fit_comes_once_more() {
+    let both = both(&[("a", 3 * MIB), ("b", 3 * MIB)]);
+    let mut given = both.given();
+    let right = given.piece(0, 2).unwrap();
+    let mut other_byte = right.clone();
+    *other_byte.last_mut().unwrap() ^= 1;
+    let mut longer = right.clone();
+    longer.push(0);
+    let wrong = [
+        ("of another file", given.piece(1, 2).unwrap()),
+        ("another one of the file", given.piece(0, 1).unwrap()),
+        ("another byte", other_byte),
+        ("shorter", right[..right.len() - 1].to_vec()),
+        ("longer", longer),
+        ("nothing", Vec::new()),
+    ];
+    for (what, wrong) in wrong {
+        let mut fetch = both.fetch();
+        assert_eq!(fetch.next(), run(0, 2, 1), "{what}");
+        fetch.put(0, 2, &wrong).unwrap();
+        assert_eq!(fetch.next(), run(0, 2, 1), "{what}");
+        refused(fetch.put(0, 2, &wrong), Fault::Different);
+        // Whatever fitted of it is on the disk, but it is not taken for the piece.
+        drop(fetch);
+        fs::remove_dir_all(both.half()).unwrap();
+    }
+    let mut fetch = both.fetch();
+    fetch.put(0, 2, &given.piece(0, 1).unwrap()).unwrap();
+    fetch.put(1, 2, &right).unwrap();
+    all(&mut fetch, &mut given);
+    finish(fetch).unwrap();
+    assert_eq!(both.arrived(), tree(&both.session));
+}
+
+/// One in each of two places is as bad as two in one.
+#[test]
+fn the_second_piece_of_a_file_that_does_not_fit_is_the_end() {
+    let both = both(&[("a", 3 * MIB)]);
+    let (mut fetch, mut given) = (both.fetch(), both.given());
+    fetch.put(0, 2, &given.piece(0, 2).unwrap()).unwrap();
+    fetch.put(0, 0, b"").unwrap();
+    let refusal = fetch.put(0, 1, b"").unwrap_err();
+    assert_eq!(
+        (refusal.fault(), refusal.at()),
+        (Fault::Different, Some("a"))
+    );
+    drop(fetch);
+    assert_eq!(both.fetch().next(), run(0, 0, 2), "what fitted stays");
+}
+
+#[test]
+fn a_size_that_is_a_lie_shows_with_the_first_piece() {
+    for lie in [MIB, 2 * MIB + 9, 2 * MIB + 11, 3 * MIB, 5 * MIB] {
+        let mut both = both(&[("a", 2 * MIB + 10)]);
+        let mut given = both.given();
+        both.offer[0].bytes = lie;
+        let mut fetch = both.fetch();
+        let Next::Ask(Run { first, .. }) = fetch.next() else {
+            panic!("it asks");
+        };
+        assert_eq!(first, u32::try_from(lie.div_ceil(PIECE)).unwrap() - 1);
+        // The nearest that whoever lies has: the real last piece, filled up or cut.
+        let mut piece = given.piece(0, 2).unwrap();
+        piece.resize(fetch.length(0, first).unwrap(), 0);
+        fetch.put(0, first, &piece).unwrap();
+        refused(fetch.put(0, first, &piece), Fault::Different);
+    }
+}
+
+#[test]
+fn an_empty_file_with_another_hash_is_refused_before_anything_is_made() {
+    let mut both = both(&[("a", 10), ("b", 0)]);
+    both.offer[1].hash = both.offer[0].hash;
+    let refusal = both.try_fetch(0).err().unwrap();
+    assert_eq!(
+        (refusal.fault(), refusal.at()),
+        (Fault::Different, Some("b"))
+    );
+    assert!(!both.half().exists());
+}
+
+#[test]
+fn a_file_with_more_pieces_than_can_be_counted_is_refused() {
+    let mut both = both(&[("a", 10)]);
+    both.offer[0].bytes = u64::from(u32::MAX) * PIECE + 1;
+    let limits = Limits {
+        bytes: u64::MAX,
+        ..Limits::default()
+    };
+    let offer = both.offer.clone();
+    let taking = both
+        .received
+        .fetch(&from(), &both.id, offer, &limits, 0, until());
+    let most = u64::from(u32::MAX) * PIECE;
+    refused(taking, Fault::TooLarge { most });
+    assert!(!both.half().exists());
+}
+
+/// Such a fault is over soon, and then what was fetched has to be there.
+#[test]
+fn a_half_file_that_cannot_be_opened_now_stays() {
+    let both = both(&[("a", 3 * MIB)]);
+    let mut given = both.given();
+    let mut fetch = both.fetch();
+    take(&mut fetch, &mut given, 1);
+    let may = |name, mode| {
+        let path = both.half().join(name);
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let piece = given.piece(0, 0).unwrap();
+    let denied = io::ErrorKind::PermissionDenied;
+    for name in ["files/a", "hashes/0"] {
+        may(name, 0o400);
+        refused(fetch.put(0, 0, &piece), Fault::Unwritable(denied));
+        may(name, 0o600);
+    }
+    drop(fetch);
+    for name in ["files/a", "hashes/0"] {
+        may(name, 0o400);
+        refused(both.try_fetch(0), Fault::Unwritable(denied));
+        may(name, 0o600);
+    }
+    assert_eq!(both.fetch().next(), run(0, 0, 2), "the last one is there");
+}
+
+#[test]
+fn what_nobody_offered_is_not_taken() {
+    let both = both(&[("a", MIB + 1), ("b", 0)]);
+    let (mut fetch, mut given) = (both.fetch(), both.given());
+    let piece = given.piece(0, 0).unwrap();
+    for (file, number) in [(0, 2), (0, u32::MAX), (1, 0), (2, 0), (u32::MAX, 0)] {
+        assert_eq!(fetch.length(file, number), None);
+        refused(fetch.put(file, number, &piece), Fault::Missing);
+    }
+    fetch.put(0, 0, &piece).unwrap();
+    refused(fetch.put(0, 0, &piece), Fault::Taken);
+    assert_eq!(all(&mut fetch, &mut given), [(0, 1)]);
+    refused(fetch.put(0, 0, &piece), Fault::Taken);
+}
+
+#[test]
+fn it_is_not_whole_before_the_last_piece() {
+    let both = both(&[("a", 2 * MIB)]);
+    let mut fetch = both.fetch();
+    take(&mut fetch, &mut both.given(), 1);
+    refused(finish(fetch), Fault::Missing);
+    assert!(both.received.arrived().unwrap().is_empty());
+}
+
+#[test]
+fn without_room_the_half_files_stay() {
+    let both = both(&[("a", 3 * MIB)]);
+    let mut given = both.given();
+    take(&mut both.fetch(), &mut given, 2);
+    refused(both.try_fetch(u64::MAX), Fault::NoRoom);
+    let mut fetch = both.fetch();
+    assert_eq!(all(&mut fetch, &mut given), [(0, 1)]);
+    drop(fetch);
+    // All of it is there, so it needs none.
+    assert_eq!(both.try_fetch(u64::MAX).unwrap().next(), Next::Done);
+}
+
+/// The other machine is not to blame for that, so it does not count as a piece that does not fit.
+#[test]
+fn a_piece_that_cannot_be_written_is_asked_for_again() {
+    let both = both(&[("a", 2 * MIB)]);
+    let mut given = both.given();
+    let mut fetch = both.fetch();
+    let may = |mode| {
+        let files = both.half().join("files");
+        fs::set_permissions(files, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let piece = given.piece(0, 1).unwrap();
+    assert_eq!(fetch.next(), run(0, 1, 1));
+    may(0o500);
+    for _ in 0..2 {
+        let fault = Fault::Unwritable(io::ErrorKind::PermissionDenied);
+        refused(fetch.put(0, 1, &piece), fault);
+        assert_eq!(fetch.next(), run(0, 1, 1));
+    }
+    may(0o700);
+    fetch.put(0, 1, b"").unwrap();
+    all(&mut fetch, &mut given);
+    finish(fetch).unwrap();
+}
+
+#[test]
+fn what_is_in_its_place_is_not_fetched_again() {
+    let both = both(&[("a", 2 * MIB), ("b", 0)]);
+    let mut given = both.given();
+    let mut fetch = both.fetch();
+    all(&mut fetch, &mut given);
+    finish(fetch).unwrap();
+    let mut fetch = both.fetch();
+    assert_eq!(fetch.next(), Next::Done);
+    refused(fetch.put(0, 0, &given.piece(0, 0).unwrap()), Fault::Taken);
+    finish(fetch).unwrap();
+    // Nor when the message could not be kept.
+    both.received.back(&from(), &both.id).unwrap();
+    assert_eq!(both.fetch().next(), Next::Done);
+}
+
+/// A half file is written to once more after a stop. It may have become another name of something else.
+#[test]
+fn nothing_else_is_written_to() {
+    type Link = fn(&Path, &Path) -> io::Result<()>;
+    let links: [Link; 2] = [
+        |from, to| symlink(from, to),
+        |from, to| fs::hard_link(from, to),
+    ];
+    for link in links {
+        for name in ["files/a", "hashes/0"] {
+            let both = both(&[("a", 3 * MIB), ("b", MIB)]);
+            let mut given = both.given();
+            take(&mut both.fetch(), &mut given, 2);
+            let other = both.session.join("../other");
+            fs::rename(both.half().join(name), &other).unwrap();
+            link(&other, &both.half().join(name)).unwrap();
+            let before = fs::read(&other).unwrap();
+            let mut fetch = both.fetch();
+            all(&mut fetch, &mut given);
+            finish(fetch).unwrap();
+            assert_eq!(both.arrived(), tree(&both.session));
+            assert!(fs::read(&other).unwrap() == before, "{name} is as it was");
+        }
+    }
+}
+
+#[test]
+fn it_can_go_on_in_another_thread() {
+    let both = both(&[("a", 2 * MIB)]);
+    let (mut fetch, mut given) = (both.fetch(), both.given());
+    let beside = std::thread::spawn(move || {
+        all(&mut fetch, &mut given);
+        fetch
+    });
+    finish(beside.join().unwrap()).unwrap();
+    assert_eq!(both.arrived(), tree(&both.session));
+}
