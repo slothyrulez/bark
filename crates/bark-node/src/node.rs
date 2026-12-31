@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 use bark_link::{Code, JoinError, Joined, LinkError};
 use bark_proto::{
     Broadcast, ContentType, DEPTH_MAX, Draft, FRAME_MAX, Frame, MachineKey, MachineName, Message,
-    MessageId, Presence, Refusal, SESSIONS_MAX, SessionAddress, SessionName, SigningKey, Text,
-    Verified,
+    MessageId, Page, Presence, Refusal, SESSIONS_MAX, SessionAddress, SessionName, SigningKey,
+    Text, Verified,
 };
 use bark_store::{
     Anew, Break, Checked, Comer, Held, Here, Kept, Load, Notices, Paired, Pairing, PairingNews,
@@ -210,6 +210,9 @@ struct Session {
     /// When its hook has mentioned last what was listed before, in each conversation. One that is not in here has to hear of
     /// that at its next prompt.
     reminded: HashMap<Option<String>, Instant>,
+    /// Which messages its server has got in full, by their positions, for each conversation. Another conversation has none of
+    /// their texts.
+    given: HashMap<Option<String>, HashSet<i64>>,
 }
 
 impl Session {
@@ -1158,10 +1161,64 @@ impl Node {
         Ok(is_of_nobody_known && self.store.are_side_by_side(from, to).await?)
     }
 
+    /// With what the user calls the machines in it.
+    async fn listed(
+        &self,
+        own: MachineKey,
+        page: Page,
+        notices: Notices,
+        pairings: Vec<PairingNews>,
+    ) -> Result<Reply, StoreError> {
+        // Also who wrote what they pass on.
+        let from = page.messages.iter().flat_map(|it| it.message.chain());
+        let named: Vec<_> = from
+            .map(|it| it.from_machine)
+            .chain(notices.notices.iter().map(|it| it.to_machine))
+            .collect();
+        let paired = match named.iter().any(|machine| *machine != own) {
+            true => self.store.machines().await?,
+            false => Vec::new(),
+        };
+        let paired = paired
+            .into_iter()
+            .filter(|it| named.contains(&it.partner.machine));
+        let labels = paired.map(|it| (it.partner.machine, it.label)).collect();
+        Ok(Reply::Inbox {
+            machine: own,
+            page,
+            notices,
+            pairings,
+            labels,
+            newer: Vec::new(),
+        })
+    }
+
     fn has_to_be_reminded(&mut self, mailbox: &SessionName) {
         let sessions = self.sessions.values_mut();
         for session in sessions.filter(|session| session.mailbox == *mailbox) {
             session.reminded.clear();
+        }
+    }
+
+    /// Notes that this session gets this page in full, and marks what its conversation has had before.
+    fn gives(&mut self, session: u64, after: i64, page: &mut Page) {
+        let Some(session) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        let here: HashSet<_> = page.messages.iter().map(|it| it.position).collect();
+        let last = match page.more {
+            0 => i64::MAX,
+            _ => here.iter().copied().max().unwrap_or(after),
+        };
+        // What is not on the page although its place is has ended.
+        let waits = |at: &i64| *at <= after || *at > last || here.contains(at);
+        for given in session.given.values_mut() {
+            given.retain(waits);
+        }
+        let given = session.given.entry(session.conversation.clone());
+        let given = given.or_default();
+        for it in &mut page.messages {
+            it.given = !given.insert(it.position);
         }
     }
 
@@ -1722,6 +1779,7 @@ impl Node {
                 says_itself,
                 stands_for,
                 reminded: HashMap::new(),
+                given: HashMap::new(),
             };
             self.sessions.insert(number, session);
             // Who is back takes the name that it gets now for its own, and would not tell the agent.
@@ -1781,7 +1839,8 @@ impl Node {
                     at_most: LISTED,
                     bytes: LISTED_BYTES,
                 };
-                let page = self.store.mailbox(&name, part).await?;
+                let mut page = self.store.mailbox(&name, part).await?;
+                self.gives(number, after, &mut page);
                 let (notices, pairings) = match after {
                     0 => (
                         self.store.notices(&name, LISTED).await?,
@@ -1793,28 +1852,28 @@ impl Node {
                 if !(page.messages.is_empty() && notices.notices.is_empty()) {
                     self.has_to_be_reminded(&name);
                 }
-                // Also who wrote what they pass on.
-                let from = page.messages.iter().flat_map(|it| it.message.chain());
-                let named: Vec<_> = from
-                    .map(|it| it.from_machine)
-                    .chain(notices.notices.iter().map(|it| it.to_machine))
-                    .collect();
-                let paired = match named.iter().any(|machine| *machine != own) {
-                    true => self.store.machines().await?,
-                    false => Vec::new(),
+                Ok(self.listed(own, page, notices, pairings).await?)
+            }
+            Request::InFull(id) => {
+                let Some(messages) = self.store.with_id(&name, id).await? else {
+                    let why = format!("no message {id} is in your mailbox");
+                    return Ok(Reply::Rejected(why));
                 };
-                let paired = paired
-                    .into_iter()
-                    .filter(|it| named.contains(&it.partner.machine));
-                let labels = paired.map(|it| (it.partner.machine, it.label)).collect();
-                Ok(Reply::Inbox {
-                    machine: own,
-                    page,
-                    notices,
-                    pairings,
-                    labels,
-                    newer: Vec::new(),
-                })
+                if messages.is_empty() {
+                    let why = format!("the message {id} has ended, and its text is deleted then");
+                    return Ok(Reply::Rejected(why));
+                }
+                if messages.iter().any(|it| !it.seen) {
+                    self.has_to_be_reminded(&name);
+                }
+                if let Some(session) = self.sessions.get_mut(&number) {
+                    let given = session.given.entry(session.conversation.clone());
+                    let positions = messages.iter().map(|it| it.position);
+                    given.or_default().extend(positions);
+                }
+                let page = Page { messages, more: 0 };
+                let (notices, pairings) = (Notices::default(), Vec::new());
+                Ok(self.listed(own, page, notices, pairings).await?)
             }
             Request::Ack(ids) if ids.len() > ACKED_MAX => {
                 let why = format!("an acknowledgement names at most {ACKED_MAX} messages at once");

@@ -252,6 +252,120 @@ fn two_sessions_hold_a_conversation() {
     assert_eq!(api.works("inbox", json!({})), "Nothing waits for you.");
 }
 
+/// Each list would fill the context of the agent with all that it still works on.
+#[test]
+fn a_long_message_comes_in_full_once_and_again_by_its_id() {
+    let place = Place::new();
+    let (mut api, mut web) = two(&place);
+    let begin = "Does the \u{200b}branch build? ".repeat(3);
+    let long = begin.clone() + &"x".repeat(4000);
+    let seen = long.replace('\u{200b}', "");
+    for text in [&*long, "a short one"] {
+        api.works("send", json!({"to": "web", "text": text}));
+    }
+    let first = web.inbox();
+    let [long, short] = [0, 1].map(|at| first["messages"][at].clone());
+    assert_eq!(long["text"], *seen);
+    assert_eq!(first["note"], NOTE);
+
+    let again = web.inbox();
+    let mut line = again["messages"][0].clone();
+    just_now(&mut line);
+    let begins: String = seen.chars().take(80).chain(['…']).collect();
+    let id = long["id"].as_str().unwrap();
+    assert_eq!(
+        line,
+        json!({"id": id, "from": "api", "sent": "just now", "listed_before": true, "begins": begins})
+    );
+    assert_eq!(
+        again["messages"][1]["text"], short["text"],
+        "a line would save nothing"
+    );
+    let note = again["note"].as_str().unwrap();
+    assert!(
+        note.starts_with(NOTE) && note.contains("`begins`") && note.contains("`id`"),
+        "{note}"
+    );
+
+    let whole = web.works("inbox", json!({"id": id}));
+    let whole: Value = serde_json::from_str(&whole).unwrap();
+    assert_eq!(whole["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(whole["messages"][0]["text"], *seen);
+    assert_eq!(whole["messages"][0]["verified"], long["verified"]);
+    assert_eq!(whole["note"], NOTE);
+    assert_eq!(web.inbox()["messages"][0]["begins"], begins);
+}
+
+#[test]
+fn what_is_wrong_with_an_id_for_the_inbox_is_said() {
+    let place = Place::new();
+    let (mut api, mut web) = two(&place);
+    let said = api.works("send", json!({"to": "web", "text": "1"}));
+    let id = said.rsplit(' ').next().unwrap().to_owned();
+    for with in [json!({"id": id, "after": 1}), json!({"id": id, "sent": id})] {
+        let said = web.fails("inbox", with);
+        assert!(
+            said.contains("`id`") && said.contains("Nothing was done"),
+            "{said}"
+        );
+    }
+    assert!(web.fails("inbox", json!({"id": "7"})).contains('7'));
+    let said = api.fails("inbox", json!({"id": id}));
+    assert!(
+        said.contains(&format!("no message {id} is in your mailbox")),
+        "{said}"
+    );
+    let said = web.fails("ack", json!({"ids": [id]}));
+    assert!(said.contains("has not listed it"), "{said}");
+    let first = web.inbox();
+    assert!(
+        first["messages"][0].get("listed_before").is_none(),
+        "nothing was listed: {first}"
+    );
+    web.works("ack", json!({"ids": [id]}));
+    let said = web.fails("inbox", json!({"id": id}));
+    assert!(said.contains("has ended"), "{said}");
+}
+
+/// What a message passes on belongs to its text, and counts when a line is weighed against it.
+#[test]
+fn a_line_has_nothing_of_what_the_message_passed_on() {
+    let place = Place::new();
+    let machine = SigningKey::from_bytes(&[1; 32]);
+    let passed = Draft {
+        id: MessageId::random(),
+        from: "api".parse().unwrap(),
+        to: "web".parse().unwrap(),
+        to_machine: machine.machine_key(),
+        in_reply_to: None,
+        depth: 0,
+        broadcast: None,
+        no_hurry: false,
+        sent_at_ms: 0,
+        content_type: None,
+        text: Text::from("\u{200b}"),
+    };
+    let long = signed(1, &"y".repeat(1000));
+    let forward = machine.forward(passed, long).into_message();
+    let changed = Message {
+        text: Text::from("CHANGED".repeat(200)),
+        ..signed(1, "1")
+    };
+    let all = [forward, signed(1, "short"), changed].map(|it| (it, true));
+    let shown = inbox_given(&place, all.into(), vec![]);
+    let keys = |at: usize| -> Vec<_> {
+        let one = shown["messages"][at].as_object().unwrap();
+        one.keys().map(String::as_str).collect()
+    };
+    assert_eq!(keys(0), ["id", "from", "sent", "sent_at", "begins"]);
+    assert_eq!(
+        shown["messages"][0]["begins"], "…",
+        "nothing of the text can be seen"
+    );
+    assert_eq!(shown["messages"][1]["text"], "short");
+    assert_eq!(keys(2), ["id", "verified"]);
+}
+
 #[test]
 fn what_is_wrong_with_a_message_is_said_and_nothing_is_sent() {
     let place = Place::new();
@@ -918,6 +1032,7 @@ fn a_call_that_an_older_node_does_not_know_says_so_and_what_helps() {
             json!({"to": "api", "text": "hello", "files": ["a"]}),
         ),
         ("inbox", json!({})),
+        ("inbox", json!({"id": MessageId::random()})),
         ("rename", json!({"name": "shop"})),
     ] {
         let place = Place::new();
@@ -1140,6 +1255,7 @@ fn a_message_from_a_newer_bark_hides_no_other() {
             position,
             message,
             seen: false,
+            given: false,
         };
         let mut reply = serde_json::to_value(Reply::Inbox {
             machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
@@ -1247,6 +1363,7 @@ fn the_inbox_says_that_a_message_is_a_broadcast() {
         position,
         message,
         seen: false,
+        given: false,
     };
     line.say(&Reply::Inbox {
         machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
@@ -1376,6 +1493,7 @@ fn a_session_on_another_machine_is_shown_by_the_label_of_its_machine() {
         position,
         message,
         seen: false,
+        given: false,
     };
     let notice = Notice {
         id: MessageId::random(),
@@ -1932,6 +2050,7 @@ fn the_text_of_a_message_that_was_changed_is_not_shown() {
             position,
             message,
             seen: false,
+            given: false,
         };
         line.say(&Reply::Inbox {
             machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
@@ -1988,15 +2107,22 @@ fn a_session_cannot_pass_for_the_user() {
 }
 
 fn inbox_with(place: &Place, messages: Vec<Message>, pairings: Vec<PairingNews>) -> Value {
+    let messages = messages.into_iter().map(|it| (it, false)).collect();
+    inbox_given(place, messages, pairings)
+}
+
+/// Each with whether this conversation has had it in full before.
+fn inbox_given(place: &Place, messages: Vec<(Message, bool)>, pairings: Vec<PairingNews>) -> Value {
     let (_stub, mut web, mut line) = entered(place);
     let call =
         json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "inbox"}});
     web.write(&call.to_string());
     assert_eq!(line.hear(), Request::Inbox { after: 0 });
-    let waiting = |(position, message)| Waiting {
+    let waiting = |(position, (message, given))| Waiting {
         position,
         message,
         seen: false,
+        given,
     };
     line.say(&Reply::Inbox {
         machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
@@ -2433,6 +2559,7 @@ fn shown_with_answers(web: &mut Server, line: &mut Line, ids: &[MessageId]) -> V
         position,
         message,
         seen: false,
+        given: false,
     };
     line.say(&Reply::Inbox {
         machine: key.machine_key(),
@@ -2815,6 +2942,7 @@ fn read_with(message: Message, labels: &[(u8, &str)]) -> Value {
                 position: 1,
                 message,
                 seen: false,
+                given: false,
             }],
             more: 0,
         },

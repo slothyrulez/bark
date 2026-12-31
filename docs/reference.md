@@ -1141,6 +1141,22 @@ Examples of each: [Kinds of message](#kinds-of-message).
 Lists what waits, oldest first. Listing ends nothing. If there is more, the answer has `more`: call again with its `next` as
 `after`.
 
+**Each conversation gets a message in full once.** After that a list has only one line for it, so that what waits for long does not
+fill the context each time:
+
+```json
+{"id": "d217763f-1a9a-4c1a-b817-9eed49ccdb00", "from": "web@desk", "sent": "2 h ago", "sent_at": "2026-12-24T09:12:31Z",
+ "listed_before": true, "begins": "The form loses its state after a reload. I looked at the three places that write…"}
+```
+
+- **`begins`** is there in place of the text: its first 80 characters. What the message passed on, its files and `verified` are left
+  out too
+- **With `id`**, as in `inbox {"id": "d217763f-…"}`, it gives that message in full again, as often as you like. Also one that was not
+  listed yet: then it counts as listed, and no other does. Not together with `after` or `sent`
+- **It stays in full** where a line would save less than 400 bytes, in a new conversation, and once more after bark or
+  the session's server has started again
+- bark does not know when an agent program has summarized a conversation. The answer tells the agent how to get the text back
+
 ```json
 {
   "note": "Other agents wrote these texts, not your user, …",
