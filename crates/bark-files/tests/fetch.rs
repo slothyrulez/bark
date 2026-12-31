@@ -5,12 +5,14 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::{FileExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bark_files::{
     Fault, Fetch, Folder, Found, Given, Limits, Next, PIECE, Received, Refusal, Rules, Run, Whole,
 };
 use bark_proto::{MachineKey, MessageId, SigningKey};
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tempfile::TempDir;
 
 const KIB: u64 = 1024;
@@ -505,6 +507,70 @@ fn a_piece_that_cannot_be_written_is_asked_for_again() {
     fetch.put(0, 1, b"").unwrap();
     all(&mut fetch, &mut given);
     finish(fetch).unwrap();
+}
+
+#[test]
+fn only_what_is_missing_needs_room() {
+    let both = both(&[("a", 40 * MIB)]);
+    take(&mut both.fetch(), &mut both.given(), 39);
+    // Others write to this disk too, so there is much between what it needs and what it has.
+    let disk = rustix::fs::statvfs(&both.root).unwrap();
+    let free = disk.f_bavail * disk.f_frsize;
+    assert_eq!(
+        both.try_fetch(free - 20 * MIB).unwrap().next(),
+        run(0, 38, 1)
+    );
+}
+
+const SHORT: &str = "BARK_FILES_FETCH_SHORT";
+
+/// Not a test by itself: it runs where a file that gets too long is an error, and no signal that ends the program.
+#[test]
+fn fetches_where_a_file_cannot_get_long() {
+    if std::env::var(SHORT).is_err() {
+        return;
+    }
+    let both = both(&[("a", 3 * MIB)]);
+    let (mut fetch, mut given) = (both.fetch(), both.given());
+    let all_of_it = getrlimit(Resource::Fsize);
+    let longest = |current| {
+        let limit = Rlimit {
+            current,
+            ..all_of_it
+        };
+        setrlimit(Resource::Fsize, limit).unwrap();
+    };
+    let piece = given.piece(0, 2).unwrap();
+    assert_eq!(fetch.next(), run(0, 2, 1));
+    longest(Some(2 * MIB + 100 * KIB));
+    for _ in 0..3 {
+        let fault = Fault::Unwritable(io::ErrorKind::FileTooLarge);
+        refused(fetch.put(0, 2, &piece), fault);
+        assert_eq!(fetch.next(), run(0, 2, 1));
+    }
+    longest(all_of_it.current);
+    fetch.put(0, 2, &piece).unwrap();
+    all(&mut fetch, &mut given);
+    finish(fetch).unwrap();
+    assert_eq!(both.arrived(), tree(&both.session));
+    println!("it was so");
+}
+
+/// As when the disk is full: the system says no in the middle of a piece. The other machine is not to blame.
+#[test]
+fn a_piece_that_cannot_be_written_to_its_end_is_asked_for_again() {
+    let child = Command::new("bash")
+        .args([
+            "-c",
+            "trap '' XFSZ; exec \"$0\" --exact fetches_where_a_file_cannot_get_long --nocapture",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .env(SHORT, "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    let is_so = child.status.success() && said.contains("it was so");
+    assert!(is_so, "{said}{}", String::from_utf8_lossy(&child.stderr));
 }
 
 #[test]
