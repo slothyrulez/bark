@@ -87,7 +87,7 @@ only shows it from then on. If an agent uses bark from there again, it counts as
 |---|---|
 | `who` | sees its own name and the sessions it can reach |
 | `send` | writes to one session, to several or to all, answers, or passes a message on |
-| `inbox` | lists what waits for it, or says what became of a message that it sent |
+| `inbox` | lists what waits for it, each message in full once, or says what became of a message that it sent |
 | `ack` | says that it has dealt with a message |
 | `rename` | takes a better name than that of the folder, or than the one the session has in Claude Code |
 

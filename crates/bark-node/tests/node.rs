@@ -1218,6 +1218,50 @@ async fn each_conversation_is_given_a_message_in_full_once() {
     assert_eq!(given(&mut web).await, [false, false]);
 }
 
+/// After `/clear` the agent has none of what it listed before. Back in the first conversation it has.
+#[tokio::test]
+async fn a_new_conversation_of_the_same_session_is_given_all_in_full() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let mut web = node.client().await;
+    resume(&mut web, "/src/web", "1").await;
+    send(&mut api, "web", "1", None).await;
+    for (conversation, before) in [
+        ("1", false),
+        ("1", true),
+        ("2", false),
+        ("2", true),
+        ("1", true),
+    ] {
+        at_prompt_in(&node, conversation).await;
+        assert_eq!(given(&mut web).await, [before], "{conversation}");
+    }
+}
+
+/// What is on another page still waits, so it is not forgotten.
+#[tokio::test]
+async fn a_list_of_several_pages_is_given_in_full_once() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut web, _) = node.session("/src/web").await;
+    for number in 0..25 {
+        send(&mut api, "web", &number.to_string(), None).await;
+    }
+    for before in [false, true, true] {
+        let (first, _) = list(&mut web, 0).await;
+        assert_eq!((first.messages.len(), first.more), (20, 5));
+        let (second, _) = list(&mut web, first.messages[19].position).await;
+        assert_eq!((second.messages.len(), second.more), (5, 0));
+        let all = first.messages.iter().chain(&second.messages);
+        assert!(
+            all.map(|it| it.given).all(|given| given == before),
+            "{before}"
+        );
+    }
+}
+
 /// It is asked for because its text is not there any more, or because only this one is wanted.
 #[tokio::test]
 async fn one_message_comes_in_full_by_its_id_and_counts_as_given_then() {

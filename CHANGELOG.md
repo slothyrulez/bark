@@ -30,6 +30,9 @@ wait.
   have Hermes read its bark inbox before you run setup:** nobody sees any more what still waits in the shared mailbox
 - **bark wakes an idle session of Hermes** in `hermes chat --tui` and in an editor, when mail comes for it. Each time is a turn on your
   account. `bark-hermes setup --write --no-wake` turns that off, also before you add bark
+- **`inbox` gives a message in full once for each conversation.** While it waits, later lists have one line for it, with the first 80
+  characters. `inbox` with its `id` gives it in full again. Short messages stay as they were. A session that was open during the
+  update gets all in full, as before, until its tools are new
 - **In pi, the model reads what bark says about its tools**, as in Claude Code and Codex. pi shows it only the tools of a server. Run
   `bark setup pi --write` once more, and `/reload` in open windows
 - **In pi bark says before each prompt what waits,** as in Claude Code: what is unread, and what the agent has listed and not
