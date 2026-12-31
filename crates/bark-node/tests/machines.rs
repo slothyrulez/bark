@@ -991,6 +991,14 @@ async fn a_message_in_no_hurry_waits_on_the_other_machine_for_something_that_wak
     *no_hurry = true;
     state(&mut api, &calm).await;
     until_sent(&mut api, &calm, Sent::Delivered).await;
+    let id = MessageId::random();
+    let mut copy = send_to("web@laptop", id, "merged");
+    let Request::Send { quiet, .. } = &mut copy else {
+        unreachable!()
+    };
+    *quiet = vec![id];
+    state(&mut api, &copy).await;
+    until_sent(&mut api, &copy, Sent::Delivered).await;
     assert_eq!(unread(&other).await.len(), 1);
     assert!(!wakes.is_finished());
 
@@ -1000,10 +1008,10 @@ async fn a_message_in_no_hurry_waits_on_the_other_machine_for_something_that_wak
         panic!("no news")
     };
     assert_eq!(heard.from.len(), 1);
-    assert_eq!(heard.from[0].1, 2, "both, once it is awake");
+    assert_eq!(heard.from[0].1, 3, "all, once it is awake");
     let messages = arrived(&mut web).await;
     let kinds: Vec<_> = messages.iter().map(|it| it.no_hurry).collect();
-    assert_eq!(kinds, [true, false]);
+    assert_eq!(kinds, [true, true, false]);
 }
 
 #[tokio::test]

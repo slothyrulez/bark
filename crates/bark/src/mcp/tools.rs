@@ -643,9 +643,7 @@ impl Server {
                 // What wakes nobody has words of its own.
                 let wakes = !send.no_hurry && !too_deep;
                 let arrived_here = |((name, _), copy): (&(SessionAddress, _), &Outcome)| {
-                    name.machine.is_none()
-                        && copy.state == Sent::Delivered
-                        && !quiet.contains(&copy.id)
+                    name.machine.is_none() && copy.state == Sent::Delivered
                 };
                 let asks = wakes && to.iter().zip(&outcomes).any(arrived_here);
                 let unwoken = async {

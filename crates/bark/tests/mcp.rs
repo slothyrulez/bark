@@ -992,13 +992,14 @@ fn a_send_in_no_hurry_says_that_it_wakes_nobody() {
     }
 }
 
-/// Whoever is named in both has to act. A copy that was refused is not said to wake nobody.
+/// Whoever is named in both has to act. A copy that was refused is not said to wake nobody, nor is
+/// `front`, another name of `api`: that mailbox got the message that wakes.
 #[test]
 fn a_send_with_copies_says_whom_it_does_not_wake() {
     let place = Place::new();
-    let (_stub, mut web, mut line) = entered(&place);
+    let (stub, mut web, mut line) = entered(&place);
     let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "send",
-        "arguments": {"to": ["api", "db"], "copy": ["docs", "api", "ops", "no name", "lab"], "text": "merged"}}});
+        "arguments": {"to": ["api", "db"], "copy": ["docs", "api", "ops", "no name", "lab", "front"], "text": "merged"}}});
     web.write(&call.to_string());
     let Request::Send {
         to,
@@ -1010,21 +1011,18 @@ fn a_send_with_copies_says_whom_it_does_not_wake() {
         panic!("no send")
     };
     let names: Vec<_> = to.iter().map(|(name, _)| name.to_string()).collect();
-    assert_eq!(names, ["api", "db", "docs", "ops", "lab"]);
+    assert_eq!(names, ["api", "db", "docs", "ops", "lab", "front"]);
     assert!(!no_hurry);
-    assert_eq!(quiet, [to[2].1, to[3].1, to[4].1]);
-    let became = [
-        Sent::Delivered,
-        Sent::Delivered,
-        Sent::Delivered,
-        Sent::Refused,
-        Sent::Queued,
-    ];
-    let outcomes = to.iter().zip(became);
+    assert_eq!(quiet, [to[2].1, to[3].1, to[4].1, to[5].1]);
+    let (there, refused) = (Sent::Delivered, Sent::Refused);
+    let became = [there, there, there, refused, Sent::Queued, there];
+    let mut ids: Vec<_> = to.iter().map(|(_, id)| *id).collect();
+    ids[5] = ids[0];
+    let outcomes = ids.into_iter().zip(became);
     line.say(&Reply::Sent {
         outcomes: outcomes
-            .map(|((_, id), state)| Outcome {
-                id: *id,
+            .map(|(id, state)| Outcome {
+                id,
                 state,
                 reason: None,
             })
@@ -1033,7 +1031,15 @@ fn a_send_with_copies_says_whom_it_does_not_wake() {
         too_deep: false,
         left_out: None,
     });
+    // Nothing wakes `docs` in any case, and nothing had to.
+    let unwoken = ["api", "docs"].map(|it| (it.parse().unwrap(), bark_node::Unwoken::NoHook));
+    stub.says_unwoken(&Reply::Unwoken(unwoken.to_vec()));
     let said = answer(&mut web);
+    assert_eq!(
+        said.matches("nothing wakes that session").count(),
+        1,
+        "{said}"
+    );
     assert!(
         said.contains("\nIt does not wake docs, lab: a copy"),
         "{said}"
