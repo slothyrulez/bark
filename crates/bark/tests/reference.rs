@@ -67,7 +67,12 @@ fn next_reason(reason: Option<Reason>) -> Option<Reason> {
             Refusal::TooLarge => Refusal::BadSignature.into(),
             Refusal::BadSignature => Refusal::TooDeep.into(),
             Refusal::TooDeep => Refusal::NotTheirs.into(),
-            Refusal::NotTheirs => return None,
+            Refusal::NotTheirs => Refusal::OneAtATime.into(),
+            Refusal::OneAtATime => Refusal::NoRoom.into(),
+            Refusal::NoRoom => Refusal::FilesTooLarge.into(),
+            Refusal::FilesTooLarge => Refusal::FilesChanged.into(),
+            Refusal::FilesChanged => Refusal::BadFiles.into(),
+            Refusal::BadFiles => return None,
         },
     })
 }

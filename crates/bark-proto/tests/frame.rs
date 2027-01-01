@@ -81,6 +81,11 @@ fn every_frame() -> Vec<Frame> {
         Refusal::BadSignature,
         Refusal::TooDeep,
         Refusal::NotTheirs,
+        Refusal::OneAtATime,
+        Refusal::NoRoom,
+        Refusal::FilesTooLarge,
+        Refusal::FilesChanged,
+        Refusal::BadFiles,
     ] {
         frames.push(Frame::Refused { id: id(), reason });
     }
@@ -144,6 +149,11 @@ fn the_encoding_is_known() {
     {"refused":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","reason":"bad_signature"}}
     {"refused":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","reason":"too_deep"}}
     {"refused":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","reason":"not_theirs"}}
+    {"refused":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","reason":"one_at_a_time"}}
+    {"refused":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","reason":"no_room"}}
+    {"refused":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","reason":"files_too_large"}}
+    {"refused":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","reason":"files_changed"}}
+    {"refused":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","reason":"bad_files"}}
     {"receipt":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","end":"acked"}}
     {"receipt":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","end":"refused"}}
     {"receipt":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","end":"expired"}}
@@ -467,6 +477,11 @@ fn d03_a_refusal_says_whether_to_try_again() {
     assert!(!Refusal::BadSignature.is_retryable());
     assert!(!Refusal::TooDeep.is_retryable());
     assert!(!Refusal::NotTheirs.is_retryable());
+    assert!(Refusal::OneAtATime.is_retryable());
+    assert!(Refusal::NoRoom.is_retryable());
+    assert!(!Refusal::FilesTooLarge.is_retryable());
+    assert!(!Refusal::FilesChanged.is_retryable());
+    assert!(!Refusal::BadFiles.is_retryable());
 }
 
 #[test]

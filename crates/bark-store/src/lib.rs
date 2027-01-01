@@ -17,7 +17,7 @@ mod tracks;
 mod values;
 
 pub use closing::Anew;
-pub use files::Kept;
+pub use files::{FilesFrom, Kept, ToGive};
 pub use here::{Done, Here};
 pub use history::Entry;
 pub use key::StoreKey;

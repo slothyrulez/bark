@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use bark_link::{Code, JoinError, Joined, LinkError};
+use bark_files::{Next, Whole};
+use bark_link::{Code, Giving, JoinError, Joined, LinkError, No};
 use bark_proto::{
     Broadcast, ContentType, DEPTH_MAX, Draft, FRAME_MAX, Frame, MachineKey, MachineName, MailboxId,
     Message, MessageId, Page, Presence, Refusal, SESSIONS_MAX, SessionAddress, SessionName,
@@ -16,7 +17,8 @@ use bark_proto::{
 };
 use bark_store::{
     Anew, Break, Checked, Comer, Held, Here, Kept, Load, Notices, Paired, Pairing, PairingNews,
-    Part, Partner, Receipt, Received, Renamed, Sender, Sent, Store, StoreError, Told, Unended,
+    Part, Partner, Receipt, Received, Renamed, Sender, Sent, Store, StoreError, ToGive, Told,
+    Unended,
 };
 use jiff::Timestamp;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -28,7 +30,9 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until};
 use crate::address::has_address;
 use crate::asking::{Asked, Asking, NewOwners, Other, ToAll, What};
 use crate::closing::Closing;
-use crate::files::{self, Copies, Done, Files, ToSend};
+use crate::fetches::{Ended, Fetches, Flow, Which, refusal};
+use crate::files::{self, Copies, Done, Files, Left, ToSend};
+use crate::gives::{self, Gives};
 use crate::line::AT_ONCE;
 use crate::log::{self, log};
 use crate::machines::{self, Machines};
@@ -98,9 +102,6 @@ const SILENT: Duration = Duration::from_secs(60);
 
 const ITSELF: &str = "that machine has the signing key of this one, so they cannot be told apart";
 
-const FILES_STAY_HERE: &str =
-    "files go only to sessions on this machine so far: send it without `files`";
-
 const HAS_ENDED: &str = "the program that asks has ended";
 const NOT_ITS_SESSION: &str = "the session that it names did not start it";
 const NO_SESSION_OF_ITS_OWN: &str = "no session of this process has a mailbox";
@@ -142,6 +143,8 @@ pub struct Node {
     machines: Option<Machines>,
     asking: Asking,
     files: Files,
+    fetches: Fetches,
+    gives: Gives,
     /// When each machine may again leave a line in the log about a message it handed on.
     quiet: HashMap<MachineKey, Instant>,
     listener: UnixListener,
@@ -462,6 +465,8 @@ impl Node {
             machines,
             asking: Asking::default(),
             files,
+            fetches: Fetches::default(),
+            gives: Gives::default(),
             quiet: HashMap::new(),
             listener,
             socket,
@@ -551,6 +556,13 @@ impl Node {
         self
     }
 
+    /// How long a message rests that there was no room for, and one that this disk damaged each time. For tests.
+    #[doc(hidden)]
+    pub fn rests_for(mut self, short: Duration, long: Duration) -> Self {
+        self.fetches.rests_for(short, long);
+        self
+    }
+
     /// Works until `stop` is ready. Only this loop uses the store, and each step runs to its end, so
     /// neither a client that dies nor `stop` can interrupt one.
     pub async fn run(mut self, stop: impl Future<Output = ()>) {
@@ -582,6 +594,14 @@ impl Node {
                 done = self.files.next() => {
                     self.is_done(done).await;
                     self.files.go_on();
+                }
+                (which, ended) = self.fetches.next() => self.fetched(which, ended),
+                (machine, id) = self.gives.changed() => {
+                    // As if that machine had said so. It says nothing.
+                    let reason = Refusal::FilesChanged;
+                    if let Err(error) = self.heard(machine, Frame::Refused { id, reason }).await {
+                        log(&error.to_string());
+                    }
                 }
                 _ = sweep.tick() => self.tidy().await,
                 _ = check.tick() => self.check_or_log().await,
@@ -620,6 +640,7 @@ impl Node {
         if let Some(machines) = self.machines.take() {
             machines.end().await;
         }
+        self.fetches.end().await;
         self.files.end().await;
         if let Err(error) = self.store.close().await {
             log(&format!("cannot close the database: {error}"));
@@ -1573,12 +1594,21 @@ impl Node {
             return Ok(Reply::Checked(self.check().await?));
         }
         if let Request::Unpair(label) = request {
+            let paired = self.store.machines().await?.into_iter();
+            let mut its = paired.filter(|it| it.label == label);
+            let machine = its.next().map(|it| it.partner.machine);
             let Some(link) = self.store.unpair(&label).await? else {
                 let why = format!("no paired machine has the name {label}");
                 return Ok(Reply::Rejected(why));
             };
             if let Some(machines) = &mut self.machines {
                 machines.unpair(&link);
+            }
+            if let Some(machine) = machine {
+                self.fetches.stop(&machine);
+                self.gives.stop(&machine);
+                // What is half of it goes.
+                self.files.look();
             }
             return Ok(Reply::Unpaired);
         }
@@ -2118,13 +2148,25 @@ impl Node {
             };
             let messages: Vec<_> = copies.into_iter().map(sign).collect();
             if let Some(files) = &mut files {
-                let ids = messages.iter().map(|it| it.message().id);
+                let here = messages.iter().map(Verified::message);
+                let here = here.filter(|it| it.to_machine == own);
+                let ids = here.map(|it| it.id);
                 if let Err(why) = files.place(ids) {
                     return Ok(Reply::Rejected(why));
                 }
             }
             let expires_in = self.config.message_ttl;
-            let sent = match self.store.send(&here, None, &messages, expires_in).await {
+            let from = files.as_ref().map(|its| &its.from);
+            let sent = match from {
+                Some(from) => {
+                    let sent = self
+                        .store
+                        .send_with_files(&here, &messages, expires_in, from);
+                    sent.await
+                }
+                None => self.store.send(&here, None, &messages, expires_in).await,
+            };
+            let sent = match sent {
                 Err(used @ StoreError::IdUsed) => return Ok(Reply::Rejected(used.to_string())),
                 sent => sent?,
             };
@@ -2172,9 +2214,6 @@ impl Node {
             return Ok(Some(Reply::Failed("enter a mailbox first".into())));
         };
         let name = session.mailbox.clone();
-        if send.to.iter().any(|(to, _)| to.machine.is_some()) {
-            return rejected(FILES_STAY_HERE);
-        }
         match self.look(&name, &send.to, &send.what).await? {
             Ok(looked) if looked.is_known() => {
                 let sent = self.send(&name, send.to.clone(), send.what.clone(), None);
@@ -2200,7 +2239,25 @@ impl Node {
                 Ok(())
             }
             Done::Seen { arrived, left } => self.clear(arrived, left).await,
-            Done::Settled => Ok(()),
+            Done::Settled(messages) => {
+                self.settled(&messages);
+                Ok(())
+            }
+            Done::Begun(which, begun) => {
+                match begun {
+                    Ok(flow) => self.flows(which, flow),
+                    Err(why) => self.unable(which, refusal(why.fault())),
+                }
+                Ok(())
+            }
+            Done::Whole(which, whole) => self.is_whole(which, whole).await,
+            Done::Nothing => Ok(()),
+            Done::BrokeOff => {
+                for machine in self.fetches.lost() {
+                    self.hang_up(&machine);
+                }
+                Ok(())
+            }
         };
         if let Err(error) = done {
             log(&error.to_string());
@@ -2209,7 +2266,7 @@ impl Node {
 
     /// Everything is looked at again: that took a while.
     async fn copied(&mut self, send: ToSend, copies: Result<Copies, String>) {
-        let ids = send.ids();
+        let ids = send.ids_here();
         let ToSend {
             number,
             to,
@@ -2243,7 +2300,12 @@ impl Node {
         let mut all = Vec::new();
         for id in ids {
             match self.store.kept(&own, &own, id).await {
-                Ok(kept) => all.push((id, kept)),
+                Ok(kept) => all.push(Left {
+                    from: own,
+                    id,
+                    kept,
+                    is_over: true,
+                }),
                 Err(error) => log(&error.to_string()),
             }
         }
@@ -2254,9 +2316,27 @@ impl Node {
     async fn clear(
         &mut self,
         mut arrived: Vec<MessageId>,
-        left: Vec<MessageId>,
+        left: Vec<(MachineKey, MessageId, bool)>,
     ) -> Result<(), StoreError> {
-        self.settle(left).await;
+        let own = self.key.machine_key();
+        let paired = match left.iter().any(|(from, ..)| *from != own) {
+            true => self.store.machines().await?,
+            false => Vec::new(),
+        };
+        let mut unsettled = Vec::new();
+        for (from, id, is_over) in left {
+            if self.fetches.from(&from) == Some(id) {
+                continue;
+            }
+            let is_paired = from == own || paired.iter().any(|it| it.partner.machine == from);
+            unsettled.push(Left {
+                from,
+                id,
+                kept: self.store.kept(&own, &from, id).await?,
+                is_over: is_over || !is_paired,
+            });
+        }
+        self.files.settle(unsettled);
         if !arrived.is_empty() {
             let own = self.key.machine_key();
             let needed = self.store.needs_files(&own, self.config.files_kept).await?;
@@ -2264,6 +2344,234 @@ impl Node {
             self.files.delete(arrived);
         }
         Ok(())
+    }
+
+    /// Another machine wants the files of a message.
+    async fn is_asked_for(&mut self, machine: MachineKey, giving: Giving) {
+        let id = giving.message();
+        match self.store.to_give(&machine, id).await {
+            Ok(ToGive::Nothing) => self.gives.no(giving, No::NotForYou),
+            Ok(ToGive::Over) => self.gives.no(giving, No::Over),
+            Ok(ToGive::Files {
+                files,
+                from,
+                expires_in,
+            }) => match files::named(&files) {
+                Ok(files) => {
+                    let rules = self.files.rules.clone();
+                    let files = gives::Files {
+                        message: id,
+                        files,
+                        from,
+                        rules,
+                    };
+                    self.gives.give(machine, giving, files, expires_in);
+                }
+                Err(_) => self.gives.no(giving, No::NotForYou),
+            },
+            // It asks again.
+            Err(error) => log(&error.to_string()),
+        }
+    }
+
+    /// Whether the message can be answered now. Else its files are fetched first, and the answer comes later.
+    async fn takes_files(
+        &mut self,
+        machine: MachineKey,
+        message: Verified,
+        expires_in: Duration,
+    ) -> Result<Option<Received>, StoreError> {
+        let (own, limits) = (self.key.machine_key(), self.config.limits());
+        let its = message.message();
+        let id = its.id;
+        let refused = |reason| Ok(Some(Received::Refused(reason)));
+        let flows = self.fetches.from(&machine);
+        // The machine has a new link, and says again what was not answered over the old one.
+        if flows == Some(id) {
+            return Ok(None);
+        }
+        let answer = self.store.would_answer(&own, &machine, &message, &limits);
+        if let Some(answer) = answer.await? {
+            return Ok(Some(answer));
+        }
+        // No machine gives the files of what it passes on.
+        if its.forward.as_deref().is_some_and(files::has_any) {
+            return refused(Refusal::BadFiles);
+        }
+        let names = its
+            .files
+            .iter()
+            .map(|file| (file.name.as_str(), file.bytes));
+        let files = bark_files::check(names, &self.config.file_limits())
+            .map_err(|why| why.fault())
+            .and_then(|_| files::named(&its.files));
+        let files = match files {
+            Ok(files) => files,
+            Err(fault) => return refused(refusal(fault)),
+        };
+        if flows.is_some() {
+            return refused(Refusal::OneAtATime);
+        }
+        if !self.files.is_open() || self.fetches.is_resting(&machine, id) {
+            return refused(Refusal::NoRoom);
+        }
+        let kept = self.config.files_kept;
+        let its = self.store.needs_files_of(&machine, kept).await?;
+        let until = SystemTime::now() + expires_in;
+        let which = self.fetches.add(machine, message, until);
+        self.files.begin(which, files, until, its);
+        Ok(None)
+    }
+
+    /// Begins to fetch, or goes on.
+    fn flows(&mut self, which: Which, mut flow: Box<Flow>) {
+        let left = self.fetches.get(which).and_then(|one| one.left());
+        let Some(left) = left else {
+            drop(flow);
+            return self.is_over(which);
+        };
+        // All of it can be there from before. Then the other machine need not be asked.
+        if flow.fetch.next() == Next::Done {
+            return self.files.whole(which, flow);
+        }
+        let machines = self.machines.as_ref();
+        match machines.and_then(|it| it.fetch(&which.from, which.id)) {
+            Some(dial) => self.fetches.flows(which, dial, flow, left),
+            // The other machine offers it again when there is a link.
+            None => drop(self.fetches.remove(which)),
+        }
+    }
+
+    fn fetched(&mut self, which: Option<Which>, ended: Ended) {
+        let Some(which) = which else { return };
+        match ended {
+            Ended::Whole(flow) => self.files.whole(which, flow),
+            Ended::Broke(flow) => self.flows(which, flow),
+            Ended::Refused(why) => self.unable(which, refusal(why.fault())),
+            Ended::Over => self.is_over(which),
+            Ended::BrokeOff => {
+                log("the fetching of files broke off: a panic");
+                self.hang_up(&which.from);
+            }
+        }
+    }
+
+    /// The files of a message are there. Now they are put in their place, then the store keeps the message, and then
+    /// they are settled. Only after that the other machine hears of it.
+    async fn is_whole(
+        &mut self,
+        which: Which,
+        whole: Result<Box<Whole>, bark_files::Refusal>,
+    ) -> Result<(), StoreError> {
+        let one = self.fetches.get(which);
+        let Some((one, left)) = one.and_then(|one| one.left().map(|left| (one, left))) else {
+            drop(whole);
+            self.is_over(which);
+            return Ok(());
+        };
+        let message = one.message.clone();
+        let placed = match whole {
+            // This disk has lost some of it.
+            Err(why) if why.fault() == bark_files::Fault::Changed && one.tries_again() => {
+                let until = one.until;
+                let kept = self.config.files_kept;
+                let its = self.store.needs_files_of(&which.from, kept).await;
+                if let Err(error) = &its {
+                    log(&error.to_string());
+                }
+                let files = files::named(&message.message().files);
+                let (Ok(its), Ok(files)) = (its, files) else {
+                    // Else nothing would ever come from that machine again.
+                    self.fetches.remove(which);
+                    self.hang_up(&which.from);
+                    return Ok(());
+                };
+                self.files.begin(which, files, until, its);
+                return Ok(());
+            }
+            whole => whole.and_then(|whole| whole.place()),
+        };
+        if let Err(why) = placed {
+            self.unable(which, refusal(why.fault()));
+            return Ok(());
+        }
+        let (own, limits) = (self.key.machine_key(), self.config.limits());
+        let Which { from, id, .. } = which;
+        let received = self
+            .store
+            .receive(&own, &from, &message, left, &limits)
+            .await;
+        // What this counts is what the store has, whatever it said.
+        let kept = self.store.kept(&own, &from, id).await;
+        let (received, kept) = match (received, kept) {
+            (Ok(received), Ok(kept)) => (received, kept),
+            (Err(error), _) | (_, Err(error)) => {
+                // It stays as it is until the next look at what is left, and the machine offers it again.
+                self.fetches.remove(which);
+                self.hang_up(&from);
+                return Err(error);
+            }
+        };
+        let (answer, is_over) = match received {
+            Received::Accepted => (Frame::Accepted { id }, false),
+            Received::Refused(reason) => (Frame::Refused { id, reason }, !reason.is_retryable()),
+        };
+        if let Some(one) = self.fetches.get(which) {
+            one.answer = Some(answer);
+        }
+        self.files.settle(vec![Left {
+            from,
+            id,
+            kept,
+            is_over,
+        }]);
+        self.wake().await;
+        Ok(())
+    }
+
+    /// The machines that wait for these hear of them.
+    fn settled(&mut self, messages: &[(MachineKey, MessageId)]) {
+        for (from, id) in messages {
+            if let Some(answer) = self.fetches.answer(from, *id) {
+                self.tell(from, answer);
+            }
+        }
+    }
+
+    /// The files of a message cannot be taken, now or for good.
+    fn unable(&mut self, which: Which, reason: Refusal) {
+        let Some(one) = self.fetches.remove(which) else {
+            return self.forget(which);
+        };
+        if !reason.is_retryable() {
+            self.forget(which);
+        } else if reason == Refusal::NoRoom {
+            self.fetches.rests(&one);
+        }
+        let id = which.id;
+        self.tell(&which.from, Frame::Refused { id, reason });
+    }
+
+    /// Nobody waits for the message any more, and nobody is told.
+    fn is_over(&mut self, which: Which) {
+        self.fetches.remove(which);
+        self.forget(which);
+    }
+
+    fn forget(&mut self, which: Which) {
+        self.files.settle(vec![Left {
+            from: which.from,
+            id: which.id,
+            kept: Kept::No,
+            is_over: true,
+        }]);
+    }
+
+    /// The machine dials again, and says again what was not answered.
+    fn hang_up(&mut self, machine: &MachineKey) {
+        if let Some(machines) = &mut self.machines {
+            machines.hang_up(machine);
+        }
     }
 
     /// To all sessions, once the paired machines have said who is there.
@@ -2781,13 +3089,17 @@ impl Node {
                 }
                 return;
             }
+            machines::Event::Gives(machine, giving) => {
+                return self.is_asked_for(machine, *giving).await;
+            }
             event => event,
         };
         let Some(machines) = &mut self.machines else {
             return;
         };
         match event {
-            machines::Event::Ready(_) | machines::Event::Heard(..) => {}
+            machines::Event::Ready(_) | machines::Event::Heard(..) | machines::Event::Gives(..) => {
+            }
             machines::Event::Again => match self.store.machines().await {
                 Ok(paired) => machines.listen(&paired).await,
                 Err(error) => log(&error.to_string()),
@@ -2951,21 +3263,36 @@ impl Node {
         let Some(line) = machines.line(machine) else {
             return Ok(());
         };
+        // One with files that has ended here gets no answer: the other machine hears that when it asks for them.
+        if let Some(id) = line.with_files
+            && !matches!(self.store.to_give(machine, id).await?, ToGive::Files { .. })
+        {
+            line.with_files = None;
+            line.messages.remove(&id);
+        }
         let mut frames = Vec::new();
         let (sent, room) = (
             line.messages.len(),
             AT_ONCE.saturating_sub(line.messages.len()),
         );
         let offered = self.store.offered(machine, at_most(sent + AT_ONCE)).await?;
+        let flows = line
+            .with_files
+            .is_some_and(|id| line.messages.contains(&id));
         // An id other than the message's would never be answered.
         let new: Vec<_> = offered
             .into_iter()
             .filter(|it| !line.messages.contains(&it.id) && !line.full.contains(&it.id))
             .filter(|it| it.message.id == it.id)
+            // They come one after the other. Which one is first can change while another is on its way.
+            .filter(|it| !flows || it.message.files.is_empty())
             .take(room)
             .collect();
         for offer in new {
             line.messages.insert(offer.id);
+            if !offer.message.files.is_empty() {
+                line.with_files = Some(offer.id);
+            }
             let (expires_in, signed) = (offer.expires_in, Box::new(offer.message));
             frames.push(Frame::Message { expires_in, signed });
         }
@@ -3099,6 +3426,12 @@ impl Node {
                     Ok(message) if message.message().hops() > self.config.forward_hops_max => {
                         Received::Refused(Refusal::TooDeep)
                     }
+                    Ok(message) if files::has_any(message.message()) => {
+                        match self.takes_files(machine, message, expires_in).await? {
+                            Some(received) => received,
+                            None => return Ok(()),
+                        }
+                    }
                     Ok(message) => {
                         let limits = self.config.limits();
                         let received = self
@@ -3122,6 +3455,7 @@ impl Node {
             }
             Frame::Accepted { id } => {
                 self.store.accepted(&machine, id).await?;
+                self.gives.over(&machine, id);
                 self.answered(&machine, |line| line.messages.remove(&id));
                 self.pump(&machine).await?;
             }
@@ -3130,6 +3464,7 @@ impl Node {
                 match (reason.is_retryable(), &mut self.machines) {
                     (true, Some(machines)) => machines.later(&machine, id),
                     _ => {
+                        self.gives.over(&machine, id);
                         self.answered(&machine, |line| line.messages.remove(&id));
                     }
                 }
@@ -3137,6 +3472,7 @@ impl Node {
             }
             Frame::Receipt { id, end } => {
                 self.store.ended(&machine, Receipt { id, end }).await?;
+                self.gives.over(&machine, id);
                 self.tell(&machine, Frame::Confirmed { id });
             }
             Frame::Confirmed { id } => {

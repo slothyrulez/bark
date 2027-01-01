@@ -2060,6 +2060,10 @@ fn a_send_is_not_repeated_from_another_mailbox() {
         delivered,
         ..expired(Some(Reason::Unpaired))
     };
+    let changed = Notice {
+        end: End::Refused,
+        ..expired(Some(Refusal::FilesChanged.into()))
+    };
     line.say(&Reply::Inbox {
         machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
         page: Page::default(),
@@ -2069,6 +2073,8 @@ fn a_send_is_not_repeated_from_another_mailbox() {
                 expired(Some(Refusal::MailboxFull.into())),
                 unpaired(false),
                 unpaired(true),
+                expired(Some(Refusal::NoRoom.into())),
+                changed,
             ],
             more: 0,
         },
@@ -2079,7 +2085,8 @@ fn a_send_is_not_repeated_from_another_mailbox() {
     let said: Value = serde_json::from_str(&answer(&mut web)).unwrap();
     let late = "your message ran out of time before anybody acknowledged it";
     assert_eq!(said["notices"][0]["what"], late);
-    let full = "your message ran out of time. Its mailbox was full when bark last tried";
+    let full =
+        "your message ran out of time. Why it waited, when bark last tried: its mailbox is full";
     assert_eq!(said["notices"][1]["what"], full);
     let not_there = "your user ended the pairing with that machine. As far as bark knows, your message \
         had not arrived there";
@@ -2087,6 +2094,11 @@ fn a_send_is_not_repeated_from_another_mailbox() {
     let there = "your user ended the pairing with that machine. Your message had arrived there and may \
         have been read, but no answer will come";
     assert_eq!(said["notices"][3]["what"], there);
+    let no_room = "your message ran out of time. Why it waited, when bark last tried: that machine has no room \
+        for its files now, or cannot write them";
+    assert_eq!(said["notices"][4]["what"], no_room);
+    let changed = "your message was refused: its files were changed before that machine had them all. Send it again";
+    assert_eq!(said["notices"][5]["what"], changed);
 }
 
 /// The first of several ids may have ended before that.

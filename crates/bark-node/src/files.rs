@@ -8,17 +8,18 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read};
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
-use bark_files::{Fault, Folder, FolderId, Found, Received, Refusal, Rules, Whole};
+use bark_files::{Fault, Folder, FolderId, Found, Half, Received, Refusal, Rules, Whole};
 use bark_proto::{MachineKey, Message, MessageId, SentFile, SessionAddress};
-use bark_store::{Kept, Store, StoreError};
+use bark_store::{FilesFrom, Kept, Store, StoreError};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use crate::fetches::{Flow, Which};
 use crate::log::log;
 use crate::node::Sending;
 use crate::shown::{path, said as as_text};
@@ -30,6 +31,9 @@ const NAMES_BYTES: usize = 4096;
 
 /// How long the node waits at its end for what is being done.
 const LAST: Duration = Duration::from_secs(5);
+
+/// How long half files stay of which nobody knows when their message is over.
+const FORGOTTEN: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 const ANOTHER_FOLDER: &str = "the folder that this session works in is another one than when bark's tools were \
     started in it, or that cannot be told. Ask your user to reconnect bark's MCP server in this session";
@@ -51,17 +55,25 @@ impl ToSend {
     pub fn ids(&self) -> Vec<MessageId> {
         self.to.iter().map(|(_, id)| *id).collect()
     }
+
+    /// Those that stay on this machine.
+    pub fn ids_here(&self) -> Vec<MessageId> {
+        let here = self.to.iter().filter(|(to, _)| to.machine.is_none());
+        here.map(|(_, id)| *id).collect()
+    }
 }
 
-/// The files of a message that is not sent yet, once for each that it goes to.
+/// The files of a message that is not sent yet, once for each session of this machine that it goes to.
 pub struct Copies {
     pub files: Vec<SentFile>,
     pub left_out: Option<LeftOut>,
+    /// Where they were read. Other machines get them from there later.
+    pub from: FilesFrom,
     whole: HashMap<MessageId, Whole>,
 }
 
 impl Copies {
-    /// Puts those of these messages in their place. The store has to keep the messages next. If one cannot be put
+    /// Puts those of these messages in their place, all to sessions of this machine. The store has to keep the messages next. If one cannot be put
     /// there, the others may be.
     pub fn place(&mut self, messages: impl Iterator<Item = MessageId>) -> Result<(), String> {
         for id in messages {
@@ -74,10 +86,23 @@ impl Copies {
 
 enum Job {
     Copy(Box<ToSend>, SystemTime),
-    /// Each with what the store has of the message.
-    Settle(Vec<(MessageId, Kept)>),
+    Settle(Vec<Left>),
+    /// The files of a message from another machine, until when it lives, and the messages of that machine whose files
+    /// are here.
+    Begin(Which, Vec<Found>, SystemTime, Vec<MessageId>),
+    Whole(Which, Box<Flow>),
     Look,
     Delete(Vec<MessageId>),
+}
+
+/// Something half of a message.
+pub struct Left {
+    pub from: MachineKey,
+    pub id: MessageId,
+    /// What the store has of it.
+    pub kept: Kept,
+    /// It never comes any more, if it is not here.
+    pub is_over: bool,
 }
 
 pub enum Done {
@@ -86,14 +111,21 @@ pub enum Done {
     Seen {
         /// In their place, and not one that has something half too.
         arrived: Vec<MessageId>,
-        /// Of this machine itself, and not settled.
-        left: Vec<MessageId>,
+        /// Not settled, and whether the time is over.
+        left: Vec<(MachineKey, MessageId, bool)>,
     },
-    Settled,
+    Settled(Vec<(MachineKey, MessageId)>),
+    Begun(Which, Result<Box<Flow>, Refusal>),
+    Whole(Which, Result<Box<Whole>, Refusal>),
+    Nothing,
+    /// Whatever it was, it did not come to its end.
+    BrokeOff,
 }
 
 pub struct Files {
     worker: Result<Arc<Worker>, Fault>,
+    /// For what is read here.
+    pub rules: Rules,
     waiting: VecDeque<Job>,
     running: Option<JoinHandle<Done>>,
 }
@@ -104,6 +136,9 @@ struct Worker {
     own: MachineKey,
     rules: Rules,
     leave_free: u64,
+    from_a_machine: u64,
+    /// What each fetch still needs.
+    missing: Mutex<Vec<Weak<AtomicU64>>>,
     /// The node ends.
     stops: AtomicBool,
 }
@@ -126,6 +161,7 @@ impl Files {
             ],
             ..Rules::default()
         };
+        let its = rules.clone();
         let received = Received::open(&folders.files(), &folders.half_files());
         let worker = match received {
             Ok(received) => {
@@ -135,6 +171,8 @@ impl Files {
                     own,
                     rules,
                     leave_free: config.files_leave_free,
+                    from_a_machine: config.files_from_a_machine,
+                    missing: Mutex::default(),
                     stops: AtomicBool::new(false),
                 }))
             }
@@ -145,6 +183,7 @@ impl Files {
         };
         Ok(Self {
             worker,
+            rules: its,
             waiting: VecDeque::new(),
             running: None,
         })
@@ -162,11 +201,30 @@ impl Files {
     }
 
     /// Before all others: until then nobody else can take the files of these.
-    pub fn settle(&mut self, messages: Vec<(MessageId, Kept)>) {
+    pub fn settle(&mut self, messages: Vec<Left>) {
         if !messages.is_empty() {
             self.waiting.push_front(Job::Settle(messages));
             self.go_on();
         }
+    }
+
+    /// Whether there is a place for files.
+    pub fn is_open(&self) -> bool {
+        self.worker.is_ok()
+    }
+
+    pub fn begin(
+        &mut self,
+        which: Which,
+        files: Vec<Found>,
+        until: SystemTime,
+        its: Vec<MessageId>,
+    ) {
+        self.add(Job::Begin(which, files, until, its));
+    }
+
+    pub fn whole(&mut self, which: Which, flow: Box<Flow>) {
+        self.add(Job::Whole(which, flow));
     }
 
     /// Looks which files there are.
@@ -216,7 +274,7 @@ impl Files {
                 "a stop"
             };
             log(&format!("the work on files broke off: {how}"));
-            Done::Settled
+            Done::BrokeOff
         })
     }
 
@@ -237,10 +295,16 @@ impl Worker {
                 return Done::Copied(send, copies.map_err(|why| why.0));
             }
             Job::Settle(messages) => {
-                for (id, kept) in messages {
-                    tell(settle(&self.received, &self.own, &id, &kept));
+                for left in &messages {
+                    tell(settle(&self.received, left));
                 }
+                let settled = messages.iter().map(|it| (it.from, it.id));
+                return Done::Settled(settled.collect());
             }
+            Job::Begin(which, files, until, its) => {
+                return Done::Begun(which, self.begun(which, files, until, &its));
+            }
+            Job::Whole(which, flow) => return Done::Whole(which, flow.fetch.whole().map(Box::new)),
             Job::Look => match self.seen() {
                 Ok(seen) => return seen,
                 Err(why) => tell(Err(why)),
@@ -251,7 +315,44 @@ impl Worker {
                 }
             }
         }
-        Done::Settled
+        Done::Nothing
+    }
+
+    /// What has to stay free now: also the room for what others still fetch.
+    fn keeps_free(&self) -> u64 {
+        let mut missing = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+        missing.retain(|it| it.strong_count() > 0);
+        let missing = missing.iter().filter_map(Weak::upgrade);
+        let missing = missing.map(|it| it.load(Ordering::Relaxed));
+        missing.fold(self.leave_free, u64::saturating_add)
+    }
+
+    fn begun(
+        &self,
+        which: Which,
+        files: Vec<Found>,
+        until: SystemTime,
+        its: &[MessageId],
+    ) -> Result<Box<Flow>, Refusal> {
+        let Which { from, id, .. } = which;
+        let bytes = files.iter().map(|file| file.bytes);
+        let bytes = bytes.fold(0, u64::saturating_add);
+        if bytes > self.from_a_machine {
+            let most = self.from_a_machine;
+            return Err(Fault::TooLarge { most }.into());
+        }
+        let has = self.received.bytes_of(&from, its, &id)?;
+        if has.saturating_add(bytes) > self.from_a_machine {
+            return Err(Fault::NoRoom.into());
+        }
+        let (limits, free) = (&self.rules.limits, self.keeps_free());
+        let fetch = self
+            .received
+            .fetch(&from, &id, files, limits, free, until)?;
+        let missing = Arc::new(AtomicU64::new(fetch.missing()));
+        let mut all = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+        all.push(Arc::downgrade(&missing));
+        Ok(Box::new(Flow { fetch, missing }))
     }
 
     fn copies(&self, send: &ToSend, until: SystemTime) -> Result<Copies, Why> {
@@ -260,17 +361,21 @@ impl Worker {
         // Asked of the open one: at its path there may be another by now. When a folder was deleted, a new one may have its
         // number, and that cannot be told here.
         let is = send.from.is.map(|(disk, number)| FolderId { disk, number });
-        if is != Some(folder.id()?) {
+        let id = folder.id()?;
+        if is != Some(id) {
             return Err(ANOTHER_FOLDER.into());
         }
         let walked = folder.walk(&send.from.paths)?;
         // All copies have to find room, before the first file is read.
-        let ids = send.ids();
+        let ids = send.ids_here();
         let bytes = walked.files.iter().map(|file| file.bytes);
         let bytes = bytes.fold(0_u64, u64::saturating_add);
         let copies = u64::try_from(ids.len()).unwrap_or(u64::MAX);
-        self.received
-            .has_room(bytes.saturating_mul(copies), self.leave_free)?;
+        let free = self.keeps_free();
+        // Another machine gets no copy from here: it fetches them where they lie.
+        if !ids.is_empty() {
+            self.received.has_room(bytes.saturating_mul(copies), free)?;
+        }
         let mut found = Vec::new();
         for seen in &walked.files {
             if !goes_on() {
@@ -283,7 +388,7 @@ impl Worker {
             let (found, limits) = (found.clone(), &self.rules.limits);
             let begun = self
                 .received
-                .begin(&self.own, id, found, limits, self.leave_free, until);
+                .begin(&self.own, id, found, limits, free, until);
             let mut taking = begun?;
             for seen in &walked.files {
                 let file = folder.read(seen)?;
@@ -299,6 +404,11 @@ impl Worker {
         Ok(Copies {
             files: files.collect(),
             left_out: few(&walked.left_out),
+            from: FilesFrom {
+                folder: Path::new(&send.from.folder).into(),
+                disk: id.disk,
+                number: id.number,
+            },
             whole,
         })
     }
@@ -309,10 +419,13 @@ impl Worker {
         let halves = self.received.halves()?;
         let half: HashSet<_> = halves.iter().map(|half| half.id).collect();
         arrived.retain(|id| !half.contains(id));
-        let left = halves.iter().filter(|half| half.from == self.own);
+        let left = halves.iter().map(|half| {
+            let is_over = half.from == self.own || is_over(half);
+            (half.from, half.id, is_over)
+        });
         Ok(Done::Seen {
             arrived,
-            left: left.map(|half| half.id).collect(),
+            left: left.collect(),
         })
     }
 }
@@ -346,47 +459,58 @@ impl<R: Read, F: Fn() -> bool> Read for WhileWanted<R, F> {
     }
 }
 
-/// What a node that was killed has left: each message of this machine that was not settled.
-///
-/// This looks only at what this machine sent itself.
+/// What it fetches from another machine waits for that one as long as the message lives.
+fn is_over(half: &Half) -> bool {
+    let now = SystemTime::now();
+    match half.until {
+        Some(until) => until <= now,
+        None => half.begun + FORGOTTEN <= now,
+    }
+}
+
+/// What a node that was killed has left: each message that was not settled.
 async fn repair(received: &Received, own: &MachineKey, store: &Store) -> Result<(), StoreError> {
     let halves = received.halves().unwrap_or_else(|why| {
         tell(Err(why));
         Vec::new()
     });
-    for half in halves.iter().filter(|half| half.from == *own) {
-        let kept = store.kept(own, own, half.id).await?;
-        tell(settle(received, own, &half.id, &kept));
+    let paired = store.machines().await?;
+    for half in &halves {
+        let Half { from, id, .. } = *half;
+        let is_paired = paired.iter().any(|it| it.partner.machine == from);
+        let left = Left {
+            from,
+            id,
+            kept: store.kept(own, &from, id).await?,
+            is_over: !is_paired || is_over(half),
+        };
+        tell(settle(received, &left));
     }
     Ok(())
 }
 
 /// Ends what is half of a message, by what the store has of it.
-fn settle(
-    received: &Received,
-    own: &MachineKey,
-    id: &MessageId,
-    kept: &Kept,
-) -> Result<(), Refusal> {
-    match kept {
+fn settle(received: &Received, left: &Left) -> Result<(), Refusal> {
+    let Left { from, id, .. } = left;
+    match &left.kept {
+        // Another machine offers it again, and then its files are here.
         Kept::No => {
-            received.back(own, id)?;
-            return received.forget(own, id);
+            received.back(from, id)?;
+            return match left.is_over {
+                true => received.forget(from, id),
+                false => Ok(()),
+            };
         }
         // The power was lost before the disk had that they were put there. Whatever comes of it, the message is there.
-        Kept::Waits(files) if !received.has(id)? => tell(put_back(received, own, id, files)),
+        Kept::Waits(files) if !received.has(id)? => tell(put_back(received, from, id, files)),
         // They were whole when they were put there.
         Kept::Waits(_) | Kept::Ended => {}
     }
-    received.settled(own, id)
+    received.settled(from, id)
 }
 
-fn put_back(
-    received: &Received,
-    own: &MachineKey,
-    id: &MessageId,
-    files: &[SentFile],
-) -> Result<(), Refusal> {
+/// The files that a message names.
+pub fn named(files: &[SentFile]) -> Result<Vec<Found>, Fault> {
     let found = files.iter().map(|file| {
         Ok(Found {
             name: file.name.parse().map_err(Fault::Name)?,
@@ -394,14 +518,23 @@ fn put_back(
             hash: *file.hash.as_bytes(),
         })
     });
-    let found = found.collect::<Result<Vec<_>, Fault>>()?;
+    found.collect()
+}
+
+fn put_back(
+    received: &Received,
+    from: &MachineKey,
+    id: &MessageId,
+    files: &[SentFile],
+) -> Result<(), Refusal> {
+    let found = named(files)?;
     // It was sent, so it kept the limits of that time.
     let limits = bark_files::Limits {
         bytes: u64::MAX,
         ..bark_files::Limits::default()
     };
     let now = SystemTime::now();
-    let taking = received.begin(own, id, found, &limits, 0, now)?;
+    let taking = received.begin(from, id, found, &limits, 0, now)?;
     taking.whole()?.place().map(drop)
 }
 

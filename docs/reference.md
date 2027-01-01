@@ -1351,14 +1351,15 @@ Not sent: tests/.cache. Left out is what begins with a dot, …
 - **From where:** only from the folder that the session works in, as it was when bark's tools started. If that is your home folder or
   one above it, nothing is sent: start the session in a project's folder.
 - **What stays out:** whatever has a name that begins with a dot. In a folder it is left out, and the answer says so. Asked for by
-  name, it is refused. A link refuses the whole message, and so does a file that changes while it is copied.
+  name, it is refused. A link refuses the whole message, and so does a file that changes while it is read.
 - **Names:** there are some names that agent programs cannot read: Claude Code asks its user about such a file, or does not find
   it. Those are names that end in a dot or a space or have a `~` with a digit after it, also of folders, and files whose name
   ends like a device of Windows, such as `x.con`. They are left out and refused as those with a dot at the beginning. A name with a
   backslash or a character that cannot be seen refuses the whole message. Rename such a file, bark does not.
 - **How much:** at most 1000 files and 1 GiB in one message, and 2 GiB stay free on the disk. The last two are
   [settings](settings.md).
-- **To whom:** so far only to sessions on this machine, by name. Not with `*`, and a message with files cannot be passed on.
+- **To whom:** to sessions by name, here and [on paired machines](two-machines.md#files). Not with `*`, and a message with files
+  cannot be passed on.
 - **How long:** the copies are in `files` in bark's data folder, until 7 days after the message has ended.
 - **After an update:** to send files, start a new conversation. One that began before the update keeps the old description of bark's
   tools, in Claude Code also after `/mcp reconnect bark`.
@@ -1429,6 +1430,11 @@ Why it was held back or refused:
 | `too_deep` | it passes on a chain of forwards deeper than that machine takes | `forward_hops_max` in its settings |
 | `bad_signature` | the signature is wrong | that machine may not be the one that was paired. Look into it |
 | `not_theirs` | it passes on a message that was not written to the machine that passed it on | |
+| `one_at_a_time` | the files of another message are on their way there | held back until they are there |
+| `no_room` | that machine has no room for its files now, or cannot write them | held back until it can: [how much it keeps](two-machines.md#files) |
+| `files_too_large` | its files are more than that machine takes | `files_max_bytes` and `files_from_a_machine` in its [settings](settings.md) |
+| `files_changed` | its files were changed before that machine had them all | send it again |
+| `bad_files` | that machine does not take the names of its files, or what came was not what was sent | |
 | `unpaired` | the pairing with its machine was ended here | |
 
 How long and how much: [Settings](settings.md).

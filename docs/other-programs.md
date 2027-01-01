@@ -44,8 +44,9 @@ bark, and never show what a message says.
   message: `acknowledged`, `expired` or `refused`. `held_back` and `refused` have a `reason`, if bark
   knows it.
 - **A `reason`**, also in `behind` and in the `held_back` of `queued`, is `mailbox_full`, `unknown_recipient`, `too_large`,
-  `too_deep`, `bad_signature`, `not_theirs` or `unpaired`. Only `mailbox_full` holds a message back, and bark tries again. Each
-  of the others ends it. [What became of it](reference.md#what-became-of-it) says each in words.
+  `too_deep`, `bad_signature`, `not_theirs`, `one_at_a_time`, `no_room`, `files_too_large`, `files_changed`, `bad_files` or
+  `unpaired`. Only `mailbox_full`, `one_at_a_time` and `no_room` hold a message back, and bark tries again. Each of the others
+  ends it. [What became of it](reference.md#what-became-of-it) says each in words.
 - **A message to another machine never gets `listed` here.** That machine tells only that it has the message, which is
   `delivered`, and how it ended. `listed` is in the log of that machine.
 - **How long:** a message waits for its session for 30 days, or as long as `message_ttl` says, and one to everybody for 24

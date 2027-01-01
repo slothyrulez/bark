@@ -1,12 +1,18 @@
 //! What the store knows of the files that lie beside it: which message they are of, and who still needs them.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use bark_proto::{Draft, MachineKey, MessageId, SentFile, SessionName, SigningKey, Text, Verified};
-use bark_store::{Here, Kept, Limits, Part, Received, Store, StoreKey};
+use bark_proto::{
+    Draft, End, MachineKey, MessageId, Refusal, SentFile, SessionName, SigningKey, Text, Verified,
+};
+use bark_store::{
+    FilesFrom, Here, Kept, Limits, Part, Partner, Receipt, Received, Store, StoreKey, ToGive,
+};
 use tempfile::TempDir;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -147,6 +153,8 @@ async fn files_are_needed_until_some_time_after_the_end() {
     let by = key(2).machine_key();
     let received = store.receive(&own, &by, &theirs, HOUR, &LIMITS).await;
     assert_eq!(received.unwrap(), Received::Accepted);
+    let needs_of = async |store: &Store| store.needs_files_of(&by, 7 * DAY).await.unwrap();
+    assert_eq!(needs_of(&store).await, [there]);
 
     // One from another machine ends by its time, and counts from there.
     *time.lock().unwrap() += DAY;
@@ -162,8 +170,10 @@ async fn files_are_needed_until_some_time_after_the_end() {
     );
     *time.lock().unwrap() += Duration::from_millis(1);
     assert_eq!(needs(&store).await, HashSet::from([there]));
+    assert_eq!(needs_of(&store).await, [there]);
     *time.lock().unwrap() += DAY;
     assert!(needs(&store).await.is_empty());
+    assert!(needs_of(&store).await.is_empty());
 }
 
 /// Nobody got it, so nobody needs its files, and nobody waits seven days for that.
@@ -211,4 +221,154 @@ async fn a_page_counts_the_names_of_files() {
     assert_eq!((page.messages.len(), page.more), (1, 1));
     let page = store.mailbox(&web, part(6000)).await.unwrap();
     assert_eq!((page.messages.len(), page.more), (2, 0));
+}
+
+fn from() -> FilesFrom {
+    FilesFrom {
+        // No text.
+        folder: OsStr::from_bytes(b"/src/\xff\xfe").into(),
+        disk: 7,
+        number: u64::MAX,
+    }
+}
+
+async fn sends(store: &mut Store, messages: &[Verified], expires_in: Duration) {
+    let (here, from) = (here(), from());
+    let sent = store.send_with_files(&here, messages, expires_in, &from);
+    sent.await.unwrap().delivered.unwrap();
+}
+
+fn to_other(to: &str, files: Vec<SentFile>) -> Verified {
+    let draft = Draft {
+        to: to.parse().unwrap(),
+        to_machine: key(2).machine_key(),
+        ..draft(MessageId::random())
+    };
+    key(1).sign_with_files(draft, files)
+}
+
+#[tokio::test]
+async fn the_folder_of_files_for_another_machine_is_known_until_that_has_them() {
+    let (_folder, mut store, _, time) = store().await;
+    let other = key(2).machine_key();
+    let sent = [(); 5].map(|()| to_other("web", files()));
+    let ids = sent.each_ref().map(|it| it.message().id);
+    let [taken, refused, ended, unpaired, expired] = ids;
+    let partner = Partner {
+        machine: other,
+        link: [2; 32],
+        address: "127.0.0.1:1".parse().unwrap(),
+    };
+    let label = "desk".parse().unwrap();
+    store.pair(&own(), &label, &partner).await.unwrap();
+    for (message, hours) in sent.iter().zip([2, 2, 2, 2, 1]) {
+        let message = std::slice::from_ref(message);
+        sends(&mut store, message, HOUR * hours).await;
+    }
+    let gives = ToGive::Files {
+        files: files(),
+        from: from(),
+        expires_in: 2 * HOUR,
+    };
+    assert_eq!(store.to_give(&other, taken).await.unwrap(), gives);
+    // Not to anybody else, and not for an id that nobody has.
+    for (to, id) in [
+        (key(3).machine_key(), taken),
+        (own(), taken),
+        (other, MessageId::random()),
+    ] {
+        assert_eq!(store.to_give(&to, id).await.unwrap(), ToGive::Nothing);
+    }
+    // It is tried again.
+    let full = Refusal::MailboxFull;
+    store.refused(&other, refused, full).await.unwrap();
+    assert_eq!(store.to_give(&other, refused).await.unwrap(), gives);
+
+    store.accepted(&other, taken).await.unwrap();
+    let wrong = Refusal::TooLarge;
+    store.refused(&other, refused, wrong).await.unwrap();
+    let end = End::Acked;
+    store
+        .ended(&other, Receipt { id: ended, end })
+        .await
+        .unwrap();
+    *time.lock().unwrap() += HOUR;
+    // Also before anybody has looked at what is over.
+    assert_eq!(store.to_give(&other, expired).await.unwrap(), ToGive::Over);
+    store.sweep().await.unwrap();
+    store.unpair(&label).await.unwrap();
+    for id in [taken, refused, ended, unpaired, expired] {
+        assert_eq!(store.to_give(&other, id).await.unwrap(), ToGive::Over);
+    }
+}
+
+/// Neither what is left of a message nor what is written of it for good names the folder.
+#[tokio::test]
+async fn the_folder_goes_with_the_text() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("bark.db");
+    let mut store = Store::open(&path, &StoreKey::from_bytes(&[7; 32]))
+        .await
+        .unwrap();
+    store.enter(Path::new("api"), None).await.unwrap();
+    let other = key(2).machine_key();
+    let message = [to_other("web", files())];
+    sends(&mut store, &message, HOUR).await;
+    store
+        .accepted(&other, message[0].message().id)
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    let count =
+        "CREATE TABLE seen AS SELECT count(*) AS n FROM outbox WHERE files_from IS NOT NULL;
+        CREATE TABLE alarm (n INTEGER CHECK (n = 0)); INSERT INTO alarm SELECT n FROM seen";
+    let migrations = [Store::migrations(), &[count]].concat();
+    let key = StoreKey::from_bytes(&[7; 32]);
+    Store::open_with(&path, &key, &migrations).await.unwrap();
+}
+
+/// What stays on this machine was copied, so nobody reads it there again.
+#[tokio::test]
+async fn files_for_this_machine_have_no_folder() {
+    let (_folder, mut store, ..) = store().await;
+    let id = MessageId::random();
+    let messages = [message(1, id, files())];
+    sends(&mut store, &messages, HOUR).await;
+    assert_eq!(store.to_give(&own(), id).await.unwrap(), ToGive::Nothing);
+}
+
+/// Each is to another mailbox, so none waits for one before it.
+#[tokio::test]
+async fn messages_with_files_hide_none_without() {
+    let (_folder, mut store, ..) = store().await;
+    let other = key(2).machine_key();
+    let mut with = Vec::new();
+    for number in 0..20 {
+        let message = [to_other(&format!("a{number}"), files())];
+        sends(&mut store, &message, HOUR).await;
+        with.push(message[0].message().id);
+    }
+    let mut without = Vec::new();
+    for number in 0..20 {
+        let message = [to_other(&format!("b{number}"), Vec::new())];
+        store.queue(&message, HOUR).await.unwrap();
+        without.push(message[0].message().id);
+    }
+    let offered = async |store: &Store, at_most| {
+        let offered = store.offered(&other, at_most).await.unwrap();
+        offered.iter().map(|it| it.id).collect::<Vec<_>>()
+    };
+    let expected = [&with[..1], &without[..15]].concat();
+    assert_eq!(offered(&store, 16).await, expected);
+    assert_eq!(offered(&store, 1).await, with[..1]);
+    // One that has to wait goes behind the others with files too.
+    store
+        .refused(&other, with[0], Refusal::MailboxFull)
+        .await
+        .unwrap();
+    let expected = [&with[1..2], &without[..15]].concat();
+    assert_eq!(offered(&store, 16).await, expected);
+    store.accepted(&other, with[1]).await.unwrap();
+    assert_eq!(offered(&store, 16).await[0], with[2]);
+    assert_eq!(offered(&store, 100).await.len(), 21);
 }

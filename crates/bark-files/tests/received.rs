@@ -872,17 +872,17 @@ fn what_changed_before_the_end_does_not_arrive() {
     let changes: [(Change, Fault, Option<&str>); 5] = [
         (
             &|half| fs::write(half.join("a"), "x").unwrap(),
-            Fault::Different,
+            Fault::Changed,
             Some("a"),
         ),
         (
             &|half| fs::write(half.join("b/c"), "longer").unwrap(),
-            Fault::Different,
+            Fault::Changed,
             Some("b/c"),
         ),
         (
             &|half| fs::remove_file(half.join("a")).unwrap(),
-            Fault::Different,
+            Fault::Changed,
             Some("a"),
         ),
         (

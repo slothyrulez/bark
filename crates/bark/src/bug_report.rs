@@ -188,6 +188,7 @@ fn settings(folders: &Folders, names: &mut Names) -> Lines {
         format!("mailbox_max_messages: {}", config.mailbox_max_messages),
         format!("forward_hops_max: {}", config.forward_hops_max),
         format!("files_max_bytes: {}", config.files_max_bytes),
+        format!("files_from_a_machine: {}", config.files_from_a_machine),
         format!("files_leave_free: {}", config.files_leave_free),
         format!("files_kept: {} s", config.files_kept.as_secs()),
     ]

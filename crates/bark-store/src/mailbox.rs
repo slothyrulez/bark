@@ -171,6 +171,19 @@ impl Store {
         .await
     }
 
+    /// What [`Store::receive`] would answer now without keeping the message, or None if it would keep it. For one whose
+    /// files have to come first. It changes nothing.
+    pub async fn would_answer(
+        &self,
+        own: &MachineKey,
+        by: &MachineKey,
+        message: &Verified,
+        limits: &Limits,
+    ) -> Result<Option<Received>, StoreError> {
+        let looked = look(&self.connection, self.now(), [own, by], message, limits).await?;
+        Ok(looked.err())
+    }
+
     /// The messages that wait in a mailbox, oldest first. The only thing this changes is that the
     /// listed ones count as seen from now on.
     pub async fn mailbox(&mut self, of: &SessionName, part: Part) -> Result<Page, StoreError> {
@@ -642,6 +655,52 @@ async fn mark(connection: &Connection, told: &[i64]) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Which mailbox gets a message, or what to answer without taking it.
+async fn look(
+    connection: &Connection,
+    now: i64,
+    [own, by]: [&MachineKey; 2],
+    message: &Verified,
+    limits: &Limits,
+) -> Result<Result<i64, Received>, StoreError> {
+    let message = message.message();
+    // Otherwise a machine that received a message could hand it on as if from its author.
+    if message.from_machine != *by || message.to_machine != *own {
+        return Ok(Err(Received::Refused(Refusal::BadSignature)));
+    }
+    let from = message.from_machine.to_string();
+    let id = message.id.to_string();
+
+    // First of all: what was accepted once is never refused later.
+    let sql = "SELECT count(*) FROM inbox WHERE from_machine = ?1 AND id = ?2";
+    if count(connection, sql, (from.as_str(), id.as_str())).await? > 0 {
+        return Ok(Err(Received::Accepted));
+    }
+    if message.bytes() > limits.message_bytes {
+        return Ok(Err(Received::Refused(Refusal::TooLarge)));
+    }
+    let (to, by) = (&message.to, &message.from_machine);
+    let Some(mailbox) = recipient(connection, now, to, by, message.in_reply_to).await? else {
+        return Ok(Err(Received::Refused(Refusal::UnknownRecipient)));
+    };
+    let sql = "SELECT count(*) FROM inbox WHERE mailbox = ?1 AND ended_at IS NULL";
+    let waiting = count(connection, sql, (mailbox,)).await?;
+    if waiting >= i64::from(limits.mailbox_messages) {
+        return Ok(Err(Received::Refused(Refusal::MailboxFull)));
+    }
+    // Other machines together fill at most half, so this machine's sessions find room. Rounded up, so
+    // that they can still reach a mailbox of one; that one they can fill.
+    if message.from_machine != message.to_machine {
+        let sql = "SELECT count(*) FROM inbox
+            WHERE mailbox = ?1 AND ended_at IS NULL AND from_machine <> ?2";
+        let theirs = count(connection, sql, (mailbox, message.to_machine.to_string())).await?;
+        if theirs >= i64::from(limits.mailbox_messages.div_ceil(2)) {
+            return Ok(Err(Received::Refused(Refusal::MailboxFull)));
+        }
+    }
+    Ok(Ok(mailbox))
+}
+
 /// The step of [`Store::receive`], after [`expire_received`].
 pub async fn take(
     connection: &Connection,
@@ -651,42 +710,14 @@ pub async fn take(
     expires_in: Duration,
     limits: &Limits,
 ) -> Result<Received, StoreError> {
+    let mailbox = match look(connection, now, [own, by], message, limits).await? {
+        Ok(mailbox) => mailbox,
+        Err(answer) => return Ok(answer),
+    };
     let expires_at = now + milliseconds(expires_in.min(EXPIRY_MAX));
     let message = message.message();
-    // Otherwise a machine that received a message could hand it on as if from its author.
-    if message.from_machine != *by || message.to_machine != *own {
-        return Ok(Received::Refused(Refusal::BadSignature));
-    }
     let from = message.from_machine.to_string();
     let id = message.id.to_string();
-
-    // First of all: what was accepted once is never refused later.
-    let sql = "SELECT count(*) FROM inbox WHERE from_machine = ?1 AND id = ?2";
-    if count(connection, sql, (from.as_str(), id.as_str())).await? > 0 {
-        return Ok(Received::Accepted);
-    }
-    if message.bytes() > limits.message_bytes {
-        return Ok(Received::Refused(Refusal::TooLarge));
-    }
-    let (to, by) = (&message.to, &message.from_machine);
-    let Some(mailbox) = recipient(connection, now, to, by, message.in_reply_to).await? else {
-        return Ok(Received::Refused(Refusal::UnknownRecipient));
-    };
-    let sql = "SELECT count(*) FROM inbox WHERE mailbox = ?1 AND ended_at IS NULL";
-    let waiting = count(connection, sql, (mailbox,)).await?;
-    if waiting >= i64::from(limits.mailbox_messages) {
-        return Ok(Received::Refused(Refusal::MailboxFull));
-    }
-    // Other machines together fill at most half, so this machine's sessions find room. Rounded up, so
-    // that they can still reach a mailbox of one; that one they can fill.
-    if message.from_machine != message.to_machine {
-        let sql = "SELECT count(*) FROM inbox
-            WHERE mailbox = ?1 AND ended_at IS NULL AND from_machine <> ?2";
-        let theirs = count(connection, sql, (mailbox, message.to_machine.to_string())).await?;
-        if theirs >= i64::from(limits.mailbox_messages.div_ceil(2)) {
-            return Ok(Received::Refused(Refusal::MailboxFull));
-        }
-    }
     // An answer finds the one that asked also when that is closed.
     open(connection, now, mailbox).await?;
     let sql = "INSERT INTO inbox

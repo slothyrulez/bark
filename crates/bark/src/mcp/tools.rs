@@ -1038,6 +1038,9 @@ fn refused(reason: Option<Reason>) -> &'static str {
         Some(Reason::Refused(Refusal::UnknownRecipient)) => {
             "no session has this name (`who` lists them)"
         }
+        Some(Reason::Refused(Refusal::FilesChanged)) => {
+            "its files were changed before that machine had them all. Send it again"
+        }
         other => words::refused(other),
     }
 }
@@ -1539,9 +1542,10 @@ fn list(
                 )
             }
             End::Refused => format!("your message was refused: {}", refused(notice.reason)),
-            _ if notice.reason == Some(Refusal::MailboxFull.into()) => {
-                "your message ran out of time. Its mailbox was full when bark last tried".into()
-            }
+            _ if notice.reason.is_some() => format!(
+                "your message ran out of time. Why it waited, when bark last tried: {}",
+                words::refused(notice.reason)
+            ),
             _ => "your message ran out of time before anybody acknowledged it".into(),
         },
     });

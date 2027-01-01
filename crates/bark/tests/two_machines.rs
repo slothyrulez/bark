@@ -3,6 +3,7 @@
 mod place;
 mod server;
 
+use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -130,6 +131,62 @@ async fn a_send_says_whether_the_other_machine_has_it() {
     let said = send();
     let expected = "api@other: waits, because other is not connected now. bark sends it when other is back, id ";
     assert!(said.starts_with(expected), "{said}");
+}
+
+/// As the agents see it, from `send` to the answer.
+#[tokio::test]
+async fn files_go_from_a_session_to_one_on_the_other_machine() {
+    let mut two = Two::new(Path::new(BARK));
+    for node in [&two.one, &two.other] {
+        // What this disk has left is not what is tested.
+        let file = node.config.join("config.toml");
+        let config = fs::read_to_string(&file).unwrap();
+        fs::write(file, format!("{config}files_leave_free = 0\n")).unwrap();
+    }
+    paired(&two).await;
+    two.start();
+    until(&two, "they are connected", true);
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let open = |node: &Node, name: &str| {
+        let folder = root.join(name);
+        fs::create_dir_all(folder.join("docs")).unwrap();
+        fs::write(folder.join("docs/form"), name).unwrap();
+        let mut command = node.command(&["mcp"]);
+        as_claude(&mut command, "cli", folder.to_str().unwrap());
+        Server::session(command)
+    };
+    let (mut web, mut api) = (open(&two.one, "web"), open(&two.other, "api"));
+    let order = json!({"to": "api@other", "text": "look", "files": ["docs"]});
+    let said = web.works("send", order);
+    assert!(said.starts_with("api@other: "), "{said}");
+
+    let mut inbox = json!(null);
+    poll_until_for("the message is there", PATIENCE, || {
+        inbox = api.inbox();
+        inbox["messages"][0].is_object()
+    });
+    let message = &inbox["messages"][0];
+    assert_eq!(message["from"], "web@one");
+    let file = &message["files"]["list"][0];
+    assert_eq!(file["bytes"], 3);
+    let path = Path::new(file["path"].as_str().unwrap());
+    assert!(path.starts_with(two.other.data.canonicalize().unwrap()));
+    assert!(path.ends_with("docs/form"), "{inbox}");
+    assert_eq!(fs::read(path).unwrap(), b"web");
+    let (who, _) = web.call("who", json!({}));
+    let its = format!(
+        "The id of your mailbox is {}.",
+        message["from_id"].as_str().unwrap()
+    );
+    assert!(who.contains(&its), "{who}");
+
+    let id = message["id"].as_str().unwrap();
+    let said = api.works(
+        "send",
+        json!({"to": "web@one", "in_reply_to": id, "text": "thanks"}),
+    );
+    assert!(said.starts_with("web@one: delivered"), "{said}");
 }
 
 /// That `send` waits a moment for the other machine. The node does not wait with it.

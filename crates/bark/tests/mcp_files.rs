@@ -166,7 +166,10 @@ fn what_cannot_be_sent_says_why_and_sends_nothing() {
             json!({"to": "web", "files": ["/etc/passwd"]}),
             "not in the folder",
         ),
-        (json!({"to": "web@desk", "files": ["a"]}), "on this machine"),
+        (
+            json!({"to": "web@desk", "files": ["a"]}),
+            "no machine with the name desk",
+        ),
     ] {
         let mut order = order;
         order["text"] = "look".into();
@@ -414,6 +417,8 @@ fn the_description_names_the_limits_that_are_set_here() {
     let usual = about("");
     assert!(usual.contains("At most 1 GiB and 1000 files"), "{usual}");
     assert!(usual.contains("begins with a dot"), "{usual}");
+    assert!(usual.contains("leave them as they are"), "{usual}");
+    assert!(usual.contains("arrives after them"), "{usual}");
     let less = about("files_max_bytes = 5242880");
     assert!(less.contains("At most 5 MiB and"), "{less}");
 }

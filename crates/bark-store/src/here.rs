@@ -12,7 +12,7 @@ use crate::mailbox::{
 };
 use crate::outbox::{Offer, accepted, ended, keep, offered, refused, told};
 use crate::store::whole;
-use crate::{Limits, Store, StoreError};
+use crate::{FilesFrom, Limits, Store, StoreError};
 
 /// This machine, and what it takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,17 +42,41 @@ impl Store {
         messages: &[Verified],
         expires_in: Duration,
     ) -> Result<Done<Option<Acked>>, StoreError> {
+        self.send_from(here, broadcast, messages, expires_in, None)
+            .await
+    }
+
+    /// The same for messages with files. Those to other machines are read from this folder later.
+    pub async fn send_with_files(
+        &mut self,
+        here: &Here,
+        messages: &[Verified],
+        expires_in: Duration,
+        from: &FilesFrom,
+    ) -> Result<Done<Option<Acked>>, StoreError> {
+        self.send_from(here, None, messages, expires_in, Some(from))
+            .await
+    }
+
+    async fn send_from(
+        &mut self,
+        here: &Here,
+        broadcast: Option<MessageId>,
+        messages: &[Verified],
+        expires_in: Duration,
+        from: Option<&FilesFrom>,
+    ) -> Result<Done<Option<Acked>>, StoreError> {
         let now = self.now();
         let ended = &mut self.ended;
         let both = whole(&mut self.connection, async |step| {
-            let answered = keep(step, now, broadcast, messages, expires_in).await?;
+            let answered = keep(step, now, broadcast, messages, expires_in, from).await?;
             *ended |= deliver(step, now, here).await?;
             Ok(answered)
         });
         let (done, delivered) = match both.await {
             Ok(answered) => (answered, Ok(())),
             Err(why) => {
-                let alone = self.keep(broadcast, messages, expires_in);
+                let alone = self.keep(broadcast, messages, expires_in, from);
                 (alone.await?, Err(why))
             }
         };

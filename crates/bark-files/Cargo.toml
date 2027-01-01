@@ -7,12 +7,14 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bao-tree.workspace = true
 bark-proto.workspace = true
 blake3 = { workspace = true, features = ["std"] }
 rustix.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 
 [lints]
