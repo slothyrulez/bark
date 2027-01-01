@@ -229,8 +229,14 @@ pub async fn ask(client: &mut Client, request: Request) -> Reply {
     answer.expect("no answer").unwrap()
 }
 
+/// A node that ran in this process gives its port back some seconds after its end.
 pub async fn until_free(port: SocketAddr) {
-    soon("it is free", || UdpSocket::bind(port).is_ok()).await;
+    let waits = async {
+        while UdpSocket::bind(port).is_err() {
+            sleep(INTERVAL).await;
+        }
+    };
+    timeout(LONG, waits).await.expect("it is not free");
 }
 
 pub async fn soon(what: &str, mut is_so: impl FnMut() -> bool) {
