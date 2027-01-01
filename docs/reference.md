@@ -1206,9 +1206,9 @@ says something that is no time.
 A message may also have:
 
 - **`name_has_new_owner`**: another mailbox has the name in `from` now. To write something new to the one that wrote this, the agent
-  looks in `who` which name of that machine has its id. If none has it, no name leads there any more. An answer with
-  `in_reply_to` reaches it in any case, or whoever took over its mail.
-  The field is missing too if the other machine is not connected, does not say within a second who is there, or has
+  looks in `who` which name of that machine has its id. If none has it, its session has ended, and no new message reaches it. Only if
+  `who` says of that machine "And 3 more", it may be one of those. An answer with `in_reply_to` goes to it, or to whoever took over
+  its mail. The field is missing too if the other machine is not connected, does not say within a second who is there, or has
   more than 100 sessions and leaves that one out
 - **`in_reply_to`**: the id of the message that it answers
 - **`your_message`**: the first 80 characters of that one, if your session sent it and it has a text. bark's tools keep them for

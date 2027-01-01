@@ -517,7 +517,7 @@ fn d23_who_and_inbox_tell_a_mailbox_from_the_next_one_with_its_name() {
         assert_eq!(it["from_id"], json!(its), "{said}");
         let note = it["name_has_new_owner"].as_str().unwrap();
         assert!(
-            note.contains("another mailbox is called web now") && note.contains(&its),
+            note.starts_with("web is the name of another mailbox now") && note.contains(&its),
             "{note}"
         );
     }
@@ -592,11 +592,10 @@ fn an_inbox_comes_also_when_the_node_cannot_say_who_has_a_name_now() {
         let is_known = matches!(&knows, Some(Reply::NewOwners(all)) if !all.is_empty());
         assert_eq!(note.is_some(), is_known, "{said}");
         // Another machine gives its own ids, so a name of this one is never meant.
-        assert!(
-            note.is_none_or(|it| it
-                .contains("which name of the machine laptop has the id b302099a8057. If none has")),
-            "{said}"
-        );
+        let expected = "api@laptop is the name of another mailbox now, not of the one that wrote this. That one has the \
+            id b302099a8057: look in `who` which name of the machine laptop has this id, and write to that name. If none has it, its \
+            session has ended, and no new message reaches it. An answer with `in_reply_to` goes to it, or to whoever took over its mail";
+        assert!(note.is_none_or(|it| it == expected), "{said}");
     }
 }
 
@@ -1058,6 +1057,38 @@ fn a_send_that_an_older_node_had_is_repeated_as_the_same_one() {
         let (mut line, _) = stub.enter("web");
         assert_eq!(line.hear(), older);
     }
+}
+
+/// What is repeated is the last request, not one from before that an older node had in its own way.
+#[test]
+fn a_request_after_one_that_an_older_node_had_is_repeated_as_itself() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    let call = |name: &str, with: Value| json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": name, "arguments": with}});
+    web.write(&call("send", json!({"to": "api", "text": "hello"})).to_string());
+    line.hear();
+    line.say(&Reply::Failed(format!("{NOT_KNOWN} (column 9)")));
+    let Request::Send { to, .. } = line.hear() else {
+        panic!("no second send")
+    };
+    line.say(&Reply::Sent {
+        outcomes: vec![Outcome {
+            id: to[0].1,
+            state: Sent::Delivered,
+            reason: None,
+        }],
+        answered: None,
+        too_deep: false,
+        left_out: None,
+    });
+    stub.says_unwoken(&Reply::Unwoken(vec![]));
+    answer(&mut web);
+
+    web.write(&call("inbox", json!({})).to_string());
+    assert_eq!(line.hear(), Request::Inbox { after: 0 });
+    drop(line);
+    let (mut line, _) = stub.enter("web");
+    assert_eq!(line.hear(), Request::Inbox { after: 0 });
 }
 
 /// With a session that has sent this message to a machine, and waits for what that says.

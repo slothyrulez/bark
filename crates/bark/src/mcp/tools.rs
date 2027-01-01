@@ -1317,8 +1317,9 @@ impl Machines {
             None => "of this machine".into(),
         };
         Some(format!(
-            "another mailbox is called {name} now. Do not write to {name} if you mean the one that wrote this: look in \
-             `who` which name {there} has the id {}. If none has it, no name leads there any more",
+            "{name} is the name of another mailbox now, not of the one that wrote this. That one has the id {}: look in \
+             `who` which name {there} has this id, and write to that name. If none has it, its session has ended, and \
+             no new message reaches it",
             id.end()
         ))
     }
@@ -1417,7 +1418,9 @@ fn one_message(machines: &Machines, own: &Own, received: &Files, waiting: Waitin
         from,
         from_id: message.from_id.map(|id| id.end()),
         name_has_new_owner: machines.new_owner(message).map(|said| {
-            format!("{said}. An answer with `in_reply_to` reaches it in any case, or whoever took over its mail")
+            format!(
+                "{said}. An answer with `in_reply_to` goes to it, or to whoever took over its mail"
+            )
         }),
         verified: Some(verified),
         broadcast: message.broadcast.map(|Broadcast::Quiet| TO_ALL),
