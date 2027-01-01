@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use bark_client::session;
 use bark_client::setup::{Change, named_or_beside};
-use bark_client::{EXTENSION, NOT_TYPED, News, WAKE_OFF, Waits, waits};
+use bark_client::{EXTENSION, NOT_TYPED, News, Unread, WAKE_OFF, Waits, says_unread, waits};
 use clap::{Parser, Subcommand};
 
 /// The part of bark that belongs to Hermes.
@@ -67,6 +67,12 @@ enum Command {
         #[arg(long)]
         gave_up: bool,
     },
+    /// Say what waits for a session of Hermes, before a prompt of its user. `session` starts it.
+    Unread {
+        /// The process of `session`.
+        #[arg(long, value_name = "PID")]
+        session: i32,
+    },
     /// Say with 3 that waking is turned off, or that nothing wakes this session. Anything else is a no: bark wakes no session of Hermes with this, because
     /// its plugin there does. bark asks for it.
     Wake {
@@ -95,6 +101,13 @@ fn line(news: &News) -> String {
         ),
         News::Test => news.as_typed(),
     }
+}
+
+/// What Hermes puts below a prompt. It stays there and is shown again in each later turn, so it says of which time it is.
+fn before_a_prompt(unread: &Unread) -> Option<String> {
+    let inbox = format!("`{PREFIX}inbox`, which you may have to look up with `tool_search`,");
+    let line = unread.as_typed_with(&inbox)?;
+    Some(format!("{line} It is of the time of this prompt."))
 }
 
 fn wait(
@@ -163,6 +176,7 @@ fn main() -> ExitCode {
                 conversation,
                 gave_up,
             } => wait(bark.as_deref(), session, conversation, gave_up),
+            Command::Unread { session } => says_unread(session, None, before_a_prompt),
             Command::Wake { .. } if session::is_never_woken() => Ok(WAKE_OFF.into()),
             Command::Wake { ask: _ } => setup::switch_of_the_session()
                 .map_err(Into::into)

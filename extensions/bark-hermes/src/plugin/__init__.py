@@ -1,10 +1,11 @@
 """bark's part in Hermes. It gives Hermes the tools of bark, and each conversation a process of bark's own, which has the
 mailbox. While somebody looks at a conversation that is idle, that process waits for mail, and a turn starts when some comes.
+A prompt of the user takes along what waits by then.
 `bark-hermes setup --write --no-wake` turns that off. `bark setup hermes --write` wrote this file, and
 `bark setup hermes --remove` takes it out again.
 
 Hermes loads it in the gateway, where all turns run, and in each window, where none does. It waits for a hook, and a hook may
-come from any thread. So nothing here waits for bark but a call of a tool.
+come from any thread. So nothing here waits for bark but a call of a tool, and a prompt for a second.
 
 Whatever raises in here may cost one call or one wake, but never the conversation, nor another one.
 """
@@ -47,6 +48,8 @@ LIST = 10
 # How long a call may take, and how often it looks whether the user has stopped it.
 CALL = 120
 STOPS = 0.5
+# How long a prompt of the user waits for what bark has to say before it.
+PROMPT = 1
 # How long the next process of a conversation waits for the end of the last one. That takes up to 10 seconds, unless it hangs.
 ENDS = 12
 
@@ -155,6 +158,17 @@ class Child:
         self.got = set()
 
 
+class Prompt:
+    """What bark was asked before a prompt, and says to that."""
+
+    def __init__(self, unsaid):
+        self.ended = threading.Event()
+        self.text = None
+        # It did not wait any longer. What is said only once then goes to the others of its kind.
+        self.is_gone = False
+        self.unsaid = unsaid
+
+
 class Conversation:
     """One mailbox. Hermes gives a session a new id when it compresses it, and one to each subagent. The conversation stays."""
 
@@ -164,6 +178,10 @@ class Conversation:
         self.turns = set()
         self.child = None
         self.calls = {}
+        self.prompts = {}
+        # What bark says only once and what came too late for its prompt.
+        self.unsaid = []
+        # Of a call or a prompt.
         self.last = 0
         # Whether Hermes is getting a line of which bark has not heard yet.
         self.tells = False
@@ -175,6 +193,11 @@ class Conversation:
         # What cannot be written raises here, and not in the thread that writes for all calls.
         if self.child:
             self.child.lines.put((line.get("call"), _line(line)))
+
+    def forgets(self):
+        """What it kept, and what is still to come of the prompts until now: its name may be another one."""
+        self.unsaid.clear()
+        self.unsaid = []
 
     def is_paused(self, since):
         return since is not None and time.monotonic() - since < PAUSE
@@ -211,7 +234,29 @@ class Bark:
             if session_id not in self.roots:
                 self.unknown[session_id] = turn
                 return
-            self._starts_if_seen(self._goes_on(self.roots[session_id], turn), is_seen)
+            its = self._goes_on(self.roots[session_id], turn)
+            # Before it may get a process: one that has just begun has no mailbox yet.
+            prompt = None if turn.is_barks else self._asks(its)
+            self._starts_if_seen(its, is_seen)
+        return self._says(prompt) if prompt else None
+
+    def _asks(self, its):
+        # One that still waits for the end of the last one would not answer in time.
+        if not its.child or not its.child.runs:
+            return None
+        its.last += 1
+        its.prompts[its.last] = prompt = Prompt(its.unsaid)
+        its.write(prompt=its.last)
+        return prompt
+
+    def _says(self, prompt):
+        """Hermes puts it below the prompt, for the model alone, and keeps it there. It starts no turn and no request."""
+        prompt.ended.wait(PROMPT)
+        with self.lock:
+            prompt.is_gone = True
+            lines = [*prompt.unsaid, *([prompt.text] if prompt.text else [])]
+            prompt.unsaid.clear()
+        return {"context": "\n".join(lines)} if lines else None
 
     def tool_is_called(self, session_id="", conversation_id="", **_):
         with self.lock:
@@ -267,6 +312,7 @@ class Bark:
         environment = _environment(BARK_CONVERSATION=its.id, BARK_WINDOW="true" if is_seen else "false")
         # What the one before was told, and did not answer, is over.
         its.waits = its.is_off = its.tells = False
+        its.forgets()
         its.child = child = Child()
         # Others hear at once when nothing will wake this one. That holds until it waits for the first time.
         its.write(version=VERSION, wakes=bool(is_seen and its.turn and its.turn.can_be_woken))
@@ -297,6 +343,9 @@ class Bark:
         for answer in its.calls.values():
             answer.put((words, True))
         its.calls.clear()
+        for prompt in its.prompts.values():
+            prompt.ended.set()
+        its.prompts.clear()
 
     def _runs(self, its, child, old, folder, environment):
         try:
@@ -403,6 +452,14 @@ class Bark:
                 its.waits = False
             if answer := its.calls.pop(said.get("answer"), None):
                 answer.put((str(said.get("text", "")), bool(said.get("failed"))))
+            if prompt := its.prompts.pop(said.get("answer"), None):
+                # What waits is asked anew at the next prompt.
+                text = said.get("once" if prompt.is_gone else "text")
+                if text and isinstance(text, str):
+                    if prompt.is_gone:
+                        prompt.unsaid.append(text)
+                    prompt.text = text
+                prompt.ended.set()
             # Without `waits` the mail has crossed with the word to stop. Then nobody was told, and the next wait gets it again.
             if "mail" not in said or not its.waits:
                 return
@@ -525,7 +582,11 @@ class Bark:
             its.write(call=number, tool=tool, input=input)
             its.calls[number] = answer
             child = its.child
-        return self._answer(its, child, number, answer)
+        text, is_failed = self._answer(its, child, number, answer)
+        if tool == "rename" and (not is_failed or text in UNSURE):
+            with self.lock:
+                its.forgets()
+        return text, is_failed
 
     def _answer(self, its, child, number, answer):
         end = time.monotonic() + CALL

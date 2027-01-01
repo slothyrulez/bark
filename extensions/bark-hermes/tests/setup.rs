@@ -91,7 +91,7 @@ impl Home {
 
     fn sleeps(&self) -> String {
         format!(
-            "bark does not wake a session of Hermes: it sees its mail when it calls `inbox`. `bark-hermes setup --write \
+            "bark does not wake a session of Hermes: it hears of its mail at your next prompt. `bark-hermes setup --write \
             --wake` turns that on, in {}.\n",
             self.of("bark.toml")
         )

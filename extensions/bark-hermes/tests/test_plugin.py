@@ -10,7 +10,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from hermes import Hermes, stopped, until
+from hermes import PLUGIN, Hermes, stopped, until
 
 
 def later(times=12):
@@ -474,6 +474,176 @@ class Waking(unittest.TestCase):
             hermes.set("mail", "bark: mail")
             hermes.turn("a").begin().end()
             until("the wake", lambda: hermes.injected)
+
+
+# What bark has to say goes along with the prompt of the user.
+class Prompts(unittest.TestCase):
+    def has_one(self, hermes, session="a", **more):
+        """A conversation that has its mailbox, between two turns."""
+        turn = hermes.turn(session, **more).begin()
+        turn.call("who")
+        turn.end()
+
+    def says(self, hermes, text, once=None):
+        hermes.set("unread", json.dumps({"text": text, **({"once": once} if once else {})}))
+
+    def test_a_prompt_takes_along_what_waits(self):
+        for surface, viewers in [("tui", 1), ("cli", 1), ("telegram", 0)]:
+            with self.subTest(surface), Hermes().load().ready() as hermes:
+                hermes.open("a", viewers=viewers)
+                self.has_one(hermes, surface=surface)
+                self.says(hermes, "bark: 2 unread")
+                hermes.turn("a", surface=surface, text="Go on").begin().end()
+                hermes.unset("unread")
+                hermes.turn("a", surface=surface, text="And on").begin().end()
+                self.assertEqual(hermes.history["a"], ["a secret", "Go on\n\nbark: 2 unread", "And on"])
+                self.assertEqual((hermes.injected, hermes.started()), ([], ["a"]))
+
+    def test_each_conversation_hears_only_its_own(self):
+        with Hermes().load().ready() as hermes:
+            self.has_one(hermes, "a")
+            self.has_one(hermes, "b")
+            self.says(hermes, "bark: 1 unread")
+            hermes.turn("b").begin()
+            pids = {it["env"]["BARK_CONVERSATION"]: it["pid"] for it in hermes.lines() if it.get("env", {}).get("BARK_CONVERSATION")}
+            self.assertEqual([it["pid"] for it in hermes.lines() if "prompt" in it.get("got", {})], [pids["b"]])
+
+    # It gets no mailbox by this. The first prompt starts the process for one that a window shows, and does not wait for that.
+    def test_one_without_a_mailbox_is_not_asked_about(self):
+        for viewers in (0, 1):
+            with self.subTest(viewers=viewers), Hermes().load().ready() as hermes:
+                hermes.open("a", viewers=viewers)
+                self.says(hermes, "bark: 1 unread")
+                self.assertIsNone(hermes.turn("a").begin().context_given)
+                later()
+                self.assertEqual((len(hermes.started()), hermes.got("prompt")), (viewers, []))
+
+    # Its process is there, and waits for the end of the one before it.
+    def test_a_prompt_does_not_wait_for_a_process_that_has_not_begun(self):
+        with Hermes(ENDS=60, PROMPT=60).load().ready() as hermes:
+            hermes.set("lingers", "60")
+            hermes.open("a")
+            self.has_one(hermes)
+            hermes.finalize("a")
+            hermes.turn("a").begin().end()
+            self.assertIsNone(hermes.turn("a").begin().context_given)
+            hermes.unset("lingers")
+
+    def test_a_subagent_hears_nothing(self):
+        with Hermes().load().ready() as hermes:
+            self.has_one(hermes)
+            self.says(hermes, "bark: 1 unread")
+            self.assertIsNone(hermes.turn("child", root="a", child=True).begin().context_given)
+            self.assertEqual(hermes.got("prompt"), [])
+
+    def test_a_turn_that_came_from_a_line_hears_nothing_and_the_next_one_does(self):
+        with Hermes(PAUSE=60).load().ready() as hermes:
+            hermes.open("a")
+            self.has_one(hermes)
+            hermes.set("mail", "bark: mail")
+            until("the word", lambda: hermes.got("told"))
+            self.says(hermes, "bark: 1 unread")
+            self.assertIsNone(hermes.turn("a", text="bark: mail").begin().end().context_given)
+            self.assertEqual(hermes.got("prompt"), [])
+            self.assertEqual(hermes.turn("a").begin().context_given, "bark: 1 unread")
+
+    # It may have been compressed. Nobody knows yet whose mail that would be.
+    def test_one_whose_conversation_is_not_known_yet_hears_nothing(self):
+        with Hermes().load().ready() as hermes:
+            self.has_one(hermes)
+            self.says(hermes, "bark: 1 unread")
+            turn = hermes.turn("a2", root="a", first=False).begin()
+            self.assertEqual((turn.context_given, hermes.got("prompt")), (None, []))
+            turn.end()
+            self.assertEqual(hermes.turn("a2", root="a", first=False).begin().context_given, "bark: 1 unread")
+
+    def test_of_what_comes_too_late_only_what_is_said_once_waits_for_the_next_prompt(self):
+        with Hermes().load().ready() as hermes:
+            self.has_one(hermes)
+            hermes.plugin.PROMPT = 0.2
+            hermes.set("slow")
+            self.says(hermes, "bark: you are b. 1 unread", once="bark: you are b.")
+            begun = time.monotonic()
+            self.assertIsNone(hermes.turn("a").begin().end().context_given)
+            self.assertLess(time.monotonic() - begun, 5)
+            self.says(hermes, "bark: 2 unread")
+            its = hermes.bark().conversations["a"]
+            hermes.unset("slow")
+            until("the late answer", lambda: its.unsaid)
+            hermes.plugin.PROMPT = 5
+            self.assertEqual(hermes.turn("a").begin().end().context_given, "bark: you are b.\nbark: 2 unread")
+            self.assertEqual(hermes.turn("a").begin().context_given, "bark: 2 unread")
+
+    def test_what_waited_is_said_also_when_bark_is_slow_again(self):
+        with Hermes().load().ready() as hermes:
+            self.has_one(hermes)
+            hermes.bark().conversations["a"].unsaid.append("bark: you are b.")
+            hermes.plugin.PROMPT = 0.2
+            hermes.set("slow")
+            self.assertEqual(hermes.turn("a").begin().context_given, "bark: you are b.")
+            hermes.unset("slow")
+
+    # It would name the session wrongly.
+    def test_what_was_kept_goes_when_the_name_may_be_another_one(self):
+        for how in ["renamed", "still asked", "started again"]:
+            with self.subTest(how), Hermes(PAUSE=0).load().ready() as hermes:
+                self.has_one(hermes)
+                hermes.plugin.PROMPT = 0.2
+                hermes.set("slow")
+                self.says(hermes, "bark: you are b.", once="bark: you are b.")
+                turn = hermes.turn("a").begin()
+                its = hermes.bark().conversations["a"]
+                asked = its.prompts.copy()
+                if how == "still asked":
+                    hermes.set("renames")
+                    turn.call("rename")
+                hermes.unset("slow")
+                until("the late answer", lambda: all(it.ended.is_set() for it in asked.values()))
+                if how == "renamed":
+                    hermes.set("renames")
+                    turn.call("rename")
+                if how == "started again":
+                    self.assertTrue(its.unsaid)
+                    hermes.set("inbox", "dies")
+                    turn.call("inbox")
+                    turn.call("who")
+                turn.end()
+                hermes.unset("unread")
+                hermes.plugin.PROMPT = 5
+                self.assertIsNone(hermes.turn("a").begin().context_given)
+
+    def test_when_bark_ends_the_prompt_goes_at_once(self):
+        with Hermes(PROMPT=60).load().ready() as hermes, ThreadPoolExecutor(1) as turns:
+            self.has_one(hermes)
+            hermes.set("slow")
+            begins = turns.submit(hermes.turn("a").begin)
+            until("the question", lambda: hermes.got("prompt"))
+            hermes.finalize("a")
+            self.assertIsNone(begins.result(20).context_given)
+            hermes.unset("slow")
+
+    # Nobody else waits for a prompt that waits for bark.
+    def test_while_a_prompt_waits_other_conversations_go_on(self):
+        with Hermes(PROMPT=60).load().ready() as hermes, ThreadPoolExecutor(1) as turns:
+            self.has_one(hermes)
+            hermes.set("slow")
+            begins = turns.submit(hermes.turn("a").begin)
+            until("the question", lambda: hermes.got("prompt"))
+            self.assertEqual(hermes.turn("b").begin().call("who"), "you are b")
+            self.assertFalse(begins.done())
+            hermes.unset("slow")
+            begins.result(20)
+
+    def test_an_answer_without_words_adds_nothing(self):
+        with Hermes().load().ready() as hermes:
+            self.has_one(hermes)
+            for its in [{}, {"text": ""}, {"text": 7, "once": 7}, {"text": None}]:
+                hermes.set("unread", json.dumps(its))
+                self.assertIsNone(hermes.turn("a").begin().end().context_given, its)
+
+    # The user waits for it.
+    def test_a_prompt_waits_one_second_at_most(self):
+        self.assertTrue("\nPROMPT = 1\n" in PLUGIN.read_text())
 
 
 def fails_once(hermes, what, error, run=None):

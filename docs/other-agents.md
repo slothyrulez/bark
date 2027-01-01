@@ -20,7 +20,8 @@ mail. A stand-in took the place of the model, and no session of Claude Code took
 
 - **bark does not wake them**, except for [Codex](#wake-codex), [pi](#wake-pi), [OpenCode](#wake-opencode), [Hermes](#wake-hermes), and
   Antigravity if you [turn that on](#wake-antigravity). A message waits until the agent looks. Tell it: *"Read your bark inbox."*
-  With `bark-agy`, `bark-pi` and `bark-opencode`, a session of Antigravity, pi or OpenCode is told at each prompt how much mail is unread.
+  With `bark-agy`, `bark-pi`, `bark-opencode` and `bark-hermes`, a session of Antigravity, pi, OpenCode or Hermes is told at each prompt how
+  much mail is unread.
 - **A session has its mailbox only from its first call of a bark tool on.** Before that, nobody can write to it. Start
   with: *"Who can you reach with bark?"* With `bark-pi`, a window of pi has its mailbox from its start on, and with
   `bark-opencode` or `bark-hermes` a session of OpenCode or Hermes as soon as a window shows it, which is after its first prompt.
@@ -175,11 +176,13 @@ An editor may show only the answer. While Hermes works, nothing comes: one line 
 
 When Hermes loads its plugins anew, as after `hermes plugins install`, a session is closed for bark until its next turn. Its mail waits.
 
-No hook of bark runs in Hermes at a prompt: a session hears no more of a message that it has listed and not acknowledged. That
-stays in its `inbox` until it is acknowledged or its time runs out.
+**Before each prompt of yours bark says what waits,** also when waking is turned off, and in plain `hermes chat` too: how much is unread, and
+what the agent has listed and not acknowledged. Hermes gives that line to the model below your prompt, and no turn starts for it. For this
+the session must have its mailbox: a window has it after its first prompt, any other session after its first call of a tool of bark. The
+first prompt goes without the line, also in an old session that you go on with, and so may the one after Hermes has summarized a long
+conversation. Subagents hear nothing.
 
-**Plain `hermes chat` is not woken:** it would show neither the turn nor a question of Hermes whether a tool may run. There, tell the agent
-to read its inbox.
+**Plain `hermes chat` is not woken:** it would show neither the turn nor a question of Hermes whether a tool may run.
 
 Hermes takes lines from a plugin only with `plugins.entries.bark.allow_gateway_injection: true` in its settings. Setup has Hermes write that,
 and the plan says so before.

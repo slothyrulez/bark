@@ -30,6 +30,8 @@ wait.
   have Hermes read its bark inbox before you run setup:** nobody sees any more what still waits in the shared mailbox
 - **bark wakes an idle session of Hermes** in `hermes chat --tui` and in an editor, when mail comes for it. Each time is a turn on your
   account. `bark-hermes setup --write --no-wake` turns that off, also before you add bark
+- **In Hermes bark says before each prompt what waits,** as in Claude Code: what is unread, and what the agent has listed and not
+  acknowledged. So a session hears of its mail also when waking is turned off, and in plain `hermes chat`. No turn starts for it
 - **One message can wake some sessions and only tell the others:** `send` has a new field, `copy`, for the names of those who only need
   to know. They get the same message, and it does not wake them: they see it as
   [one that is in no hurry](docs/reference.md#kinds-of-message). Start a new conversation to use it: one that began before the update
