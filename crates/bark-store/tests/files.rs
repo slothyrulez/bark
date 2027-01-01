@@ -153,6 +153,8 @@ async fn files_are_needed_until_some_time_after_the_end() {
     let by = key(2).machine_key();
     let received = store.receive(&own, &by, &theirs, HOUR, &LIMITS).await;
     assert_eq!(received.unwrap(), Received::Accepted);
+    let needs_of = async |store: &Store| store.needs_files_of(&by, 7 * DAY).await.unwrap();
+    assert_eq!(needs_of(&store).await, [there]);
 
     // One from another machine ends by its time, and counts from there.
     *time.lock().unwrap() += DAY;
@@ -168,8 +170,10 @@ async fn files_are_needed_until_some_time_after_the_end() {
     );
     *time.lock().unwrap() += Duration::from_millis(1);
     assert_eq!(needs(&store).await, HashSet::from([there]));
+    assert_eq!(needs_of(&store).await, [there]);
     *time.lock().unwrap() += DAY;
     assert!(needs(&store).await.is_empty());
+    assert!(needs_of(&store).await.is_empty());
 }
 
 /// Nobody got it, so nobody needs its files, and nobody waits seven days for that.
