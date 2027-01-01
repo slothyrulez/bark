@@ -1,18 +1,23 @@
 use std::time::Duration;
 
 use bark_proto::{
-    ALPN, Broadcast, Draft, EXPIRY_MAX, End, FRAME_MAX, Frame, FrameError, FrameReader, MessageId,
-    NAME_MAX, Presence, Refusal, SigningKey, TEXT_MAX, Text,
+    ALPN, Broadcast, Draft, EXPIRY_MAX, End, FRAME_MAX, Frame, FrameError, FrameReader, MailboxId,
+    MessageId, NAME_MAX, Presence, Refusal, SigningKey, TEXT_MAX, Text,
 };
 
 fn id() -> MessageId {
     "67e55044-10b1-426f-9247-bb680e5fe0c8".parse().unwrap()
 }
 
+fn mailbox() -> MailboxId {
+    "01890a5d-ac96-774b-bcce-b302099a8057".parse().unwrap()
+}
+
 fn draft(text: &str) -> Draft {
     Draft {
         id: id(),
         from: "api".parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: SigningKey::from_bytes(&[2; 32]).machine_key(),
         in_reply_to: None,
@@ -56,12 +61,17 @@ fn every_frame() -> Vec<Frame> {
         no_hurry: true,
         ..draft("thank you")
     };
+    let known = Draft {
+        from_id: Some(mailbox()),
+        ..draft("it is me")
+    };
     let mut frames = vec![
         message("hi\n\u{1f415}"),
         sent(Duration::from_secs(60), full),
         sent(Duration::from_secs(60), deep),
         sent(Duration::from_secs(60), quiet),
         sent(Duration::from_secs(60), calm),
+        sent(Duration::from_secs(60), known),
         Frame::Accepted { id: id() },
     ];
     for reason in [
@@ -85,7 +95,7 @@ fn every_frame() -> Vec<Frame> {
             ("web", Presence::Running),
             ("db", Presence::Away),
         ]
-        .map(|(name, presence)| (name.parse().unwrap(), presence))
+        .map(|(name, presence)| (name.parse().unwrap(), presence, mailbox()))
         .into(),
         more: 2,
     });
@@ -126,6 +136,7 @@ fn the_encoding_is_known() {
     {"message":{"expires_in_ms":60000,"signed":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","from":"api","from_machine":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","to":"web","to_machine":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394","in_reply_to":"67e55044-10b1-426f-9247-bb680e5fe0c8","depth":21,"sent_at_ms":1766000000000,"text":"again","signature":"31efc6af9fd44446c050f19fbd49db9f03554a2587d7f581ff7f63a581a8e772681cea762e35079672c2aded8d51c1f631bfa683924854c648c9eb067ccb4f0f"}}}
     {"message":{"expires_in_ms":60000,"signed":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","from":"api","from_machine":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","to":"web","to_machine":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394","broadcast":"quiet","sent_at_ms":1766000000000,"text":"to all","signature":"616f8e3e7e5e89fe773122d6de884e86d2f23acc6cce7f17726b047b99759232c36b5087edd81202067c52c1c51bad834e9ac5c1d35f90b6d5cba1c6b930c70f"}}}
     {"message":{"expires_in_ms":60000,"signed":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","from":"api","from_machine":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","to":"web","to_machine":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394","no_hurry":true,"sent_at_ms":1766000000000,"text":"thank you","signature":"c73e8ff4fc1d82ef4d2f7c41f5bd12d67f272bff9621e881386eaf7c24927c5e7137c40f4c2ada3f0625e09ccfd29d04e0ee77a63cc601eb0a2fc2b166584f0c"}}}
+    {"message":{"expires_in_ms":60000,"signed":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","from":"api","from_machine":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","from_id":"01890a5d-ac96-774b-bcce-b302099a8057","to":"web","to_machine":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394","sent_at_ms":1766000000000,"text":"it is me","signature":"2a5fd80e59d1596645539b2fee393f387b92faf1a47a30c2301741b155c7e9b439683b33a85a4c7e773bfad58841cd75d3de555d593a4c55cbd7505854ea6805"}}}
     {"accepted":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8"}}
     {"refused":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","reason":"mailbox_full"}}
     {"refused":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","reason":"unknown_recipient"}}
@@ -138,15 +149,36 @@ fn the_encoding_is_known() {
     {"receipt":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","end":"expired"}}
     {"confirmed":{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8"}}
     {"who":{}}
-    {"sessions":{"sessions":[["api","listening"],["web","running"],["db","away"]],"more":2}}
+    {"sessions":{"sessions":[["api","listening","01890a5d-ac96-774b-bcce-b302099a8057"],["web","running","01890a5d-ac96-774b-bcce-b302099a8057"],["db","away","01890a5d-ac96-774b-bcce-b302099a8057"]],"more":2}}
     "#);
-    insta::assert_snapshot!(String::from_utf8_lossy(ALPN), @"bark/4");
+    insta::assert_snapshot!(String::from_utf8_lossy(ALPN), @"bark/5");
 }
 
 #[test]
 fn every_frame_reads_back_as_it_was_written() {
     for frame in every_frame() {
         assert_eq!(read(&frame.encode().unwrap()), Ok(Some(frame)));
+    }
+}
+
+/// A message from before mailboxes had one has none, and can wait for weeks.
+#[test]
+fn the_id_of_the_mailbox_is_left_out_and_not_written_as_nothing() {
+    let bytes = message("hi").encode().unwrap();
+    let json = std::str::from_utf8(&bytes[4..]).unwrap();
+    assert!(!json.contains("from_id"), "{json}");
+    let written = |id: &str| {
+        let with = format!(r#""from_id":{id},"to":"web""#);
+        framed(json.replace(r#""to":"web""#, &with).as_bytes())
+    };
+    assert!(read(&written(&format!(r#""{}""#, mailbox()))).is_ok());
+    let old = format!(r#""{}""#, id());
+    for wrong in ["null", r#""""#, "7", &old] {
+        assert_eq!(
+            read(&written(wrong)),
+            Err(FrameError::WrongShape),
+            "{wrong}"
+        );
     }
 }
 
@@ -321,7 +353,7 @@ fn each_kind_of_damage_has_its_own_error() {
 #[test]
 fn a_session_that_another_machine_names_has_a_real_name() {
     let said = |name: &str, presence: &str| {
-        let sessions = serde_json::json!([[name, presence]]);
+        let sessions = serde_json::json!([[name, presence, mailbox()]]);
         // Written by hand: the order counts, and that of `json!` depends on what else is built.
         let frame = format!(r#"{{"sessions":{{"sessions":{sessions},"more":0}}}}"#);
         read(&framed(frame.as_bytes()))

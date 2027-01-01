@@ -12,6 +12,9 @@ expression: lines(requests())
 {"broadcast":{"id":"00000000-0000-4000-8000-000000000001","text":"Ready?","content_type":null}}
 "who"
 "elsewhere"
+"mailboxes"
+"mailboxes_elsewhere"
+{"new_owners":[["(machine)","web","01890a5d-ac96-774b-bcce-b302099a8057"]]}
 {"inbox":{"after":7}}
 {"in_full":"00000000-0000-4000-8000-000000000001"}
 {"ack":["00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002"]}

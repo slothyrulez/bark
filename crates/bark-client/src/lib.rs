@@ -33,8 +33,8 @@ pub use files::{NoTable, NotRead, read_file, same_file, same_program, table};
 pub use folders::{Exposed, FolderError, Folders, open_private, runtime_in};
 pub use local::{
     ALREADY_RUNNING, Elsewhere, FromFolder, History, LeftOut, LinkState, Machine, Missed,
-    NOT_KNOWN, Outcome, PairingCode, Reply, Request, Starters, Status, Unread, Unwoken, admit,
-    check, line,
+    NOT_KNOWN, Outcome, PairingCode, Reply, Request, Starters, Status, Unread, Unwoken, Writer,
+    admit, check, line,
 };
 pub use process::{Holder, Process, started_by};
 pub use program::on_path;
@@ -53,7 +53,7 @@ pub use words::{
 // Parts of requests and replies.
 pub use bark_proto::{
     Acked, Address, AgentName, Break, Broadcast, Change, Checked, ContentType, DEPTH_MAX, End,
-    Load, MachineKey, MachineName, Message, MessageId, NAME_MAX, Notice, Notices, Page,
+    Load, MachineKey, MachineName, MailboxId, Message, MessageId, NAME_MAX, Notice, Notices, Page,
     PairingNews, Presence, Queue, Reason, Refusal, Renamed, Sent, SessionAddress, SessionName,
     Share, Step, Text, Track, Waiting, Why, is_invisible,
 };

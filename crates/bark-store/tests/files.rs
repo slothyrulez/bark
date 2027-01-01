@@ -46,6 +46,7 @@ fn draft(id: MessageId) -> Draft {
     Draft {
         id,
         from: "api".parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: own(),
         in_reply_to: None,

@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
-    Folders, MachineKey, MachineName, Message, MessageId, Missed, Notices, Outcome, Page,
-    PairingNews, Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent,
-    SessionAddress, SessionName, Text, Unwoken, WENT_ON, Waiting, ago,
+    Folders, MachineKey, MachineName, MailboxId, Message, MessageId, Missed, Notices, Outcome,
+    Page, PairingNews, Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent,
+    SessionAddress, SessionName, Text, Unwoken, WENT_ON, Waiting, Writer, ago,
 };
 use jiff::Timestamp;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -33,7 +33,10 @@ use super::look_up::look_up;
 use super::own::{Own, start};
 use super::shown::{clean, without_tags};
 use super::wake::Seen;
-use super::{ASIDE, Failure, News, RECONNECT, Said, Session, Unheard, failed, only_reads, unwoken};
+use super::{
+    ASIDE, Failure, News, RECONNECT, Said, Session, Unheard, failed, new_owners, only_reads,
+    unwoken,
+};
 use crate::agents;
 use crate::claude;
 use crate::starter;
@@ -290,9 +293,15 @@ impl Server {
                 labels,
                 newer,
             }) => {
-                let machines = Machines {
+                let mut machines = Machines {
                     own: machine,
                     labels,
+                    new_owners: Vec::new(),
+                };
+                let writers = machines.writers(&page);
+                machines.new_owners = tokio::select! {
+                    all = new_owners(&self.folders, writers) => all,
+                    () = context.ct.cancelled() => Vec::new(),
                 };
                 Ok(list(
                     self, after, &machines, page, newer, &notices, &pairings,
@@ -313,14 +322,14 @@ impl Server {
     }
 
     /// Shows your name, which other agents write to, and the names that you can write to, here and on
-    /// paired machines.
+    /// paired machines. Each has the id of its mailbox: a name may change or go to another session, the id stays.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn who(&self, context: RequestContext<RoleServer>) -> CallToolResult {
         self.result(self.try_who(&context).await)
     }
 
-    /// Gives your mailbox another name. Its messages stay in it, and the old name goes on working for
-    /// 7 days.
+    /// Gives your mailbox another name. Its messages and its id stay. Mail to the old name still comes to you for 7 days,
+    /// unless another session takes that name.
     #[tool(annotations(
         destructive_hint = false,
         idempotent_hint = true,
@@ -471,18 +480,26 @@ impl Server {
     }
 
     async fn try_who(&self, context: &RequestContext<RoleServer>) -> Answer {
-        let (name, others) = match self.ask(&Request::Who, context).await {
-            Ok(Reply::Who { name, others }) => (name, others),
+        let (name, id, others) = match self.ask(&Request::Mailboxes, context).await {
+            Ok(Reply::Mailboxes { own, others }) => {
+                let others = others.into_iter().map(Mailbox::from).collect();
+                (own.0, Some(own.1), others)
+            }
+            // An older node.
+            Ok(Reply::Who { name, others }) => {
+                let others: Vec<_> = others.into_iter().map(Mailbox::from).collect();
+                (name, None, others)
+            }
             other => return Err(unexpected(other)),
         };
         let closed = async {
-            match others.iter().any(|(_, is)| *is == Presence::Away) {
+            match others.iter().any(|it| it.presence == Presence::Away) {
                 true => ended(&self.folders, Vec::new()).await.0,
                 false => Vec::new(),
             }
         };
         let (closed, unwoken) = tokio::join!(closed, self.unwoken_with(&name));
-        let elsewhere = match self.ask(&Request::Elsewhere, context).await {
+        let elsewhere = match self.ask(&Request::MailboxesElsewhere, context).await {
             Ok(Reply::Elsewhere(machines)) => elsewhere(&machines),
             other => {
                 let why = unexpected(other);
@@ -496,7 +513,7 @@ impl Server {
         let tell_user = is_unwoken
             && !context.ct.is_cancelled()
             && !self.has_said_unwoken.swap(true, Ordering::Relaxed);
-        let mut said = sessions(&name, &others, &closed, &unwoken, tell_user);
+        let mut said = sessions((&name, id), &others, &closed, &unwoken, tell_user);
         // Of any other session the user may have turned waking off, and then the agent is not to speak of it.
         if unwoken.get(&name) == Some(&Unwoken::Extension) && self.is_claude_in_an_editor() {
             said.insert(1, NOT_ANNOUNCED.into());
@@ -640,6 +657,16 @@ impl Server {
                 too_deep,
                 left_out,
             }) => {
+                // A node from before `bark/5` has them in its own way.
+                let is_older = to
+                    .iter()
+                    .zip(&outcomes)
+                    .any(|((_, id), copy)| copy.id != *id && copy.id == id.for_older());
+                if is_older {
+                    for id in to.iter_mut().map(|(_, id)| id).chain(&mut quiet) {
+                        *id = id.for_older();
+                    }
+                }
                 // What wakes nobody has words of its own.
                 let wakes = !send.no_hurry && !too_deep;
                 let arrived_here = |((name, _), copy): (&(SessionAddress, _), &Outcome)| {
@@ -754,9 +781,8 @@ impl Server {
         match self.ask(&Request::Rename(name.clone()), context).await {
             Ok(Reply::Renamed(Renamed::Done)) => Ok(format!("You are {name}.")),
             Ok(Reply::Renamed(Renamed::Taken)) => Err(format!(
-                "Your name is as before: another mailbox has the name {name}, or had it in the last \
-                 7 days, or a message from it still waits. You can take over the name of another \
-                 session of your folder only after that has ended."
+                "Your name is as before: another mailbox has the name {name}. You can have it once \
+                 that session has ended or has another name."
             )),
             Ok(Reply::Renamed(Renamed::Unknown)) => Err("Your mailbox is gone.".into()),
             other => Err(unexpected(other)),
@@ -1016,9 +1042,31 @@ fn refused(reason: Option<Reason>) -> &'static str {
     }
 }
 
+/// Of another session, as `who` shows it.
+struct Mailbox {
+    name: SessionName,
+    presence: Presence,
+    /// An older node does not say it.
+    id: Option<MailboxId>,
+}
+
+impl From<(SessionName, Presence, MailboxId)> for Mailbox {
+    fn from((name, presence, id): (SessionName, Presence, MailboxId)) -> Self {
+        let id = Some(id);
+        Self { name, presence, id }
+    }
+}
+
+impl From<(SessionName, Presence)> for Mailbox {
+    fn from((name, presence): (SessionName, Presence)) -> Self {
+        let id = None;
+        Self { name, presence, id }
+    }
+}
+
 fn sessions(
-    name: &SessionName,
-    others: &[(SessionName, Presence)],
+    (name, id): (&SessionName, Option<MailboxId>),
+    others: &[Mailbox],
     ended: &[SessionName],
     unwoken: &HashMap<SessionName, Unwoken>,
     tell_user: bool,
@@ -1032,6 +1080,9 @@ fn sessions(
             false => state.into(),
         });
     }
+    if let Some(id) = id {
+        lines.push(format!("The id of your mailbox is {}.", id.end()));
+    }
     lines.extend(by_presence(others, ended, unwoken, |name| name.to_string()));
     if others.is_empty() {
         lines.push("There is no other session on this machine.".into());
@@ -1043,16 +1094,13 @@ fn elsewhere(machines: &[(MachineName, Elsewhere)]) -> Vec<String> {
     let mut lines = Vec::new();
     for (label, said) in machines {
         match said {
-            Elsewhere::Sessions { sessions, .. } if sessions.is_empty() => {
-                lines.push(format!("The machine {label} says that it has no sessions."));
-            }
             Elsewhere::Sessions { sessions, more } => {
-                lines.push(format!("The machine {label} says that it has these:"));
-                let address = |name: &SessionName| format!("{name}@{label}");
-                lines.extend(by_presence(sessions, &[], &HashMap::new(), address));
-                if *more > 0 {
-                    lines.push(format!("And {more} more."));
-                }
+                let all = sessions.iter().cloned().map(Mailbox::from).collect();
+                lines.extend(those_of(label, all, *more));
+            }
+            Elsewhere::Mailboxes { mailboxes, more } => {
+                let all = mailboxes.iter().cloned().map(Mailbox::from).collect();
+                lines.extend(those_of(label, all, *more));
             }
             Elsewhere::Silent => lines.push(format!(
                 "The machine {label} did not say in time which sessions it has."
@@ -1065,10 +1113,23 @@ fn elsewhere(machines: &[(MachineName, Elsewhere)]) -> Vec<String> {
     lines
 }
 
+fn those_of(label: &MachineName, sessions: Vec<Mailbox>, more: u32) -> Vec<String> {
+    if sessions.is_empty() {
+        return vec![format!("The machine {label} says that it has no sessions.")];
+    }
+    let mut lines = vec![format!("The machine {label} says that it has these:")];
+    let address = |name: &SessionName| format!("{name}@{label}");
+    lines.extend(by_presence(&sessions, &[], &HashMap::new(), address));
+    if more > 0 {
+        lines.push(format!("And {more} more."));
+    }
+    lines
+}
+
 /// With those first that nothing wakes. `ended` are those whose session has ended. Of another machine nobody knows
 /// the one or the other.
 fn by_presence(
-    sessions: &[(SessionName, Presence)],
+    sessions: &[Mailbox],
     ended: &[SessionName],
     unwoken: &HashMap<SessionName, Unwoken>,
     address: impl Fn(&SessionName) -> String,
@@ -1091,10 +1152,15 @@ fn by_presence(
         ),
         (Presence::Away, true, "Closed, messages wait for them"),
     ] {
-        let its = sessions.iter().filter(|(name, is)| {
-            *is == presence && (is_unwoken(name, *is) || has_ended(name, *is)) == is_special
+        let its = sessions.iter().filter(|it| {
+            let (name, is) = (&it.name, it.presence);
+            is == presence && (is_unwoken(name, is) || has_ended(name, is)) == is_special
         });
-        let names: Vec<_> = its.map(|(name, _)| address(name)).collect();
+        let named = |it: &Mailbox| match it.id {
+            Some(id) => format!("{} (id {})", address(&it.name), id.end()),
+            None => address(&it.name),
+        };
+        let names: Vec<_> = its.map(named).collect();
         if !names.is_empty() {
             lines.push(format!("{what}: {}.", names.join(", ")));
         }
@@ -1146,6 +1212,11 @@ struct OneMessage {
     id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     from: Option<String>,
+    /// The end of the id of the mailbox that wrote it. A message from before there were any has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name_has_new_owner: Option<String>,
     /// Beside the message, so that its text cannot pass for this.
     #[serde(skip_serializing_if = "Option::is_none")]
     verified: Option<String>,
@@ -1187,6 +1258,10 @@ struct OneHop {
     /// Only for this machine and the paired ones.
     #[serde(skip_serializing_if = "Option::is_none")]
     from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name_has_new_owner: Option<String>,
     to: String,
     verified: String,
     sent: String,
@@ -1216,9 +1291,39 @@ fn is_zero(number: &usize) -> bool {
 struct Machines {
     own: MachineKey,
     labels: Vec<(MachineKey, MachineName)>,
+    /// Who wrote one of the messages, and has lost its name to another mailbox since.
+    new_owners: Vec<Writer>,
 }
 
 impl Machines {
+    /// Who wrote these messages and what they pass on, as far as somebody can say who has the name now.
+    fn writers(&self, page: &Page) -> Vec<Writer> {
+        let all = page.messages.iter().flat_map(|it| it.message.chain());
+        let all = all.filter_map(writer);
+        let all: HashSet<_> = all
+            .filter(|(machine, name, _)| self.address(name, machine).is_some())
+            .collect();
+        all.into_iter().collect()
+    }
+
+    /// What to say if the name that is on this message belongs to somebody else now. With what to do: an agent that only
+    /// read that it is so wrote to that name all the same.
+    fn new_owner(&self, message: &Message) -> Option<String> {
+        let (_, _, id) = writer(message).filter(|it| self.new_owners.contains(it))?;
+        let name = self.address(&message.from, &message.from_machine)?;
+        // Another machine gives its ids itself, so one of it means nobody here.
+        let there = match name.split_once('@') {
+            Some((_, label)) => format!("of the machine {label}"),
+            None => "of this machine".into(),
+        };
+        Some(format!(
+            "{name} is the name of another mailbox now, not of the one that wrote this. That one has the id {}: look in \
+             `who` which name {there} has this id, and write to that name. If none has it, its session has ended, and \
+             no new message reaches it",
+            id.end()
+        ))
+    }
+
     /// How to write to that session: `None` if its machine is not paired any more.
     fn address(&self, session: &SessionName, machine: &MachineKey) -> Option<String> {
         if *machine == self.own {
@@ -1253,6 +1358,8 @@ impl Machines {
         let (text, invisible_characters_removed) = clean(hop.text.as_str());
         OneHop {
             from: self.address(name, machine),
+            from_id: hop.from_id.map(|id| id.end()),
+            name_has_new_owner: self.new_owner(hop),
             to: to.unwrap_or_else(|| format!("{} on machine {}", hop.to, hop.to_machine)),
             verified,
             sent: ago(hop.sent_at_ms),
@@ -1263,6 +1370,12 @@ impl Machines {
             text,
         }
     }
+}
+
+/// `None` for a message from before mailboxes had ids: nobody knows which one that was.
+fn writer(message: &Message) -> Option<Writer> {
+    let id = message.from_id?;
+    Some((message.from_machine, message.from.clone(), id))
 }
 
 /// By the clock of the machine that sent it, which may say anything.
@@ -1303,6 +1416,12 @@ fn one_message(machines: &Machines, own: &Own, received: &Files, waiting: Waitin
     let whole = OneMessage {
         id,
         from,
+        from_id: message.from_id.map(|id| id.end()),
+        name_has_new_owner: machines.new_owner(message).map(|said| {
+            format!(
+                "{said}. An answer with `in_reply_to` goes to it, or to whoever took over its mail"
+            )
+        }),
         verified: Some(verified),
         broadcast: message.broadcast.map(|Broadcast::Quiet| TO_ALL),
         no_hurry: message.no_hurry,
@@ -1331,6 +1450,8 @@ impl OneMessage {
         let line = Self {
             id: self.id.clone(),
             from: self.from.clone(),
+            from_id: self.from_id.clone(),
+            name_has_new_owner: self.name_has_new_owner.clone(),
             sent: self.sent.clone(),
             sent_at: self.sent_at.clone(),
             listed_before: self.listed_before,

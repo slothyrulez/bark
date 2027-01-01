@@ -28,6 +28,7 @@ fn message() -> Verified {
     machine.sign(Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: machine.machine_key(),
         in_reply_to: None,

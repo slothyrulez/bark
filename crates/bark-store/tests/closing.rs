@@ -124,6 +124,7 @@ fn message(by: u8, from: &str, to: &str, in_reply_to: Option<MessageId>) -> Veri
     key(by).sign(Draft {
         id: MessageId::random(),
         from: name(from),
+        from_id: None,
         to: name(to),
         to_machine: key(3 - by).machine_key(),
         in_reply_to,
@@ -221,10 +222,16 @@ impl Model {
             .or(last.map(|(number, _)| *number))
     }
 
+    /// Without asking for it: then it is none that leads to another one.
     fn may_have(&self, own: Option<i64>, name: &str) -> bool {
         let leads_to = self.leads_to(name);
-        let signs = |it: &Question| it.is_open && it.name == name && Some(it.mailbox) != own;
-        (leads_to.is_none() || leads_to == own) && !self.asked.iter().any(signs)
+        leads_to.is_none() || leads_to == own
+    }
+
+    /// Who asks for a name gets it unless another one has it now.
+    fn may_take(&self, own: i64, name: &str) -> bool {
+        let mut others = self.mailboxes.iter().filter(|(number, _)| **number != own);
+        !others.any(|(_, it)| it.is_open && it.name == name)
     }
 
     fn free_name(&self) -> String {
@@ -599,7 +606,7 @@ impl Walk {
     async fn renames(&mut self, window: &Window, to: &str) {
         let from = self.model.mailboxes[&window.mailbox].name.clone();
         let renamed = self.store().rename(&name(&from), &name(to)).await.unwrap();
-        let is_free = from == to || self.model.may_have(Some(window.mailbox), to);
+        let is_free = from == to || self.model.may_take(window.mailbox, to);
         let expected = if is_free {
             Renamed::Done
         } else {

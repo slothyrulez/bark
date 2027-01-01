@@ -39,6 +39,8 @@ pub struct Client {
     stream: BufReader<UnixStream>,
     /// A reply is still to come. If nobody waits for it any more, it must not be taken for the next.
     waiting: bool,
+    /// The last request, as an older node got it.
+    older: Option<Request>,
 }
 
 impl Client {
@@ -62,6 +64,7 @@ impl Client {
         Ok(Self {
             stream: BufReader::new(stream),
             waiting: false,
+            older: None,
         })
     }
 
@@ -105,13 +108,15 @@ impl Client {
     }
 
     /// After an error, or when this was dropped before it was ready, connect again.
-    pub async fn ask(&mut self, request: &Request) -> Result<Reply, ClientError> {
-        let mut reply = self.ask_once(request).await?;
-        let mut older = request.for_older();
+    pub async fn ask(&mut self, first: &Request) -> Result<Reply, ClientError> {
+        self.older = None;
+        let mut reply = self.ask_once(first).await?;
+        let mut older = first.for_older();
         // After an update an older node may run on. It refuses what it does not know.
         while let (Reply::Failed(why), Some(request)) = (&reply, &older)
             && why.starts_with(NOT_KNOWN)
         {
+            self.older = first.with_older_ids();
             reply = self.ask_once(request).await?;
             if let (Request::Broadcast { .. }, Reply::Rejected(why)) = (&request, &mut reply) {
                 why.push_str(
@@ -121,6 +126,12 @@ impl Client {
             older = request.for_older();
         }
         Ok(reply)
+    }
+
+    /// The last request as an older node may have kept it, if that is another one. When its answer was lost, this is to be
+    /// asked again: a newer node may run by then, and would not know that it is the same.
+    pub fn older(self) -> Option<Request> {
+        self.older
     }
 
     async fn ask_once(&mut self, request: &Request) -> Result<Reply, ClientError> {

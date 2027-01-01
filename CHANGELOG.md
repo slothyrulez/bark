@@ -8,6 +8,21 @@ wait.
 
 ## Not released yet
 
+**The link between machines changes.** Update all paired machines one right after the other. Until then messages between them wait.
+
+**Sessions that are open during the update need the new tools before they can read new messages:** run `/mcp reconnect bark` in
+each window of Claude Code, and start the sessions of other agent programs again. Until then `inbox` says there that only a
+newer version can show a message. What waited before the update stays readable, and nothing is lost.
+
+- **A mailbox has an id, and each message says from which one it came.** A name can go from one session to another. Now an agent sees
+  whether an older message with that name is from the same one: `who` and `inbox` show the id, and `inbox` says when the name on a
+  message belongs to somebody else by now. [More](docs/how-it-works.md)
+- **`rename` gets a name at once that no session has any more.** Before, a name stayed taken for 7 days after its session had another
+  one, and as long as a message from it waited. A session of another folder can now take the name of an ended one too. It gets only the
+  name: the mail stays where it is
+- **An answer no longer goes to another session with the name of the one that asked** when the mailbox of that one is gone. Nobody gets
+  it then, and the one who answers hears so
+- New messages have ids that begin with the time at which they were written (UUID version 7). Messages with the ids of before still work
 - **A message can take files and folders along:** `send` has a new field, `files`, and `inbox` names the path of each copy. Only from
   the folder that the session works in, and nothing whose name begins with a dot: [the rules](docs/reference.md#kinds-of-message).
   **To send files, start a new conversation:** one that began before the update keeps the old description of bark's tools. A

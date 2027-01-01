@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bark_node::{
     AgentName, Client, ClientError, Folders, NOT_KNOWN, Renamed, Reply, Request, SessionName,
-    Starters, Unwoken, named_now, unexpected, went_to,
+    Starters, Unwoken, Writer, named_now, unexpected, went_to,
 };
 use rmcp::RoleServer;
 use rmcp::service::RequestContext;
@@ -288,6 +288,7 @@ impl Session {
         cancelled: impl Fn() -> bool,
     ) -> Result<Reply, Failure> {
         let mut asked = false;
+        let mut older = None;
         // Then it does not matter whether a node has done it.
         let reads = only_reads(request);
         // Not in `self` meanwhile, so that after a failure or a cancelled call it is closed.
@@ -297,7 +298,7 @@ impl Session {
                 return Err(Failure::Cancelled);
             }
             match self.names(client).await {
-                Ok(client) => match self.ask_over(client, request).await {
+                Ok(client) => match self.ask_over(client, request, &mut older).await {
                     Ok(reply) => return known(reply, asked),
                     // It would say the same again.
                     Err(error @ ClientError::OtherVersion) => return Err(failed(error, !reads)),
@@ -336,7 +337,8 @@ impl Session {
         }
         let named = self.names(client).await;
         let client = named.map_err(|error| failed(error, asked))?;
-        match self.ask_over(client, request).await {
+        let request = older.as_ref().unwrap_or(request);
+        match self.ask_over(client, request, &mut None).await {
             Ok(reply) => known(reply, asked),
             Err(error) => Err(failed(error, !reads)),
         }
@@ -362,15 +364,17 @@ impl Session {
         Ok(client)
     }
 
-    /// Goes on with this connection, unless it is lost.
+    /// Goes on with this connection, unless it is lost. Then `older` is the request as an older node may have kept it.
     async fn ask_over(
         &mut self,
         mut client: Client,
         request: &Request,
+        older: &mut Option<Request>,
     ) -> Result<Reply, ClientError> {
         let asked = client.ask(request).await;
-        if let Ok(_) | Err(ClientError::OtherVersion) = asked {
-            self.client = Some(client);
+        match asked {
+            Ok(_) | Err(ClientError::OtherVersion) => self.client = Some(client),
+            Err(_) => *older = client.older(),
         }
         let reply = asked?;
         // The old name would find the mailbox too, but only for some days.
@@ -378,7 +382,7 @@ impl Session {
             self.name = Some(name.clone());
         }
         // A hook may have renamed it.
-        if let Reply::Who { name, .. } = &reply {
+        if let Reply::Who { name, .. } | Reply::Mailboxes { own: (name, _), .. } = &reply {
             self.name = Some(name.clone());
         }
         Ok(reply)
@@ -395,7 +399,9 @@ impl Session {
         let Some(client) = self.client.take() else {
             return;
         };
-        let _ = self.ask_over(client, &Request::Agent(agent)).await;
+        let _ = self
+            .ask_over(client, &Request::Agent(agent), &mut None)
+            .await;
     }
 
     async fn enter(&mut self) -> Result<(Client, SessionName), ClientError> {
@@ -452,6 +458,22 @@ async fn unwoken(folders: &Folders) -> HashMap<SessionName, Unwoken> {
     }
 }
 
+/// Those of them whose name belongs to another mailbox now. None if the node cannot say it soon, or is too old to know. Over
+/// a connection of its own, as [`unwoken`]. The node itself waits for other machines as long as `ASIDE`.
+async fn new_owners(folders: &Folders, writers: Vec<Writer>) -> Vec<Writer> {
+    if writers.is_empty() {
+        return Vec::new();
+    }
+    let asked = async {
+        let mut node = Client::connect(folders).await?;
+        node.ask(&Request::NewOwners(writers)).await
+    };
+    match timeout(ASIDE * 2, asked).await {
+        Ok(Ok(Reply::NewOwners(all))) => all,
+        _ => Vec::new(),
+    }
+}
+
 /// Whether it may have been done, if it was `asked`.
 fn failed(error: ClientError, asked: bool) -> Failure {
     match asked {
@@ -469,7 +491,10 @@ fn known(reply: Reply, asked: bool) -> Result<Reply, Failure> {
 
 /// Not `Inbox`: it notes what it has listed.
 fn only_reads(request: &Request) -> bool {
-    matches!(request, Request::Who | Request::Elsewhere)
+    matches!(
+        request,
+        Request::Who | Request::Mailboxes | Request::Elsewhere | Request::MailboxesElsewhere
+    )
 }
 
 async fn moved_to() -> Option<String> {

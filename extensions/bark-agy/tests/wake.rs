@@ -781,7 +781,7 @@ fn mail_for_an_idle_window_brings_the_line_to_its_conversation() {
     let mut web = window::Server::start(it.with(it.place.mcp()));
     assert_eq!(web.name(), "web");
     let mut api = it.place.other();
-    let wakes = "Your message wakes: web.";
+    let wakes = "Your message wakes: web (id ";
     poll_until("the window to wait for mail", || {
         api.call("who", &json!({})).contains(wakes)
     });
@@ -920,7 +920,7 @@ fn after_the_last_refusal_nobody_is_told_any_more_that_a_message_wakes_the_windo
     let mut api = it.place.other();
     let is_woken = |api: &mut window::Server| {
         let all = api.call("who", &json!({}));
-        all.contains("Your message wakes: web.")
+        all.contains("Your message wakes: web (id ")
     };
     poll_until("the window to wait for mail", || is_woken(&mut api));
     api.send("web", "zebra crossing");

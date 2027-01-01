@@ -209,7 +209,10 @@ impl Server {
     pub fn works(&mut self, tool: &str, arguments: Value) -> String {
         let (text, failed) = self.call(tool, arguments);
         assert!(!failed, "{text}");
-        text
+        match tool {
+            "who" => without_ids(&text),
+            _ => text,
+        }
     }
 
     pub fn fails(&mut self, tool: &str, arguments: Value) -> String {
@@ -229,6 +232,19 @@ impl Server {
         let name = name.and_then(|name| name.strip_suffix('.'));
         name.unwrap_or_else(|| panic!("{text}")).into()
     }
+}
+
+/// What `who` says but for the ids, which are others in each run.
+pub fn without_ids(who: &str) -> String {
+    let lines = who
+        .lines()
+        .filter(|line| !line.starts_with("The id of your mailbox is "));
+    let lines = lines.map(|line| {
+        let mut parts = line.split(" (id ");
+        let first = parts.next().unwrap_or_default().to_owned();
+        parts.fold(first, |all, part| all + part.split_once(')').unwrap().1)
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// Whether the session sees this about the others.

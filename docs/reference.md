@@ -426,8 +426,8 @@ different one day, a session that you rename gets its name at the next prompt. A
 never used.
 
 The agent hears its new name at the next prompt. If you name the session again before that, the name in between is free at once,
-for the session that you meant for example, unless a message was sent to it or from it. Any other old name works for 7 more days.
-A title is only for the mailbox of the conversation that has it: after a `/resume` bark waits until the session is in that one.
+for the session that you meant for example, unless a message was sent to it or from it. Any other old name works for 7 more days,
+unless another session takes it with `rename`. A title is only for the mailbox of the conversation that has it: after a `/resume` bark waits until the session is in that one.
 
 ```
 bark: 2 unread from sessions api, tests@laptop. The tool `inbox` lists them.
@@ -1122,10 +1122,13 @@ Shows the agent's own name and whom it can write to.
 
 ```
 You are web.
-Your message wakes: api.
+The id of your mailbox is b302099a8057.
+Your message wakes: api (id 5f0c1e77a2d4).
 The machine laptop says that it has these:
-Not connected now, messages wait for them: tests@laptop.
+Not connected now, messages wait for them: tests@laptop (id 90bb41c3e6f8).
 ```
+
+The id is the end of the one that [each mailbox has](how-it-works.md). It stays when the name changes. `send` takes names, not ids.
 
 | | |
 |---|---|
@@ -1185,6 +1188,7 @@ fill the context each time:
     {
       "id": "d217763f-1a9a-4c1a-b817-9eed49ccdb00",
       "from": "web@desk",
+      "from_id": "b302099a8057",
       "verified": "from the machine you call desk, unchanged on the way. It calls the session web: that is only its word",
       "sent": "just now",
       "sent_at": "2026-12-24T09:12:31Z",
@@ -1197,8 +1201,15 @@ fill the context each time:
 `sent_at` is the exact time in UTC, by the clock of the machine that sent it. It is missing if that machine
 says something that is no time.
 
+`from_id` is the end of the id of the mailbox that wrote it, as in `who`. A message from before 0.4.0 has none.
+
 A message may also have:
 
+- **`name_has_new_owner`**: another mailbox has the name in `from` now. To write something new to the one that wrote this, the agent
+  looks in `who` which name of that machine has its id. If none has it, its session has ended, and no new message reaches it. Only if
+  `who` says of that machine "And 3 more", it may be one of those. An answer with `in_reply_to` goes to it, or to whoever took over
+  its mail. The field is missing too if the other machine is not connected, does not say within a second who is there, or has
+  more than 100 sessions and leaves that one out
 - **`in_reply_to`**: the id of the message that it answers
 - **`your_message`**: the first 80 characters of that one, if your session sent it and it has a text. bark's tools keep them for
   the last 100 messages of the session, only in memory, so they are gone when its server starts again
@@ -1241,7 +1252,10 @@ d217763f-1a9a-4c1a-b817-9eed49ccdb00: ended
 ### `rename`
 
 Gives the session another `name`: up to 64 lowercase letters, digits, `.`, `_` and `-`, and first a letter or digit. A few are
-refused, such as `user` and `system`. The old name works for 7 more days.
+refused, such as `user` and `system`. The id stays. The old name works for 7 more days, unless another session takes it.
+
+A name is taken while another session that has not ended has it. [What becomes of the mail of one that has ended](how-it-works.md)
+depends on its folder.
 
 ```
 rename {"name": "shop"}

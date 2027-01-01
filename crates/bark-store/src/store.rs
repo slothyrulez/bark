@@ -216,6 +216,11 @@ CREATE INDEX closed_name ON closed (name, used_at);
 -- 1 if its session does not know yet that this is its name.
 ALTER TABLE mailboxes ADD COLUMN unheard INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX outbox_open ON outbox (from_mailbox) WHERE ended_at IS NULL",
+    // What a mailbox is known by on every machine. `position` stands for it only in here.
+    "ALTER TABLE mailboxes ADD COLUMN id TEXT;
+ALTER TABLE closed ADD COLUMN id TEXT;
+UPDATE mailboxes SET id = uuid7_str();
+UPDATE closed SET id = uuid7_str()",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.

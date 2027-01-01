@@ -18,8 +18,10 @@ pub struct Own(Mutex<VecDeque<(Vec<MessageId>, String)>>);
 
 impl Own {
     /// `ids` are those of its copies. Call `settle` once it is known what became of them.
-    pub fn note(&self, ids: Vec<MessageId>, start: Option<String>) {
+    pub fn note(&self, mut ids: Vec<MessageId>, start: Option<String>) {
         let Some(start) = start else { return };
+        // As an older node would have sent them, so that an answer fits whichever node runs.
+        ids.iter_mut().for_each(|id| *id = id.for_older());
         self.lock().push_back((ids, start));
     }
 
@@ -28,7 +30,7 @@ impl Own {
     pub fn settle(&self, unsent: &[MessageId]) {
         let mut own = self.lock();
         for (ids, _) in own.iter_mut() {
-            ids.retain(|id| !unsent.contains(id));
+            ids.retain(|id| !unsent.iter().any(|other| other.for_older() == *id));
         }
         own.retain(|(ids, _)| !ids.is_empty());
         let extra = own.len().saturating_sub(KEPT);
@@ -37,7 +39,7 @@ impl Own {
 
     pub fn start_of(&self, id: MessageId) -> Option<String> {
         let own = self.lock();
-        let sent = own.iter().find(|(ids, _)| ids.contains(&id));
+        let sent = own.iter().find(|(ids, _)| ids.contains(&id.for_older()));
         sent.map(|(_, start)| start.clone())
     }
 

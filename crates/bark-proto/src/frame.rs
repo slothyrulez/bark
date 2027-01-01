@@ -4,11 +4,11 @@ use std::time::Duration;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-use crate::{Message, MessageId, SessionName};
+use crate::{MailboxId, Message, MessageId, SessionName};
 
 /// Names the protocol and its version when two machines connect. Machines that speak different
 /// versions find out then, before any frame.
-pub const ALPN: &[u8] = b"bark/4";
+pub const ALPN: &[u8] = b"bark/5";
 
 /// The most bytes of JSON in a frame. Room for a text of `TEXT_MAX`, also when JSON needs six
 /// bytes for each of its characters.
@@ -65,7 +65,7 @@ pub enum Frame {
     /// The mailboxes of a machine, as it says. At most `SESSIONS_MAX`, first those that a message
     /// reaches soonest.
     Sessions {
-        sessions: Vec<(SessionName, Presence)>,
+        sessions: Vec<(SessionName, Presence, MailboxId)>,
         /// How many it has besides these.
         more: u32,
     },

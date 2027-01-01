@@ -44,6 +44,7 @@ fn draft(from: &str, to: &str, text: &str) -> Draft {
     Draft {
         id: MessageId::random(),
         from: name(from),
+        from_id: None,
         to: name(to),
         to_machine: key(1),
         in_reply_to: None,

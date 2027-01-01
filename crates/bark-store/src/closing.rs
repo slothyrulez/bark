@@ -28,7 +28,7 @@ pub enum Anew {
 }
 
 /// What a mailbox takes along when it closes, and brings back as it was. Two more change if its name does.
-const REST: &str = "folder, used_at, pairings_seen, conversation, process, agent";
+const REST: &str = "folder, used_at, pairings_seen, conversation, process, agent, id";
 
 impl Store {
     /// Whether the session of this mailbox has to hear its name, and why: it is another one than the session knows. It

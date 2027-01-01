@@ -36,6 +36,7 @@ fn message(text: &str) -> Verified {
     SigningKey::from_bytes(&[2; 32]).sign(Draft {
         id: MessageId::random(),
         from: name("api"),
+        from_id: None,
         to: name("web"),
         to_machine: key(1),
         in_reply_to: None,
@@ -52,6 +53,7 @@ fn reply(from: &str, to: MessageId, text: &str) -> Draft {
     Draft {
         id: MessageId::random(),
         from: name(from),
+        from_id: None,
         to: name("api"),
         to_machine: key(2),
         in_reply_to: Some(to),

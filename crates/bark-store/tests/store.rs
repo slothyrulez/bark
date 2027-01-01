@@ -32,6 +32,7 @@ fn message(text: &str) -> Verified {
     machine.sign(Draft {
         id: MessageId::random(),
         from: "the-sending-session".parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: machine.machine_key(),
         in_reply_to: None,

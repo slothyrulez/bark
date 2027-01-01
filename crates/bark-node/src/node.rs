@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime};
 
 use bark_link::{Code, JoinError, Joined, LinkError};
 use bark_proto::{
-    Broadcast, ContentType, DEPTH_MAX, Draft, FRAME_MAX, Frame, MachineKey, MachineName, Message,
-    MessageId, Page, Presence, Refusal, SESSIONS_MAX, SessionAddress, SessionName, SigningKey,
-    Text, Verified,
+    Broadcast, ContentType, DEPTH_MAX, Draft, FRAME_MAX, Frame, MachineKey, MachineName, MailboxId,
+    Message, MessageId, Page, Presence, Refusal, SESSIONS_MAX, SessionAddress, SessionName,
+    SigningKey, Text, Verified,
 };
 use bark_store::{
     Anew, Break, Checked, Comer, Held, Here, Kept, Load, Notices, Paired, Pairing, PairingNews,
@@ -26,7 +26,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until};
 
 use crate::address::has_address;
-use crate::asking::{Asked, Asking, Other, ToAll, What};
+use crate::asking::{Asked, Asking, NewOwners, Other, ToAll, What};
 use crate::closing::Closing;
 use crate::files::{self, Copies, Done, Files, ToSend};
 use crate::line::AT_ONCE;
@@ -36,8 +36,8 @@ use crate::sleep::{Clocks, Sleep};
 use crate::{
     Config, ConfigError, Elsewhere, Exposed, FolderError, Folders, History, Holder, KeyError,
     LinkState, Machine, Missed, NOT_KNOWN, Outcome, PairingCode, Process, Reply, Request, Starters,
-    Status, Unread, Unwoken, before_now, check, line, link_secret, open_private, signing_key,
-    store_key,
+    Status, Unread, Unwoken, Writer, before_now, check, line, link_secret, open_private,
+    signing_key, store_key,
 };
 
 /// The most messages in one answer to `Request::Log`.
@@ -690,7 +690,11 @@ impl Node {
                         return;
                     }
                     Request::Join { code, label } => return self.join(&code, label, reply).await,
-                    Request::Elsewhere => return self.ask_machines(What::Who(reply)).await,
+                    Request::Elsewhere | Request::MailboxesElsewhere => {
+                        let knows_ids = matches!(*request, Request::MailboxesElsewhere);
+                        return self.ask_machines(What::Who { knows_ids, reply }).await;
+                    }
+                    Request::NewOwners(writers) => return self.new_owners(writers, reply).await,
                     Request::ToAll {
                         id,
                         text,
@@ -1151,18 +1155,14 @@ impl Node {
         Ok(renamed)
     }
 
-    /// Whether `from` could take over the mailbox `to`, if it were longer ago that the node started.
-    async fn may_be_free_soon(
-        &self,
-        from: &SessionName,
-        to: &SessionName,
-    ) -> Result<bool, StoreError> {
+    /// Whether the name `to` could be taken, if it were longer ago that the node started.
+    async fn may_be_free_soon(&self, to: &SessionName) -> Result<bool, StoreError> {
         if self.closing.has_ended(None) {
             return Ok(false);
         }
         let mut absent = self.absent().await?.into_iter();
         let is_of_nobody_known = absent.any(|(name, holder)| name == *to && holder.is_none());
-        Ok(is_of_nobody_known && self.store.are_side_by_side(from, to).await?)
+        Ok(is_of_nobody_known)
     }
 
     /// With what the user calls the machines in it.
@@ -1823,19 +1823,28 @@ impl Node {
             | Request::Invited
             | Request::Join { .. }
             | Request::Elsewhere
+            | Request::MailboxesElsewhere
+            | Request::NewOwners(_)
             | Request::ToAll { .. }
             | Request::SendFiles { .. }
             | Request::Unpair(_)
             | Request::Log { .. } => Ok(Reply::Failed("it has a mailbox already".into())),
             Request::Who => {
-                let all = self.store.mailboxes().await?.into_iter();
-                let others = all.map(|(other, _)| other).filter(|other| *other != name);
-                let others = others.map(|other| {
-                    let presence = self.presence(&other);
-                    (other, presence)
-                });
+                let all = self.mailboxes().await?.into_iter();
+                let others = all.filter(|(other, ..)| *other != name);
+                let others = others.map(|(other, presence, _)| (other, presence));
                 let others = others.collect();
                 Ok(Reply::Who { name, others })
+            }
+            Request::Mailboxes => {
+                let mut others = self.mailboxes().await?;
+                let own = others.iter().position(|(other, ..)| *other == name);
+                let Some(own) = own else {
+                    return Ok(Reply::Failed("the mailbox is gone".into()));
+                };
+                let (own, _, id) = others.remove(own);
+                let own = (own, id);
+                Ok(Reply::Mailboxes { own, others })
             }
             Request::Inbox { after } => {
                 let part = Part {
@@ -1919,7 +1928,7 @@ impl Node {
                 }
                 let own = self.sessions.get(&number).and_then(|its| its.holder);
                 let renamed = self.rename(&name, &to, own).await?;
-                if renamed == Renamed::Taken && self.may_be_free_soon(&name, &to).await? {
+                if renamed == Renamed::Taken && self.may_be_free_soon(&to).await? {
                     let reason = format!(
                         "nobody knows yet whether the session that had {to} still runs, because an older bark \
                          did not write down whose it was. If that is not back soon, the name is free: try again \
@@ -2085,10 +2094,12 @@ impl Node {
             (answered, self.store.deliver(&here).await)
         } else {
             let sent_at_ms = now();
+            let from_id = self.store.id_of(name).await?;
             let sign = |(_, machine, to, id): (_, MachineKey, SessionName, MessageId)| {
                 let draft = Draft {
                     id,
                     from: name.clone(),
+                    from_id,
                     to,
                     to_machine: machine,
                     in_reply_to,
@@ -2328,14 +2339,14 @@ impl Node {
         for Other { machine, said, .. } in others {
             // It may have been unpaired meanwhile.
             let is_paired = paired.iter().any(|it| it.partner.machine == *machine);
-            if let (true, Elsewhere::Sessions { sessions, more }) = (is_paired, said) {
-                let live = sessions.iter().filter(|(_, is)| *is != Presence::Away);
+            if let (true, Elsewhere::Mailboxes { mailboxes, more }) = (is_paired, said) {
+                let live = mailboxes.iter().filter(|(_, is, _)| *is != Presence::Away);
                 // It names those that run first, so more of them run only if all of these do.
-                let more = match live.clone().count() == sessions.len() {
+                let more = match live.clone().count() == mailboxes.len() {
                     true => usize::try_from(*more).unwrap_or(usize::MAX),
                     false => 0,
                 };
-                let live: BTreeSet<_> = live.map(|(name, _)| name.clone()).collect();
+                let live: BTreeSet<_> = live.map(|(name, ..)| name.clone()).collect();
                 there.push((live.len().saturating_add(more), *machine, live));
             }
         }
@@ -2404,10 +2415,15 @@ impl Node {
             if all.is_empty() {
                 return Ok(Ok(Vec::new()));
             }
+            let from_id = self.store.id_of(name).await?;
+            // A session from before `bark/5` has made the id, and cannot read others than those.
+            let is_older = id == id.for_older();
             let sign = |(to_machine, to)| {
+                let id = MessageId::random();
                 self.key.sign(Draft {
-                    id: MessageId::random(),
+                    id: if is_older { id.for_older() } else { id },
                     from: name.clone(),
+                    from_id,
                     to,
                     to_machine,
                     in_reply_to: None,
@@ -2982,8 +2998,7 @@ impl Node {
             Ok(paired) => paired,
             Err(error) => {
                 log(&error.to_string());
-                let (What::Who(reply) | What::ToAll(ToAll { reply, .. })) = what;
-                return drop(reply.send(Reply::Failed(error.to_string())));
+                return drop(what.reply().send(Reply::Failed(error.to_string())));
             }
         };
         let connected = self.machines.as_ref().map(Machines::connected);
@@ -2994,7 +3009,9 @@ impl Node {
             said,
             is_new: false,
         };
-        let machines = paired.into_iter().map(|Paired { label, partner, .. }| {
+        let paired = paired.into_iter();
+        let paired = paired.filter(|it| what.is_about(&it.partner.machine));
+        let machines = paired.map(|Paired { label, partner, .. }| {
             let machine = partner.machine;
             if !connected.contains(&machine) {
                 return other(machine, label, Elsewhere::NotConnected);
@@ -3013,26 +3030,58 @@ impl Node {
     async fn have_heard(&mut self, asked: Vec<Asked>) {
         for Asked { what, machines } in asked {
             match what {
-                What::Who(reply) => {
-                    let machines = machines.into_iter();
-                    let machines = machines.map(|it| (it.label, it.said));
+                What::Who { knows_ids, reply } => {
+                    let machines = machines.into_iter().map(|it| match knows_ids {
+                        true => (it.label, it.said),
+                        false => (it.label, it.said.without_ids()),
+                    });
                     // Nobody may be there any more.
                     let _ = reply.send(Reply::Elsewhere(machines.collect()));
                 }
                 What::ToAll(all) => self.reach(all, machines).await,
+                What::NewOwners(asked) => asked.answer(&machines),
             }
         }
     }
 
+    /// Answers now, or once the paired machines that it is about have said who is there.
+    async fn new_owners(&mut self, writers: Vec<Writer>, reply: oneshot::Sender<Reply>) {
+        let own = self.key.machine_key();
+        let (here, elsewhere): (Vec<_>, Vec<_>) = writers
+            .into_iter()
+            .partition(|(machine, ..)| *machine == own);
+        let mut known = Vec::new();
+        for writer in here {
+            match self.store.id_of(&writer.1).await {
+                Ok(Some(now)) if now != writer.2 => known.push(writer),
+                Ok(_) => {}
+                Err(error) => {
+                    log(&error.to_string());
+                    return drop(reply.send(Reply::Failed(error.to_string())));
+                }
+            }
+        }
+        let asked = NewOwners {
+            known,
+            elsewhere,
+            reply,
+        };
+        self.ask_machines(What::NewOwners(asked)).await;
+    }
+
+    async fn mailboxes(&self) -> Result<Vec<(SessionName, Presence, MailboxId)>, StoreError> {
+        let all = self.store.with_ids().await?.into_iter();
+        let all = all.map(|(name, id)| {
+            let presence = self.presence(&name);
+            (name, presence, id)
+        });
+        Ok(all.collect())
+    }
+
     /// The sessions of this machine, for another one.
     async fn sessions(&self) -> Result<Frame, StoreError> {
-        let all = self.store.mailboxes().await?.into_iter();
-        let all = all.map(|(name, _)| {
-            let presence = self.presence(&name);
-            (name, presence)
-        });
-        let mut sessions: Vec<_> = all.collect();
-        sessions.sort_by_key(|(_, presence)| *presence);
+        let mut sessions = self.mailboxes().await?;
+        sessions.sort_by_key(|(_, presence, _)| *presence);
         let more = sessions.len().saturating_sub(SESSIONS_MAX);
         sessions.truncate(SESSIONS_MAX);
         let more = u32::try_from(more).unwrap_or(u32::MAX);
@@ -3104,10 +3153,13 @@ impl Node {
                 let cut = sessions.len().saturating_sub(SESSIONS_MAX);
                 sessions.truncate(SESSIONS_MAX);
                 let more = more.saturating_add(u32::try_from(cut).unwrap_or(u32::MAX));
-                let sessions = Elsewhere::Sessions { sessions, more };
+                let said = Elsewhere::Mailboxes {
+                    mailboxes: sessions,
+                    more,
+                };
                 let since = self.machines.as_ref().and_then(|it| it.since(&machine));
                 let is_new = since.is_some_and(|it| it.elapsed() < self.others_settle_in);
-                let done = self.asking.heard(&machine, &sessions, is_new);
+                let done = self.asking.heard(&machine, &said, is_new);
                 self.have_heard(done).await;
             }
         }
@@ -3147,16 +3199,16 @@ impl Node {
 /// Why a broadcast does not reach a machine, or maybe not all of it. `other` is what it said, unless
 /// the broadcast was sent before.
 fn missed_by(other: Option<&Other>, gets_it: bool) -> Option<Missed> {
-    let runs = |sessions: &[(_, Presence)]| sessions.iter().any(|(_, is)| *is != Presence::Away);
+    let runs = |all: &[(_, Presence, _)]| all.iter().any(|(_, is, _)| *is != Presence::Away);
     let is_new = other.is_some_and(|it| it.is_new);
     match other.map(|it| &it.said) {
-        Some(Elsewhere::Sessions { sessions, .. }) if !gets_it && runs(sessions) => {
+        Some(Elsewhere::Mailboxes { mailboxes, .. }) if !gets_it && runs(mailboxes) => {
             Some(Missed::TooMany)
         }
         None => Some(Missed::Unknown),
         _ if is_new => Some(Missed::JustConnected),
         _ if gets_it => None,
-        Some(Elsewhere::Sessions { .. }) => Some(Missed::NoSession),
+        Some(Elsewhere::Mailboxes { .. } | Elsewhere::Sessions { .. }) => Some(Missed::NoSession),
         Some(Elsewhere::NotConnected) => Some(Missed::NotConnected),
         Some(Elsewhere::Silent) => Some(Missed::Silent),
     }

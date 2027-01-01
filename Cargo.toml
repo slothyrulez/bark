@@ -49,7 +49,7 @@ thiserror = "2"
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 turso = { version = "=0.8.4", default-features = false }
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v7"] }
 zeroize = "1"
 
 [profile.dev.package."*"]

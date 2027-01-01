@@ -18,7 +18,7 @@ use bark_node::{
     NodeError, Notices, Outcome, Page, Presence, Process, Reason, Renamed, Reply, Request, Sent,
     SessionAddress, Starters, Unread, Unwoken, Waiting, admit, store_key,
 };
-use bark_proto::{MessageId, Refusal, SessionName, Text};
+use bark_proto::{MailboxId, MessageId, Refusal, SessionName, Text};
 use bark_store::{Comer, Store};
 use bark_testkit::clock::movable;
 use bark_testkit::process::LIMIT;
@@ -2754,6 +2754,13 @@ async fn a_title_names_no_mailbox_but_that_of_its_conversation() {
 }
 
 /// Every mailbox but the one of this client, by name.
+async fn own_id(client: &mut Client) -> MailboxId {
+    match client.ask(&Request::Mailboxes).await.unwrap() {
+        Reply::Mailboxes { own: (_, id), .. } => id,
+        other => panic!("{other:?}"),
+    }
+}
+
 async fn others(client: &mut Client) -> Vec<String> {
     match client.ask(&Request::Who).await.unwrap() {
         Reply::Who { others, .. } => others.iter().map(|(name, _)| name.to_string()).collect(),
@@ -5105,7 +5112,10 @@ async fn the_mailbox_of_a_session_that_closed_before_the_update_can_be_taken_ove
         };
         assert!(why.contains("try again in some minutes"), "{why}");
         assert_eq!(of_one_that_is_back, Reply::Renamed(Renamed::Taken));
-        assert_eq!(from_elsewhere, Reply::Renamed(Renamed::Taken));
+        assert!(
+            matches!(from_elsewhere, Reply::Rejected(_)),
+            "{from_elsewhere:?}"
+        );
         assert_eq!(texts(&inbox(&mut new).await), [""; 0]);
     }
     tokio::time::sleep((unknown + SOON).saturating_sub(runs.elapsed())).await;
@@ -5123,6 +5133,58 @@ async fn the_mailbox_of_a_session_that_closed_before_the_update_can_be_taken_ove
     assert!(name != web && name != web_2, "{name}");
     assert_eq!(texts(&inbox(&mut late).await), [""; 0]);
     assert_eq!(texts(&inbox(&mut new).await), ["web"]);
+}
+
+/// Who takes the name from another folder has nothing to do with the mail of that one.
+#[tokio::test]
+async fn d23_the_name_of_an_ended_session_is_free_for_one_of_another_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let has_ended = Arc::new(AtomicBool::new(false));
+    let node = start_closing(&folders(&root), &has_ended, Duration::ZERO);
+    let (mut api, _) = node.session("/src/api").await;
+    let mut web = node.client().await;
+    resume(&mut web, "/src/web", "1").await;
+    let id = own_id(&mut web).await;
+    let sent = send(&mut api, "web", "for web", None).await;
+    assert_eq!(sent.state, Sent::Delivered);
+    let takes = Request::Rename("web".parse().unwrap());
+    let taken = Reply::Renamed(Renamed::Taken);
+    assert_eq!(api.ask(&takes).await.unwrap(), taken, "it is there");
+    drop(web);
+    until(&mut api, "web", Presence::Away).await;
+
+    has_ended.store(true, Ordering::Relaxed);
+    let (before, mut late) = (own_id(&mut api).await, node.client().await);
+    assert_eq!(
+        api.ask(&takes).await.unwrap(),
+        Reply::Renamed(Renamed::Done)
+    );
+    assert_eq!(own_id(&mut api).await, before);
+    assert_eq!(texts(&inbox(&mut api).await), [""; 0]);
+    has_ended.store(false, Ordering::Relaxed);
+    assert_eq!(resume(&mut late, "/src/web", "1").await.as_str(), "web-2");
+    assert_eq!(own_id(&mut late).await, id);
+    assert_eq!(texts(&inbox(&mut late).await), ["for web"]);
+}
+
+/// Their tools take no other ids. The answer and the copies have those too.
+#[tokio::test]
+async fn copies_for_an_asker_with_older_tools_have_ids_that_it_can_read() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (mut web, _) = node.session("/src/web").await;
+    let its = own_id(&mut api).await;
+    for (id, version) in [
+        (MessageId::random().for_older(), "4"),
+        (MessageId::random(), "7"),
+    ] {
+        let copies = broadcast(&mut api, &to_all(id, "hello")).await;
+        assert_eq!(&copies[0].1.to_string()[14..15], version);
+        let got = inbox(&mut web).await;
+        let copy = &got.last().unwrap().message;
+        assert_eq!((copy.id, copy.from_id), (copies[0].1, Some(its)));
+    }
 }
 
 /// Of two that want it only the first one gets it, and it keeps it, also while it is away: the session that had it comes back
@@ -5170,7 +5232,6 @@ async fn a_mailbox_of_nobody_known_is_taken_over_once_and_for_good() {
     assert_eq!(resume(&mut second, "/src/web", "3").await.as_str(), "web-3");
     let takes = Request::Rename(web.clone());
     for (who, client, expected) in [
-        ("from another folder", &mut api, Renamed::Taken),
         ("the first", &mut first, Renamed::Done),
         ("the second", &mut second, Renamed::Taken),
     ] {
