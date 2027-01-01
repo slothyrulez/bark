@@ -33,6 +33,8 @@ pub struct Config {
     /// How much the files of one message may have in all.
     #[serde(deserialize_with = "files_max_bytes")]
     pub files_max_bytes: u64,
+    /// How much the files may have in all that are kept from one other machine, with those that are not whole yet.
+    pub files_from_a_machine: u64,
     /// How much of the disk files leave free.
     pub files_leave_free: u64,
     /// How long received files stay after their message has ended. In the file as `message_ttl`.
@@ -62,6 +64,7 @@ impl Default for Config {
             mailbox_max_messages: const { NonZeroU32::new(1000).unwrap() },
             forward_hops_max: 8,
             files_max_bytes: bark_files::Limits::default().bytes,
+            files_from_a_machine: 4 << 30,
             files_leave_free: 2 << 30,
             files_kept: Duration::from_secs(7 * 24 * 60 * 60),
         }

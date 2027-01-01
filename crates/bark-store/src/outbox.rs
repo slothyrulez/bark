@@ -10,10 +10,10 @@ use crate::history::{Way, change};
 use crate::mailbox::{Receipt, answer};
 use crate::store::whole;
 use crate::values::{
-    first, from_json, from_word, length, milliseconds, parsed, read_messages, to_json, unreadable,
-    word,
+    count, first, from_json, from_word, length, milliseconds, parsed, read_messages, size, to_json,
+    unreadable, word,
 };
-use crate::{Store, StoreError};
+use crate::{FilesFrom, Store, StoreError};
 
 /// Notices that nobody has seen, and those that `inbox` has listed but nobody has acknowledged.
 pub const NOTICE_NEW: i64 = 0;
@@ -45,7 +45,7 @@ impl Store {
         messages: &[Verified],
         expires_in: Duration,
     ) -> Result<Option<Acked>, StoreError> {
-        self.keep(None, messages, expires_in).await
+        self.keep(None, messages, expires_in, None).await
     }
 
     /// [`Store::queue`] for the copies of a broadcast, one for each recipient. It has an id of its own.
@@ -55,7 +55,7 @@ impl Store {
         messages: &[Verified],
         expires_in: Duration,
     ) -> Result<(), StoreError> {
-        let kept = self.keep(Some(broadcast), messages, expires_in).await;
+        let kept = self.keep(Some(broadcast), messages, expires_in, None).await;
         kept.map(|_| ())
     }
 
@@ -86,10 +86,11 @@ impl Store {
         broadcast: Option<MessageId>,
         messages: &[Verified],
         expires_in: Duration,
+        files_from: Option<&FilesFrom>,
     ) -> Result<Option<Acked>, StoreError> {
         let now = self.now();
         whole(&mut self.connection, async |step| {
-            keep(step, now, broadcast, messages, expires_in).await
+            keep(step, now, broadcast, messages, expires_in, files_from).await
         })
         .await
     }
@@ -105,6 +106,9 @@ impl Store {
     /// is one sender and one name. Its next message waits for the answer to this one, which
     /// keeps the order. A message whose mailbox was full goes behind all that wait now, so it never
     /// blocks them, and behind none that come later, so it gets its turn. Offering changes nothing.
+    ///
+    /// Of the messages with files only the first is named: a machine takes one at a time, and many would leave no
+    /// place for those without.
     pub async fn offered(&self, to: &MachineKey, at_most: u32) -> Result<Vec<Offer>, StoreError> {
         offered(&self.connection, self.now(), to, at_most).await
     }
@@ -250,6 +254,7 @@ pub async fn keep(
     broadcast: Option<MessageId>,
     messages: &[Verified],
     expires_in: Duration,
+    files_from: Option<&FilesFrom>,
 ) -> Result<Option<Acked>, StoreError> {
     // A longer one may not fit in a frame, and what cannot be sent would block its queue for ever.
     let long = |message: &Verified| message.message().bytes() > TEXT_MAX;
@@ -274,9 +279,9 @@ pub async fn keep(
         let sql = format!(
             "INSERT INTO outbox
             (id, from_session, from_mailbox, to_machine, to_session, state, message,
-                expires_at, queued_at, bytes, broadcast, here, in_reply_to, turn)
+                expires_at, queued_at, bytes, broadcast, here, in_reply_to, files_from, turn)
             VALUES (?1, ?2, (SELECT position FROM mailboxes WHERE name = ?2),
-                ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, {LAST})"
+                ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, {LAST})"
         );
         let row = (
             message.id.to_string(),
@@ -291,6 +296,10 @@ pub async fn keep(
             broadcast.map(|id| id.to_string()),
             message.from_machine == message.to_machine,
             message.in_reply_to.map(|id| id.to_string()),
+            // What stays on this machine was copied.
+            files_from
+                .filter(|_| message.from_machine != message.to_machine && !message.files.is_empty())
+                .map(FilesFrom::to_bytes),
         );
         change(connection, now, Step::Queued, Way::Sent, &sql, row).await?;
     }
@@ -304,16 +313,27 @@ pub async fn offered(
     to: &MachineKey,
     at_most: u32,
 ) -> Result<Vec<Offer>, StoreError> {
-    let sql = "SELECT message, expires_at, id FROM outbox WHERE position IN (
+    let sql =
+        "SELECT message, expires_at, id, files_from IS NOT NULL FROM outbox WHERE position IN (
             SELECT min(position) FROM outbox
             WHERE to_machine = ?1 AND state = 'queued' AND expires_at > ?2
             GROUP BY from_mailbox, to_session
         ) ORDER BY turn LIMIT ?3";
-    let values = (to.to_string(), now, i64::from(at_most));
+    // At most all with files but the first are left out.
+    let files = "SELECT count(*) FROM outbox WHERE files_from IS NOT NULL AND to_machine = ?1";
+    let files = count(connection, files, (to.to_string(),)).await?;
+    let values = (to.to_string(), now, i64::from(at_most) + files);
     let mut rows = connection.query(sql, values).await?;
-    let mut offered = Vec::new();
+    let (mut offered, mut names_files) = (Vec::new(), false);
     while let Some(row) = rows.next().await? {
         let expires_at: i64 = row.get(1)?;
+        let has_files: bool = row.get(3)?;
+        if has_files && std::mem::replace(&mut names_files, true) {
+            continue;
+        }
+        if offered.len() == size(at_most.into()) {
+            break;
+        }
         offered.push(Offer {
             id: parsed(row.get(2)?)?,
             message: from_json(row.get(0)?)?,
@@ -331,7 +351,7 @@ pub async fn accepted(
     by: &MachineKey,
     id: MessageId,
 ) -> Result<(), StoreError> {
-    let sql = "UPDATE outbox SET state = ?4, delivered_at = ?5, message = NULL
+    let sql = "UPDATE outbox SET state = ?4, delivered_at = ?5, message = NULL, files_from = NULL
         WHERE id = ?1 AND to_machine = ?2 AND state = ?3";
     let row = (
         id.to_string(),
@@ -354,7 +374,8 @@ pub async fn refused(
 ) -> Result<(), StoreError> {
     let (id, by, queued) = (id.to_string(), by.to_string(), word(Sent::Queued));
     if !reason.is_retryable() {
-        let sql = "UPDATE outbox SET state = ?4, ended_at = ?5, reason = ?6, message = NULL
+        let sql = "UPDATE outbox SET state = ?4, ended_at = ?5, reason = ?6, message = NULL,
+                files_from = NULL
             WHERE id = ?1 AND to_machine = ?2 AND state = ?3";
         let row = (id, by, queued, word(Sent::Refused), now, word(reason));
         let refused = Step::Refused(Some(reason.into()));
@@ -381,7 +402,7 @@ pub async fn ended(
     by: &MachineKey,
     receipt: Receipt,
 ) -> Result<(), StoreError> {
-    let sql = "UPDATE outbox SET state = ?3, ended_at = ?4, message = NULL
+    let sql = "UPDATE outbox SET state = ?3, ended_at = ?4, message = NULL, files_from = NULL
         WHERE id = ?1 AND to_machine = ?2 AND ended_at IS NULL";
     let row = (
         receipt.id.to_string(),
@@ -434,7 +455,7 @@ pub async fn expire_queued(connection: &Connection, now: i64) -> Result<(), Stor
         let row = (word(Sent::Queued), now, from, machine, to, reason);
         connection.execute(sql, row).await?;
     }
-    let sql = "UPDATE outbox SET state = ?3, ended_at = ?2, message = NULL
+    let sql = "UPDATE outbox SET state = ?3, ended_at = ?2, message = NULL, files_from = NULL
         WHERE state = ?1 AND expires_at <= ?2";
     let row = (word(Sent::Queued), now, word(Sent::Expired));
     change(connection, now, Step::Expired, Way::Sent, sql, row).await?;

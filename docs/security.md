@@ -22,6 +22,9 @@
 - **With the rule that `bark setup --write` adds in Claude Code and Antigravity, a session reads what other agents sent without asking you.**
   It is for [the folder of received files](reference.md#bark-setup) alone. What is in such a file is the text of another agent, as a
   message is. Without the rule you are asked before each one, and what the session reads after your yes is the same.
+- **A paired machine can send files to yours without asking you,** up to `files_from_a_machine` in [the settings](settings.md). They lie in the
+  folder of received files, and bark runs none of them. It can fetch from yours only the files that a session here sent to it, and only
+  as they were then.
 - It cannot stop an agent from believing what it reads. It says where a text is from, not whether it is true.
 - **A message can start a turn in an idle session**, in Claude Code, Codex, pi, OpenCode and Hermes, and in Antigravity if you have turned
   that on. That turn is on your account. Only what runs as your user on this computer, and the machines that you have paired, can

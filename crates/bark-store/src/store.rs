@@ -221,6 +221,10 @@ CREATE INDEX outbox_open ON outbox (from_mailbox) WHERE ended_at IS NULL",
 ALTER TABLE closed ADD COLUMN id TEXT;
 UPDATE mailboxes SET id = uuid7_str();
 UPDATE closed SET id = uuid7_str()",
+    // For a message with files to another machine: the folder that they are read from when that machine fetches them.
+    // Emptied together with `message`.
+    "ALTER TABLE outbox ADD COLUMN files_from BLOB;
+CREATE INDEX outbox_files ON outbox (to_machine) WHERE files_from IS NOT NULL",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.

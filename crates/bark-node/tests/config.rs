@@ -17,6 +17,7 @@ fn is_default(config: &Config) {
     assert_eq!(config.forward_hops_max, 8);
     assert_eq!(config.listen, None);
     assert_eq!(config.files_max_bytes, 1024 * 1024 * 1024);
+    assert_eq!(config.files_from_a_machine, 4 * 1024 * 1024 * 1024);
     assert_eq!(config.files_leave_free, 2 * 1024 * 1024 * 1024);
     assert_eq!(config.files_kept, Duration::from_secs(7 * 24 * 60 * 60));
 }
@@ -38,6 +39,7 @@ fn every_key_is_read() {
         mailbox_max_messages = 5
         forward_hops_max = 16
         files_max_bytes = 5000000000
+        files_from_a_machine = 7000000000
         files_leave_free = 0
         files_kept = "1h"
         "#,
@@ -48,6 +50,7 @@ fn every_key_is_read() {
     assert_eq!(config.mailbox_max_messages.get(), 5);
     assert_eq!(config.forward_hops_max, 16);
     assert_eq!(config.files_max_bytes, 5_000_000_000);
+    assert_eq!(config.files_from_a_machine, 7_000_000_000);
     assert_eq!(config.files_leave_free, 0);
     assert_eq!(config.files_kept, Duration::from_secs(60 * 60));
 }
@@ -141,6 +144,7 @@ fn a_wrong_key_or_value_is_named() {
         ("files_max_bytes", "0"),
         ("files_max_bytes", "-1"),
         ("files_leave_free", "-1"),
+        ("files_from_a_machine", "-1"),
         // The store forgets a message then.
         ("files_kept", r#""31d""#),
         ("files_kept", r#""0s""#),

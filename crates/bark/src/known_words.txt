@@ -150,6 +150,7 @@ failed
 fails
 fe
 fetch
+fetches
 field
 fields
 file
@@ -172,6 +173,7 @@ further
 gave
 gcp
 generic
+gives
 goes
 h
 had
@@ -340,6 +342,7 @@ peer
 permission
 pi
 piece
+pieces
 pipe
 place
 plain

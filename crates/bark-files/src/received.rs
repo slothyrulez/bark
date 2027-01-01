@@ -1,24 +1,29 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bark_proto::{MachineKey, MessageId};
-use rustix::fs::{AtFlags, Mode, OFlags, fchmod, fstatvfs, fsync, mkdirat, openat, unlinkat};
+use rustix::fs::{AtFlags, CWD, Mode, OFlags, fchmod, fstatvfs, fsync, mkdirat, openat, unlinkat};
 use rustix::io::Errno;
 
+use crate::fetch::{Fetch, Part};
 use crate::folder::{above, parts};
-use crate::{Fault, FileName, Folder, Found, Limits, Refusal, Rules, check};
+use crate::pieces::pieces;
+use crate::refusal::is_passing;
+use crate::{Fault, FileName, Folder, Found, Limits, PIECE, Refusal, Rules, check};
 
 /// How much is read and written at once, whatever size a file has.
-const PIECE: usize = 131_072;
+const READ: usize = 131_072;
 
 /// The files of a message that are not in their place yet, in its folder of `half`.
 const FILES: &str = "files";
+/// Beside them, for files that come in pieces: the hashes of each, by its number in the offer.
+const HASHES: &str = "hashes";
 /// Beside them, when the message is over: seconds since 1970. Here it is not in the way of any name that is offered.
 const UNTIL: &str = "until";
 
@@ -87,6 +92,53 @@ impl Received {
         leave_free: u64,
         until: SystemTime,
     ) -> Result<Taking, Refusal> {
+        let taking = self.start(from, id, files, limits, leave_free, until, false);
+        taking.map(|(taking, _)| taking)
+    }
+
+    /// As `begin`, for files that come in pieces from another machine. Of a file that is not whole, each piece is
+    /// checked again, and those that are right stay.
+    pub fn fetch(
+        &self,
+        from: &MachineKey,
+        id: &MessageId,
+        files: Vec<Found>,
+        limits: &Limits,
+        leave_free: u64,
+        until: SystemTime,
+    ) -> Result<Fetch, Refusal> {
+        // An empty file has no piece that could show it.
+        let nothing = blake3::hash(&[]);
+        let mut empty = files.iter().filter(|file| file.bytes == 0);
+        if let Some(file) = empty.find(|file| file.hash != *nothing.as_bytes()) {
+            return Err(Refusal::new(Fault::Different, file.name.as_str()));
+        }
+        if let Some(file) = files.iter().find(|file| pieces(file.bytes).is_none()) {
+            let most = u64::from(u32::MAX) * PIECE;
+            let fault = Fault::TooLarge { most };
+            return Err(Refusal::new(fault, file.name.as_str()));
+        }
+        let (mut taking, parts) = self.start(from, id, files, limits, leave_free, until, true)?;
+        let empty = taking.missing().filter(|file| file.bytes == 0);
+        for name in empty.map(|file| file.name.clone()).collect::<Vec<_>>() {
+            taking.put(&name, io::empty())?;
+        }
+        let hashes = self.half(from, id).join(HASHES);
+        Fetch::new(taking, &hashes, parts)
+    }
+
+    /// The parts are those of files that are not whole, and all empty if it is not `in_pieces`.
+    #[allow(clippy::too_many_arguments)]
+    fn start(
+        &self,
+        from: &MachineKey,
+        id: &MessageId,
+        files: Vec<Found>,
+        limits: &Limits,
+        leave_free: u64,
+        until: SystemTime,
+        in_pieces: bool,
+    ) -> Result<(Taking, Vec<Part>), Refusal> {
         let offered = files.iter().map(|file| (file.name.as_str(), file.bytes));
         check(offered, limits)?;
         let hold = self.hold(Some(from), id)?;
@@ -95,15 +147,19 @@ impl Received {
             if !self.is_from(from, id)? {
                 return Err(Fault::Taken.into());
             }
-            return match looked_at(&place, &files) {
-                Some(there) if there.iter().all(|there| *there) => Ok(Taking {
-                    at: File::open(&place).map_err(|error| unreadable(&error))?,
-                    from: None,
-                    files,
-                    there,
-                    place,
-                    hold,
-                }),
+            return match looked_at(&place, &files)? {
+                Some(there) if there.iter().all(|there| *there) => {
+                    let parts = files.iter().map(|_| Part::default()).collect();
+                    let taking = Taking {
+                        at: File::open(&place).map_err(|error| unreadable(&error))?,
+                        from: None,
+                        files,
+                        there,
+                        place,
+                        hold,
+                    };
+                    Ok((taking, parts))
+                }
                 _ => Err(Fault::Taken.into()),
             };
         }
@@ -111,15 +167,34 @@ impl Received {
             remove(&half)?;
         }
         // Whatever else is with the files would arrive too, so then it begins anew.
-        let there = match looked_at(&half.join(FILES), &files) {
+        let mut there = match looked_at(&half.join(FILES), &files)? {
             Some(there) => there,
             None => {
                 remove(&half.join(FILES))?;
                 vec![false; files.len()]
             }
         };
-        let missing = || files.iter().zip(&there).filter(|(_, there)| !**there);
-        let need: u64 = missing().map(|(file, _)| file.bytes).sum();
+        let hashes = half.join(HASHES);
+        if !is_folder(&hashes) {
+            remove(&hashes)?;
+        }
+        let mut parts: Vec<Part> = files.iter().map(|_| Part::default()).collect();
+        if in_pieces {
+            for (count, file) in files.iter().enumerate() {
+                if there[count] {
+                    continue;
+                }
+                let left = Part::left(&half.join(FILES), &hashes, count, file);
+                let refused = |error| Refusal::new(unwritable(&error), file.name.as_str());
+                parts[count] = left.map_err(refused)?;
+                there[count] = file.bytes > 0 && parts[count].missing(file) == 0;
+            }
+        }
+        let missing = || {
+            let files = files.iter().zip(&there).zip(&parts);
+            files.filter(|((_, there), _)| !**there)
+        };
+        let need: u64 = missing().map(|((file, _), part)| part.missing(file)).sum();
         // Also when they are empty: each needs a name, and its folders.
         if missing().next().is_some() {
             self.has_room(need, leave_free)?;
@@ -127,10 +202,14 @@ impl Received {
         let made = make_private(&self.half.join(from.to_string()))
             .and_then(|()| make_private(&half))
             .and_then(|()| make_private(&half.join(FILES)))
+            .and_then(|()| match in_pieces {
+                true => make_private(&hashes),
+                false => Ok(()),
+            })
             .and_then(|()| File::open(half.join(FILES)))
             .and_then(|at| write_note(&half, until, Made::of(&at.metadata()?)).map(|()| at));
         let at = made.map_err(|error| unwritten(&error))?;
-        for (file, _) in missing() {
+        for ((file, _), _) in missing().filter(|(_, part)| part.is_empty()) {
             // One that is not whole, if it is there.
             let name = file.name.as_str();
             match unlinkat(&at, name, AtFlags::empty()) {
@@ -138,14 +217,15 @@ impl Received {
                 Err(error) => return Err(Refusal::new(unwritable(&error.into()), name)),
             }
         }
-        Ok(Taking {
+        let taking = Taking {
             at,
             from: Some(half.join(FILES)),
             files,
             there,
             place,
             hold,
-        })
+        };
+        Ok((taking, parts))
     }
 
     /// Whether the disk has room for as many bytes now, and keeps these free besides.
@@ -156,6 +236,31 @@ impl Received {
             true => Err(Fault::NoRoom.into()),
             false => Ok(()),
         }
+    }
+
+    /// How many bytes there are of a machine: what is half, and these messages where they are in their place. Not those
+    /// of the message `but`, which somebody is about to take.
+    pub fn bytes_of(
+        &self,
+        from: &MachineKey,
+        messages: &[MessageId],
+        but: &MessageId,
+    ) -> Result<u64, Refusal> {
+        let halves = called::<MessageId>(&self.half.join(from.to_string()));
+        let halves = match halves {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            halves => halves.map_err(|error| unreadable(&error))?,
+        };
+        let halves = halves.iter().filter(|id| *id != but);
+        // Those that are in their place and not settled have no files here.
+        let halves = halves.map(|id| self.half(from, id).join(FILES));
+        let placed = messages.iter().filter(|id| *id != but);
+        let mut bytes = 0_u64;
+        for folder in halves.chain(placed.map(|id| self.place(id))) {
+            let of_it = bytes_in(&folder).map_err(|error| unreadable(&error))?;
+            bytes = bytes.saturating_add(of_it);
+        }
+        Ok(bytes)
     }
 
     /// Whether the files of a message are in their place.
@@ -178,11 +283,12 @@ impl Received {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
                 Err(error) => return Some(Err(error)),
             };
-            let until = read_note(&folder).map(|(until, _)| until);
+            // One that cannot be read now does not hold up all others.
+            let note = read_note(&folder).ok().flatten();
             Some(Ok(Half {
                 from,
                 id,
-                until,
+                until: note.map(|(until, _)| until),
                 begun,
             }))
         };
@@ -269,6 +375,7 @@ impl Received {
         let place = self.place(id).symlink_metadata();
         let place = place.map_err(|error| unreadable(&error))?;
         let noted = read_note(&self.half(from, id));
+        let noted = noted.map_err(|error| unreadable(&error))?;
         Ok(noted.is_some_and(|(_, made)| made == Made::of(&place)))
     }
 
@@ -296,12 +403,12 @@ impl Drop for Hold {
 /// The files of one message on their way in. What was put stays when this is dropped, for the next time.
 pub struct Taking {
     /// The folder that they are put into.
-    at: File,
+    pub(crate) at: File,
     /// Its path. None when all of it is in its place already.
-    from: Option<PathBuf>,
-    files: Vec<Found>,
+    pub(crate) from: Option<PathBuf>,
+    pub(crate) files: Vec<Found>,
     /// For each file whether it is there and whole.
-    there: Vec<bool>,
+    pub(crate) there: Vec<bool>,
     place: PathBuf,
     hold: Hold,
 }
@@ -336,9 +443,9 @@ impl Taking {
         }
         // Hours may have gone by, and the first files were checked at the beginning.
         let lies = self.from.as_ref().unwrap_or(&self.place);
-        let there = looked_at(lies, &self.files).ok_or(Fault::Changed)?;
+        let there = looked_at(lies, &self.files)?.ok_or(Fault::Changed)?;
         if let Some((file, _)) = self.files.iter().zip(there).find(|(_, there)| !there) {
-            return Err(Refusal::new(Fault::Different, file.name.as_str()));
+            return Err(Refusal::new(Fault::Changed, file.name.as_str()));
         }
         self.keep(lies).map_err(|error| unwritten(&error))?;
         Ok(Whole {
@@ -444,15 +551,21 @@ fn write_note(half: &Path, until: SystemTime, files: Made) -> io::Result<()> {
     fs::rename(new, half.join(UNTIL))
 }
 
-fn read_note(half: &Path) -> Option<(SystemTime, Made)> {
-    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    let flags = flags.bits().try_into().ok()?;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(flags)
-        .open(half.join(UNTIL));
+/// None if there is none that can be read. A fault that says nothing of it is one.
+fn read_note(half: &Path) -> io::Result<Option<(SystemTime, Made)>> {
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let mut text = String::new();
-    file.ok()?.take(128).read_to_string(&mut text).ok()?;
+    let read = openat(CWD, half.join(UNTIL), flags, Mode::empty())
+        .map_err(io::Error::from)
+        .and_then(|file| File::from(file).take(128).read_to_string(&mut text));
+    match read {
+        Ok(_) => Ok(note(&text)),
+        Err(error) if is_passing(&error) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+fn note(text: &str) -> Option<(SystemTime, Made)> {
     let mut words = text.split(' ');
     let seconds = words.next()?.parse().ok()?;
     let files = Made {
@@ -462,8 +575,9 @@ fn read_note(half: &Path) -> Option<(SystemTime, Made)> {
     Some((UNIX_EPOCH.checked_add(Duration::from_secs(seconds))?, files))
 }
 
-/// Which of these files are there and whole. None if there is anything else, or nothing at all.
-fn looked_at(place: &Path, files: &[Found]) -> Option<Vec<bool>> {
+/// Which of these files are there and whole. None if there is anything else, or nothing at all, or what nobody may
+/// read. It is an error if that cannot be told now.
+fn looked_at(place: &Path, files: &[Found]) -> Result<Option<Vec<bool>>, Refusal> {
     // Whatever was offered passed the limits, and anything else ends it.
     let rules = Rules {
         limits: Limits {
@@ -479,10 +593,20 @@ fn looked_at(place: &Path, files: &[Found]) -> Option<Vec<bool>> {
         too_wide: Vec::new(),
     };
     if place.is_symlink() {
-        return None;
+        return Ok(None);
     }
-    let folder = Folder::open(place, rules).ok()?;
-    let there = folder.walk(&["."]).ok()?;
+    let known = |refusal: Refusal| match refusal.fault().is_passing() {
+        true => Err(refusal),
+        false => Ok(None),
+    };
+    let folder = match Folder::open(place, rules) {
+        Ok(folder) => folder,
+        Err(refusal) => return known(refusal),
+    };
+    let there = match folder.walk(&["."]) {
+        Ok(there) => there,
+        Err(refusal) => return known(refusal),
+    };
     let folders: BTreeSet<_> = files
         .iter()
         .flat_map(|file| above(file.name.as_str()))
@@ -492,34 +616,28 @@ fn looked_at(place: &Path, files: &[Found]) -> Option<Vec<bool>> {
         .iter()
         .any(|empty| !folders.contains(empty.as_str()))
     {
-        return None;
+        return Ok(None);
     }
     let mut whole = vec![false; files.len()];
     for seen in &there.files {
-        let count = files.iter().position(|file| file.name == seen.name)?;
+        let Some(count) = files.iter().position(|file| file.name == seen.name) else {
+            return Ok(None);
+        };
         let file = &files[count];
-        whole[count] =
-            seen.bytes == file.bytes && folder.hash(seen).is_ok_and(|hash| hash == file.hash);
+        whole[count] = seen.bytes == file.bytes
+            && match folder.hash(seen) {
+                Ok(hash) => hash == file.hash,
+                Err(refusal) if refusal.fault().is_passing() => return Err(refusal),
+                Err(_) => false,
+            };
     }
-    Some(whole)
+    Ok(Some(whole))
 }
 
 /// Writes a file that is not there yet, and takes it away again if it is not the one.
 fn write(at: &File, file: &Found, from: impl Read) -> Result<(), Fault> {
     let failed = |error: Errno| unwritable(&error.into());
-    let name = file.name.as_str();
-    let mut folder = at.try_clone().map_err(|error| unwritable(&error))?;
-    let (folders, last) = name.rsplit_once('/').unwrap_or(("", name));
-    for (part, _) in parts(folders) {
-        match mkdirat(&folder, part, Mode::RWXU) {
-            Ok(()) | Err(Errno::EXIST) => {}
-            Err(error) => return Err(failed(error)),
-        }
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        folder = openat(&folder, part, flags, Mode::empty())
-            .map_err(failed)?
-            .into();
-    }
+    let (folder, last) = made_for(at, file).map_err(failed)?;
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
     let new = openat(&folder, last, flags, Mode::from_raw_mode(0o600));
     let new = new.map_err(|error| match error {
@@ -532,9 +650,28 @@ fn write(at: &File, file: &Found, from: impl Read) -> Result<(), Fault> {
     })
 }
 
+/// Makes the folders of a file, and gives the last one with the name of the file in it.
+pub(crate) fn made_for<'a>(at: &File, file: &'a Found) -> Result<(File, &'a str), Errno> {
+    let name = file.name.as_str();
+    let open = |folder: &File, part| {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        openat(folder, part, flags, Mode::empty()).map(File::from)
+    };
+    let mut folder = open(at, ".")?;
+    let (folders, last) = name.rsplit_once('/').unwrap_or(("", name));
+    for (part, _) in parts(folders) {
+        match mkdirat(&folder, part, Mode::RWXU) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(error) => return Err(error),
+        }
+        folder = open(&folder, part)?;
+    }
+    Ok((folder, last))
+}
+
 fn copy(mut from: impl Read, mut to: File, file: &Found) -> Result<(), Fault> {
     let mut hasher = blake3::Hasher::new();
-    let mut piece = vec![0; PIECE];
+    let mut piece = vec![0; READ];
     loop {
         let read = match from.read(&mut piece) {
             Ok(0) => break,
@@ -577,6 +714,28 @@ fn remove(path: &Path) -> Result<(), Refusal> {
     delete(path).map_err(|error| unwritten(&error))
 }
 
+/// Of all files in a folder, at any depth. It follows no link. What goes meanwhile does not count.
+fn bytes_in(folder: &Path) -> io::Result<u64> {
+    let mut bytes = 0_u64;
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            match entry.metadata() {
+                Ok(it) if it.is_dir() => folders.push(entry.path()),
+                Ok(it) => bytes = bytes.saturating_add(it.len()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(bytes)
+}
+
 /// It follows no link, and `Path::is_dir` would.
 fn is_folder(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|it| it.is_dir())
@@ -603,7 +762,7 @@ fn unwritten(error: &io::Error) -> Refusal {
     unwritable(error).into()
 }
 
-fn unwritable(error: &io::Error) -> Fault {
+pub(crate) fn unwritable(error: &io::Error) -> Fault {
     match error.kind() {
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Fault::NoRoom,
         kind => Fault::Unwritable(kind),

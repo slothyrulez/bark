@@ -1,6 +1,5 @@
 //! Files from one session to another of the same machine.
 
-use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt as _, symlink};
@@ -714,7 +713,7 @@ async fn after_a_kill_a_message_has_its_files_or_neither_is_there() {
     let never = [0; 2].map(|_| MessageId::random());
     make(&own, &never[0], true);
     make(&own, &never[1], false);
-    // From another machine: that one goes on with it.
+    // From a machine that is not paired any more: nobody goes on with it.
     let other = bark_proto::SigningKey::from_bytes(&[2; 32]).machine_key();
     let theirs = [0; 2].map(|_| MessageId::random());
     make(&other, &theirs[0], false);
@@ -732,10 +731,8 @@ async fn after_a_kill_a_message_has_its_files_or_neither_is_there() {
         assert!(!place.arrived(id).exists());
     }
     soon("the first sweep", || !place.arrived(old).exists()).await;
-    let halves = received.halves().unwrap().into_iter();
-    let halves: HashSet<_> = halves.map(|it| (it.from, it.id)).collect();
-    assert_eq!(halves, theirs.map(|it| (other, it)).into());
-    assert_eq!(tree(&place.arrived(theirs[1])), ["a"]);
+    assert!(received.halves().unwrap().is_empty());
+    assert!(!place.arrived(theirs[1]).exists());
     assert_eq!(inbox(&mut node.session("web").await).await.len(), 2);
 }
 
