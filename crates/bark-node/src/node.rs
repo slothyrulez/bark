@@ -2380,21 +2380,19 @@ impl Node {
         machine: MachineKey,
         message: Verified,
         expires_in: Duration,
-    ) -> Result<Option<Frame>, StoreError> {
+    ) -> Result<Option<Received>, StoreError> {
         let (own, limits) = (self.key.machine_key(), self.config.limits());
         let its = message.message();
         let id = its.id;
-        let refused = |reason| Ok(Some(Frame::Refused { id, reason }));
+        let refused = |reason| Ok(Some(Received::Refused(reason)));
         let flows = self.fetches.from(&machine);
         // The machine has a new link, and says again what was not answered over the old one.
         if flows == Some(id) {
             return Ok(None);
         }
         let answer = self.store.would_answer(&own, &machine, &message, &limits);
-        match answer.await? {
-            Some(Received::Accepted) => return Ok(Some(Frame::Accepted { id })),
-            Some(Received::Refused(reason)) => return refused(reason),
-            None => {}
+        if let Some(answer) = answer.await? {
+            return Ok(Some(answer));
         }
         // No machine gives the files of what it passes on.
         if its.forward.as_deref().is_some_and(files::has_any) {
@@ -3429,11 +3427,10 @@ impl Node {
                         Received::Refused(Refusal::TooDeep)
                     }
                     Ok(message) if files::has_any(message.message()) => {
-                        let answer = self.takes_files(machine, message, expires_in).await?;
-                        if let Some(answer) = answer {
-                            self.tell(&machine, answer);
+                        match self.takes_files(machine, message, expires_in).await? {
+                            Some(received) => received,
+                            None => return Ok(()),
                         }
-                        return Ok(());
                     }
                     Ok(message) => {
                         let limits = self.config.limits();

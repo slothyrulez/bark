@@ -372,7 +372,10 @@ impl Worker {
         let bytes = bytes.fold(0_u64, u64::saturating_add);
         let copies = u64::try_from(ids.len()).unwrap_or(u64::MAX);
         let free = self.keeps_free();
-        self.received.has_room(bytes.saturating_mul(copies), free)?;
+        // Another machine gets no copy from here: it fetches them where they lie.
+        if !ids.is_empty() {
+            self.received.has_room(bytes.saturating_mul(copies), free)?;
+        }
         let mut found = Vec::new();
         for seen in &walked.files {
             if !goes_on() {

@@ -112,6 +112,24 @@ async fn one_message_goes_to_sessions_of_both_machines() {
     assert!(!two.desk.arrived(ids[1]).exists());
 }
 
+/// Nothing is copied here for a session there, so the disk here needs no room for it.
+#[tokio::test]
+async fn a_full_disk_here_does_not_hold_up_what_only_goes_to_another_machine() {
+    let desk = Computer::new("files_leave_free = 9000000000000000000").await;
+    let mut raw = Giver::of(&desk, "raw").await;
+    let mut api = desk.session("api").await;
+    let _near = desk.session("near").await;
+    desk.writes(&[("a", b"one".to_vec())]);
+    let [here, there] = [(); 2].map(|()| MessageId::random());
+    let both = desk.send(&[("near", here), ("web@raw", there)]);
+    match ask(&mut api, both).await {
+        Reply::Rejected(why) => assert!(why.contains("no room"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    sends(&mut api, &desk.send(&[("web@raw", there)])).await;
+    assert_eq!(id_of(&raw.hears().await), there);
+}
+
 /// One of two sessions there has to act, and the other one only needs to know.
 #[tokio::test]
 async fn a_copy_with_files_is_in_no_hurry_on_the_other_machine_too() {
