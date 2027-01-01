@@ -208,7 +208,7 @@ async fn another_protocol_is_refused() {
     let link = Link::open(&own, anywhere(), [(secret.key(), anywhere())])
         .await
         .unwrap();
-    for version in [b"bark/3", b"bark/5"] {
+    for version in [b"bark/3", b"bark/6"] {
         let other = stranger([9; 32], BOTH, version).await;
         let said = timeout(SOON, first_byte(&other, address(&link), version)).await;
         assert_eq!(said.unwrap(), None);
@@ -257,7 +257,7 @@ async fn it_says_when_the_other_side_speaks_another_protocol() {
     let link = Link::open(&own, anywhere(), [(secret.key(), anywhere())])
         .await
         .unwrap();
-    let newer = stranger([10; 32], BOTH, b"bark/5").await;
+    let newer = stranger([10; 32], BOTH, b"bark/6").await;
     let at = newer.bound_sockets()[0];
     let answering = async {
         while let Some(incoming) = newer.accept().await {
@@ -611,6 +611,7 @@ async fn a_machine_that_takes_almost_nothing_loses_the_connection_too() {
     let signed = machine.sign(Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: machine.machine_key(),
         in_reply_to: None,

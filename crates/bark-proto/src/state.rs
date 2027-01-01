@@ -98,7 +98,7 @@ pub enum Acked {
 #[serde(rename_all = "snake_case")]
 pub enum Renamed {
     Done,
-    /// Another mailbox has that name, or had it and still gets its mail.
+    /// Another mailbox has that name.
     Taken,
     /// There is no such mailbox.
     Unknown,

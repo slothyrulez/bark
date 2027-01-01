@@ -888,6 +888,7 @@ async fn the_log_names_a_session_on_another_machine_by_the_label_of_its_machine(
         let message = machine(by).sign(Draft {
             id: bark_proto::MessageId::random(),
             from: "api".parse().unwrap(),
+            from_id: None,
             to: "web".parse().unwrap(),
             to_machine: own,
             in_reply_to: None,

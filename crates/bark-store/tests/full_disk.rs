@@ -35,6 +35,7 @@ fn message_as(to: &str, from: &SigningKey, no_hurry: bool) -> Verified {
     from.sign(Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
+        from_id: None,
         to: to.parse().unwrap(),
         to_machine: machine(1).machine_key(),
         in_reply_to: None,

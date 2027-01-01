@@ -14,8 +14,8 @@ use bark_node::{
     Missed, Node, PairingCode, Reply, Request, Sent, Status, Text, Unread, log_to_file, store_key,
 };
 use bark_proto::{
-    Broadcast, Draft, End, Frame, HOPS_MAX, MachineKey, Message, Presence, Refusal, Renamed,
-    SESSIONS_MAX, SigningKey,
+    Broadcast, Draft, End, Frame, HOPS_MAX, MachineKey, MailboxId, Message, Presence, Refusal,
+    Renamed, SESSIONS_MAX, SigningKey,
 };
 use bark_store::Store;
 use bark_testkit::clock::movable;
@@ -1225,6 +1225,7 @@ impl Peer {
         let signed = signs.sign(Draft {
             id,
             from: "api".parse().unwrap(),
+            from_id: None,
             to: to.parse().unwrap(),
             to_machine: self.node,
             in_reply_to: None,
@@ -1852,7 +1853,7 @@ async fn a_new_message_dials_at_once() {
     let newer = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .secret_key(SecretKey::from_bytes(&theirs.to_bytes()))
-        .alpns(vec![b"bark/5".to_vec()])
+        .alpns(vec![b"bark/6".to_vec()])
         .bind_addr((own_address().ip(), 0))
         .unwrap()
         .bind()
@@ -1928,7 +1929,7 @@ async fn a_machine_that_speaks_another_version_is_reported() {
     let newer = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .secret_key(secret.clone())
-        .alpns(vec![b"bark/5".to_vec()])
+        .alpns(vec![b"bark/6".to_vec()])
         .bind_addr((own_address().ip(), 0))
         .unwrap()
         .bind()
@@ -2108,6 +2109,7 @@ async fn a_forward_that_breaks_the_rules_of_a_chain_is_refused_for_what_it_break
     let draft = |from: &str, to_machine: MachineKey, text: &str| Draft {
         id: MessageId::random(),
         from: from.parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine,
         in_reply_to: None,
@@ -2221,6 +2223,23 @@ async fn of_many_machines_that_race_with_one_code_one_is_paired() {
     );
 }
 
+fn mailbox() -> MailboxId {
+    "01890a5d-ac96-774b-bcce-b302099a8057".parse().unwrap()
+}
+
+/// Whose name belongs to another mailbox now, of these on the machine `of`.
+async fn new_owners(client: &mut Client, of: &[(MachineKey, &str, MailboxId)]) -> Vec<String> {
+    let of = of.iter();
+    let of = of.map(|(machine, name, id)| (*machine, name.parse().unwrap(), *id));
+    match ask(client, Request::NewOwners(of.collect())).await {
+        Reply::NewOwners(all) => all
+            .into_iter()
+            .map(|(_, name, _)| name.to_string())
+            .collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// What the paired machines say, as a session hears it.
 async fn elsewhere(client: &mut Client) -> Vec<(String, Elsewhere)> {
     match ask(client, Request::Elsewhere).await {
@@ -2270,6 +2289,79 @@ async fn who_names_the_sessions_of_a_paired_machine() {
     );
 }
 
+/// A name is on a message for weeks, and its mailbox may have given it to another one since.
+#[tokio::test]
+async fn d23_a_paired_machine_says_which_mailbox_has_a_name_now() {
+    let (one, other) = paired().await;
+    one.until_connected(true).await;
+    other.until_connected(true).await;
+    let mut api = one.session("/src/api").await;
+    let mut web = other.session("/src/web").await;
+    state(&mut web, &send_to("api@desk", MessageId::random(), "hello")).await;
+    let message = arrived(&mut api).await.remove(0);
+    let id = message.from_id.expect("a mailbox has an id");
+    let machine = message.from_machine;
+    let Reply::Elsewhere(said) = ask(&mut api, Request::MailboxesElsewhere).await else {
+        panic!("it did not say it");
+    };
+    let expected = Elsewhere::Mailboxes {
+        mailboxes: vec![("web".parse().unwrap(), Presence::Running, id)],
+        more: 0,
+    };
+    assert_eq!(said[0].1, expected);
+    let web_then = [(machine, "web", id)];
+    assert!(new_owners(&mut api, &web_then).await.is_empty());
+
+    // Its name leads on. Nobody else has it, so there is nothing to say.
+    ask(&mut web, Request::Rename("front".parse().unwrap())).await;
+    assert!(new_owners(&mut api, &web_then).await.is_empty());
+    let mut next = other.session("/other/db").await;
+    let renamed = ask(&mut next, Request::Rename("web".parse().unwrap())).await;
+    assert_eq!(renamed, Reply::Renamed(Renamed::Done));
+    assert_eq!(new_owners(&mut api, &web_then).await, ["web"]);
+    assert!(
+        new_owners(&mut api, &[(machine, "front", id)])
+            .await
+            .is_empty()
+    );
+}
+
+/// Nothing is claimed of a machine that does not say it, nor of one that nobody knows.
+#[tokio::test]
+async fn d23_a_machine_that_says_nothing_has_no_new_owners() {
+    let one = Computer::new().await;
+    let mut peer = Peer::of(&one).await;
+    let (mut api, mut web) = (one.session("/src/api").await, one.session("/src/web").await);
+    let (raw, own) = (peer.signs.machine_key(), one.status().await.machine);
+    let others: MailboxId = "01890a5d-ac96-774b-bcce-b302099a8058".parse().unwrap();
+    let since = Instant::now();
+    // It is not asked when nobody wants to know it.
+    assert_eq!(new_owners(&mut web, &[(own, "api", others)]).await, ["api"]);
+    let unknown = SigningKey::generate().machine_key();
+    assert!(
+        new_owners(&mut web, &[(unknown, "api", others)])
+            .await
+            .is_empty()
+    );
+    assert!(since.elapsed() < Duration::from_millis(500));
+    peer.hears_nothing().await;
+
+    let asked = [(own, "web", others), (raw, "x", others), (raw, "y", others)];
+    let asks = tokio::spawn(async move { (new_owners(&mut api, &asked).await, api) });
+    assert_eq!(peer.hear().await, Frame::Who {});
+    let (said, mut api) = asks.await.unwrap();
+    assert_eq!(said, ["web"], "only what this machine knows");
+
+    let asks = tokio::spawn(async move { new_owners(&mut api, &asked).await });
+    assert_eq!(peer.hear().await, Frame::Who {});
+    peer.say(Frame::Sessions {
+        sessions: vec![("x".parse().unwrap(), Presence::Away, mailbox())],
+        more: 7,
+    })
+    .await;
+    assert_eq!(asks.await.unwrap(), ["web", "x"], "y may be among the 7");
+}
+
 #[tokio::test]
 async fn a_machine_that_does_not_say_who_is_there_holds_up_only_those_who_ask() {
     let one = Computer::new().await;
@@ -2291,7 +2383,7 @@ async fn a_machine_that_does_not_say_who_is_there_holds_up_only_those_who_ask() 
 
     // Too late, so nobody waits for it. The next one asks again.
     let late = Frame::Sessions {
-        sessions: vec![("late".parse().unwrap(), Presence::Listening)],
+        sessions: vec![("late".parse().unwrap(), Presence::Listening, mailbox())],
         more: 0,
     };
     peer.say(late).await;
@@ -2301,7 +2393,7 @@ async fn a_machine_that_does_not_say_who_is_there_holds_up_only_those_who_ask() 
     let asks = tokio::spawn(async move { elsewhere(&mut api).await });
     assert_eq!(peer.hear().await, Frame::Who {});
     peer.say(Frame::Sessions {
-        sessions: vec![("now".parse().unwrap(), Presence::Listening)],
+        sessions: vec![("now".parse().unwrap(), Presence::Listening, mailbox())],
         more: 3,
     })
     .await;
@@ -2353,7 +2445,7 @@ async fn at_most_100_sessions_are_named_either_way() {
                 panic!("something else");
             };
             assert_eq!((sessions.len(), more), (SESSIONS_MAX, 2));
-            if sessions.iter().all(|(_, it)| *it == Presence::Running) {
+            if sessions.iter().all(|(_, it, _)| *it == Presence::Running) {
                 break;
             }
         }
@@ -2367,7 +2459,9 @@ async fn at_most_100_sessions_are_named_either_way() {
     assert_eq!(peer.hear().await, Frame::Who {});
     let names = (0..SESSIONS_MAX + 5).map(|number| format!("x{number}").parse().unwrap());
     peer.say(Frame::Sessions {
-        sessions: names.map(|name| (name, Presence::Listening)).collect(),
+        sessions: names
+            .map(|name| (name, Presence::Listening, mailbox()))
+            .collect(),
         more: u32::MAX - 1,
     })
     .await;
@@ -2397,7 +2491,7 @@ async fn a_machine_that_connects_again_is_asked_again() {
     let heard = timeout(DEADLINE, again.receive()).await.unwrap();
     assert_eq!(heard, Ok(Frame::Who {}));
     let answer = Frame::Sessions {
-        sessions: vec![("web".parse().unwrap(), Presence::Running)],
+        sessions: vec![("web".parse().unwrap(), Presence::Running, mailbox())],
         more: 0,
     };
     again.send(&answer).await.unwrap();
@@ -2415,7 +2509,7 @@ async fn a_machine_that_asks_again_and_again_who_is_there_holds_up_nobody_here()
     let mut api = one.session("/src/api").await;
     let mut peer = Peer::of(&one).await;
     let unasked = Frame::Sessions {
-        sessions: vec![("ghost".parse().unwrap(), Presence::Listening)],
+        sessions: vec![("ghost".parse().unwrap(), Presence::Listening, mailbox())],
         more: 0,
     };
     let over = Cell::new(false);
@@ -2444,7 +2538,7 @@ async fn what_one_machine_says_is_not_taken_for_what_another_says() {
     let mut slow = Peer::named(&one, "slow").await;
     let (mut api, mut web) = (one.session("/src/api").await, one.session("/src/web").await);
     let sessions = |name: &str| Frame::Sessions {
-        sessions: vec![(name.parse().unwrap(), Presence::Listening)],
+        sessions: vec![(name.parse().unwrap(), Presence::Listening, mailbox())],
         more: 0,
     };
     let first = tokio::spawn(async move { elsewhere(&mut api).await });
@@ -2602,7 +2696,7 @@ async fn a_machine_gets_a_message_for_each_session_that_it_named_in_time() {
 
     let asks = tokio::spawn(async move { reached(&mut api, &to_all("hello")).await });
     assert_eq!(peer.hear().await, Frame::Who {});
-    let named = |name: &str, presence| (name.parse().unwrap(), presence);
+    let named = |name: &str, presence| (name.parse().unwrap(), presence, mailbox());
     peer.say(Frame::Sessions {
         sessions: vec![
             named("db", Presence::Listening),
@@ -2640,7 +2734,13 @@ async fn a_machine_with_too_many_sessions_is_left_out_and_stops_no_other() {
     let mut web = one.session("/src/web").await;
     let mut api = one.session("/src/api").await;
     let sessions = |count: usize, more| {
-        let names = (0..count).map(|it| (format!("s{it}").parse().unwrap(), Presence::Running));
+        let names = (0..count).map(|it| {
+            (
+                format!("s{it}").parse().unwrap(),
+                Presence::Running,
+                mailbox(),
+            )
+        });
         Frame::Sessions {
             sessions: names.collect(),
             more,
@@ -2697,7 +2797,7 @@ async fn a_machine_that_leaves_while_another_is_waited_for_does_not_get_the_broa
     assert_eq!(silent.hear().await, Frame::Who {});
     leaves
         .say(Frame::Sessions {
-            sessions: vec![("db".parse().unwrap(), Presence::Running)],
+            sessions: vec![("db".parse().unwrap(), Presence::Running, mailbox())],
             more: 0,
         })
         .await;
@@ -2718,7 +2818,13 @@ async fn a_machine_with_too_many_sessions_is_named_also_when_nobody_else_is_ther
     let mut api = one.session("/src/api").await;
     let asks = tokio::spawn(async move { reached(&mut api, &to_all("hello")).await });
     assert_eq!(peer.hear().await, Frame::Who {});
-    let names = (0..BROADCAST_MAX).map(|it| (format!("s{it}").parse().unwrap(), Presence::Running));
+    let names = (0..BROADCAST_MAX).map(|it| {
+        (
+            format!("s{it}").parse().unwrap(),
+            Presence::Running,
+            mailbox(),
+        )
+    });
     peer.say(Frame::Sessions {
         sessions: names.collect(),
         more: 5,
@@ -2782,7 +2888,7 @@ async fn a_session_that_leaves_before_the_machines_have_answered_sends_nothing()
     drop(api);
     assert_eq!(peer.hear().await, Frame::Who {});
     let sessions = || Frame::Sessions {
-        sessions: vec![("db".parse().unwrap(), Presence::Running)],
+        sessions: vec![("db".parse().unwrap(), Presence::Running, mailbox())],
         more: 0,
     };
     sleep(Duration::from_millis(100)).await;

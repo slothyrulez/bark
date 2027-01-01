@@ -7,6 +7,7 @@ mod content_type;
 mod file;
 mod frame;
 mod keys;
+mod mailbox_id;
 mod message;
 mod message_id;
 mod name;
@@ -22,6 +23,7 @@ pub use frame::{
     SESSIONS_MAX,
 };
 pub use keys::{BadSignature, MachineKey, MachineKeyError, Signature, SigningKey};
+pub use mailbox_id::{MailboxId, MailboxIdError};
 pub use message::{Broadcast, DEPTH_MAX, Draft, HOPS_MAX, Message, Unverified, Verified};
 pub use message_id::{MessageId, MessageIdError};
 pub use name::{
@@ -59,6 +61,7 @@ travels_as_text!(ContentType);
 travels_as_text!(FileHash);
 travels_as_text!(MachineKey);
 travels_as_text!(MachineName);
+travels_as_text!(MailboxId);
 travels_as_text!(MessageId);
 travels_as_text!(SessionName);
 travels_as_text!(SessionAddress);

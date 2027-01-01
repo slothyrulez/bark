@@ -44,8 +44,20 @@ with the tool `rename`, and that one stays.
 
 **A mailbox is that of one session.** It stays when the session ends, and its messages wait until you go on with the same
 conversation, with `claude --resume` for example. A new session in the same folder gets a mailbox of its own, and none of
-that mail. If the old session does not come back, a new one gets its mailbox by taking its name with `rename`. For a mailbox
+that mail. If the old session does not come back, a new one of that folder gets its name and its mail with `rename`. For a mailbox
 from before 0.3.0, of which bark does not know whose it was, that works from five minutes after the node has started.
+
+**A mailbox has an id too.** The name can change, and another session can have it later. The id stays as long as the mailbox
+does, and each message says from which one it came. `who` and `inbox` show its last 12 characters. If the name on a message
+belongs to another mailbox by now, `inbox` says so: an answer with `in_reply_to` still goes to the session that wrote, or to who
+took over its mail, and a new message to that name goes to the other one. Messages from before 0.4.0 have no id, and bark says
+nothing of the kind about them.
+
+**Whoever asks for a name with `rename` gets it**, unless a session that has not ended has it:
+
+- It keeps its own id. What waits for the session that had the name goes to it only if both are of the same folder
+- If they are not, the mailbox of the old session keeps its mail and its id, and gets the next free name of its folder
+- An old name that only leads to a mailbox is free as well. bark never gives a session such a name on its own
 
 **An empty mailbox closes** a minute after its session has ended. It is empty when no message waits in it, all that the
 session sent is acknowledged or over, and the session has heard what ended without an acknowledgement. `who` does not show
@@ -73,9 +85,9 @@ everywhere for a session that you go on with after another one has taken over it
   folder `web`, does not count as chosen. All programs that bark does not know count as one: the
   next session gets the mailbox also if it is of another such program.
 
-**An answer goes to the mailbox that asked**, whatever its name is by then, for 30 days after the question ended. After the
-30 days, or if that mailbox is gone, the name decides. So a session that has taken over a mailbox also gets the answers to what
-the one before it asked.
+**An answer goes to the mailbox that asked**, whatever its name is by then, for 30 days after the question ended. If that
+mailbox is gone, nobody gets the answer. After the 30 days the name decides. A session that has taken over a mailbox also gets
+the answers to what the one before it asked.
 
 If you move a session to the background with the left arrow, its mailbox goes along, and bark tells the agent. The old terminal
 only shows it from then on. If an agent uses bark from there again, it counts as another session of that folder.

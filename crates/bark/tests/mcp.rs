@@ -16,7 +16,7 @@ use bark_node::{
     Notice, Notices, Outcome, Page, PairingNews, Presence, Process, Reason, Refusal, Renamed,
     Reply, Request, Sent, Status, Step, Track, Unread, Waiting,
 };
-use bark_proto::{Draft, Message, MessageId, SigningKey, Text};
+use bark_proto::{Draft, MailboxId, Message, MessageId, SigningKey, Text};
 use bark_testkit::process::{LIMIT, ended};
 use bark_testkit::wait::{poll_until, poll_until_for};
 use jiff::Timestamp;
@@ -227,7 +227,7 @@ fn two_sessions_hold_a_conversation() {
     assert_eq!(
         inbox,
         json!({"note": NOTE, "messages": [{
-            "id": id, "from": "api", "verified": "from api on this machine, unchanged on the way",
+            "id": id, "from": "api", "from_id": own_id(&mut api), "verified": "from api on this machine, unchanged on the way",
             "sent": "just now",
             "content_type": "application/json", "text": question,
         }]})
@@ -276,7 +276,7 @@ fn a_long_message_comes_in_full_once_and_again_by_its_id() {
     let id = long["id"].as_str().unwrap();
     assert_eq!(
         line,
-        json!({"id": id, "from": "api", "sent": "just now", "listed_before": true, "begins": begins})
+        json!({"id": id, "from": "api", "from_id": own_id(&mut api), "sent": "just now", "listed_before": true, "begins": begins})
     );
     assert_eq!(
         again["messages"][1]["text"], short["text"],
@@ -336,6 +336,7 @@ fn a_line_has_nothing_of_what_the_message_passed_on() {
     let passed = Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: machine.machine_key(),
         in_reply_to: None,
@@ -451,6 +452,199 @@ fn who_tells_the_sessions_that_run_from_those_that_do_not() {
     );
 }
 
+/// The end of the id of its own mailbox, as `who` says it.
+fn own_id(session: &mut Server) -> String {
+    let (who, _) = session.call("who", json!({}));
+    let line = who.lines().nth(1).unwrap();
+    let id = line.strip_prefix("The id of your mailbox is ");
+    let id = id.and_then(|id| id.strip_suffix('.'));
+    let id = id.unwrap_or_else(|| panic!("{who}"));
+    assert_eq!(id.len(), 12, "{who}");
+    id.to_owned()
+}
+
+/// A name may go to another session. Whoever has a message from the one before can see that.
+#[test]
+fn d23_who_and_inbox_tell_a_mailbox_from_the_next_one_with_its_name() {
+    let place = Place::new();
+    let (mut api, mut web) = two(&place);
+    let mut db = Server::ready(&place, "/src/db");
+    let (its, next) = (own_id(&mut web), own_id(&mut db));
+    assert_ne!(its, next);
+    let (who, _) = api.call("who", json!({}));
+    assert!(who.contains(&format!("web (id {its})")), "{who}");
+
+    web.works("send", json!({"to": "db", "text": "merged"}));
+    let id = db.inbox()["messages"][0]["id"].clone();
+    db.works("send", json!({"to": "api", "text": "see", "forward": id}));
+    web.works("send", json!({"to": "api", "text": "ready? ".repeat(600)}));
+    // Nobody else has the name, also while it leads on.
+    for name in ["web", "front"] {
+        web.works("rename", json!({"name": name}));
+        let said = api.inbox();
+        let (hop, own) = (&said["messages"][0]["forwarded"][0], &said["messages"][1]);
+        for it in [hop, own] {
+            assert_eq!(
+                (&it["from"], &it["from_id"]),
+                (&json!("web"), &json!(its)),
+                "{said}"
+            );
+            assert!(it.get("name_has_new_owner").is_none(), "{said}");
+        }
+    }
+    assert_eq!(own_id(&mut web), its);
+
+    db.works("rename", json!({"name": "web"}));
+    assert_eq!(own_id(&mut db), next);
+    let said = api.inbox();
+    // Both were listed before, so the list may have only a line for each.
+    let [passes_on, own] = [0, 1].map(|at| {
+        let whole = api.works("inbox", json!({"id": said["messages"][at]["id"]}));
+        let whole: Value = serde_json::from_str(&whole).unwrap();
+        whole["messages"][0].clone()
+    });
+    let (hop, line) = (&passes_on["forwarded"][0], &said["messages"][1]);
+    assert!(
+        line["begins"].is_string() && own["text"].is_string(),
+        "{said}"
+    );
+    assert_eq!(passes_on["from"], "db", "{said}");
+    assert!(
+        passes_on.get("name_has_new_owner").is_none(),
+        "nobody has db: {said}"
+    );
+    for it in [hop, line, &own] {
+        assert_eq!(it["from_id"], json!(its), "{said}");
+        let note = it["name_has_new_owner"].as_str().unwrap();
+        assert!(
+            note.contains("another mailbox is called web now") && note.contains(&its),
+            "{note}"
+        );
+    }
+    let note = own["name_has_new_owner"].as_str().unwrap();
+    assert!(note.contains("`in_reply_to`"), "{note}");
+
+    // As it says: the answer goes to the one that asked.
+    let answer = json!({"to": "web", "text": "yes", "in_reply_to": own["id"]});
+    api.works("send", answer);
+    assert_eq!(web.inbox()["messages"][0]["text"], "yes");
+    // What it was asked to pass on is all that it has.
+    assert_eq!(db.inbox()["messages"].as_array().unwrap().len(), 1);
+}
+
+/// If it cannot, nobody knows it, and bark says nothing of it.
+#[test]
+fn an_inbox_comes_also_when_the_node_cannot_say_who_has_a_name_now() {
+    let key = |by: u8| SigningKey::from_bytes(&[by; 32]).machine_key();
+    let id: MailboxId = "01890a5d-ac96-774b-bcce-b302099a8057".parse().unwrap();
+    let writer = (key(2), "api".parse().unwrap(), id);
+    for knows in [
+        None,
+        Some(Reply::Failed(NOT_KNOWN.into())),
+        Some(Reply::NewOwners(vec![])),
+        Some(Reply::NewOwners(vec![writer.clone()])),
+    ] {
+        let place = Place::new();
+        let (stub, mut web, mut line) = entered(&place);
+        web.write(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"inbox"}}"#);
+        assert_eq!(line.hear(), Request::Inbox { after: 0 });
+        // One of a machine that is not paired any more: nobody is asked about that.
+        let messages = [
+            signed_from(2, "one", id),
+            signed_from(3, "two", id),
+            signed(2, "old"),
+        ];
+        let waiting = |(position, message)| Waiting {
+            position,
+            message,
+            seen: false,
+            given: false,
+        };
+        line.say(&Reply::Inbox {
+            machine: key(1),
+            page: Page {
+                messages: (1..).zip(messages).map(waiting).collect(),
+                more: 0,
+            },
+            notices: Notices::default(),
+            pairings: vec![],
+            labels: vec![(key(2), "laptop".parse().unwrap())],
+            newer: vec![],
+        });
+        let mut aside = Line(BufReader::new(stub.accept()));
+        assert_eq!(aside.hear(), Request::NewOwners(vec![writer.clone()]));
+        let asked = Instant::now();
+        if let Some(reply) = &knows {
+            aside.say(reply);
+        }
+        let said: Value = serde_json::from_str(&answer(&mut web)).unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(4), "{knows:?}");
+        let [one, two, old] = [0, 1, 2].map(|number| &said["messages"][number]);
+        assert_eq!(
+            (&one["from_id"], &two["from_id"]),
+            (&json!("b302099a8057"), &json!("b302099a8057"))
+        );
+        assert!(old.get("from_id").is_none(), "{said}");
+        for it in [two, old] {
+            assert!(it.get("name_has_new_owner").is_none(), "{said}");
+        }
+        let note = one["name_has_new_owner"].as_str();
+        let is_known = matches!(&knows, Some(Reply::NewOwners(all)) if !all.is_empty());
+        assert_eq!(note.is_some(), is_known, "{said}");
+        // Another machine gives its own ids, so a name of this one is never meant.
+        assert!(
+            note.is_none_or(|it| it
+                .contains("which name of the machine laptop has the id b302099a8057. If none has")),
+            "{said}"
+        );
+    }
+}
+
+/// It is never shown without them because of a field that only some have.
+#[test]
+fn d23_who_shows_the_ids_of_sessions_on_other_machines() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    web.write(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"who"}}"#);
+    let asked = serde_json::from_str::<Request>(&line.newest()).unwrap();
+    assert_eq!(asked, Request::Mailboxes);
+    let id =
+        |last: &str| -> MailboxId { format!("01890a5d-ac96-774b-bcce-{last}").parse().unwrap() };
+    line.say(&Reply::Mailboxes {
+        own: ("web".parse().unwrap(), id("00000000000a")),
+        others: vec![(
+            "api".parse().unwrap(),
+            Presence::Listening,
+            id("00000000000b"),
+        )],
+    });
+    stub.says_unwoken(&Reply::Unwoken(vec![]));
+    let asked = serde_json::from_str::<Request>(&line.newest()).unwrap();
+    assert_eq!(asked, Request::MailboxesElsewhere);
+    let there = Elsewhere::Mailboxes {
+        mailboxes: vec![("api".parse().unwrap(), Presence::Away, id("00000000000c"))],
+        more: 2,
+    };
+    let none = Elsewhere::Mailboxes {
+        mailboxes: vec![],
+        more: 0,
+    };
+    line.say(&Reply::Elsewhere(vec![
+        ("laptop".parse().unwrap(), there),
+        ("nas".parse().unwrap(), none),
+    ]));
+    let expected = [
+        "You are web.",
+        "The id of your mailbox is 00000000000a.",
+        "Your message wakes: api (id 00000000000b).",
+        "The machine laptop says that it has these:",
+        "Not connected now, messages wait for them: api@laptop (id 00000000000c).",
+        "And 2 more.",
+        "The machine nas says that it has no sessions.",
+    ];
+    assert_eq!(answer(&mut web), expected.join("\n"));
+}
+
 #[test]
 fn a_new_name_stays_when_the_node_is_started_again() {
     let place = Place::new();
@@ -551,7 +745,41 @@ impl Line {
         serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
     }
 
+    /// What a node from before mailboxes had ids does not know is answered here: the same is asked in the older way then.
     fn raw(&mut self) -> String {
+        loop {
+            let line = self.newest();
+            let asked = serde_json::from_str(&line);
+            if !matches!(asked, Ok(Request::Mailboxes | Request::MailboxesElsewhere)) {
+                return line;
+            }
+            self.say(&Reply::Failed(format!("{NOT_KNOWN} (column 9)")));
+        }
+    }
+
+    /// As an older node, which knows neither the newer ids nor what is new in this. It hears a `send` a second time, with ids
+    /// that it can read, and this is that one.
+    fn does_not_know(&mut self, asked: Request) -> Request {
+        let unknown = Reply::Failed(format!("{NOT_KNOWN} (column 9)"));
+        self.say(&unknown);
+        let ids = |asked: &Request| match asked {
+            Request::Send { to, .. } | Request::SendFiles { to, .. } => {
+                Some(to.iter().map(|(_, id)| *id).collect::<Vec<_>>())
+            }
+            Request::ToAll { id, .. } => Some(vec![*id]),
+            _ => None,
+        };
+        let Some(newer) = ids(&asked) else {
+            return asked;
+        };
+        let asked = self.hear();
+        let older: Vec<_> = newer.iter().map(MessageId::for_older).collect();
+        assert_eq!(ids(&asked), Some(older));
+        self.say(&unknown);
+        asked
+    }
+
+    fn newest(&mut self) -> String {
         let mut line = String::new();
         self.0.read_line(&mut line).unwrap();
         line
@@ -750,6 +978,24 @@ fn entered(place: &Place) -> (Stub, Server, Line) {
     (stub, web, line)
 }
 
+/// A hook may have renamed the mailbox. With the old name the session would come back to none, or to somebody else's.
+#[test]
+fn a_session_comes_back_under_the_name_that_the_node_said_last() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "who", "arguments": {}}});
+    web.write(&call.to_string());
+    let asked: Request = serde_json::from_str(&line.newest()).unwrap();
+    assert_eq!(asked, Request::Mailboxes);
+    line.say(&Reply::Mailboxes {
+        own: ("front".parse().unwrap(), MailboxId::random()),
+        others: vec![],
+    });
+    stub.says_unwoken(&Reply::Unwoken(vec![]));
+    drop(line);
+    assert_eq!(stub.enter("front").1.as_deref(), Some("front"));
+}
+
 /// The text of the answer to that call.
 fn answer(web: &mut Server) -> String {
     let answer: Value = serde_json::from_str(&web.line()).unwrap();
@@ -788,6 +1034,30 @@ fn a_send_whose_answer_was_lost_is_repeated_as_the_same_one() {
         to[0].1
     );
     assert_eq!(said, expected);
+}
+
+/// That one kept it under ids that it can read, and a newer node took its place before it had answered. With other ids the
+/// message would come twice.
+#[test]
+fn a_send_that_an_older_node_had_is_repeated_as_the_same_one() {
+    for to in ["api", "*"] {
+        let place = Place::new();
+        let (stub, mut web, mut line) = entered(&place);
+        let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
+            "params": {"name": "send", "arguments": {"to": to, "text": "hello"}}});
+        web.write(&call.to_string());
+        let newer = line.hear();
+        line.say(&Reply::Failed(format!("{NOT_KNOWN} (column 9)")));
+        let older = line.hear();
+        assert_ne!(older, newer);
+        if to == "*" {
+            line.say(&Reply::Failed(format!("{NOT_KNOWN} (column 9)")));
+            assert!(matches!(line.hear(), Request::Broadcast { .. }));
+        }
+        drop(line);
+        let (mut line, _) = stub.enter("web");
+        assert_eq!(line.hear(), older);
+    }
 }
 
 /// With a session that has sent this message to a machine, and waits for what that says.
@@ -1084,6 +1354,50 @@ fn what_holds_for_names_holds_for_those_of_copies_too() {
     assert!(!said.contains("It does not wake"), "{said}");
 }
 
+/// It hears the message a second time, with ids that it can read. All that is asked and said of it after that is about those.
+#[test]
+fn what_became_of_a_message_is_told_by_the_ids_that_an_older_node_gave_it() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "send",
+        "arguments": {"to": "api", "copy": "docs", "text": "merged"}}});
+    web.write(&call.to_string());
+    let Request::Send { to: newer, .. } = line.hear() else {
+        panic!("no send")
+    };
+    line.say(&Reply::Failed(format!("{NOT_KNOWN} (column 9)")));
+    let Request::Send { to, quiet, .. } = line.hear() else {
+        panic!("no second send")
+    };
+    let ids: Vec<_> = to.iter().map(|(_, id)| *id).collect();
+    let older: Vec<_> = newer.iter().map(|(_, id)| id.for_older()).collect();
+    assert_eq!(ids, older);
+    assert_eq!(quiet, [ids[1]]);
+    let outcomes = ids.iter().map(|id| Outcome {
+        id: *id,
+        state: Sent::Delivered,
+        reason: None,
+    });
+    line.say(&Reply::Sent {
+        outcomes: outcomes.collect(),
+        answered: None,
+        too_deep: false,
+        left_out: None,
+    });
+    let mut aside = Line(BufReader::new(stub.accept()));
+    assert_eq!(aside.hear(), Request::Ended(ids.clone()));
+    aside.say(&Reply::Ended {
+        sessions: vec![],
+        messages: vec![ids[0]],
+    });
+    let unwoken = ("docs".parse().unwrap(), bark_node::Unwoken::NoHook);
+    stub.says_unwoken(&Reply::Unwoken(vec![unwoken]));
+    let said = answer(&mut web);
+    assert!(said.starts_with("api: its session is closed."), "{said}");
+    assert!(said.contains("\nIt does not wake docs: a copy"), "{said}");
+    assert!(!said.contains("nothing wakes that session"), "{said}");
+}
+
 #[test]
 fn a_send_with_copies_is_not_sent_through_an_older_node() {
     for files in [json!([]), json!(["a"])] {
@@ -1092,8 +1406,8 @@ fn a_send_with_copies_is_not_sent_through_an_older_node() {
         let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "send",
             "arguments": {"to": "api", "copy": "db", "text": "merged", "files": files}}});
         web.write(&call.to_string());
-        line.hear();
-        line.say(&Reply::Failed(format!("{NOT_KNOWN} (column 9)")));
+        let asked = line.hear();
+        line.does_not_know(asked);
         let said = answer(&mut web);
         assert!(said.starts_with("Nothing was sent"), "{said}");
         assert!(
@@ -1112,8 +1426,8 @@ fn a_send_in_no_hurry_is_not_sent_through_an_older_node() {
     let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "send",
         "arguments": {"to": "api", "text": "thank you", "no_hurry": true}}});
     web.write(&call.to_string());
-    line.hear();
-    line.say(&Reply::Failed(format!("{NOT_KNOWN} (column 9)")));
+    let asked = line.hear();
+    line.does_not_know(asked);
     let said = answer(&mut web);
     assert!(said.starts_with("Nothing was sent"), "{said}");
     assert!(said.contains("without `no_hurry`"), "{said}");
@@ -1153,8 +1467,8 @@ fn a_call_that_an_older_node_does_not_know_says_so_and_what_helps() {
         let call = json!({"jsonrpc": "2.0", "id": 77, "method": "tools/call",
             "params": {"name": tool, "arguments": arguments}});
         web.write(&call.to_string());
-        line.hear();
-        line.say(&Reply::Failed(format!("{NOT_KNOWN} (column 9)")));
+        let asked = line.hear();
+        line.does_not_know(asked);
         let said = answer(&mut web);
         assert!(said.starts_with("Nothing was done: "), "{said}");
         assert!(
@@ -1188,7 +1502,7 @@ fn a_call_that_two_nodes_heard_may_have_been_done_although_the_second_one_is_old
             cut_short_in(&place, &json!({"name": tool, "arguments": arguments}));
         let (mut line, _) = stub.enter("web");
         assert_eq!(line.hear(), first);
-        line.say(&Reply::Failed(format!("{NOT_KNOWN} (column 9)")));
+        line.does_not_know(first);
         let said = answer(&mut web);
         assert!(said.starts_with(begins), "{said}");
         assert!(said.contains("`bark restart`"), "{said}");
@@ -1290,11 +1604,10 @@ fn a_broadcast_through_an_older_node_says_that_it_stays_here() {
     web.write(
         r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"send","arguments":{"to":"*","text":"hello"}}}"#,
     );
-    let Request::ToAll { id, .. } = line.hear() else {
+    let asked = line.hear();
+    let Request::ToAll { id, .. } = line.does_not_know(asked) else {
         panic!("another request");
     };
-    let unknown = "not a request that this version of bark knows (column 9)";
-    line.say(&Reply::Failed(unknown.into()));
     let Request::Broadcast { id: same, .. } = line.hear() else {
         panic!("another request");
     };
@@ -1317,9 +1630,8 @@ fn a_broadcast_to_nobody_through_an_older_node_says_that_the_paired_machines_wer
     web.write(
         r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"send","arguments":{"to":"*","text":"hello"}}}"#,
     );
-    assert!(matches!(line.hear(), Request::ToAll { .. }));
-    let unknown = "not a request that this version of bark knows (column 9)";
-    line.say(&Reply::Failed(unknown.into()));
+    let asked = line.hear();
+    assert!(matches!(line.does_not_know(asked), Request::ToAll { .. }));
     assert!(matches!(line.hear(), Request::Broadcast { .. }));
     let nobody = "no other session runs on this machine now";
     line.say(&Reply::Rejected(nobody.into()));
@@ -2127,10 +2439,24 @@ fn signed(by: u8, text: &str) -> Message {
     signed_as(by, text, None)
 }
 
-fn signed_as(by: u8, text: &str, broadcast: Option<Broadcast>) -> Message {
+fn signed_from(by: u8, text: &str, id: MailboxId) -> Message {
     let draft = Draft {
+        from_id: Some(id),
+        ..draft(text, None)
+    };
+    SigningKey::from_bytes(&[by; 32]).sign(draft).into_message()
+}
+
+fn signed_as(by: u8, text: &str, broadcast: Option<Broadcast>) -> Message {
+    let draft = draft(text, broadcast);
+    SigningKey::from_bytes(&[by; 32]).sign(draft).into_message()
+}
+
+fn draft(text: &str, broadcast: Option<Broadcast>) -> Draft {
+    Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
         in_reply_to: None,
@@ -2140,8 +2466,7 @@ fn signed_as(by: u8, text: &str, broadcast: Option<Broadcast>) -> Message {
         sent_at_ms: 0,
         content_type: None,
         text: Text::from(text),
-    };
-    SigningKey::from_bytes(&[by; 32]).sign(draft).into_message()
+    }
 }
 
 /// The claim is checked when it is shown, whatever the node says.
@@ -2257,6 +2582,7 @@ fn the_inbox_marks_only_a_message_that_was_sent_in_no_hurry() {
     let sent = |no_hurry| Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
         in_reply_to: None,
@@ -2656,6 +2982,7 @@ fn shown_with_answers(web: &mut Server, line: &mut Line, ids: &[MessageId]) -> V
         let draft = Draft {
             id: MessageId::random(),
             from: "api".parse().unwrap(),
+            from_id: None,
             to: "web".parse().unwrap(),
             to_machine: key.machine_key(),
             in_reply_to: Some(*id),
@@ -2712,9 +3039,10 @@ fn the_inbox_shows_the_start_of_a_broadcast_that_an_answer_is_to() {
             "send",
             &json!({"to": "*", "text": "who is there?"}),
         );
-        assert!(matches!(line.hear(), Request::ToAll { .. }));
+        let asked = line.hear();
+        assert!(matches!(asked, Request::ToAll { .. }));
         if is_older {
-            line.say(&Reply::Failed(format!("{NOT_KNOWN} (column 9)")));
+            line.does_not_know(asked);
             assert!(matches!(line.hear(), Request::Broadcast { .. }));
             let names = ["api", "db"].map(|name| name.parse().unwrap());
             let copies = names.into_iter().zip(ids.map(delivered));
@@ -2886,6 +3214,7 @@ fn the_inbox_shows_when_a_message_was_sent_if_that_can_be_a_time() {
     let sent = |sent_at_ms| Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
         in_reply_to: None,
@@ -3009,7 +3338,7 @@ fn a_forward_shows_who_wrote_it_to_whom_and_who_passed_it_on() {
     assert_eq!(
         got["forwarded"],
         json!([{
-            "from": "api", "to": "web",
+            "from": "api", "from_id": own_id(&mut api), "to": "web",
             "verified": "written by api on this machine, unchanged since",
             "sent": "just now", "text": "the tests pass",
         }])
@@ -3027,6 +3356,7 @@ fn written(from: &str, to: &str, to_machine: u8, text: &str) -> Draft {
     Draft {
         id: MessageId::random(),
         from: from.parse().unwrap(),
+        from_id: None,
         to: to.parse().unwrap(),
         to_machine: machine(to_machine).machine_key(),
         in_reply_to: None,

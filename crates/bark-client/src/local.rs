@@ -7,8 +7,8 @@ use std::{fmt, io};
 
 use bark_proto::{
     Acked, AgentName, Break, Change, Checked, ContentType, Load, MachineKey, MachineName,
-    MessageId, Notices, Page, PairingNews, Presence, Queue, Reason, Renamed, Sent, SessionAddress,
-    SessionName, Text, Track,
+    MailboxId, MessageId, Notices, Page, PairingNews, Presence, Queue, Reason, Renamed, Sent,
+    SessionAddress, SessionName, Text, Track,
 };
 use serde::{Deserialize, Serialize};
 use tokio::net::UnixStream;
@@ -102,9 +102,17 @@ pub enum Request {
         content_type: Option<ContentType>,
     },
     Who,
+    /// The same, and the answer has the id of each mailbox. Not in the answer to `Who`: an older session refuses a field that
+    /// it does not know. A node that does not know this refuses it, and is asked the other one.
+    Mailboxes,
     /// What the paired machines say about their sessions. The reply may take a second. Apart from
     /// `Who`, which every session asks when it starts, also one that is older than this.
     Elsewhere,
+    /// The same, with the ids, as `Mailboxes`.
+    MailboxesElsewhere,
+    /// Whose name belongs to another mailbox now, of those that wrote a message. What another machine does not say within
+    /// a second is not in the reply. A node that does not know this refuses it.
+    NewOwners(Vec<Writer>),
     Inbox {
         /// The position of the last message that it has. 0 is the start.
         after: i64,
@@ -239,6 +247,9 @@ impl Request {
     /// The same for a node from before there was a `conversation`, if this has one. To all is to all on
     /// this machine there.
     pub(crate) fn for_older(&self) -> Option<Self> {
+        if let Some(older) = self.with_older_ids() {
+            return Some(older);
+        }
         if let Self::ToAll {
             id,
             text,
@@ -251,8 +262,11 @@ impl Request {
                 content_type: content_type.clone(),
             });
         }
-        if let Self::WaitForNewestMail = self {
-            return Some(Self::WaitForMail);
+        match self {
+            Self::WaitForNewestMail => return Some(Self::WaitForMail),
+            Self::Mailboxes => return Some(Self::Who),
+            Self::MailboxesElsewhere => return Some(Self::Elsewhere),
+            _ => {}
         }
         let mut older = self.clone();
         // The newest part goes first.
@@ -286,6 +300,25 @@ impl Request {
         conversation.take().map(|_| older)
     }
 
+    /// With ids that a node from before `bark/5` takes, if it has others. Its answer has those too.
+    pub(crate) fn with_older_ids(&self) -> Option<Self> {
+        let mut older = self.clone();
+        let (mut one, mut several, mut quiet) = (None, None, None);
+        match &mut older {
+            Self::Send { to, quiet: its, .. } | Self::SendFiles { to, quiet: its, .. } => {
+                (several, quiet) = (Some(to), Some(its));
+            }
+            Self::ToAll { id, .. } | Self::Broadcast { id, .. } => one = Some(id),
+            _ => return None,
+        }
+        let several = several.into_iter().flatten().map(|(_, id)| id);
+        let quiet = quiet.into_iter().flatten();
+        for id in one.into_iter().chain(several).chain(quiet) {
+            *id = id.for_older();
+        }
+        (older != *self).then_some(older)
+    }
+
     /// Whether it is about which machines are paired.
     pub fn pairs(&self) -> bool {
         matches!(
@@ -294,6 +327,9 @@ impl Request {
         )
     }
 }
+
+/// A mailbox as a message names it: its machine, the name that it had then, and its id.
+pub type Writer = (MachineKey, SessionName, MailboxId);
 
 /// Files of a session, in the folder that it works in. A path is as private as a text, so `Debug` hides it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +405,26 @@ pub enum Elsewhere {
         /// How many it has besides these.
         more: u32,
     },
+    /// The same with the id of each, as it says. Only for `MailboxesElsewhere`.
+    Mailboxes {
+        mailboxes: Vec<(SessionName, Presence, MailboxId)>,
+        more: u32,
+    },
+}
+
+impl Elsewhere {
+    /// For a session that does not know that there are ids.
+    #[must_use]
+    pub fn without_ids(self) -> Self {
+        match self {
+            Self::Mailboxes { mailboxes, more } => {
+                let sessions = mailboxes.into_iter().map(|(name, is, _)| (name, is));
+                let sessions = sessions.collect();
+                Self::Sessions { sessions, more }
+            }
+            other => other,
+        }
+    }
 }
 
 /// Why no session on a paired machine gets a broadcast, or maybe not all of them.
@@ -419,8 +475,16 @@ pub enum Reply {
         /// Every other mailbox.
         others: Vec<(SessionName, Presence)>,
     },
+    /// The answer to `Mailboxes`.
+    Mailboxes {
+        own: (SessionName, MailboxId),
+        /// Every other one.
+        others: Vec<(SessionName, Presence, MailboxId)>,
+    },
     /// The paired machines, by label.
     Elsewhere(Vec<(MachineName, Elsewhere)>),
+    /// Those of the ones in `NewOwners` whose name has another mailbox now.
+    NewOwners(Vec<Writer>),
     Sent {
         /// One for each recipient, in the same order.
         outcomes: Vec<Outcome>,

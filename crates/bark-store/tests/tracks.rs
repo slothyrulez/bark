@@ -55,6 +55,7 @@ fn draft(
     SigningKey::from_bytes(&[from.0; 32]).sign(Draft {
         id: MessageId::random(),
         from: name(from.1),
+        from_id: None,
         to: name(to.1),
         to_machine: key(to.0),
         in_reply_to,
@@ -255,6 +256,7 @@ async fn another_machine_cannot_change_a_track_with_a_message_of_the_same_id() {
     let theirs = Draft {
         id,
         from: name("db"),
+        from_id: None,
         to: name("api"),
         to_machine: key(1),
         in_reply_to: None,

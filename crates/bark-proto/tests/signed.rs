@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use bark_proto::{
     Broadcast, DEPTH_MAX, Draft, Frame, FrameError, FrameReader, HOPS_MAX, MachineKey,
-    MachineKeyError, Message, MessageId, SigningKey, Text, Unverified,
+    MachineKeyError, MailboxId, Message, MessageId, SentFile, SigningKey, Text, Unverified,
 };
 
 fn nook() -> SigningKey {
@@ -21,6 +21,7 @@ fn draft() -> Draft {
     Draft {
         id: id(),
         from: "api".parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: attic().machine_key(),
         in_reply_to: Some("f47ac10b-58cc-4372-a567-0e02b2c3d479".parse().unwrap()),
@@ -31,6 +32,10 @@ fn draft() -> Draft {
         content_type: Some("text/plain".parse().unwrap()),
         text: Text::from("the tests pass"),
     }
+}
+
+fn mailbox() -> MailboxId {
+    "01890a5d-ac96-774b-bcce-b302099a8057".parse().unwrap()
 }
 
 fn signed() -> Message {
@@ -55,6 +60,7 @@ fn changing_any_field_breaks_the_signature() {
         id: _,
         from: _,
         from_machine: _,
+        from_id: _,
         to: _,
         to_machine: _,
         in_reply_to: _,
@@ -68,12 +74,13 @@ fn changing_any_field_breaks_the_signature() {
         signature: _,
         forward: _,
     } = signed();
-    let changes: [(&str, Change); 15] = [
+    let changes: [(&str, Change); 16] = [
         ("id", |m, other| m.id = other),
         ("from", |m, _| m.from = "root".parse().unwrap()),
         ("from_machine", |m, _| {
             m.from_machine = attic().machine_key()
         }),
+        ("from_id", |m, _| m.from_id = Some(mailbox())),
         ("to", |m, _| m.to = "db".parse().unwrap()),
         ("to_machine", |m, _| m.to_machine = nook().machine_key()),
         ("in_reply_to", |m, _| m.in_reply_to = Some(id())),
@@ -181,6 +188,81 @@ fn that_it_is_in_no_hurry_is_signed_too() {
             }
         }
     }
+}
+
+/// With every other field that is only there when it is needed, and without.
+#[test]
+fn the_id_of_the_mailbox_is_signed_too() {
+    let other = "01890a5d-ac96-774b-bcce-b302099a8058".parse().unwrap();
+    for depth in [0, 1, u32::MAX] {
+        for broadcast in [None, Some(Broadcast::Quiet)] {
+            for no_hurry in [false, true] {
+                let known = Draft {
+                    from_id: Some(mailbox()),
+                    depth,
+                    broadcast,
+                    no_hurry,
+                    ..draft()
+                };
+                let file = SentFile {
+                    name: "plan".into(),
+                    bytes: 4,
+                    hash: [7; 32].into(),
+                };
+                for known in [
+                    nook().sign(known.clone()),
+                    nook().sign_with_files(known.clone(), vec![file]),
+                    attic().forward(known, forwarded().0),
+                ] {
+                    let known = known.into_message();
+                    assert_eq!(known.from_id, Some(mailbox()));
+                    assert!(known.clone().verify().is_ok());
+                    for from_id in [None, Some(other)] {
+                        let changed = Message {
+                            from_id,
+                            ..known.clone()
+                        };
+                        assert_eq!(changed.verify(), Err(Unverified::BadSignature));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The last two that are only there when they are needed stand next to each other.
+#[test]
+fn an_id_is_not_taken_for_files() {
+    let known = Draft {
+        from_id: Some(mailbox()),
+        ..draft()
+    };
+    let known = nook().sign(known).into_message();
+    let file = SentFile {
+        name: mailbox().to_string(),
+        bytes: 0,
+        hash: [0; 32].into(),
+    };
+    let changed = Message {
+        from_id: None,
+        files: vec![file],
+        ..known
+    };
+    assert_eq!(changed.verify(), Err(Unverified::BadSignature));
+}
+
+/// What was written before mailboxes had an id is passed on as it was signed.
+#[test]
+fn a_mailbox_with_an_id_passes_on_a_message_from_one_without() {
+    let (original, _) = forwarded();
+    assert_eq!(original.from_id, None);
+    let draft = Draft {
+        from_id: Some(mailbox()),
+        ..written(&attic(), "web", ("db", &third()), "see what api says")
+    };
+    let forward = attic().forward(draft, original.clone());
+    let verified = forward.into_message().verify().unwrap();
+    assert_eq!(verified.message().forward.as_deref(), Some(&original));
 }
 
 #[test]
@@ -415,6 +497,7 @@ fn written(by: &SigningKey, from: &str, to: (&str, &SigningKey), text: &str) -> 
     Draft {
         id: MessageId::random(),
         from: from.parse().unwrap(),
+        from_id: None,
         to: to.0.parse().unwrap(),
         to_machine: to.1.machine_key(),
         in_reply_to: None,

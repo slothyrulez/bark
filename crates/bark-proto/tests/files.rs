@@ -15,6 +15,7 @@ fn draft() -> Draft {
     Draft {
         id: "67e55044-10b1-426f-9247-bb680e5fe0c8".parse().unwrap(),
         from: "api".parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: SigningKey::from_bytes(&[2; 32]).machine_key(),
         in_reply_to: None,

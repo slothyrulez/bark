@@ -32,6 +32,7 @@ fn message(from: (u8, &str), to: (u8, &str)) -> Verified {
     SigningKey::from_bytes(&[from.0; 32]).sign(Draft {
         id: MessageId::random(),
         from: name(from.1),
+        from_id: None,
         to: name(to.1),
         to_machine: key(to.0),
         in_reply_to: None,

@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BadSignature, ContentType, MachineKey, MessageId, Refusal, SentFile, SessionName, Signature,
-    SigningKey, Text,
+    BadSignature, ContentType, MachineKey, MailboxId, MessageId, Refusal, SentFile, SessionName,
+    Signature, SigningKey, Text,
 };
 
 /// Starts everything that is signed, so a signature made for something else never fits a message.
@@ -36,6 +36,8 @@ impl Broadcast {
 pub struct Draft {
     pub id: MessageId,
     pub from: SessionName,
+    /// Of the mailbox that had the name then.
+    pub from_id: Option<MailboxId>,
     pub to: SessionName,
     pub to_machine: MachineKey,
     pub in_reply_to: Option<MessageId>,
@@ -55,6 +57,9 @@ pub struct Message {
     pub id: MessageId,
     pub from: SessionName,
     pub from_machine: MachineKey,
+    /// The mailbox that wrote it, which may have another name by now. Left out in a message from before mailboxes had ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_id: Option<MailboxId>,
     pub to: SessionName,
     pub to_machine: MachineKey,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -130,6 +135,7 @@ impl SigningKey {
         let Draft {
             id,
             from,
+            from_id,
             to,
             to_machine,
             in_reply_to,
@@ -144,6 +150,7 @@ impl SigningKey {
             id,
             from,
             from_machine: self.machine_key(),
+            from_id,
             to,
             to_machine,
             in_reply_to,
@@ -223,8 +230,8 @@ impl Message {
 
     /// What the signature covers: the label, then every field with its length in front, so that
     /// nothing can move from one field to the next. A field that is absent is empty. The depth, the
-    /// word for a broadcast, what it passes on, that it is in no hurry and its files are more fields at the end,
-    /// only as far as they are needed: messages were signed before there were any.
+    /// word for a broadcast, what it passes on, that it is in no hurry, its files and the id of its author's mailbox are
+    /// more fields at the end, only as far as they are needed: messages were signed before there were any.
     pub fn signed_bytes(&self) -> Vec<u8> {
         let held = self.forward.as_deref().map(|held| {
             let mut bytes = held.signed_bytes();
@@ -240,6 +247,7 @@ impl Message {
             id,
             from,
             from_machine,
+            from_id,
             to,
             to_machine,
             in_reply_to,
@@ -254,7 +262,12 @@ impl Message {
             forward,
         } = self;
         debug_assert_eq!(forward.is_some(), held.is_some());
-        let has_files = !files.is_empty();
+        // Each of them is there if it says something, or one behind it does.
+        let has_files = !files.is_empty() || from_id.is_some();
+        let has_hurry = *no_hurry || has_files;
+        let has_held = held.is_some() || has_hurry;
+        let has_broadcast = broadcast.is_some() || has_held;
+        let has_depth = *depth > 0 || has_broadcast;
         let mut bytes = LABEL.to_vec();
         let mut field = |value: &[u8]| {
             bytes.extend((value.len() as u64).to_be_bytes());
@@ -279,17 +292,17 @@ impl Message {
                 .as_bytes(),
         );
         field(text.as_str().as_bytes());
-        if *depth > 0 || broadcast.is_some() || forward.is_some() || *no_hurry || has_files {
+        if has_depth {
             field(&depth.to_be_bytes());
         }
-        if broadcast.is_some() || forward.is_some() || *no_hurry || has_files {
+        if has_broadcast {
             field(broadcast.map_or("", Broadcast::as_str).as_bytes());
         }
         // Its signature too, so that no hop can be swapped for another that its author signed.
-        if held.is_some() || *no_hurry || has_files {
+        if has_held {
             field(held.unwrap_or_default());
         }
-        if *no_hurry || has_files {
+        if has_hurry {
             field(if *no_hurry { b"no hurry" } else { b"" });
         }
         if has_files {
@@ -301,6 +314,9 @@ impl Message {
                 all.extend(hash.as_bytes());
             }
             field(&all);
+        }
+        if let Some(id) = from_id {
+            field(id.as_bytes());
         }
         bytes
     }

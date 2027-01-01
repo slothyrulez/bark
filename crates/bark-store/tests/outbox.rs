@@ -86,6 +86,7 @@ fn draft(to: &MachineKey, text: &str) -> Draft {
     Draft {
         id: MessageId::random(),
         from: api(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: *to,
         in_reply_to: None,

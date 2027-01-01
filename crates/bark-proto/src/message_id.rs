@@ -3,8 +3,8 @@ use std::str::FromStr;
 
 use uuid::{Uuid, Variant, Version};
 
-/// Names one message on every machine. It is random, so machines need not agree on anything, and
-/// it tells nothing about when or where the message was made.
+/// Names one message on every machine. Most of it is random, so machines need not agree on anything. It starts with the
+/// time at which it was made, by the clock of whoever made it, so ids of one machine sort in that order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MessageId(Uuid);
 
@@ -15,7 +15,7 @@ pub struct MessageIdError;
 
 impl MessageId {
     pub fn random() -> Self {
-        Self(Uuid::new_v4())
+        Self(Uuid::now_v7())
     }
 
     pub fn as_bytes(&self) -> &[u8; 16] {
@@ -23,10 +23,17 @@ impl MessageId {
     }
 
     pub fn from_bytes(bytes: [u8; 16]) -> Result<Self, MessageIdError> {
-        let uuid = Uuid::from_bytes(bytes);
-        let is_random =
-            uuid.get_version() == Some(Version::Random) && uuid.get_variant() == Variant::RFC4122;
-        is_random.then_some(Self(uuid)).ok_or(MessageIdError)
+        // Ids were of version 4 before `bark/5`.
+        let uuid = of_version(bytes, &[Version::SortRand, Version::Random]);
+        uuid.map(Self).ok_or(MessageIdError)
+    }
+
+    /// The same one for a node from before `bark/5`, which takes only ids of version 4. Another id stays another.
+    #[must_use]
+    pub fn for_older(&self) -> Self {
+        let mut bytes = *self.as_bytes();
+        bytes[6] = 0x40 | bytes[6] & 0x0f;
+        Self(Uuid::from_bytes(bytes))
     }
 }
 
@@ -35,14 +42,21 @@ impl FromStr for MessageId {
 
     /// Accepts the one spelling that `Display` writes.
     fn from_str(text: &str) -> Result<Self, MessageIdError> {
-        let uuid: Uuid = text.parse().map_err(|_| MessageIdError)?;
-        let id = Self::from_bytes(*uuid.as_bytes())?;
-        if id.to_string() == text {
-            Ok(id)
-        } else {
-            Err(MessageIdError)
-        }
+        Self::from_bytes(spelled(text).ok_or(MessageIdError)?)
     }
+}
+
+/// The bytes of a UUID in the one spelling that bark writes.
+pub(crate) fn spelled(text: &str) -> Option<[u8; 16]> {
+    let uuid: Uuid = text.parse().ok()?;
+    (uuid.hyphenated().to_string() == text).then(|| uuid.into_bytes())
+}
+
+pub(crate) fn of_version(bytes: [u8; 16], versions: &[Version]) -> Option<Uuid> {
+    let uuid = Uuid::from_bytes(bytes);
+    let version = uuid.get_version()?;
+    let is_one = versions.contains(&version) && uuid.get_variant() == Variant::RFC4122;
+    is_one.then_some(uuid)
 }
 
 impl fmt::Display for MessageId {

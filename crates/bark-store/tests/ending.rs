@@ -95,6 +95,7 @@ impl Machine {
         Draft {
             id: MessageId::random(),
             from: api(),
+            from_id: None,
             to: web(),
             to_machine: to.key(),
             in_reply_to: None,

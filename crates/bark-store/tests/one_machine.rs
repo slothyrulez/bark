@@ -35,6 +35,7 @@ async fn a_message_to_the_own_machine_takes_every_step_and_survives_a_restart_af
     let message = key.sign(Draft {
         id: MessageId::random(),
         from: api,
+        from_id: None,
         to: web.clone(),
         to_machine: own,
         in_reply_to: None,

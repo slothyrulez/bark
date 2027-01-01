@@ -12,7 +12,7 @@ use bark_client::{
     Reply, Request, Sent, SessionAddress, SessionName, Share, Starters, Status, Step, Text, Track,
     Unread, Unwoken, Waiting, Why,
 };
-use bark_proto::{Draft, SigningKey};
+use bark_proto::{Draft, MailboxId, SigningKey};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -25,6 +25,10 @@ fn id(number: u8) -> MessageId {
 
 fn name(name: &str) -> SessionName {
     name.parse().unwrap()
+}
+
+fn mailbox() -> MailboxId {
+    "01890a5d-ac96-774b-bcce-b302099a8057".parse().unwrap()
 }
 
 fn label() -> MachineName {
@@ -53,6 +57,7 @@ fn full() -> Message {
     let draft = |number, text| Draft {
         id: id(number),
         from: name("web"),
+        from_id: Some(mailbox()),
         to: name("api"),
         to_machine: key(),
         in_reply_to: Some(id(9)),
@@ -148,6 +153,9 @@ fn requests() -> Vec<Request> {
         },
         Request::Who,
         Request::Elsewhere,
+        Request::Mailboxes,
+        Request::MailboxesElsewhere,
+        Request::NewOwners(vec![(key(), name("web"), mailbox())]),
         Request::Inbox { after: 7 },
         Request::InFull(id(1)),
         Request::Ack(vec![id(1), id(2)]),
@@ -223,6 +231,9 @@ fn requests() -> Vec<Request> {
             | Request::Broadcast { .. }
             | Request::Who
             | Request::Elsewhere
+            | Request::Mailboxes
+            | Request::MailboxesElsewhere
+            | Request::NewOwners(_)
             | Request::Inbox { .. }
             | Request::InFull(_)
             | Request::Ack(_)
@@ -439,7 +450,16 @@ fn replies() -> Vec<Reply> {
         sessions: vec![(name("api"), Presence::Listening)],
         more: 1,
     };
+    let mailboxes = Elsewhere::Mailboxes {
+        mailboxes: vec![(name("api"), Presence::Listening, mailbox())],
+        more: 1,
+    };
     let all = vec![
+        Reply::Mailboxes {
+            own: (name("web"), mailbox()),
+            others: vec![(name("api"), Presence::Away, mailbox())],
+        },
+        Reply::NewOwners(vec![(key(), name("web"), mailbox())]),
         Reply::Entered(name("web")),
         Reply::WentOn(name("web")),
         Reply::Who {
@@ -450,6 +470,7 @@ fn replies() -> Vec<Reply> {
             (label(), Elsewhere::NotConnected),
             (label(), Elsewhere::Silent),
             (label(), sessions),
+            (label(), mailboxes),
         ]),
         Reply::Sent {
             outcomes,
@@ -578,6 +599,8 @@ fn replies() -> Vec<Reply> {
             | Reply::WentOn(_)
             | Reply::Who { .. }
             | Reply::Elsewhere(_)
+            | Reply::Mailboxes { .. }
+            | Reply::NewOwners(_)
             | Reply::Sent { .. }
             | Reply::ToAll { .. }
             | Reply::Broadcast(_)
@@ -873,6 +896,8 @@ fn words_in_an_answer() {
         | Missed::Unknown => {}
     };
     let _ = |it: Elsewhere| match it {
+        // Only for whoever asks with `MailboxesElsewhere`.
+        Elsewhere::Mailboxes { .. } => {}
         Elsewhere::NotConnected | Elsewhere::Silent | Elsewhere::Sessions { .. } => {}
     };
     let _ = |it: LinkState| match it {

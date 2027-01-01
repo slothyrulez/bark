@@ -36,6 +36,7 @@ fn message(to: &str, in_reply_to: Option<MessageId>) -> Verified {
     key.sign(Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
+        from_id: None,
         to: to.parse().unwrap(),
         to_machine: key.machine_key(),
         in_reply_to,

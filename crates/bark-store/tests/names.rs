@@ -1,14 +1,15 @@
 mod common;
 
 use common::Handed;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::slice::from_ref;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use bark_proto::{
-    AgentName, Draft, End, Load, MachineKey, MessageId, NAME_MAX, Refusal, SessionName, SigningKey,
-    Text, Verified,
+    AgentName, Draft, End, Load, MachineKey, MailboxId, MessageId, NAME_MAX, Refusal, SessionName,
+    SigningKey, Text, Verified,
 };
 use bark_store::{
     Acked, Anew, Comer, Limits, Part, Receipt, Received, Renamed, Store, StoreError, StoreKey,
@@ -151,6 +152,11 @@ impl Node {
         one.is_some() && one == self.store.leads_to(&other).await.unwrap()
     }
 
+    async fn id(&self, mailbox: &str) -> MailboxId {
+        let id = self.store.id_of(&name(mailbox)).await.unwrap();
+        id.unwrap_or_else(|| panic!("nobody has the name {mailbox}"))
+    }
+
     async fn take_over(&mut self, from: &str, to: &str) -> Renamed {
         let taken = self.store.take_over(&name(from), &name(to)).await;
         taken.unwrap()
@@ -260,6 +266,7 @@ fn draft(from: &str, to: &str, in_reply_to: Option<MessageId>) -> Draft {
     Draft {
         id: MessageId::random(),
         from: name(from),
+        from_id: None,
         to: name(to),
         to_machine: key(1).machine_key(),
         in_reply_to,
@@ -447,20 +454,35 @@ async fn a_mailbox_can_take_its_old_name_back() {
     assert_eq!(node.waiting("a").await, [one, two]);
 }
 
-/// Mail on its way to the old name would reach the wrong session.
+/// New mail goes to whoever has the name now. An answer goes to the one that asked, whatever that is called.
 #[tokio::test]
-async fn a_name_that_is_used_or_forwards_is_taken() {
+async fn d23_a_name_that_was_given_up_is_free_at_once_for_whoever_asks_for_it() {
     let mut node = Node::new().await;
     node.enter("/src/a").await;
     node.enter("/src/b").await;
     assert_eq!(node.rename("a", "c").await, Renamed::Done);
-    for taken in ["c", "a"] {
-        assert_eq!(node.rename("b", taken).await, Renamed::Taken, "{taken}");
-    }
-    assert_eq!(node.enter("/other/a").await, "a-2");
+    assert_eq!(node.rename("b", "c").await, Renamed::Taken, "it is used");
+    let (_, before) = node.handed("a").await;
+    assert_eq!(node.rename("b", "a").await, Renamed::Done);
+    let (_, after) = node.handed("a").await;
+    assert_eq!(node.waiting("c").await, [before]);
+    assert_eq!(node.waiting("a").await, [after]);
     assert_eq!(node.rename("never-seen", "d").await, Renamed::Unknown);
-    assert_eq!(node.rename("b", "b").await, Renamed::Done);
-    assert_eq!(node.handed("b").await.0, Received::Accepted);
+    assert_eq!(node.rename("a", "a").await, Renamed::Done);
+    assert_eq!(node.handed("a").await.0, Received::Accepted);
+}
+
+/// Otherwise the next session of a folder would get the mail of one that has just been named after its title.
+#[tokio::test]
+async fn d23_bark_itself_gives_nobody_a_name_that_leads_to_another_mailbox() {
+    let mut node = Node::new().await;
+    node.enter("/src/a").await;
+    assert_eq!(node.rename("a", "c").await, Renamed::Done);
+    assert_eq!(node.enter("/other/a").await, "a-2");
+    node.enter("/src/b").await;
+    assert_eq!(node.entitle("b", "A").await.as_deref(), Some("a-3"));
+    let (_, mail) = node.handed("a").await;
+    assert_eq!(node.waiting("c").await, [mail]);
 }
 
 #[tokio::test]
@@ -683,31 +705,25 @@ async fn a_name_leads_to_a_mailbox_also_after_it_was_renamed() {
     assert_eq!(leads("nobody").await, None);
 }
 
-/// The reader would take the message for one of the new session, and answer to that.
+/// What the message says of its mailbox is the id, and that one has another name now.
 #[tokio::test]
-async fn a_name_is_not_given_again_while_a_message_from_it_waits() {
+async fn d23_a_name_is_free_also_while_a_message_from_it_waits() {
     let mut node = Node::new().await;
     for folder in ["/src/api", "/src/web"] {
         node.enter(folder).await;
     }
-    let sent = message("web");
-    let to = sent.message().to_machine;
-    let queued = node.store.queue(from_ref(&sent), DAY * 30).await;
-    queued.unwrap();
+    let asked = question("api");
+    let asks = asked.message().id;
+    node.store.queue(&[asked], DAY * 30).await.unwrap();
     assert_eq!(node.rename("api", "ops").await, Renamed::Done);
-    node.wait(DAY * 8).await;
-    assert_eq!(node.handed("api").await.0, UNKNOWN, "it forwards no more");
-    assert_eq!(node.rename("web", "api").await, Renamed::Taken);
-    assert_eq!(node.enter("/other/api").await, "api-2");
-    assert_eq!(node.rename("ops", "api").await, Renamed::Done, "its own");
-    assert_eq!(node.rename("api", "ops").await, Renamed::Done);
-    node.wait(DAY * 8).await;
-
-    let id = sent.message().id;
-    let end = End::Acked;
-    let receipt = Receipt { id, end };
-    node.store.ended(&to, receipt).await.unwrap();
     assert_eq!(node.rename("web", "api").await, Renamed::Done);
+    let answer = key(2).sign(draft("api", "api", Some(asks)));
+    let received = node.store.handed(&answer, DAY, &LIMITS).await;
+    assert_eq!(received.unwrap(), Received::Accepted);
+    assert_eq!(node.waiting("ops").await, [answer.message().id]);
+    assert_eq!(node.waiting("api").await, []);
+    node.wait(DAY * 8).await;
+    assert_eq!(node.enter("/other/ops").await, "ops-2");
 }
 
 #[tokio::test]
@@ -1444,18 +1460,168 @@ async fn a_new_session_takes_over_the_name_and_the_mail_of_a_closed_one() {
 }
 
 #[tokio::test]
-async fn a_name_that_is_in_use_or_of_another_folder_is_not_taken_over() {
+async fn a_name_that_is_in_use_is_not_taken_over() {
     let mut node = Node::new().await;
     node.enter("/src/web").await;
     node.enter("/src/web").await;
     node.enter("/src/db").await;
-    assert_eq!(node.take_over("web-2", "web").await, Renamed::Taken);
-    assert_eq!(node.take_over("web-2", "nobody").await, Renamed::Taken);
+    for from in ["web-2", "db"] {
+        assert_eq!(node.take_over(from, "web").await, Renamed::Taken);
+        assert_eq!(node.take_over(from, "nobody").await, Renamed::Taken);
+        assert_eq!(node.take_over(from, from).await, Renamed::Taken);
+    }
+    assert_eq!(node.take_over("nobody", "web").await, Renamed::Taken);
     node.leave("web").await;
-    assert_eq!(node.take_over("db", "web").await, Renamed::Taken);
-    assert_eq!(node.take_over("web-2", "web-2").await, Renamed::Taken);
     assert_eq!(node.take_over("web-2", "web").await, Renamed::Done);
     assert_eq!(node.take_over("web", "web").await, Renamed::Taken);
+}
+
+/// The mail was written to a session that worked elsewhere, which may come back for it.
+#[tokio::test]
+async fn d23_a_session_of_another_folder_gets_the_name_of_a_closed_one_and_not_its_mail() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    let front = node.id("front").await;
+    let (_, waits) = node.handed("front").await;
+    node.leave("front").await;
+    node.enter("/src/db").await;
+    let db = node.id("db").await;
+    let (_, own) = node.handed("db").await;
+
+    assert_eq!(node.take_over("db", "front").await, Renamed::Done);
+    assert_eq!(node.id("front").await, db);
+    assert_eq!(node.names().await, ["front", "web-2"]);
+    let (_, new) = node.handed("front").await;
+    assert_eq!(node.waiting("front").await, [own, new]);
+    assert!(node.leads_to("db", "front").await, "its old name");
+
+    assert_eq!(node.resume("/src/web", "one").await, "web-2");
+    assert!(node.leads_to("web", "web-2").await, "its first name");
+    assert_eq!(node.id("web-2").await, front);
+    assert_eq!(node.waiting("web-2").await, [waits]);
+    let anew = node.store.named_anew(&name("web-2")).await.unwrap();
+    assert_eq!(anew, Some(Anew::Moved), "it knows another name");
+}
+
+/// It would pour the mailbox into itself and delete it.
+#[tokio::test]
+async fn a_mailbox_does_not_take_itself_over() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    let (_, waits) = node.handed("web").await;
+    node.leave("web").await;
+    assert_eq!(node.take_over("web", "web").await, Renamed::Taken);
+    assert_eq!(node.waiting("web").await, [waits]);
+}
+
+/// The name that the closed one gets is none that leads elsewhere, and whoever knew it by that finds it.
+#[tokio::test]
+async fn d23_a_closed_mailbox_that_loses_its_name_gets_the_next_one_of_its_folder() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    assert_eq!(node.enter("/src/web").await, "web-2");
+    assert_eq!(node.rename("web-2", "back").await, Renamed::Done);
+    node.leave("web").await;
+    node.enter("/src/db").await;
+    assert_eq!(node.take_over("db", "web").await, Renamed::Done);
+    assert_eq!(node.resume("/src/web", "one").await, "web-3");
+    assert!(node.leads_to("web-2", "back").await);
+}
+
+#[tokio::test]
+async fn d23_the_id_of_a_mailbox_stays_and_its_name_may_change() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    let id = node.id("web").await;
+    assert_ne!(node.enter("/src/web").await, "web");
+    assert_ne!(node.id("web-2").await, id);
+    assert_eq!(node.rename("web", "front").await, Renamed::Done);
+    assert_eq!(node.id("front").await, id);
+    assert_eq!(node.store.id_of(&name("web")).await.unwrap(), None);
+    node = node.reopen().await;
+    assert_eq!(node.resume("/src/web", "one").await, "front");
+    assert_eq!(node.id("front").await, id);
+    assert!(node.ends("front").await);
+    assert_eq!(node.store.id_of(&name("front")).await.unwrap(), None);
+    assert_eq!(node.resume("/src/web", "one").await, "front");
+    assert_eq!(node.id("front").await, id, "after it was closed");
+    let all = node.store.with_ids().await.unwrap();
+    let web = (name("web-2"), node.id("web-2").await);
+    assert_eq!(all, [(name("front"), id), web]);
+}
+
+/// It is the same session as before, and what it wrote says so.
+#[tokio::test]
+async fn d23_a_session_that_takes_over_a_mailbox_keeps_its_own_id() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    let (_, waits) = node.handed("web").await;
+    node.leave("web").await;
+    node.resume("/src/web", "two").await;
+    let own = node.id("web-2").await;
+    assert_eq!(node.take_over("web-2", "web").await, Renamed::Done);
+    assert_eq!(node.id("web").await, own);
+    assert_eq!(node.waiting("web").await, [waits]);
+}
+
+/// Here the session is the one from before, and the mailbox that it leaves was only for a moment.
+#[tokio::test]
+async fn d23_a_session_that_goes_on_with_a_conversation_has_the_id_of_its_mailbox() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    assert_eq!(node.goes_on("web", "one", &[]).await, None);
+    let id = node.id("web").await;
+    node.leave("web").await;
+    node.resume("/src/web", "two").await;
+    node.handed("web-2").await;
+    let went = node.goes_on("web-2", "one", &[]).await;
+    assert_eq!(went.as_deref(), Some("web"));
+    assert_eq!(node.id("web").await, id);
+}
+
+/// A database of 0.3.0, with what that one leaves in it.
+#[tokio::test]
+async fn d23_mailboxes_from_before_get_an_id_each_and_keep_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("bark.db");
+    let store_key = StoreKey::from_bytes(&[7; 32]);
+    let all = Store::migrations();
+    let at = all.iter().position(|it| it.contains(" id TEXT")).unwrap();
+    let at = all[at..]
+        .iter()
+        .position(|it| it.contains("uuid7"))
+        .unwrap()
+        + at;
+    let mut older = all[..at].to_vec();
+    let rows = (1..=50).map(|number| format!("({number}, 'web-{number}', X'2f', 0)"));
+    let rows = rows.collect::<Vec<_>>().join(", ");
+    let filled = format!(
+        "{}; INSERT INTO mailboxes (position, name, folder, used_at) VALUES {rows};
+        INSERT INTO closed (position, name, folder, used_at, pairings_seen, conversation, unheard)
+            VALUES (51, 'front', X'2f', 1, 0, 'one', 0), (52, 'back', X'2f', 1, 0, 'two', 0);
+        INSERT INTO owners VALUES ('one', X'2f', 51, 1), ('two', X'2f', 52, 1)",
+        older[at - 1]
+    );
+    older[at - 1] = &filled;
+    let store = Store::open_with(&path, &store_key, &older).await.unwrap();
+    store.close().await.unwrap();
+    let ids = async || {
+        let mut store = Store::open(&path, &store_key).await.unwrap();
+        for conversation in ["one", "two"] {
+            let comer = Comer {
+                conversation: Some(conversation),
+                ..Comer::default()
+            };
+            store.enter_as(Path::new("/"), &comer).await.unwrap();
+        }
+        store.with_ids().await.unwrap()
+    };
+    let first = ids().await;
+    assert_eq!(first.len(), 52);
+    let different: HashSet<_> = first.iter().map(|(_, id)| id.end()).collect();
+    assert_eq!(different.len(), 52);
+    assert_eq!(ids().await, first);
 }
 
 /// Which agent program each mailbox had last, by name.
@@ -2015,7 +2181,7 @@ async fn d22_an_answer_to_another_name_goes_by_that_name() {
 
 /// The mailbox that asked is gone after 30 days without a session.
 #[tokio::test]
-async fn d22_an_answer_to_a_mailbox_that_is_gone_goes_by_the_name() {
+async fn d23_an_answer_to_a_mailbox_that_is_gone_goes_to_nobody_else() {
     let mut node = Node::new().await;
     node.enter("/src/web").await;
     node.leave("web").await;
@@ -2024,8 +2190,7 @@ async fn d22_an_answer_to_a_mailbox_that_is_gone_goes_by_the_name() {
     node.wait(DAY).await;
     assert_eq!(node.answered(2, "web", question).await, None);
     assert_eq!(node.enter("/other/web").await, "web");
-    let to = node.answered(2, "web", question).await;
-    assert_eq!(to.as_deref(), Some("web"));
+    assert_eq!(node.answered(2, "web", question).await, None);
 }
 
 /// It has the question too.
@@ -2524,22 +2689,6 @@ async fn a_mailbox_that_opens_again_has_all_that_it_had() {
     assert_eq!(node.resume("/src/web", "two").await, "web-2");
     let titled = node.entitle("web-2", "Logout").await;
     assert_eq!(titled.as_deref(), Some("logout-2"));
-}
-
-/// Nobody has the name of the closed one, but a question from another session bears it, and can still be read.
-#[tokio::test]
-async fn a_closed_mailbox_does_not_open_with_a_name_that_an_open_message_of_another_bears() {
-    let mut node = Node::new().await;
-    node.resume("/src/web", "one").await;
-    assert!(node.ends("web").await);
-    assert_eq!(node.resume("/src/web", "two").await, "web");
-    let question = question("web");
-    node.store.queue(&[question], DAY * 30).await.unwrap();
-    assert_eq!(node.rename("web", "front").await, Renamed::Done);
-    // `web` does not lead to `front` any more.
-    node.wait(DAY * 8).await;
-    assert_eq!(node.store.leads_to(&name("web")).await.unwrap(), None);
-    assert_eq!(node.resume("/src/web", "one").await, "web-2");
 }
 
 #[tokio::test]

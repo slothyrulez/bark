@@ -12,9 +12,11 @@ use std::time::{Duration, SystemTime};
 
 use bark_files::{FolderId, Found, Limits, Received};
 use bark_node::{
-    Acked, Client, Folders, FromFolder, LeftOut, Node, Outcome, Page, Reply, Request, Sent, Waiting,
+    Acked, Client, Folders, FromFolder, LeftOut, Node, Outcome, Page, Reply, Request, Sent,
+    Waiting, signing_key, store_key,
 };
-use bark_proto::{MachineKey, MessageId, SessionAddress, SessionName, Text};
+use bark_proto::{Draft, MachineKey, MessageId, SessionAddress, SessionName, Text};
+use bark_store::Store;
 use bark_testkit::process::LIMIT;
 use bark_testkit::wait::{DEADLINE, INTERVAL};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -820,10 +822,46 @@ mod v0_3_0 {
 }
 
 /// It leaves out what it cannot read and shows the others, by the position. A message with files must be one that it
-/// cannot read: shown without them, its agent would answer to something that it does not see.
+/// cannot read: shown without them, its agent would answer to something that it does not see. Nor can it check a signature
+/// that says which mailbox wrote it.
 #[tokio::test]
-async fn a_session_with_the_tools_of_0_3_0_reads_all_but_the_message_with_files() {
+async fn a_session_with_the_tools_of_0_3_0_reads_only_what_waits_from_before() {
     let place = Place::new("");
+    drop(place.start());
+    {
+        // As that node wrote them.
+        let machine = signing_key(&place.folders, None).unwrap();
+        let key = store_key(&place.folders, None).unwrap();
+        let mut store = Store::open(&place.folders.database(), &key).await.unwrap();
+        store.enter(Path::new("/src/web"), None).await.unwrap();
+        for text in ["before", "after"] {
+            let message = machine.sign(Draft {
+                id: MessageId::random().for_older(),
+                from: "api".parse().unwrap(),
+                from_id: None,
+                to: "web".parse().unwrap(),
+                to_machine: machine.machine_key(),
+                in_reply_to: None,
+                depth: 0,
+                broadcast: None,
+                no_hurry: false,
+                sent_at_ms: 1_700_000_000_000,
+                content_type: None,
+                text: text.into(),
+            });
+            let limits = bark_store::Limits {
+                message_bytes: 100,
+                mailbox_messages: 10,
+            };
+            let own = machine.machine_key();
+            let handed = store
+                .receive(&own, &own, &message, DAY * 30, &limits)
+                .await
+                .unwrap();
+            assert_eq!(handed, bark_store::Received::Accepted);
+        }
+        store.close().await.unwrap();
+    }
     let node = place.start();
     let (mut api, web) = (node.session("api").await, node.session("web").await);
     let plain = |text: &str| Request::Send {
@@ -835,10 +873,9 @@ async fn a_session_with_the_tools_of_0_3_0_reads_all_but_the_message_with_files(
         no_hurry: false,
         quiet: Vec::new(),
     };
-    api.ask(&plain("before")).await.unwrap();
     let files = place.files(&["a"]);
     sends(&mut api, &request(&[("web", MessageId::random())], files)).await;
-    api.ask(&plain("after")).await.unwrap();
+    api.ask(&plain("new")).await.unwrap();
     drop(web);
 
     // Its words on the way to the node are the same as before.
@@ -867,7 +904,7 @@ async fn a_session_with_the_tools_of_0_3_0_reads_all_but_the_message_with_files(
         .iter()
         .map(|it| it.as_ref().ok().map(|it| it.message.text.as_str()))
         .collect();
-    assert_eq!(texts, [Some("before"), None, Some("after")]);
+    assert_eq!(texts, [Some("before"), Some("after"), None, None]);
     let shown: Vec<_> = read.iter().flatten().collect();
     assert!(shown[0].position < shown[1].position && !shown[0].seen);
 }

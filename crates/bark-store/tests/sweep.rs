@@ -79,6 +79,7 @@ fn message() -> Verified {
     SigningKey::from_bytes(&[2; 32]).sign(Draft {
         id: MessageId::random(),
         from: "api".parse().unwrap(),
+        from_id: None,
         to: "web".parse().unwrap(),
         to_machine: SigningKey::from_bytes(&[1; 32]).machine_key(),
         in_reply_to: None,

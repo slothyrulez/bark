@@ -466,6 +466,7 @@ impl World {
         let message = self.machines[at].key.sign(Draft {
             id: MessageId::random(),
             from,
+            from_id: None,
             to: to.clone(),
             to_machine: there.key.machine_key(),
             in_reply_to: answered,
