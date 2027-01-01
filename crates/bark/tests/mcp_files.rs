@@ -166,7 +166,10 @@ fn what_cannot_be_sent_says_why_and_sends_nothing() {
             json!({"to": "web", "files": ["/etc/passwd"]}),
             "not in the folder",
         ),
-        (json!({"to": "web@desk", "files": ["a"]}), "on this machine"),
+        (
+            json!({"to": "web@desk", "files": ["a"]}),
+            "no machine with the name desk",
+        ),
     ] {
         let mut order = order;
         order["text"] = "look".into();

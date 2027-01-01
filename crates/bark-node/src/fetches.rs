@@ -67,46 +67,20 @@ pub enum Ended {
 }
 
 /// Why the files of a message are not taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unable {
-    /// Others flow from that machine.
-    OneAtATime,
-    /// Or something else that is over some time.
-    NoRoom,
-    TooLarge,
-    /// They are not any more what the message says. Its sender's own machine says this.
-    Changed,
-    /// Names that are not allowed, or files that are not those of the message.
-    Bad,
-}
-
-impl Unable {
-    pub fn of(fault: Fault) -> Self {
-        match fault {
-            Fault::TooLarge { .. }
-            | Fault::TooMany { .. }
-            | Fault::TooManyFolders { .. }
-            | Fault::LongNames { .. } => Self::TooLarge,
-            Fault::NoRoom
-            | Fault::Unwritable(_)
-            | Fault::Unreadable(_)
-            | Fault::Changed
-            | Fault::TwoDisks => Self::NoRoom,
-            Fault::Busy => Self::OneAtATime,
-            _ => Self::Bad,
-        }
-    }
-
-    pub fn is_for_good(self) -> bool {
-        matches!(self, Self::TooLarge | Self::Changed | Self::Bad)
-    }
-
-    /// `bark/4` has no words of its own for these, and no machine that speaks it sends files. They come with `bark/5`.
-    pub fn word(self) -> Refusal {
-        match self {
-            Self::OneAtATime | Self::NoRoom => Refusal::MailboxFull,
-            Self::TooLarge | Self::Changed | Self::Bad => Refusal::TooLarge,
-        }
+pub fn refusal(fault: Fault) -> Refusal {
+    match fault {
+        Fault::TooLarge { .. }
+        | Fault::TooMany { .. }
+        | Fault::TooManyFolders { .. }
+        | Fault::LongNames { .. } => Refusal::FilesTooLarge,
+        // Each of these may be over some time.
+        Fault::NoRoom
+        | Fault::Unwritable(_)
+        | Fault::Unreadable(_)
+        | Fault::Changed
+        | Fault::TwoDisks => Refusal::NoRoom,
+        Fault::Busy => Refusal::OneAtATime,
+        _ => Refusal::BadFiles,
     }
 }
 

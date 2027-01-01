@@ -429,6 +429,11 @@ fn replies() -> Vec<Reply> {
         Refusal::BadSignature,
         Refusal::TooDeep,
         Refusal::NotTheirs,
+        Refusal::OneAtATime,
+        Refusal::NoRoom,
+        Refusal::FilesTooLarge,
+        Refusal::FilesChanged,
+        Refusal::BadFiles,
     ];
     let mut outcomes = vec![
         outcome(Sent::Queued, None),
@@ -879,7 +884,12 @@ fn words_in_an_answer() {
         | Refusal::TooLarge
         | Refusal::BadSignature
         | Refusal::TooDeep
-        | Refusal::NotTheirs => {}
+        | Refusal::NotTheirs
+        | Refusal::OneAtATime
+        | Refusal::NoRoom
+        | Refusal::FilesTooLarge
+        | Refusal::FilesChanged
+        | Refusal::BadFiles => {}
     };
     let _ = |it: Reason| match it {
         Reason::Unpaired | Reason::Refused(_) => {}

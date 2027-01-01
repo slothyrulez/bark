@@ -1430,6 +1430,11 @@ Why it was held back or refused:
 | `too_deep` | it passes on a chain of forwards deeper than that machine takes | `forward_hops_max` in its settings |
 | `bad_signature` | the signature is wrong | that machine may not be the one that was paired. Look into it |
 | `not_theirs` | it passes on a message that was not written to the machine that passed it on | |
+| `one_at_a_time` | the files of another message are on their way there | held back until they are there |
+| `no_room` | that machine has no room for its files now, or cannot write them | held back until it can: [how much it keeps](two-machines.md#files) |
+| `files_too_large` | its files are more than that machine takes | `files_max_bytes` and `files_from_a_machine` in its [settings](settings.md) |
+| `files_changed` | its files were changed before that machine had them all | send it again |
+| `bad_files` | that machine does not take the names of its files, or what came was not what was sent | |
 | `unpaired` | the pairing with its machine was ended here | |
 
 How long and how much: [Settings](settings.md).

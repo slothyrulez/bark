@@ -95,18 +95,30 @@ pub enum Refusal {
     TooDeep,
     /// It passes on a message that was not written to the machine that passes it on.
     NotTheirs,
+    /// The files of another message from the same machine are on their way.
+    OneAtATime,
+    /// Its files cannot be kept for now.
+    NoRoom,
+    FilesTooLarge,
+    /// They are not any more what the message says. Its sender's own machine finds that.
+    FilesChanged,
+    /// Their names are not allowed, or what came is not what the message says.
+    BadFiles,
 }
 
 impl Refusal {
     /// Whether the message stays queued to be sent again, or ends here.
     pub fn is_retryable(self) -> bool {
         match self {
-            Self::MailboxFull => true,
+            Self::MailboxFull | Self::OneAtATime | Self::NoRoom => true,
             Self::UnknownRecipient
             | Self::TooLarge
             | Self::BadSignature
             | Self::TooDeep
-            | Self::NotTheirs => false,
+            | Self::NotTheirs
+            | Self::FilesTooLarge
+            | Self::FilesChanged
+            | Self::BadFiles => false,
         }
     }
 }

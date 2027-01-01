@@ -108,19 +108,27 @@ async fn what_can_never_arrive_is_refused_before_anything_is_fetched() {
         bytes,
         hash: [7; 32].into(),
     };
+    let limits = bark_files::Limits::default();
+    let many = (0..=limits.files).map(|it| file(&it.to_string(), 1));
+    let folders = ["x"; 3].map(|it| it.repeat(250)).join("/");
+    let long = (0..=limits.names / 750).map(|it| file(&format!("{folders}/{it}"), 1));
+    let deep = (0..=limits.folders / 3).map(|it| file(&format!("{it}/b/c/a"), 1));
     for (to, files, reason) in [
         ("nobody", vec![file("a", 1)], Refusal::UnknownRecipient),
-        ("web", vec![file("a", 1001)], Refusal::TooLarge),
+        ("web", vec![file("a", 1001)], Refusal::FilesTooLarge),
         (
             "web",
             vec![file("a", 600), file("b", 600)],
-            Refusal::TooLarge,
+            Refusal::FilesTooLarge,
         ),
         (
             "web",
             vec![file("a", u64::MAX), file("b", 2)],
-            Refusal::TooLarge,
+            Refusal::FilesTooLarge,
         ),
+        ("web", many.collect(), Refusal::FilesTooLarge),
+        ("web", long.collect(), Refusal::FilesTooLarge),
+        ("web", deep.collect(), Refusal::FilesTooLarge),
         ("web", vec![file("../a", 1)], BAD_FILES),
         ("web", vec![file("/a", 1)], BAD_FILES),
         ("web", vec![file("a", 1), file("A", 1)], BAD_FILES),
@@ -216,10 +224,17 @@ async fn when_the_time_of_a_message_ends_its_files_and_its_connection_go() {
     let mut giver = Giver::of(&computer, "raw").await;
     let _web = computer.session("web").await;
     let (_, found) = giver.makes(&some());
-    let id = MessageId::random();
-    let short = Duration::from_secs(2);
-    giver.offers_for(short, "web", id, sent(&found)).await;
-    let mut giving = giver.is_asked().await;
+    // On a busy machine the first one may be over before its files are asked for.
+    let mut short = Duration::from_secs(2);
+    let mut giving = loop {
+        let id = MessageId::random();
+        giver.offers_for(short, "web", id, sent(&found)).await;
+        match timeout(short, giver.is_asked()).await {
+            Ok(giving) => break giving,
+            Err(_) => short *= 2,
+        }
+        assert!(short < DEADLINE, "its files are never asked for");
+    };
     let ended = async { while let Ok(Some(_)) = giving.asked().await {} };
     timeout(DEADLINE, ended).await.expect("it stays open");
     computer.nothing_stays().await;
@@ -409,7 +424,8 @@ async fn two_machines_do_not_get_the_same_room() {
         let at = rustix::fs::statvfs(std::env::temp_dir()).unwrap();
         at.f_bavail * at.f_frsize
     };
-    let size = 256 * MIB as u64;
+    // Nothing of it is written.
+    let size = 1024 * MIB as u64;
     // Other programs may use some of it meanwhile.
     let free = room.saturating_sub(size + size / 2);
     let computer = Computer::new(&format!("files_leave_free = {free}")).await;

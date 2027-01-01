@@ -557,7 +557,7 @@ impl World {
                 }
                 Received::Refused(reason) => {
                     let fact = self.facts.get_mut(&id).unwrap();
-                    fact.refused |= reason != Refusal::MailboxFull;
+                    fact.refused |= !reason.is_retryable();
                     let to_session = fact.to.clone();
                     if reason == Refusal::UnknownRecipient {
                         self.check_unknown(there, &to_session);

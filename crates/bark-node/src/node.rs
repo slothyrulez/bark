@@ -30,7 +30,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until};
 use crate::address::has_address;
 use crate::asking::{Asked, Asking, NewOwners, Other, ToAll, What};
 use crate::closing::Closing;
-use crate::fetches::{Ended, Fetches, Flow, Unable, Which};
+use crate::fetches::{Ended, Fetches, Flow, Which, refusal};
 use crate::files::{self, Copies, Done, Files, Left, ToSend};
 use crate::gives::{self, Gives};
 use crate::line::AT_ONCE;
@@ -102,9 +102,6 @@ const SILENT: Duration = Duration::from_secs(60);
 
 const ITSELF: &str = "that machine has the signing key of this one, so they cannot be told apart";
 
-const FILES_STAY_HERE: &str =
-    "files go only to sessions on this machine so far: send it without `files`";
-
 const HAS_ENDED: &str = "the program that asks has ended";
 const NOT_ITS_SESSION: &str = "the session that it names did not start it";
 const NO_SESSION_OF_ITS_OWN: &str = "no session of this process has a mailbox";
@@ -148,8 +145,6 @@ pub struct Node {
     files: Files,
     fetches: Fetches,
     gives: Gives,
-    /// Not before `bark/5`: a machine that speaks an older one closes the link at such a message.
-    files_leave: bool,
     /// When each machine may again leave a line in the log about a message it handed on.
     quiet: HashMap<MachineKey, Instant>,
     listener: UnixListener,
@@ -472,7 +467,6 @@ impl Node {
             files,
             fetches: Fetches::default(),
             gives: Gives::default(),
-            files_leave: false,
             quiet: HashMap::new(),
             listener,
             socket,
@@ -569,13 +563,6 @@ impl Node {
         self
     }
 
-    /// Files may go to other machines.
-    #[doc(hidden)]
-    pub fn files_leave(mut self) -> Self {
-        self.files_leave = true;
-        self
-    }
-
     /// Works until `stop` is ready. Only this loop uses the store, and each step runs to its end, so
     /// neither a client that dies nor `stop` can interrupt one.
     pub async fn run(mut self, stop: impl Future<Output = ()>) {
@@ -611,7 +598,7 @@ impl Node {
                 (which, ended) = self.fetches.next() => self.fetched(which, ended),
                 (machine, id) = self.gives.changed() => {
                     // As if that machine had said so. It says nothing.
-                    let reason = Unable::Changed.word();
+                    let reason = Refusal::FilesChanged;
                     if let Err(error) = self.heard(machine, Frame::Refused { id, reason }).await {
                         log(&error.to_string());
                     }
@@ -2227,9 +2214,6 @@ impl Node {
             return Ok(Some(Reply::Failed("enter a mailbox first".into())));
         };
         let name = session.mailbox.clone();
-        if !self.files_leave && send.to.iter().any(|(to, _)| to.machine.is_some()) {
-            return rejected(FILES_STAY_HERE);
-        }
         match self.look(&name, &send.to, &send.what).await? {
             Ok(looked) if looked.is_known() => {
                 let sent = self.send(&name, send.to.clone(), send.what.clone(), None);
@@ -2262,7 +2246,7 @@ impl Node {
             Done::Begun(which, begun) => {
                 match begun {
                     Ok(flow) => self.flows(which, flow),
-                    Err(why) => self.unable(which, Unable::of(why.fault())),
+                    Err(why) => self.unable(which, refusal(why.fault())),
                 }
                 Ok(())
             }
@@ -2414,7 +2398,7 @@ impl Node {
         }
         // No machine gives the files of what it passes on.
         if its.forward.as_deref().is_some_and(files::has_any) {
-            return refused(Unable::Bad.word());
+            return refused(Refusal::BadFiles);
         }
         let names = its
             .files
@@ -2425,13 +2409,13 @@ impl Node {
             .and_then(|_| files::named(&its.files));
         let files = match files {
             Ok(files) => files,
-            Err(fault) => return refused(Unable::of(fault).word()),
+            Err(fault) => return refused(refusal(fault)),
         };
         if flows.is_some() {
-            return refused(Unable::OneAtATime.word());
+            return refused(Refusal::OneAtATime);
         }
         if !self.files.is_open() || self.fetches.is_resting(&machine, id) {
-            return refused(Unable::NoRoom.word());
+            return refused(Refusal::NoRoom);
         }
         let kept = self.config.files_kept;
         let its = self.store.needs_files_of(&machine, kept).await?;
@@ -2465,7 +2449,7 @@ impl Node {
         match ended {
             Ended::Whole(flow) => self.files.whole(which, flow),
             Ended::Broke(flow) => self.flows(which, flow),
-            Ended::Refused(why) => self.unable(which, Unable::of(why.fault())),
+            Ended::Refused(why) => self.unable(which, refusal(why.fault())),
             Ended::Over => self.is_over(which),
             Ended::BrokeOff => {
                 log("the fetching of files broke off: a panic");
@@ -2510,7 +2494,7 @@ impl Node {
             whole => whole.and_then(|whole| whole.place()),
         };
         if let Err(why) = placed {
-            self.unable(which, Unable::of(why.fault()));
+            self.unable(which, refusal(why.fault()));
             return Ok(());
         }
         let (own, limits) = (self.key.machine_key(), self.config.limits());
@@ -2557,16 +2541,16 @@ impl Node {
     }
 
     /// The files of a message cannot be taken, now or for good.
-    fn unable(&mut self, which: Which, why: Unable) {
+    fn unable(&mut self, which: Which, reason: Refusal) {
         let Some(one) = self.fetches.remove(which) else {
             return self.forget(which);
         };
-        if why.is_for_good() {
+        if !reason.is_retryable() {
             self.forget(which);
-        } else if why == Unable::NoRoom {
+        } else if reason == Refusal::NoRoom {
             self.fetches.rests(&one);
         }
-        let (id, reason) = (which.id, why.word());
+        let id = which.id;
         self.tell(&which.from, Frame::Refused { id, reason });
     }
 

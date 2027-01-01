@@ -351,7 +351,7 @@ async fn what_cannot_be_sent_is_refused_with_the_reason() {
         ("web", &["a", "docs"], &["more than 5 bytes"]),
         ("web", &[], &["no file"]),
         ("nobody", &["a"], &["nobody"]),
-        ("web@nook", &["a"], &["this machine"]),
+        ("web@nook", &["a"], &["no machine with the name nook"]),
     ] {
         let request = request(&[(to, MessageId::random())], place.files(paths));
         let why = rejected(&mut api, &request).await;

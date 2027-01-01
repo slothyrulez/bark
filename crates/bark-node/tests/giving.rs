@@ -7,14 +7,14 @@ use std::os::unix::fs::symlink;
 use std::time::Duration;
 
 use bark_link::{Fetching, LinkError, No, Run};
-use bark_node::{Client, Request, Sent};
+use bark_node::{Client, Reply, Request, Sent};
 use bark_proto::{Frame, MessageId, Refusal, Text};
 use bark_testkit::wait::{DEADLINE, LONG};
 use tokio::time::{Instant, timeout};
 
 use common::*;
 
-const FILES_CHANGED: Refusal = Refusal::TooLarge;
+const FILES_CHANGED: Refusal = Refusal::FilesChanged;
 
 /// `desk` has a session `api` and the files, and `laptop` has a session `web`.
 struct Two {
@@ -66,6 +66,34 @@ async fn a_message_crosses_with_its_files_and_its_end_comes_back() {
     while sends(&mut two.api, &request).await != [Sent::Acked] {
         assert!(Instant::now() < end, "its sender does not hear of the end");
     }
+}
+
+/// Its files come before it, by another way than a message without any.
+#[tokio::test]
+async fn d23_a_message_with_files_has_the_id_of_the_mailbox_that_sent_it() {
+    let mut two = Two::new().await;
+    two.desk.writes(&some());
+    let [id, without] = [(); 2].map(|()| MessageId::random());
+    sends(&mut two.api, &two.desk.send(&[("web@laptop", id)])).await;
+    until_there(&mut two.web, id).await;
+    sends(&mut two.api, &plain("web@laptop", without)).await;
+    until_there(&mut two.web, without).await;
+    let all = inbox(&mut two.web).await;
+    let of = |id| &all.iter().find(|it| it.message.id == id).unwrap().message;
+    let its = of(id).from_id.expect("a mailbox has an id");
+    assert_eq!(of(without).from_id, Some(its));
+
+    let sender = (of(id).from_machine, "api".parse().unwrap(), its);
+    let asked = Request::NewOwners(vec![sender.clone()]);
+    let nobody = ask(&mut two.web, asked.clone()).await;
+    assert_eq!(nobody, Reply::NewOwners(vec![]));
+    let mut next = two.desk.session("next").await;
+    for (client, name) in [(&mut two.api, "front"), (&mut next, "api")] {
+        let renamed = ask(client, Request::Rename(name.parse().unwrap())).await;
+        assert!(matches!(renamed, Reply::Renamed(_)), "{renamed:?}");
+    }
+    let another = ask(&mut two.web, asked).await;
+    assert_eq!(another, Reply::NewOwners(vec![sender]));
 }
 
 #[tokio::test]

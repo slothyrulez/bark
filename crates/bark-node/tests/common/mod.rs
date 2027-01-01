@@ -28,10 +28,9 @@ pub const MIB: usize = 1024 * 1024;
 pub const QUIET: Duration = Duration::from_millis(500);
 pub const MINUTE: Duration = Duration::from_secs(60);
 
-// A machine that speaks `bark/4` knows no other words.
-pub const ONE_AT_A_TIME: Refusal = Refusal::MailboxFull;
-pub const NO_ROOM: Refusal = Refusal::MailboxFull;
-pub const BAD_FILES: Refusal = Refusal::TooLarge;
+pub const ONE_AT_A_TIME: Refusal = Refusal::OneAtATime;
+pub const NO_ROOM: Refusal = Refusal::NoRoom;
+pub const BAD_FILES: Refusal = Refusal::BadFiles;
 
 /// The machine that takes the files.
 pub struct Computer {
@@ -45,9 +44,7 @@ pub struct Computer {
 
 pub async fn node(folders: &Folders, rests: Option<(Duration, Duration)>) -> Node {
     let node = Node::start(folders, None).await.unwrap();
-    let node = node
-        .settled_after(Duration::ZERO, Duration::ZERO)
-        .files_leave();
+    let node = node.settled_after(Duration::ZERO, Duration::ZERO);
     match rests {
         Some((short, long)) => node.rests_for(short, long),
         None => node,
@@ -453,6 +450,7 @@ impl Giver {
         let draft = Draft {
             id,
             from: "api".parse().unwrap(),
+            from_id: None,
             to: to.parse().unwrap(),
             to_machine: self.node,
             in_reply_to: None,
