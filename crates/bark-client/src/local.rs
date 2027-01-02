@@ -480,7 +480,7 @@ pub enum Reply {
         own: (SessionName, MailboxId),
         /// Every other one.
         others: Vec<(SessionName, Presence, MailboxId)>,
-        /// Of those whose session runs and that are named after their folder. Only for sessions of this machine.
+        /// Of those of `others` whose session runs and that are named after their folder. Another machine never gets these.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         origins: Vec<(SessionName, Origin)>,
     },

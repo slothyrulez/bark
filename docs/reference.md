@@ -1130,7 +1130,7 @@ Not connected now, messages wait for them: tests@laptop (id 90bb41c3e6f8).
 
 The id is the end of the one that [each mailbox has](how-it-works.md). It stays when the name changes. `send` takes names, not ids.
 
-A session that runs and has only the name of its folder, such as `api-2`, is shown with that folder and with when it started.
+Another session that runs and has only the name of its folder, such as `api-2`, is shown with that folder and with when it started.
 One whose name somebody chose, or that has the title of its session, is not. Going on with a conversation is no new start: the time
 stays. A session from before 0.4.0 is shown without a time. Paired machines see neither the folder nor the time.
 

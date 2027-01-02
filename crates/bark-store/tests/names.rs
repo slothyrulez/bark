@@ -1689,12 +1689,14 @@ async fn a_session_that_takes_over_a_mailbox_brings_its_own_time() {
     node.leave("web").await;
     assert_eq!(node.take_over("web-2", "web").await, Renamed::Done);
     assert_eq!(node.origins().await, []);
-    // Its name is a chosen one now. The next session there has one of the folder, and its own time too.
+    // Its name is a chosen one until somebody of another folder takes that. Then it has one of its folder again.
     node.wait(HOUR).await;
-    assert!(node.ends("web").await);
-    assert_eq!(node.resume("/src/web", "three").await, "web");
-    let its = ("web".into(), "/src/web".into(), Some(Duration::ZERO));
-    assert_eq!(node.origins().await, [its]);
+    node.leave("web").await;
+    node.resume("/src/api", "three").await;
+    assert_eq!(node.take_over("api", "web").await, Renamed::Done);
+    let own = node.resume("/src/web", "two").await;
+    assert_ne!(own, "web");
+    assert_eq!(node.origins().await, [(own, "/src/web".into(), Some(HOUR))]);
 }
 
 /// Its program names no conversation, so the next session gets the mailbox of the last one.
