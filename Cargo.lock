@@ -350,6 +350,7 @@ version = "0.3.0"
 dependencies = [
  "bao-tree",
  "bark-proto",
+ "bark-testkit",
  "blake3",
  "proptest",
  "rustix 1.1.6",

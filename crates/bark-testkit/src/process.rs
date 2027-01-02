@@ -1,12 +1,17 @@
 //! Waiting for a process, against a deadline: a test that hangs does not say what is wrong.
 
+use std::fs::File;
 use std::io::{Read, Write as _};
+use std::os::fd::AsRawFd as _;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, waitid};
+use rustix::process::{
+    Pid, Resource, Rlimit, Signal, WaitId, WaitIdOptions, getrlimit, kill_process, setrlimit,
+    waitid,
+};
 
 use crate::wait::{INTERVAL, LONG};
 
@@ -31,6 +36,27 @@ pub fn write_program(to: &Path, text: &str) {
 pub fn copy_program(from: &Path, to: &Path) {
     let copied = run(Command::new("cp").args([from, to]));
     assert!(copied.status.success(), "{}", to.display());
+}
+
+/// How it goes while this process can open only so many files more. For a test with a process of its own.
+#[track_caller]
+pub fn with_few_files<T>(spare: usize, it: impl FnOnce() -> T) -> T {
+    // The limit is for the number that a file gets, which is the lowest free one. How many are open says nothing about that:
+    // on a Mac some have high numbers.
+    let more: Vec<_> = (0..=spare)
+        .map(|_| File::open("/dev/null").unwrap())
+        .collect();
+    let first_over = more.last().unwrap().as_raw_fd();
+    drop(more);
+    let was = getrlimit(Resource::Nofile);
+    let few = Rlimit {
+        current: Some(first_over.try_into().unwrap()),
+        ..was
+    };
+    setrlimit(Resource::Nofile, few).unwrap();
+    let it = it();
+    setrlimit(Resource::Nofile, was).unwrap();
+    it
 }
 
 /// Makes a pipe with this name. Nobody writes to it, so whoever opens it to read waits.

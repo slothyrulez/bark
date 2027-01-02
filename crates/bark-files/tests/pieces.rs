@@ -5,8 +5,8 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use bark_files::{Fault, Folder, Given, PIECE, PIECE_MAX, Refusal, Rules, length};
+use bark_testkit::process::with_few_files;
 use proptest::prelude::*;
-use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tempfile::TempDir;
 
 const KIB: u64 = 1024;
@@ -169,15 +169,7 @@ fn a_file_that_was_refused_is_not_read_again() {
 #[test]
 fn a_file_that_cannot_be_opened_now_is_given_later() {
     let (_folder, mut given) = given(&[content(3 * MIB)]);
-    let open = fs::read_dir("/dev/fd").unwrap().count() as u64 - 1;
-    let was = getrlimit(Resource::Nofile);
-    let none = Rlimit {
-        current: Some(open),
-        ..was
-    };
-    setrlimit(Resource::Nofile, none).unwrap();
-    let refusal = given.piece(0, 0).unwrap_err();
-    setrlimit(Resource::Nofile, was).unwrap();
+    let refusal = with_few_files(0, || given.piece(0, 0)).unwrap_err();
     assert!(matches!(refusal.fault(), Fault::Unreadable(_)));
     given.piece(0, 0).unwrap();
 }

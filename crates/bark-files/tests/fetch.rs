@@ -12,6 +12,7 @@ use bark_files::{
     Fault, Fetch, Folder, Found, Given, Limits, Next, PIECE, Received, Refusal, Rules, Run, Whole,
 };
 use bark_proto::{MachineKey, MessageId, SigningKey};
+use bark_testkit::process::with_few_files;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tempfile::TempDir;
 
@@ -419,20 +420,6 @@ fn a_file_with_more_pieces_than_can_be_counted_is_refused() {
     let most = u64::from(u32::MAX) * PIECE;
     refused(taking, Fault::TooLarge { most });
     assert!(!both.half().exists());
-}
-
-/// How it goes while the program can open only so many files more.
-fn with_few_files<T>(spare: u64, it: impl FnOnce() -> T) -> T {
-    let open = fs::read_dir("/dev/fd").unwrap().count() as u64 - 1;
-    let was = getrlimit(Resource::Nofile);
-    let few = Rlimit {
-        current: Some(open + spare),
-        ..was
-    };
-    setrlimit(Resource::Nofile, few).unwrap();
-    let it = it();
-    setrlimit(Resource::Nofile, was).unwrap();
-    it
 }
 
 /// Such a fault is over soon, and then what was fetched has to be there.
