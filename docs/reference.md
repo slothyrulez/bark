@@ -1123,12 +1123,16 @@ Shows the agent's own name and whom it can write to.
 ```
 You are web.
 The id of your mailbox is b302099a8057.
-Your message wakes: api (id 5f0c1e77a2d4).
+Your message wakes: front (id 5f0c1e77a2d4), api-2 (id 07d3b8e1c95a, ~/src/api, started 3 days ago).
 The machine laptop says that it has these:
 Not connected now, messages wait for them: tests@laptop (id 90bb41c3e6f8).
 ```
 
 The id is the end of the one that [each mailbox has](how-it-works.md). It stays when the name changes. `send` takes names, not ids.
+
+Another session that runs and has only the name of its folder, such as `api-2`, is shown with that folder and with when it started.
+One whose name somebody chose, or that has the title of its session, is not. Going on with a conversation is no new start: the time
+stays. A session from before 0.4.0 is shown without a time. Paired machines see neither the folder nor the time.
 
 | | |
 |---|---|

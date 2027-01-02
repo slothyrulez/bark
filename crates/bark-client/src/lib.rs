@@ -53,7 +53,7 @@ pub use words::{
 // Parts of requests and replies.
 pub use bark_proto::{
     Acked, Address, AgentName, Break, Broadcast, Change, Checked, ContentType, DEPTH_MAX, End,
-    Load, MachineKey, MachineName, MailboxId, Message, MessageId, NAME_MAX, Notice, Notices, Page,
-    PairingNews, Presence, Queue, Reason, Refusal, Renamed, Sent, SessionAddress, SessionName,
-    Share, Step, Text, Track, Waiting, Why, is_invisible,
+    Load, MachineKey, MachineName, MailboxId, Message, MessageId, NAME_MAX, Notice, Notices,
+    Origin, Page, PairingNews, Presence, Queue, Reason, Refusal, Renamed, Sent, SessionAddress,
+    SessionName, Share, Step, Text, Track, Waiting, Why, is_invisible,
 };

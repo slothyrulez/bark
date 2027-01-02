@@ -7,8 +7,8 @@ use std::{fmt, io};
 
 use bark_proto::{
     Acked, AgentName, Break, Change, Checked, ContentType, Load, MachineKey, MachineName,
-    MailboxId, MessageId, Notices, Page, PairingNews, Presence, Queue, Reason, Renamed, Sent,
-    SessionAddress, SessionName, Text, Track,
+    MailboxId, MessageId, Notices, Origin, Page, PairingNews, Presence, Queue, Reason, Renamed,
+    Sent, SessionAddress, SessionName, Text, Track,
 };
 use serde::{Deserialize, Serialize};
 use tokio::net::UnixStream;
@@ -480,6 +480,9 @@ pub enum Reply {
         own: (SessionName, MailboxId),
         /// Every other one.
         others: Vec<(SessionName, Presence, MailboxId)>,
+        /// Of those of `others` whose session runs and that are named after their folder. Another machine never gets these.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        origins: Vec<(SessionName, Origin)>,
     },
     /// The paired machines, by label.
     Elsewhere(Vec<(MachineName, Elsewhere)>),

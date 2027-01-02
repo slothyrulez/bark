@@ -30,6 +30,6 @@ pub use tracks::Unended;
 
 // What it answers with, and the node passes on.
 pub use bark_proto::{
-    Acked, Break, Change, Checked, Load, Notice, Notices, Page, PairingNews, Queue, Reason,
+    Acked, Break, Change, Checked, Load, Notice, Notices, Origin, Page, PairingNews, Queue, Reason,
     Renamed, Sent, Share, Step, Track, Waiting, Why,
 };

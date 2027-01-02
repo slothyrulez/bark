@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use bark_client::shown::{command, json, moved_in, path, said, visible};
+use bark_client::shown::{command, from_home, json, moved_in, path, said, visible};
 
 #[test]
 fn a_text_that_a_terminal_shows_as_it_is_stays_as_it_is() {
@@ -94,6 +94,22 @@ fn a_path_keeps_its_letters_and_an_ordinary_one_has_no_quotes() {
     // Never cut: its end names the file, and two files in one long folder would read the same.
     let long = format!("/{}/settings.json", "x".repeat(400));
     assert_eq!(path(Path::new(&long)), long);
+}
+
+#[test]
+fn a_folder_in_the_home_of_the_user_is_shown_from_there() {
+    let shown = |folder: &str, home: &str| from_home(folder, Some(Path::new(home)));
+    assert_eq!(shown("/home/u/src/api", "/home/u"), "~/src/api");
+    assert_eq!(shown("/home/u", "/home/u/"), "~");
+    assert_eq!(shown("/home/user/api", "/home/u"), "/home/user/api");
+    // A shell finds it with these quotes, and not with others.
+    assert_eq!(shown("/home/u/my api", "/home/u"), "~/'my api'");
+    assert_eq!(shown("/home/u/a\nb", "/home/u"), r"~/'a\nb'");
+    // `~` would say nothing there, and nobody lives in a home that is not set.
+    for home in ["/", "", "u"] {
+        assert_eq!(shown("/srv/api", home), "/srv/api", "{home:?}");
+    }
+    assert_eq!(from_home("/srv/api", None), "/srv/api");
 }
 
 #[test]

@@ -9,12 +9,12 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bark_node::{
     Broadcast, Change, Client, Elsewhere, End, Load, Machine, MachineKey, Missed, NOT_KNOWN,
-    Notice, Notices, Outcome, Page, PairingNews, Presence, Process, Reason, Refusal, Renamed,
-    Reply, Request, Sent, Status, Step, Track, Unread, Waiting,
+    Notice, Notices, Origin, Outcome, Page, PairingNews, Presence, Process, Reason, Refusal,
+    Renamed, Reply, Request, Sent, SessionName, Status, Step, Track, Unread, Waiting,
 };
 use bark_proto::{Draft, MailboxId, Message, MessageId, SigningKey, Text};
 use bark_testkit::process::{LIMIT, ended};
@@ -472,7 +472,10 @@ fn d23_who_and_inbox_tell_a_mailbox_from_the_next_one_with_its_name() {
     let (its, next) = (own_id(&mut web), own_id(&mut db));
     assert_ne!(its, next);
     let (who, _) = api.call("who", json!({}));
-    assert!(who.contains(&format!("web (id {its})")), "{who}");
+    assert!(
+        who.contains(&format!("web (id {its}, /src/web, started just now)")),
+        "{who}"
+    );
 
     web.works("send", json!({"to": "db", "text": "merged"}));
     let id = db.inbox()["messages"][0]["id"].clone();
@@ -616,6 +619,7 @@ fn d23_who_shows_the_ids_of_sessions_on_other_machines() {
             Presence::Listening,
             id("00000000000b"),
         )],
+        origins: vec![],
     });
     stub.says_unwoken(&Reply::Unwoken(vec![]));
     let asked = serde_json::from_str::<Request>(&line.newest()).unwrap();
@@ -640,6 +644,79 @@ fn d23_who_shows_the_ids_of_sessions_on_other_machines() {
         "Not connected now, messages wait for them: api@laptop (id 00000000000c).",
         "And 2 more.",
         "The machine nas says that it has no sessions.",
+    ];
+    assert_eq!(answer(&mut web), expected.join("\n"));
+}
+
+/// Of `api` and `api-2` nobody knows who is who. The folder is only for this machine, also if one on another has that name.
+#[test]
+fn who_shows_where_a_session_with_the_name_of_its_folder_works_and_since_when() {
+    let place = Place::new();
+    let (stub, mut web, mut line) = entered(&place);
+    web.write(r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"who"}}"#);
+    let asked = serde_json::from_str::<Request>(&line.newest()).unwrap();
+    assert_eq!(asked, Request::Mailboxes);
+    let id =
+        |last: &str| -> MailboxId { format!("01890a5d-ac96-774b-bcce-{last}").parse().unwrap() };
+    let minutes_ago = |minutes: u64| {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let then = now.unwrap() - Duration::from_secs(minutes * 60);
+        Some(u64::try_from(then.as_millis()).unwrap())
+    };
+    let home = place
+        .environment()
+        .into_iter()
+        .find(|(name, _)| *name == "HOME");
+    let home = home.unwrap().1.to_str().unwrap().to_owned();
+    let all = [
+        ("api", "1", format!("{home}/src/api"), minutes_ago(10)),
+        ("api-2", "2", "/srv/api".into(), minutes_ago(4 * 1440)),
+        ("home", "3", home.clone(), minutes_ago(0)),
+        ("homes", "4", format!("{home}s"), None),
+        ("api-3", "5", "/x/a, b)\n'api".into(), None),
+    ];
+    let named = |name: &str| name.parse::<SessionName>().unwrap();
+    let mut others: Vec<_> = all
+        .iter()
+        .map(|(name, last, ..)| {
+            (
+                named(name),
+                Presence::Listening,
+                id(&format!("{last:0>12}")),
+            )
+        })
+        .collect();
+    others.push((named("front"), Presence::Running, id("000000000006")));
+    line.say(&Reply::Mailboxes {
+        own: (named("web"), id("00000000000a")),
+        others,
+        origins: all
+            .into_iter()
+            .map(|(name, _, folder, came_at)| (named(name), Origin { folder, came_at }))
+            .collect(),
+    });
+    stub.says_unwoken(&Reply::Unwoken(vec![]));
+    let asked = serde_json::from_str::<Request>(&line.newest()).unwrap();
+    assert_eq!(asked, Request::MailboxesElsewhere);
+    let there = Elsewhere::Mailboxes {
+        mailboxes: vec![(named("api"), Presence::Listening, id("00000000000c"))],
+        more: 0,
+    };
+    line.say(&Reply::Elsewhere(vec![("laptop".parse().unwrap(), there)]));
+    let woken = [
+        "api (id 000000000001, ~/src/api, started 10 min ago)",
+        "api-2 (id 000000000002, /srv/api, started 4 days ago)",
+        "home (id 000000000003, ~, started just now)",
+        &format!("homes (id 000000000004, {home}s)"),
+        r"api-3 (id 000000000005, '/x/a, b)\n'\''api')",
+    ];
+    let expected = [
+        "You are web.",
+        "The id of your mailbox is 00000000000a.",
+        &format!("Your message wakes: {}.", woken.join(", ")),
+        "Running, sees a message later: front (id 000000000006).",
+        "The machine laptop says that it has these:",
+        "Your message wakes: api@laptop (id 00000000000c).",
     ];
     assert_eq!(answer(&mut web), expected.join("\n"));
 }
@@ -989,6 +1066,7 @@ fn a_session_comes_back_under_the_name_that_the_node_said_last() {
     line.say(&Reply::Mailboxes {
         own: ("front".parse().unwrap(), MailboxId::random()),
         others: vec![],
+        origins: vec![],
     });
     stub.says_unwoken(&Reply::Unwoken(vec![]));
     drop(line);

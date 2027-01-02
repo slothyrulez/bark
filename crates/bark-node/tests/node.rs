@@ -2761,6 +2761,32 @@ async fn own_id(client: &mut Client) -> MailboxId {
     }
 }
 
+async fn origins(client: &mut Client) -> Vec<(String, String, bool)> {
+    match client.ask(&Request::Mailboxes).await.unwrap() {
+        Reply::Mailboxes { origins, .. } => {
+            let all = origins.into_iter();
+            let all = all.map(|(name, its)| (name.to_string(), its.folder, its.came_at.is_some()));
+            all.collect()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Of one whose session has gone nobody asks which it is, and the session that asks knows its own folder.
+#[tokio::test]
+async fn who_asks_hears_the_folders_of_the_others_that_run() {
+    let root = tempfile::tempdir().unwrap();
+    let node = start(&folders(&root));
+    let (mut api, _) = node.session("/src/api").await;
+    let (web, _) = node.session("/src/web").await;
+    let (_docs, _) = node.session("/src/docs").await;
+    let its = |name: &str| (name.to_owned(), format!("/src/{name}"), true);
+    assert_eq!(origins(&mut api).await, [its("docs"), its("web")]);
+    drop(web);
+    until(&mut api, "web", Presence::Away).await;
+    assert_eq!(origins(&mut api).await, [its("docs")]);
+}
+
 async fn others(client: &mut Client) -> Vec<String> {
     match client.ask(&Request::Who).await.unwrap() {
         Reply::Who { others, .. } => others.iter().map(|(name, _)| name.to_string()).collect(),

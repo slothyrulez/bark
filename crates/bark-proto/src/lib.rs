@@ -33,7 +33,7 @@ pub use pairing::{
     Introduction, PAIRING_ALPN, PAIRING_MAX, PairingError, PairingRequest, PairingSecret,
 };
 pub use state::{
-    Acked, Break, Change, Checked, Load, Notice, Notices, Page, PairingNews, Queue, Reason,
+    Acked, Break, Change, Checked, Load, Notice, Notices, Origin, Page, PairingNews, Queue, Reason,
     Renamed, Sent, Share, Step, Track, Waiting, Why,
 };
 pub use text::{TEXT_MAX, Text, is_invisible};

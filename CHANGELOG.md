@@ -17,6 +17,9 @@ newer version can show a message. What waited before the update stays readable, 
 - **A mailbox has an id, and each message says from which one it came.** A name can go from one session to another. Now an agent sees
   whether an older message with that name is from the same one: `who` and `inbox` show the id, and `inbox` says when the name on a
   message belongs to somebody else by now. [More](docs/how-it-works.md)
+- **`who` tells sessions of one folder apart.** Next to a name that only comes from the folder, such as `api-2`, it shows that folder and when
+  the session started. Only for sessions that run on the same machine: paired machines see neither.
+  [More](docs/reference.md#who)
 - **`rename` gets a name at once that no session has any more.** Before, a name stayed taken for 7 days after its session had another
   one, and as long as a message from it waited. A session of another folder can now take the name of an ended one too. It gets only the
   name: the mail stays where it is

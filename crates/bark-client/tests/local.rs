@@ -8,9 +8,9 @@ use std::net::SocketAddr;
 use bark_client::{
     Acked, Break, Broadcast, Change, Checked, Elsewhere, End, FromFolder, History, LeftOut,
     LinkState, Load, Machine, MachineKey, MachineName, Message, MessageId, Missed, Notice, Notices,
-    Outcome, Page, PairingCode, PairingNews, Presence, Process, Queue, Reason, Refusal, Renamed,
-    Reply, Request, Sent, SessionAddress, SessionName, Share, Starters, Status, Step, Text, Track,
-    Unread, Unwoken, Waiting, Why,
+    Origin, Outcome, Page, PairingCode, PairingNews, Presence, Process, Queue, Reason, Refusal,
+    Renamed, Reply, Request, Sent, SessionAddress, SessionName, Share, Starters, Status, Step,
+    Text, Track, Unread, Unwoken, Waiting, Why,
 };
 use bark_proto::{Draft, MailboxId, SigningKey};
 use serde::Serialize;
@@ -463,6 +463,22 @@ fn replies() -> Vec<Reply> {
         Reply::Mailboxes {
             own: (name("web"), mailbox()),
             others: vec![(name("api"), Presence::Away, mailbox())],
+            origins: vec![
+                (
+                    name("api"),
+                    Origin {
+                        folder: "/src/api".into(),
+                        came_at: Some(1_800_000_000_000),
+                    },
+                ),
+                (
+                    name("docs"),
+                    Origin {
+                        folder: "/src/docs".into(),
+                        came_at: None,
+                    },
+                ),
+            ],
         },
         Reply::NewOwners(vec![(key(), name("web"), mailbox())]),
         Reply::Entered(name("web")),

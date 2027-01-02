@@ -225,6 +225,9 @@ UPDATE closed SET id = uuid7_str()",
     // Emptied together with `message`.
     "ALTER TABLE outbox ADD COLUMN files_from BLOB;
 CREATE INDEX outbox_files ON outbox (to_machine) WHERE files_from IS NOT NULL",
+    // When its session came first. NULL if that was before this was noted.
+    "ALTER TABLE mailboxes ADD COLUMN came_at INTEGER;
+ALTER TABLE closed ADD COLUMN came_at INTEGER",
 ];
 
 /// How long the ids, names and times of a message stay after it has ended.
