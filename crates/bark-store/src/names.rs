@@ -5,7 +5,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
-use bark_proto::{AgentName, MachineKey, MailboxId, MessageId, NAME_MAX, Renamed, SessionName};
+use bark_proto::{
+    AgentName, MachineKey, MailboxId, MessageId, NAME_MAX, Origin, Renamed, SessionName,
+};
 use turso::Connection;
 
 use crate::closing::{closed_as, opened};
@@ -158,9 +160,10 @@ impl Store {
                         true => opened(step, now, *position).await?,
                         false => name.clone(),
                     };
-                    // The title was that of the session before, and so was what that had to hear.
+                    // The title was that of the session before, and so were its start and what it had to hear.
                     let sql = "UPDATE mailboxes SET process = ?2, agent = ?3, used_at = ?4,
-                        titled = CASE WHEN ?5 THEN titled END, unheard = CASE WHEN ?5 THEN unheard ELSE 0 END
+                        titled = CASE WHEN ?5 THEN titled END, unheard = CASE WHEN ?5 THEN unheard ELSE 0 END,
+                        came_at = CASE WHEN ?5 THEN came_at ELSE ?4 END
                         WHERE position = ?1";
                     let is_own = i64::from(own.is_some());
                     let values = (*position, comer.process, agent, now, is_own);
@@ -440,6 +443,25 @@ impl Store {
         Ok(mailboxes)
     }
 
+    /// The folder of each mailbox that bark named after it, by name. Nobody chose that name, and no title gave it.
+    pub async fn origins(&self) -> Result<Vec<(SessionName, Origin)>, StoreError> {
+        let sql = "SELECT name, folder, came_at FROM mailboxes WHERE titled IS NULL ORDER BY name";
+        let mut rows = self.connection.query(sql, ()).await?;
+        let mut origins = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let (name, folder): (SessionName, Vec<u8>) = (parsed(row.get(0)?)?, row.get(1)?);
+            let folder = Path::new(OsStr::from_bytes(&folder));
+            if !is_default(folder, &name) {
+                continue;
+            }
+            let came_at = row.get::<Option<i64>>(2)?;
+            let folder = folder.to_string_lossy().into_owned();
+            let came_at = came_at.and_then(|at| at.try_into().ok());
+            origins.push((name, Origin { folder, came_at }));
+        }
+        Ok(origins)
+    }
+
     /// Mail to the old name arrives here for 7 more days, unless somebody takes that name.
     pub async fn rename(
         &mut self,
@@ -479,8 +501,9 @@ impl Store {
                 return change(step, now, from, to, CHOSEN, true).await;
             }
             let is_known = is_known(step, own, from).await?;
-            let sql = "UPDATE mailboxes SET titled = '', unheard = 0, (used_at, conversation, process, agent, id) =
-                (SELECT used_at, conversation, process, agent, id FROM mailboxes WHERE position = ?1)
+            let sql = "UPDATE mailboxes SET titled = '', unheard = 0,
+                (used_at, came_at, conversation, process, agent, id) =
+                (SELECT used_at, came_at, conversation, process, agent, id FROM mailboxes WHERE position = ?1)
                 WHERE position = ?2";
             step.execute(sql, (own, other)).await?;
             // It is no longer that of whoever had it.
@@ -721,8 +744,9 @@ async fn new_in(
     let taken: HashSet<_> = open.map(|it| &it.name).collect();
     let name = free_name(step, now, folder, &taken).await?;
     // It hears only of pairings that come after it.
-    let sql = "INSERT INTO mailboxes (name, folder, used_at, process, agent, id, pairings_seen)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT last FROM history_ends))";
+    let sql =
+        "INSERT INTO mailboxes (name, folder, used_at, came_at, process, agent, id, pairings_seen)
+        VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, (SELECT last FROM history_ends))";
     leads_nowhere(step, &name).await?;
     let folder = folder.as_os_str().as_bytes().to_vec();
     let agent = comer.agent.map(AgentName::as_str);

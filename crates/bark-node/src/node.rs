@@ -1874,7 +1874,17 @@ impl Node {
                 };
                 let (own, _, id) = others.remove(own);
                 let own = (own, id);
-                Ok(Reply::Mailboxes { own, others })
+                let runs = |one: &SessionName| {
+                    let mut all = others.iter();
+                    all.any(|(name, is, _)| name == one && *is != Presence::Away)
+                };
+                let mut origins = self.store.origins().await?;
+                origins.retain(|(name, _)| runs(name));
+                Ok(Reply::Mailboxes {
+                    own,
+                    others,
+                    origins,
+                })
             }
             Request::Inbox { after } => {
                 let part = Part {

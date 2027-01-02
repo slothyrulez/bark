@@ -2,7 +2,7 @@
 source: crates/bark-client/tests/local.rs
 expression: lines(replies())
 ---
-{"mailboxes":{"own":["web","01890a5d-ac96-774b-bcce-b302099a8057"],"others":[["api","away","01890a5d-ac96-774b-bcce-b302099a8057"]]}}
+{"mailboxes":{"own":["web","01890a5d-ac96-774b-bcce-b302099a8057"],"others":[["api","away","01890a5d-ac96-774b-bcce-b302099a8057"]],"origins":[["api",{"folder":"/src/api","came_at":1800000000000}],["docs",{"folder":"/src/docs","came_at":null}]]}}
 {"new_owners":[["(machine)","web","01890a5d-ac96-774b-bcce-b302099a8057"]]}
 {"entered":"web"}
 {"went_on":"web"}

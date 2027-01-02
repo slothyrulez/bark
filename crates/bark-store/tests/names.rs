@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use bark_proto::{
-    AgentName, Draft, End, Load, MachineKey, MailboxId, MessageId, NAME_MAX, Refusal, SessionName,
-    SigningKey, Text, Verified,
+    AgentName, Draft, End, Load, MachineKey, MailboxId, MessageId, NAME_MAX, Origin, Refusal,
+    SessionName, SigningKey, Text, Verified,
 };
 use bark_store::{
     Acked, Anew, Comer, Limits, Part, Receipt, Received, Renamed, Store, StoreError, StoreKey,
@@ -155,6 +155,18 @@ impl Node {
     async fn id(&self, mailbox: &str) -> MailboxId {
         let id = self.store.id_of(&name(mailbox)).await.unwrap();
         id.unwrap_or_else(|| panic!("nobody has the name {mailbox}"))
+    }
+
+    /// Those with a name of their folder: that, and how long ago each session came first.
+    async fn origins(&self) -> Vec<(String, String, Option<Duration>)> {
+        let now = *self.time.lock().unwrap();
+        let passed = |at| now.duration_since(SystemTime::UNIX_EPOCH + Duration::from_millis(at));
+        let all = self.store.origins().await.unwrap().into_iter();
+        let all = all.map(|(name, its)| {
+            let came = its.came_at.map(|at| passed(at).unwrap());
+            (name.to_string(), its.folder, came)
+        });
+        all.collect()
     }
 
     async fn take_over(&mut self, from: &str, to: &str) -> Renamed {
@@ -1594,7 +1606,7 @@ async fn d23_mailboxes_from_before_get_an_id_each_and_keep_it() {
         .unwrap()
         + at;
     let mut older = all[..at].to_vec();
-    let rows = (1..=50).map(|number| format!("({number}, 'web-{number}', X'2f', 0)"));
+    let rows = (1..=50).map(|number| format!("({number}, 'web-{number}', X'2f776562', 0)"));
     let rows = rows.collect::<Vec<_>>().join(", ");
     let filled = format!(
         "{}; INSERT INTO mailboxes (position, name, folder, used_at) VALUES {rows};
@@ -1622,6 +1634,85 @@ async fn d23_mailboxes_from_before_get_an_id_each_and_keep_it() {
     let different: HashSet<_> = first.iter().map(|(_, id)| id.end()).collect();
     assert_eq!(different.len(), 52);
     assert_eq!(ids().await, first);
+    // Nobody noted when their sessions came.
+    let store = Store::open(&path, &store_key).await.unwrap();
+    let origins = store.origins().await.unwrap();
+    // `web-1` is none that the folder gives.
+    assert_eq!(origins.len(), 49);
+    let is_unknown = |its: &Origin| its.folder == "/web" && its.came_at.is_none();
+    assert!(origins.iter().all(|(_, its)| is_unknown(its)));
+}
+
+/// Nothing else tells `web` from `web-2`. A chosen name says enough, and its folder is nobody's business.
+#[tokio::test]
+async fn a_mailbox_with_a_name_of_its_folder_has_that_and_when_its_session_came() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    node.wait(HOUR).await;
+    node.resume("/src/web", "two").await;
+    node.resume("/src/api", "three").await;
+    assert_eq!(node.rename("api", "front").await, Renamed::Done);
+    let both = |first, second| {
+        let its = |name: &str, came| (name.to_owned(), "/src/web".to_owned(), Some(came));
+        [its("web", first), its("web-2", second)]
+    };
+    assert_eq!(node.origins().await, both(HOUR, Duration::ZERO));
+
+    // Whoever goes on with a conversation is not new, also after the mailbox has closed and the node has started again.
+    assert!(node.ends("web").await);
+    node.wait(HOUR).await;
+    assert_eq!(node.origins().await, both(HOUR, HOUR)[1..]);
+    node = node.reopen().await;
+    assert_eq!(node.resume("/src/web", "one").await, "web");
+    assert_eq!(node.origins().await, both(HOUR * 2, HOUR));
+}
+
+/// What somebody chose says enough, also if bark could have made it. So does the title of a session.
+#[tokio::test]
+async fn a_chosen_name_that_looks_like_one_of_the_folder_has_no_origin() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    node.resume("/src/web", "two").await;
+    assert_eq!(node.rename("web-2", "web-7").await, Renamed::Done);
+    assert_eq!(node.entitle("web", "web").await, None);
+    assert_eq!(node.origins().await, []);
+    assert_eq!(node.names().await, ["web", "web-7"]);
+}
+
+/// The one who takes over a mailbox is not the one who had it.
+#[tokio::test]
+async fn a_session_that_takes_over_a_mailbox_brings_its_own_time() {
+    let mut node = Node::new().await;
+    node.resume("/src/web", "one").await;
+    node.wait(HOUR).await;
+    node.resume("/src/web", "two").await;
+    node.leave("web").await;
+    assert_eq!(node.take_over("web-2", "web").await, Renamed::Done);
+    assert_eq!(node.origins().await, []);
+    // Its name is a chosen one now. The next session there has one of the folder, and its own time too.
+    node.wait(HOUR).await;
+    assert!(node.ends("web").await);
+    assert_eq!(node.resume("/src/web", "three").await, "web");
+    let its = ("web".into(), "/src/web".into(), Some(Duration::ZERO));
+    assert_eq!(node.origins().await, [its]);
+}
+
+/// Its program names no conversation, so the next session gets the mailbox of the last one.
+#[tokio::test]
+async fn a_session_that_follows_another_one_is_new() {
+    let mut node = Node::new().await;
+    node.enter("/src/web").await;
+    let message = node.handed("web").await;
+    assert_eq!(message.0, Received::Accepted);
+    node.leave("web").await;
+    node.wait(HOUR).await;
+    assert_eq!(node.enter("/src/web").await, "web");
+    let its = ("web".into(), "/src/web".into(), Some(Duration::ZERO));
+    assert_eq!(node.origins().await, [its]);
+    node.wait(HOUR).await;
+    node.leave("web").await;
+    assert_eq!(node.come_back("/src/web", "web").await, "web");
+    assert_eq!(node.origins().await[0].2, Some(HOUR));
 }
 
 /// Which agent program each mailbox had last, by name.

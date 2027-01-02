@@ -6,11 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bark_node::shown::from_home;
 use bark_node::{
     Acked, Address, Broadcast, Change, ClientError, ContentType, DEPTH_MAX, Elsewhere, End,
-    Folders, MachineKey, MachineName, MailboxId, Message, MessageId, Missed, Notices, Outcome,
-    Page, PairingNews, Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request, Sent,
-    SessionAddress, SessionName, Text, Unwoken, WENT_ON, Waiting, Writer, ago,
+    Folders, MachineKey, MachineName, MailboxId, Message, MessageId, Missed, Notices, Origin,
+    Outcome, Page, PairingNews, Presence, RECIPIENTS, Reason, Refusal, Renamed, Reply, Request,
+    Sent, SessionAddress, SessionName, Text, Unwoken, WENT_ON, Waiting, Writer, ago,
 };
 use jiff::Timestamp;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -323,6 +324,7 @@ impl Server {
 
     /// Shows your name, which other agents write to, and the names that you can write to, here and on
     /// paired machines. Each has the id of its mailbox: a name may change or go to another session, the id stays.
+    /// A session here that has only the name of its folder is shown with that folder and when it started.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn who(&self, context: RequestContext<RoleServer>) -> CallToolResult {
         self.result(self.try_who(&context).await)
@@ -481,9 +483,20 @@ impl Server {
 
     async fn try_who(&self, context: &RequestContext<RoleServer>) -> Answer {
         let (name, id, others) = match self.ask(&Request::Mailboxes, context).await {
-            Ok(Reply::Mailboxes { own, others }) => {
-                let others = others.into_iter().map(Mailbox::from).collect();
-                (own.0, Some(own.1), others)
+            Ok(Reply::Mailboxes {
+                own,
+                others,
+                origins,
+            }) => {
+                let mut origins: HashMap<_, _> = origins.into_iter().collect();
+                let others = others.into_iter().map(|it| {
+                    let origin = origins.remove(&it.0);
+                    Mailbox {
+                        origin,
+                        ..it.into()
+                    }
+                });
+                (own.0, Some(own.1), others.collect())
             }
             // An older node.
             Ok(Reply::Who { name, others }) => {
@@ -1051,19 +1064,27 @@ struct Mailbox {
     presence: Presence,
     /// An older node does not say it.
     id: Option<MailboxId>,
+    /// Only of one on this machine that has the name of its folder.
+    origin: Option<Origin>,
 }
 
 impl From<(SessionName, Presence, MailboxId)> for Mailbox {
     fn from((name, presence, id): (SessionName, Presence, MailboxId)) -> Self {
-        let id = Some(id);
-        Self { name, presence, id }
+        Self {
+            id: Some(id),
+            ..(name, presence).into()
+        }
     }
 }
 
 impl From<(SessionName, Presence)> for Mailbox {
     fn from((name, presence): (SessionName, Presence)) -> Self {
-        let id = None;
-        Self { name, presence, id }
+        Self {
+            name,
+            presence,
+            id: None,
+            origin: None,
+        }
     }
 }
 
@@ -1139,6 +1160,7 @@ fn by_presence(
 ) -> Vec<String> {
     let is_unwoken = |name, presence| presence == Presence::Running && unwoken.contains_key(name);
     let has_ended = |name, presence| presence == Presence::Away && ended.contains(name);
+    let home = std::env::home_dir();
     let mut lines = Vec::new();
     for (presence, is_special, what) in [
         (
@@ -1159,9 +1181,16 @@ fn by_presence(
             let (name, is) = (&it.name, it.presence);
             is == presence && (is_unwoken(name, is) || has_ended(name, is)) == is_special
         });
-        let named = |it: &Mailbox| match it.id {
-            Some(id) => format!("{} (id {})", address(&it.name), id.end()),
-            None => address(&it.name),
+        let named = |it: &Mailbox| {
+            let mut known: Vec<_> = it.id.iter().map(|id| format!("id {}", id.end())).collect();
+            if let Some(Origin { folder, came_at }) = &it.origin {
+                known.push(from_home(folder, home.as_deref()));
+                known.extend(came_at.map(|at| format!("started {}", ago(at))));
+            }
+            match known.is_empty() {
+                true => address(&it.name),
+                false => format!("{} ({})", address(&it.name), known.join(", ")),
+            }
         };
         let names: Vec<_> = its.map(named).collect();
         if !names.is_empty() {

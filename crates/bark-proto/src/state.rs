@@ -234,6 +234,23 @@ pub struct Share {
     pub messages: usize,
 }
 
+/// Where the session of a mailbox works, for a mailbox that is named after that folder: nothing else tells `web` from
+/// `web-2`. A folder is as private as a text, so `Debug` hides it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// To be read, not to be opened: what is not UTF-8 in it is lost.
+    pub folder: String,
+    /// When the session came first, in milliseconds since 1970. It may have gone and come back since. `None` if it came
+    /// before bark noted that.
+    pub came_at: Option<u64>,
+}
+
+impl fmt::Debug for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Origin({:?})", self.came_at)
+    }
+}
+
 /// What a check of the history found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checked {

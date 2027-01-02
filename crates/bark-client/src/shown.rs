@@ -40,6 +40,17 @@ pub fn visible(text: &str, letters: bool) -> String {
     seen
 }
 
+/// A folder for somebody who knows their own home: that is `~`, as a shell writes it.
+pub fn from_home(folder: &str, home: Option<&Path>) -> String {
+    // Who has the root of the disk as home has everything in it.
+    let home = home.filter(|home| home.is_absolute() && home.parent().is_some());
+    match home.and_then(|home| Path::new(folder).strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", said(&rest.to_string_lossy(), true)),
+        None => said(folder, true),
+    }
+}
+
 /// The start of a text, as much as somebody reads, and the word for it when the rest was cut.
 fn start(text: &str) -> (String, &'static str) {
     let mut rest = text.chars();
